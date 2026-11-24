@@ -27915,6 +27915,128 @@
           }
         }
       }
+    },
+    "/v1/claimable": {
+      "post": {
+        "summary": "Create an unclaimed organization",
+        "description": "Creates an organization with no members and returns an API key for it. Takes no credentials. A person must claim the organization before `expiresAt`, or it is deleted. Returns 503 when creating organizations this way is unavailable.",
+        "operationId": "claimableOrganizationCreate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimableOrganizationPostRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/ClaimableOrganization"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requests from this country are not allowed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 403
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Creating an organization without an account isn't available right now. Has a `Retry-After` header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 503
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -49337,6 +49459,88 @@
           "type"
         ],
         "additionalProperties": false
+      },
+      "ClaimableOrganization": {
+        "type": "object",
+        "properties": {
+          "organizationId": {
+            "type": "string",
+            "description": "ID of the new organization.",
+            "format": "uuid"
+          },
+          "apiKey": {
+            "$ref": "#/components/schemas/ClaimableOrganizationApiKey"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the organization may be deleted if nobody claims it. ISO-8601.",
+            "example": "2026-11-25T12:00:00Z"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ClaimableOrganizationLimits"
+          }
+        },
+        "required": [
+          "organizationId",
+          "apiKey",
+          "expiresAt"
+        ]
+      },
+      "ClaimableOrganizationApiKey": {
+        "type": "object",
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "description": "ID of the agent API key."
+          },
+          "keySecret": {
+            "type": "string",
+            "description": "Secret of the agent API key. Returned only in this response. The key expires 16 days after it is created."
+          }
+        },
+        "required": [
+          "keyId",
+          "keySecret"
+        ]
+      },
+      "ClaimableOrganizationPostRequest": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "ClaimableOrganizationLimits": {
+        "type": "object",
+        "properties": {
+          "creditUsd": {
+            "type": "number",
+            "description": "Credit in USD the organization can use before it is claimed."
+          },
+          "tier": {
+            "type": "string",
+            "description": "Organization tier before it is claimed. Currently `BASIC`.",
+            "example": "BASIC"
+          },
+          "clickHouseServices": {
+            "type": "integer",
+            "description": "Maximum number of ClickHouse services before the organization is claimed."
+          },
+          "postgresServices": {
+            "type": "integer",
+            "description": "Maximum number of Postgres services before the organization is claimed."
+          },
+          "clickHouseMemoryGb": {
+            "type": "number",
+            "description": "Memory in GB of each ClickHouse service before the organization is claimed."
+          }
+        },
+        "required": [
+          "creditUsd",
+          "tier",
+          "clickHouseServices",
+          "postgresServices",
+          "clickHouseMemoryGb"
+        ]
       }
     },
     "securitySchemes": {

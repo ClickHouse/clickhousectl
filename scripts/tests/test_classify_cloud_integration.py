@@ -149,6 +149,8 @@ class CloudIntegrationClassifierTests(unittest.TestCase):
                 "crates/clickhouse-cloud-api/src/models/whoami.rs",
             },
             classifier.NO_SUITES: {
+                "crates/clickhouse-cloud-api/src/client/claimable.rs",
+                "crates/clickhouse-cloud-api/src/models/claimable.rs",
                 "crates/clickhouse-cloud-api/src/client/clickstack.rs",
                 "crates/clickhouse-cloud-api/src/convert/clickstack.rs",
                 "crates/clickhouse-cloud-api/src/meta.rs",
@@ -271,6 +273,7 @@ class CloudIntegrationClassifierTests(unittest.TestCase):
                 "crates/clickhouse-cloud-api/tests/client/api_keys.rs",
                 "crates/clickhouse-cloud-api/tests/client/backups.rs",
                 "crates/clickhouse-cloud-api/tests/client/byoc.rs",
+                "crates/clickhouse-cloud-api/tests/client/claimable.rs",
                 "crates/clickhouse-cloud-api/tests/client/clickpipes.rs",
                 "crates/clickhouse-cloud-api/tests/client/clickstack.rs",
                 "crates/clickhouse-cloud-api/tests/client/client.rs",
