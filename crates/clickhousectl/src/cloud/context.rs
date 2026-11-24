@@ -477,6 +477,17 @@ fn save(dir: &Path, api_url: &str, change: &PinChange) -> CloudResult<Vec<(PinSl
     Ok(cleared)
 }
 
+/// Pin the organization `cloud init` created for `api_url` in `dir`, keeping any
+/// other keys in the file; service pins of a previous organization are cleared.
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn save_org_in(dir: &Path, api_url: &str, org_id: &str) -> CloudResult<()> {
+    let change = PinChange {
+        org: Some(org_id.to_string()),
+        ..PinChange::default()
+    };
+    save(dir, api_url, &change).map(|_| ())
+}
+
 /// Remove `slot` (every slot when `None`) and the pins under it, returning what was
 /// removed. Deletes the file once nothing is left in it; a file that does not parse is
 /// deleted by a full clear, but a newer format version is always refused.
@@ -1058,5 +1069,23 @@ pub(crate) mod tests {
                 error.message
             );
         }
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn pin_org_after_init_overwrites_a_stale_pin_and_its_services() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dot = tmp.path().join(".clickhouse");
+
+        // Pre-existing stale pins for the same API URL.
+        pin(&dot, API, "old-org");
+        pin_service(&dot, API, PinSlot::Clickhouse, "old-service");
+
+        save_org_in(&dot, "https://api.clickhouse.cloud/v1", "new-org").unwrap();
+
+        let stored = stored(&dot);
+        assert_eq!(stored["org"]["id"], "new-org");
+        assert!(stored.get("clickhouse").is_none());
+        assert_eq!(stored["api_url"], "https://api.clickhouse.cloud/v1");
     }
 }

@@ -44,6 +44,9 @@ debug-log = []
 # and feedback, and make `clickhousectl update` and background update checks
 # inert so testers are never silently downgraded to a stable release.
 experimental = []
+# Experimental: `cloud init` creates a claimable, unclaimed organisation.
+# Not enabled in released binaries; lift when the feature reaches GA.
+experimental-claimable = []
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
