@@ -1,7 +1,10 @@
 use super::Client;
 use crate::error::Error;
 use crate::meta::operations;
-use crate::models::{ApiResponse, ClaimableOrganization, ClaimableOrganizationPostRequest};
+use crate::models::{
+    ApiResponse, Claim, ClaimPostRequest, ClaimStatus, ClaimableOrganization,
+    ClaimableOrganizationPostRequest,
+};
 
 impl Client {
     /// Create a new claimable organisation. Unauthenticated.
@@ -30,6 +33,61 @@ impl Client {
             &[],
         )?;
         let resp = self.http.post(url).json(request).send().await?;
+        let status = resp.status();
+        let body_text = resp.text().await?;
+        if !status.is_success() {
+            return Err(Error::Api {
+                status: status.as_u16(),
+                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
+                    .ok()
+                    .and_then(|r| r.error)
+                    .unwrap_or(body_text),
+            });
+        }
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Start a claim of an unclaimed organization.
+    ///
+    /// Only the API key `claimable_organization_create` returned can call it.
+    /// Each call creates a new one-time claim link and invalidates the
+    /// previous one. The response repeats the organization's `expires_at`,
+    /// which a claim never changes. Answers 409 once the organization is
+    /// claimed or its `expires_at` has passed.
+    pub async fn claim_create(
+        &self,
+        organization_id: &str,
+        body: &ClaimPostRequest,
+    ) -> Result<ApiResponse<Claim>, Error> {
+        let req = self
+            .request(&operations::CLAIM_CREATE, &[organization_id])?
+            .json(body);
+        let resp = req.send().await?;
+        let status = resp.status();
+        let body_text = resp.text().await?;
+        if !status.is_success() {
+            return Err(Error::Api {
+                status: status.as_u16(),
+                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
+                    .ok()
+                    .and_then(|r| r.error)
+                    .unwrap_or(body_text),
+            });
+        }
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Get the status of the claim started with [`Client::claim_create`].
+    ///
+    /// Only the API key `claimable_organization_create` returned can call it.
+    /// Answers 404 until a claim is started, and when the key belongs to
+    /// another organization.
+    pub async fn claim_get(
+        &self,
+        organization_id: &str,
+    ) -> Result<ApiResponse<ClaimStatus>, Error> {
+        let req = self.request(&operations::CLAIM_GET, &[organization_id])?;
+        let resp = req.send().await?;
         let status = resp.status();
         let body_text = resp.text().await?;
         if !status.is_success() {
