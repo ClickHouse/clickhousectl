@@ -1209,7 +1209,7 @@ async fn global_org_id_does_not_add_lookup_to_auth_status_or_org_list() {
     assert_success(&output);
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-        organizations
+        serde_json::json!({"result": organizations})
     );
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }

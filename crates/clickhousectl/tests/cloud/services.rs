@@ -2752,9 +2752,14 @@ async fn service_snapshot_reads_use_exact_routes_and_preserve_json() {
         full.extend(["--org", "a0000000-0000-4000-8000-000000000001"]);
         let json = invoke_cli_with_cloud_credentials(&mock, &full);
         assert_success(&json);
+        let expected = if suffix == "snapshots" {
+            serde_json::json!({"result": result})
+        } else {
+            result
+        };
         assert_eq!(
             serde_json::from_slice::<Value>(&json.stdout).unwrap(),
-            result
+            expected
         );
     }
 }
@@ -2906,25 +2911,78 @@ async fn replica_aware_routing_update_sends_each_flag_to_its_field_with_basic_au
     );
 }
 
+const SNAPSHOTS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/snapshots";
+
 #[tokio::test]
-async fn snapshot_list_reads_every_page_in_json_and_human_output() {
-    const SNAPSHOTS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/snapshots";
+async fn snapshot_list_returns_one_page_and_a_continuation_hint() {
+    let mock = MockServer::start().await;
+    let first = serde_json::json!({"id": "00000000-0000-0000-0000-0000000000b1", "status": "done"});
+    let page = serde_json::json!({
+        "result": [first], "nextCursor": "-snap page 2", "limit": 100000, "totalCount": 2
+    });
+    mount_cursor_page_with_limit(
+        &mock,
+        SNAPSHOTS_PATH,
+        Some("-opaque"),
+        Some("100000"),
+        page.clone(),
+        2,
+    )
+    .await;
+    let args = [
+        "clickhouse",
+        "snapshot",
+        "list",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+        "--limit",
+        "100000",
+        "--cursor",
+        "-opaque",
+    ];
+    let json = invoke_cli_with_cloud_credentials(&mock, &args);
+    assert_success(&json);
+    assert_eq!(serde_json::from_slice::<Value>(&json.stdout).unwrap(), page);
+
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
+    assert_success(&human);
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        stdout.contains("00000000-0000-0000-0000-0000000000b1"),
+        "{stdout}"
+    );
+    assert_eq!(
+        continuation_hint_arguments(&stdout),
+        [
+            "--org=a0000000-0000-4000-8000-000000000001",
+            "--limit=100000",
+            "--cursor=-snap page 2"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn snapshot_list_all_reads_every_page_with_the_page_size() {
     let mock = MockServer::start().await;
     let first = serde_json::json!({"id": "00000000-0000-0000-0000-0000000000b1", "status": "done"});
     let second =
         serde_json::json!({"id": "00000000-0000-0000-0000-0000000000b2", "status": "done"});
-    mount_cursor_page(
+    mount_cursor_page_with_limit(
         &mock,
         SNAPSHOTS_PATH,
         None,
+        Some("1"),
         serde_json::json!({"result": [first], "nextCursor": "snap-page-2", "limit": 1}),
         2,
     )
     .await;
-    mount_cursor_page(
+    mount_cursor_page_with_limit(
         &mock,
         SNAPSHOTS_PATH,
         Some("snap-page-2"),
+        Some("1"),
         serde_json::json!({"result": [second]}),
         2,
     )
@@ -2937,12 +2995,15 @@ async fn snapshot_list_reads_every_page_in_json_and_human_output() {
         "b0000000-0000-4000-8000-00000000000b",
         "--org",
         "a0000000-0000-4000-8000-000000000001",
+        "--all",
+        "--limit",
+        "1",
     ];
     let json = invoke_cli_with_cloud_credentials(&mock, &args);
     assert_success(&json);
     assert_eq!(
         serde_json::from_slice::<Value>(&json.stdout).unwrap(),
-        serde_json::json!([first, second])
+        serde_json::json!({"result": [first, second]})
     );
     let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
     assert_success(&human);
@@ -2955,6 +3016,7 @@ async fn snapshot_list_reads_every_page_in_json_and_human_output() {
         stdout.contains("00000000-0000-0000-0000-0000000000b2"),
         "{stdout}"
     );
+    assert!(!stdout.contains("--cursor"), "{stdout}");
 }
 
 const DOTENV_SERVICE_ID: &str = "22222222-3333-4444-5555-666666666666";
