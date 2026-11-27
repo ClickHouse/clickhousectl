@@ -758,24 +758,29 @@ mod tests {
 
     #[cfg(feature = "experimental-claimable")]
     #[test]
-    fn cloud_init_rejects_credential_and_org_flags_at_either_depth() {
+    fn cloud_init_and_claim_reject_credential_and_org_flags_at_either_depth() {
         for (flag, value) in [
             ("--org", "org-1"),
             ("--api-key", "key"),
             ("--api-secret", "secret"),
         ] {
-            for args in [
-                ["clickhousectl", "cloud", flag, value, "init"],
-                ["clickhousectl", "cloud", "init", flag, value],
-            ] {
-                let error = parse_and_validate(&args)
-                    .err()
-                    .unwrap_or_else(|| panic!("{args:?} should be rejected"));
-                assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
-                assert_eq!(error.exit_code(), 2);
-                let message = error.to_string();
-                assert!(message.contains(flag), "{message}");
-                assert!(message.contains("clickhousectl cloud init"), "{message}");
+            for command in ["init", "claim"] {
+                for args in [
+                    ["clickhousectl", "cloud", flag, value, command],
+                    ["clickhousectl", "cloud", command, flag, value],
+                ] {
+                    let error = parse_and_validate(&args)
+                        .err()
+                        .unwrap_or_else(|| panic!("{args:?} should be rejected"));
+                    assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
+                    assert_eq!(error.exit_code(), 2);
+                    let message = error.to_string();
+                    assert!(message.contains(flag), "{message}");
+                    assert!(
+                        message.contains(&format!("clickhousectl cloud {command}")),
+                        "{message}"
+                    );
+                }
             }
         }
         for args in [
@@ -789,6 +794,16 @@ mod tests {
                 "--json",
             ][..],
             &["clickhousectl", "cloud", "init", "--debug"][..],
+            &[
+                "clickhousectl",
+                "cloud",
+                "--url",
+                "http://x",
+                "claim",
+                "--no-browser",
+                "--json",
+                "--debug",
+            ][..],
         ] {
             assert!(parse_and_validate(args).is_ok(), "{args:?}");
         }

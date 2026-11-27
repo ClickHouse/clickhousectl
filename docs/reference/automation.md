@@ -176,6 +176,8 @@ All 31 `CloudErrorCode` values (`update` and `skills` share the generic/update c
 | `invalid_version`, `version_not_installed`, `version_selection_required`, `binary_not_launchable`, `unsupported_client_version` | Local ClickHouse client binary errors in `cloud clickhouse client` (same semantics and `command` recovery as `local client`) |
 | `other` | Fallback for uncategorized runtime errors |
 
+In builds with the `experimental-claimable` feature, `cloud claim` exits 1 with a claim code and no `command`. It reports `not_claimable` when the project has no key pair or `organization_id` saved by `cloud init`, or when the API refuses that key for the organization (`cloud claim status` reports the same refusal). It reports `already_claimed` when the API refuses the claim before the saved `expires_at`: the organization is already claimed. It reports `claim_expired` when the API refuses the claim and the saved `expires_at` has passed: the organization has expired and will be deleted. To start again, run `cloud init` in another project directory, because `cloud init` refuses to run in a project that already holds a key. Both cases are told apart by the local clock, which can disagree with the API's near the expiry, so check with `cloud claim status`: only its `claimed` removes the saved `expires_at`. No claim failure changes the credentials file, and none makes a claim link.
+
 ## Local error codes
 
 All 46 `LocalErrorCode` values:

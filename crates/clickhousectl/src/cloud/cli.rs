@@ -99,6 +99,7 @@ impl CloudArgs {
     pub fn no_connection_flag_conflict(&self) -> Option<(&'static str, &'static str)> {
         let command = match &self.command {
             CloudCommands::Init(_) => "init",
+            CloudCommands::Claim(_) => "claim",
             _ => return None,
         };
         let passed = [
@@ -164,10 +165,22 @@ pub enum CloudCommands {
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Initializes a new organization to provision services in, with no registered user or sign-in.
-  The org can be claimed later in the Cloud console; unclaimed, it is deleted at the printed expiry.
+  A person can claim the org later (`cloud claim`); unclaimed, it is deleted at the printed expiry.
   Saves the org's API key for this project (once per project); later cloud commands use it.
   Typical flow: `init` -> `cloud clickhouse create --name X`.")]
     Init(crate::cloud::init::InitArgs),
+
+    /// Get a link to claim the organization `init` created (experimental)
+    #[cfg(feature = "experimental-claimable")]
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Prints a one-time link for a person to claim the org into their Cloud account, then returns.
+  Pass the link on; each run makes a new link and the previous one stops working.
+  Uses only the key `cloud init` saved for this project. A claimed org fails with `already_claimed`;
+  an expired one fails with `claim_expired` (run `cloud init` in another directory).
+  Opens a browser only at a terminal (never with --no-browser); the link is always printed.
+  Typical flow: `init` -> `claim` -> the person opens the link -> `claim status`.")]
+    Claim(crate::cloud::claim::ClaimArgs),
 
     /// Manage authentication (OAuth login, API keys)
     Auth {
@@ -377,6 +390,9 @@ impl CloudCommands {
             // Creates an organization and its API key.
             #[cfg(feature = "experimental-claimable")]
             CloudCommands::Init(_) => true,
+            // Starts a claim and updates the saved expiry.
+            #[cfg(feature = "experimental-claimable")]
+            CloudCommands::Claim(_) => true,
             CloudCommands::Auth { command } => command.is_write(),
             // Writes only the project's own pin file, never Cloud state.
             CloudCommands::Use(_) => false,
@@ -489,8 +505,8 @@ pub(crate) mod tests {
             assert_eq!(selector.get_long(), Some("org"));
             for child in command
                 .get_subcommands()
-                // `init` blocks the selector; its own test covers it.
-                .filter(|child| !matches!(child.get_name(), "help" | "init"))
+                // `init` and `claim` block the selector; their own tests cover it.
+                .filter(|child| !matches!(child.get_name(), "help" | "init" | "claim"))
             {
                 walk(child);
             }
