@@ -93,13 +93,14 @@ impl CloudArgs {
     }
 
     /// The first credential or org flag passed to a command that uses neither,
-    /// with that command's name. The value reaches `CloudArgs` whether it was
+    /// with that command's path below `cloud`. The value reaches `CloudArgs` whether it was
     /// typed before or after the subcommand.
     #[cfg(feature = "experimental-claimable")]
-    pub fn no_connection_flag_conflict(&self) -> Option<(&'static str, &'static str)> {
-        let command = match &self.command {
-            CloudCommands::Init(_) => "init",
-            CloudCommands::Claim(_) => "claim",
+    pub fn no_connection_flag_conflict(&self) -> Option<(&'static [&'static str], &'static str)> {
+        let command: &'static [&'static str] = match &self.command {
+            CloudCommands::Init(_) => &["init"],
+            CloudCommands::Claim(args) if args.command.is_some() => &["claim", "status"],
+            CloudCommands::Claim(_) => &["claim"],
             _ => return None,
         };
         let passed = [
@@ -390,9 +391,8 @@ impl CloudCommands {
             // Creates an organization and its API key.
             #[cfg(feature = "experimental-claimable")]
             CloudCommands::Init(_) => true,
-            // Starts a claim and updates the saved expiry.
             #[cfg(feature = "experimental-claimable")]
-            CloudCommands::Claim(_) => true,
+            CloudCommands::Claim(args) => args.is_write(),
             CloudCommands::Auth { command } => command.is_write(),
             // Writes only the project's own pin file, never Cloud state.
             CloudCommands::Use(_) => false,

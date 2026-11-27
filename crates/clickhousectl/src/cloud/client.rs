@@ -832,11 +832,13 @@ impl CloudClient {
     /// A client for exactly the saved project key pair, bypassing the
     /// precedence ladder: `cloud claim` authenticates only with the key
     /// `cloud init` saved. Like the credentials-file tier, a `--url` naming
-    /// another API than the key's is refused.
+    /// another API than the key's is refused. `timeout` bounds each request,
+    /// as the claim handlers hold the credentials lock across it.
     #[cfg(feature = "experimental-claimable")]
     pub(crate) fn for_saved_credentials(
         creds: &crate::cloud::credentials::Credentials,
         url_override: Option<&str>,
+        timeout: std::time::Duration,
     ) -> Result<Self> {
         let (key, secret) = creds
             .api_credentials()
@@ -849,7 +851,7 @@ impl CloudClient {
             source: AuthSource::CredentialsFile,
             base_url: saved_key_base_url(creds, url_override)?,
         };
-        Self::from_resolved_auth(resolved, None)
+        Self::from_resolved_auth(resolved, Some(timeout))
     }
 
     /// Build a client for these exact OAuth tokens, bypassing credential precedence.
