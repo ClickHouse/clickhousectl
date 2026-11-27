@@ -350,6 +350,28 @@ async fn organization_role_list_returns_one_page_and_all_and_lookup_follow_every
         ["--org-id=org-1", "--cursor=page-2"]
     );
 
+    // One page forwards --limit and --cursor, and the hint keeps --limit.
+    mount_cursor_page_with_limit(
+        &mock,
+        ORG_ROLES_PATH,
+        Some("-c"),
+        Some("5"),
+        first_page.clone(),
+        1,
+    )
+    .await;
+    let paged = invoke_cli_with_cloud_credentials_human(
+        &mock,
+        &[
+            "org", "role", "list", "--limit", "5", "--cursor", "-c", "--org-id", "org-1",
+        ],
+    );
+    assert_success(&paged);
+    assert_eq!(
+        continuation_hint_arguments(&String::from_utf8(paged.stdout).unwrap()),
+        ["--org-id=org-1", "--limit=5", "--cursor=page-2"]
+    );
+
     let all = invoke_cli_with_cloud_credentials(
         &mock,
         &[
@@ -1610,6 +1632,49 @@ async fn org_list_returns_one_unscoped_page_and_a_continuation_hint() {
         continuation_hint_arguments(&stdout),
         ["--limit=100000", "--cursor=-org page 2"]
     );
+}
+
+#[tokio::test]
+async fn org_list_empty_page_with_a_cursor_still_offers_the_next_page() {
+    let mock = MockServer::start().await;
+    let page = serde_json::json!({"result": [], "nextCursor": "n"});
+    mount_cursor_page(&mock, "/v1/organizations", None, page.clone(), 2).await;
+    let json = invoke_cli_with_cloud_credentials(&mock, &["org", "list"]);
+    assert_success(&json);
+    assert_eq!(serde_json::from_slice::<Value>(&json.stdout).unwrap(), page);
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list"]);
+    assert_success(&human);
+    assert_eq!(
+        continuation_hint_arguments(&String::from_utf8(human.stdout).unwrap()),
+        ["--cursor=n"]
+    );
+}
+
+#[tokio::test]
+async fn org_list_all_prints_nothing_when_a_later_page_fails() {
+    // Org, role and snapshot --all share `collect_cursor_pages`; one command covers it.
+    let mock = MockServer::start().await;
+    mount_cursor_page(
+        &mock,
+        "/v1/organizations",
+        None,
+        serde_json::json!({"result": [{"id": PAGED_ORG_FIRST}], "nextCursor": "p2"}),
+        1,
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations"))
+        .and(query_param("cursor", "p2"))
+        .respond_with(
+            ResponseTemplate::new(500).set_body_json(serde_json::json!({"error": "boom"})),
+        )
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let output = invoke_cli_with_cloud_credentials(&mock, &["org", "list", "--all"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(cloud_runtime_error(&output)["code"], "http_5xx");
 }
 
 #[tokio::test]

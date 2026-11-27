@@ -453,6 +453,45 @@ async fn agent_session_and_trace_headers_are_forwarded() {
 }
 
 #[tokio::test]
+async fn one_page_list_not_found_names_the_parent_resource() {
+    for (api_path, args, expected_command) in [
+        (
+            format!("/v1/organizations/{LOOKUP_ORG_ID}/services/{UNKNOWN_UUID}/snapshots"),
+            vec![
+                "clickhouse",
+                "snapshot",
+                "list",
+                UNKNOWN_UUID,
+                "--org-id",
+                LOOKUP_ORG_ID,
+            ],
+            format!("clickhousectl cloud clickhouse list --org-id {LOOKUP_ORG_ID}"),
+        ),
+        (
+            format!("/v1/organizations/{UNKNOWN_UUID}/roles"),
+            vec!["org", "role", "list", "--org-id", UNKNOWN_UUID],
+            "clickhousectl cloud org list".to_string(),
+        ),
+    ] {
+        let mock = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(api_path))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "missing"})),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
+        let output = invoke_cli_with_cloud_credentials(&mock, &args);
+        assert_eq!(output.status.code(), Some(1), "args {args:?}");
+        let error = cloud_runtime_error(&output);
+        assert_eq!(error["code"], "resource_not_found", "{error}");
+        assert_eq!(error["command"], Value::String(expected_command), "{error}");
+        assert!(error["message"].as_str().unwrap().contains(UNKNOWN_UUID));
+    }
+}
+
+#[tokio::test]
 async fn by_id_read_not_found_carries_the_resource_not_found_code_in_json_mode() {
     for (api_path, thing, args, expected_command) in [
         (
