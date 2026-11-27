@@ -1,4 +1,5 @@
-//! `cloud claim` subprocess + wiremock tests (src/cloud/claim.rs).
+//! `cloud claim` and `cloud claim status` subprocess + wiremock tests
+//! (src/cloud/claim.rs).
 //!
 //! The project's credentials file is written with `api_url` = the mock URI,
 //! so the saved key is sent to the mock and no `--url` is needed.
@@ -305,6 +306,32 @@ async fn claim_with_a_rejected_key_is_auth_required() {
     assert_secret_absent(&output);
 }
 
+// The lock is held across the request, so a stalled API must time out.
+#[tokio::test]
+async fn claim_against_a_stalled_api_times_out_and_keeps_the_expiry() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(CLAIM_PATH))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(10)))
+        .mount(&mock)
+        .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(
+        project_dir.path(),
+        &["--json"],
+        &[("CHCTL_CLAIM_TIMEOUT_MS", "50")],
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(cloud_runtime_error(&output)["code"], "timeout");
+    assert_eq!(
+        read_credentials(project_dir.path())["expires_at"],
+        "2099-01-01T00:00:00Z"
+    );
+    assert_secret_absent(&output);
+}
+
 #[tokio::test]
 async fn claim_without_saved_credentials_fails_before_any_request() {
     let mock = MockServer::start().await;
@@ -324,4 +351,293 @@ async fn claim_without_saved_credentials_fails_before_any_request() {
     assert_eq!(cloud_runtime_error(&output)["code"], "not_claimable");
     assert!(mock.received_requests().await.unwrap().is_empty());
     assert!(!project_dir.path().join(".clickhouse").exists());
+}
+
+// ── cloud claim status ──────────────────────────────────────────────────────
+
+async fn mount_claim_status(mock: &MockServer, status: u16, body: Value) {
+    Mock::given(method("GET"))
+        .and(path(CLAIM_PATH))
+        .and(basic_auth("saved-key-id", KEY_SECRET))
+        .respond_with(ResponseTemplate::new(status).set_body_json(body))
+        .mount(mock)
+        .await;
+}
+
+fn claim_status_body(result: Value) -> Value {
+    serde_json::json!({"result": result, "status": 200, "requestId": "stub-status"})
+}
+
+fn status_report(output: &std::process::Output) -> Value {
+    assert_success(output);
+    assert_secret_absent(output);
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn claim_status_before_any_claim_is_unclaimed_and_keeps_the_expiry() {
+    let mock = MockServer::start().await;
+    mount_claim_status(&mock, 404, error_body(404)).await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+
+    assert_eq!(
+        status_report(&output),
+        serde_json::json!({"organization_id": ORG_ID, "state": "unclaimed"})
+    );
+    assert_eq!(
+        read_credentials(project_dir.path())["expires_at"],
+        "2099-01-01T00:00:00Z"
+    );
+    let requests = mock.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method.as_str(), "GET");
+
+    // Human mode: the state on stdout, the pointer to `cloud claim` on stderr.
+    let output = invoke_claim(project_dir.path(), &["status"], &[]);
+    assert_success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("unclaimed"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("clickhousectl cloud claim"));
+}
+
+#[tokio::test]
+async fn claim_status_reports_a_pending_claim() {
+    let mock = MockServer::start().await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "pending", "claimedAt": null})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json", "--debug"], &[]);
+
+    assert_eq!(
+        status_report(&output),
+        serde_json::json!({"organization_id": ORG_ID, "state": "pending"})
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&mock.uri()));
+    assert_eq!(
+        read_credentials(project_dir.path())["expires_at"],
+        "2099-01-01T00:00:00Z"
+    );
+}
+
+#[tokio::test]
+async fn claim_status_reports_a_denied_claim() {
+    let mock = MockServer::start().await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "denied", "claimedAt": null})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    assert_eq!(
+        status_report(&output),
+        serde_json::json!({"organization_id": ORG_ID, "state": "denied"})
+    );
+
+    // Human mode: the state on stdout, the pointer to `cloud claim` on stderr.
+    let output = invoke_claim(project_dir.path(), &["status"], &[]);
+    assert_success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("denied"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("clickhousectl cloud claim"));
+    assert_secret_absent(&output);
+}
+
+#[tokio::test]
+async fn claim_status_of_a_claimed_org_removes_the_expiry_and_is_repeatable() {
+    let mock = MockServer::start().await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(
+            serde_json::json!({"status": "claimed", "claimedAt": "2099-02-03T04:05:06Z"}),
+        ),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    for _ in 0..2 {
+        let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+        assert_eq!(
+            status_report(&output),
+            serde_json::json!({
+                "organization_id": ORG_ID,
+                "state": "claimed",
+                "claimed_at": "2099-02-03T04:05:06Z",
+            })
+        );
+        let creds = read_credentials(project_dir.path());
+        assert!(creds.get("expires_at").is_none(), "{creds}");
+        assert_eq!(creds["api_key"], "saved-key-id");
+        assert_eq!(creds["api_secret"], KEY_SECRET);
+        assert_eq!(creds["organization_id"], ORG_ID);
+        assert_eq!(creds["service_query_keys"]["svc-1"]["key_id"], "kid");
+    }
+}
+
+#[tokio::test]
+async fn claim_status_of_a_claimed_org_without_a_time_omits_claimed_at() {
+    let mock = MockServer::start().await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "claimed", "claimedAt": null})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+
+    assert_eq!(
+        status_report(&output),
+        serde_json::json!({"organization_id": ORG_ID, "state": "claimed"})
+    );
+    assert!(
+        read_credentials(project_dir.path())
+            .get("expires_at")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn claim_status_with_an_unknown_state_fails_naming_it() {
+    let mock = MockServer::start().await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "revoked"})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let error = cloud_runtime_error(&output);
+    assert!(error["message"].as_str().unwrap().contains("revoked"));
+    assert_eq!(
+        read_credentials(project_dir.path())["expires_at"],
+        "2099-01-01T00:00:00Z"
+    );
+}
+
+#[tokio::test]
+async fn claim_status_refused_by_the_api_is_not_claimable() {
+    let mock = MockServer::start().await;
+    mount_claim_status(&mock, 403, error_body(403)).await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(cloud_runtime_error(&output)["code"], "not_claimable");
+    assert_secret_absent(&output);
+}
+
+#[tokio::test]
+async fn claim_status_without_saved_credentials_fails_before_any_request() {
+    let mock = MockServer::start().await;
+    let project_dir = tempfile::tempdir().unwrap();
+    let url = mock.uri();
+
+    let output = invoke_claim(
+        project_dir.path(),
+        &["status", "--url", &url, "--json"],
+        &[
+            ("CLICKHOUSE_CLOUD_API_KEY", "ambient-key"),
+            ("CLICKHOUSE_CLOUD_API_SECRET", "ambient-secret"),
+        ],
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(cloud_runtime_error(&output)["code"], "not_claimable");
+    assert!(mock.received_requests().await.unwrap().is_empty());
+    assert!(!project_dir.path().join(".clickhouse").exists());
+}
+
+#[tokio::test]
+async fn claim_status_without_a_result_fails_and_keeps_the_expiry() {
+    let mock = MockServer::start().await;
+    mount_claim_status(&mock, 200, claim_status_body(Value::Null)).await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(cloud_runtime_error(&output)["message"].is_string());
+    assert_eq!(
+        read_credentials(project_dir.path())["expires_at"],
+        "2099-01-01T00:00:00Z"
+    );
+}
+
+// Multi-threaded so the mock server keeps answering while the test thread
+// blocks. The lock is held well past an unblocked run (about a second), so a
+// run that skipped the lock has finished by the time it is checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn claim_status_waits_for_the_credentials_lock_before_its_request() {
+    let mock = MockServer::start().await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "claimed"})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+    let lock =
+        std::fs::File::create(project_dir.path().join(".clickhouse/credentials.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let dir = project_dir.path().to_path_buf();
+    let child = std::thread::spawn(move || invoke_claim(&dir, &["status", "--json"], &[]));
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!child.is_finished());
+    assert!(mock.received_requests().await.unwrap().is_empty());
+
+    drop(lock);
+    let output = child.join().unwrap();
+    assert_eq!(status_report(&output)["state"], "claimed");
+    assert!(
+        read_credentials(project_dir.path())
+            .get("expires_at")
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claim_status_of_a_claimed_org_fails_when_the_expiry_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mock = MockServer::start().await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "claimed"})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+    let dot_dir = project_dir.path().join(".clickhouse");
+    // The lock file and `.gitignore` exist, so only the credentials write is refused.
+    std::fs::File::create(dot_dir.join("credentials.lock")).unwrap();
+    std::fs::write(dot_dir.join(".gitignore"), "*\n").unwrap();
+    std::fs::set_permissions(&dot_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    std::fs::set_permissions(&dot_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(cloud_runtime_error(&output)["message"].is_string());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        read_credentials(project_dir.path())["expires_at"],
+        "2099-01-01T00:00:00Z"
+    );
 }
