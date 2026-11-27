@@ -12,6 +12,7 @@ pub mod context;
 pub mod credentials;
 pub mod organizations;
 pub mod output;
+pub mod pagination;
 pub(crate) mod permissions;
 pub mod postgres;
 pub mod query_api_endpoints;

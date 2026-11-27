@@ -1,6 +1,7 @@
 use super::cli::NotificationListArgs;
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::output::{ABSENT, or_absent, print_human, yes_no};
+use crate::cloud::pagination::{Page, PageArgs, print_continuation_hint, print_empty};
 use crate::cloud::shared::resolve_org_id;
 use clickhouse_cloud_api::models::{
     InferenceUsageCostRecord, Notification, NotificationType, OrganizationPatchPrivateEndpoint,
@@ -149,33 +150,49 @@ fn build_org_update_request(options: &OrgUpdateOptions) -> CloudResult<Organizat
     })
 }
 
-pub(super) async fn org_list(client: &CloudClient, json: bool) -> CloudResult<()> {
-    let orgs = client.list_organizations().await?;
+pub(super) async fn org_list(client: &CloudClient, page: PageArgs, json: bool) -> CloudResult<()> {
+    let orgs = if page.all {
+        Page::all(client.list_organizations_all(page.limit).await?)
+    } else {
+        client
+            .list_organizations_page(page.limit, page.cursor.as_deref())
+            .await?
+    };
 
     if json {
         println!("{}", serde_json::to_string_pretty(&orgs)?);
     } else {
-        if orgs.is_empty() {
-            println!("No organizations found");
-            return Ok(());
-        }
-        #[derive(Tabled)]
-        struct Row {
-            #[tabled(rename = "Name")]
-            name: String,
-            #[tabled(rename = "ID")]
-            id: String,
-        }
-        let rows: Vec<Row> = orgs
-            .into_iter()
-            .map(|organization| Row {
-                name: or_absent(organization.name.as_deref()),
-                id: or_absent(organization.id),
-            })
-            .collect();
-        println!("{}", Table::new(rows).with(Style::markdown()));
+        print_org_table(orgs.result, page.all);
+        print_continuation_hint(
+            "organizations",
+            None,
+            page.limit,
+            orgs.next_cursor.as_deref(),
+        );
     }
     Ok(())
+}
+
+fn print_org_table(orgs: Vec<clickhouse_cloud_api::models::Organization>, all: bool) {
+    if orgs.is_empty() {
+        print_empty("organizations", all);
+        return;
+    }
+    #[derive(Tabled)]
+    struct Row {
+        #[tabled(rename = "Name")]
+        name: String,
+        #[tabled(rename = "ID")]
+        id: String,
+    }
+    let rows: Vec<Row> = orgs
+        .into_iter()
+        .map(|organization| Row {
+            name: or_absent(organization.name.as_deref()),
+            id: or_absent(organization.id),
+        })
+        .collect();
+    println!("{}", Table::new(rows).with(Style::markdown()));
 }
 
 pub(super) async fn org_get(client: &CloudClient, org_id: &str, json: bool) -> CloudResult<()> {

@@ -1,6 +1,7 @@
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::config::read_typed_config;
 use crate::cloud::output::{ABSENT, or_absent, print_human};
+use crate::cloud::pagination::{Page, PageArgs, print_continuation_hint, print_empty};
 use crate::cloud::shared::resolve_org_id;
 use clickhouse_cloud_api::models::{
     RBACPolicyCreateRequest, RBACPolicyCreateRequestAllowdeny, RBACPolicyTagsRolev2,
@@ -50,51 +51,67 @@ pub(super) fn build_role_update_request(config_file: &str) -> CloudResult<RoleUp
     Ok(request)
 }
 
-pub(super) async fn role_list(client: &CloudClient, json: bool) -> CloudResult<()> {
+pub(super) async fn role_list(client: &CloudClient, page: PageArgs, json: bool) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
-    let roles = client.list_organization_roles(&org_id).await?;
+    let roles = if page.all {
+        Page::all(client.list_organization_roles(&org_id, page.limit).await?)
+    } else {
+        client
+            .list_organization_roles_page(&org_id, page.limit, page.cursor.as_deref())
+            .await?
+    };
 
     if json {
         println!("{}", serde_json::to_string_pretty(&roles)?);
     } else {
-        if roles.is_empty() {
-            println!("No organization roles found");
-            return Ok(());
-        }
-        #[derive(Tabled)]
-        struct Row {
-            #[tabled(rename = "Name")]
-            name: String,
-            #[tabled(rename = "ID")]
-            id: String,
-            #[tabled(rename = "Type")]
-            role_type: String,
-            #[tabled(rename = "Actors")]
-            actors: String,
-            #[tabled(rename = "Policies")]
-            policies: String,
-        }
-        let rows = roles
-            .into_iter()
-            .map(|role| Row {
-                name: or_absent(role.name.as_deref()),
-                id: or_absent(role.id.as_deref()),
-                role_type: or_absent(role.r#type.as_ref()),
-                actors: role
-                    .actors
-                    .as_ref()
-                    .map(|actors| actors.len().to_string())
-                    .unwrap_or_else(|| ABSENT.to_string()),
-                policies: role
-                    .policies
-                    .as_ref()
-                    .map(|policies| policies.len().to_string())
-                    .unwrap_or_else(|| ABSENT.to_string()),
-            })
-            .collect::<Vec<_>>();
-        println!("{}", Table::new(rows).with(Style::markdown()));
+        print_role_table(roles.result, page.all);
+        print_continuation_hint(
+            "organization roles",
+            Some(&org_id),
+            page.limit,
+            roles.next_cursor.as_deref(),
+        );
     }
     Ok(())
+}
+
+fn print_role_table(roles: Vec<clickhouse_cloud_api::models::RBACRole>, all: bool) {
+    if roles.is_empty() {
+        print_empty("organization roles", all);
+        return;
+    }
+    #[derive(Tabled)]
+    struct Row {
+        #[tabled(rename = "Name")]
+        name: String,
+        #[tabled(rename = "ID")]
+        id: String,
+        #[tabled(rename = "Type")]
+        role_type: String,
+        #[tabled(rename = "Actors")]
+        actors: String,
+        #[tabled(rename = "Policies")]
+        policies: String,
+    }
+    let rows = roles
+        .into_iter()
+        .map(|role| Row {
+            name: or_absent(role.name.as_deref()),
+            id: or_absent(role.id.as_deref()),
+            role_type: or_absent(role.r#type.as_ref()),
+            actors: role
+                .actors
+                .as_ref()
+                .map(|actors| actors.len().to_string())
+                .unwrap_or_else(|| ABSENT.to_string()),
+            policies: role
+                .policies
+                .as_ref()
+                .map(|policies| policies.len().to_string())
+                .unwrap_or_else(|| ABSENT.to_string()),
+        })
+        .collect::<Vec<_>>();
+    println!("{}", Table::new(rows).with(Style::markdown()));
 }
 
 pub(super) async fn role_get(client: &CloudClient, role_id: &str, json: bool) -> CloudResult<()> {

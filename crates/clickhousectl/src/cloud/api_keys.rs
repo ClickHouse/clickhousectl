@@ -17,6 +17,7 @@ use crate::cloud::client::{
     CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult,
 };
 use crate::cloud::output::{or_absent, print_human};
+use crate::cloud::pagination::quote_shell_argument_for_display;
 use crate::cloud::shared::{NameSelector, NamedResource};
 use crate::cloud::shared::{
     format_rfc3339, parse_datetime, parse_ip_access_entries, parse_rfc3339, resolve_org_id,
@@ -28,7 +29,6 @@ use clickhouse_cloud_api::models::IpAccessListEntry;
 use clickhouse_cloud_api::models::{
     ApiKey, ApiKeyPatchRequest, ApiKeyPatchRequestState, ApiKeyPostRequest, ApiKeyPostRequestState,
 };
-use std::borrow::Cow;
 use tabled::{Table, Tabled, settings::Style};
 
 const API_KEY_STATES: &[&str] = &["enabled", "disabled"];
@@ -452,14 +452,6 @@ async fn key_list(
     Ok(())
 }
 
-fn quote_shell_argument_for_display(value: &str) -> Option<Cow<'_, str>> {
-    // Control characters are unsafe to paste into an interactive shell, even when quoted.
-    if value.chars().any(char::is_control) {
-        return None;
-    }
-    shlex::try_quote(value).ok()
-}
-
 fn print_key_table(keys: Vec<ApiKey>, all: bool) {
     if keys.is_empty() {
         if all {
@@ -774,34 +766,6 @@ mod tests {
     use crate::cloud::client::CloudErrorKind;
     use crate::cloud::output::ABSENT;
     use clap::Parser;
-
-    /// The continuation hint is pasted into a shell: quoted tokens must split
-    /// back to exactly the cursor, and control characters are never printed.
-    #[test]
-    fn quote_shell_argument_for_display_round_trips_or_refuses_control_characters() {
-        for cursor in [
-            "",
-            "plain-token",
-            "-leading-hyphen",
-            "-opaque +/=&?'雪",
-            "$(printf injected); `printf injected`",
-            "{one,two}\u{a0}three",
-            "\"double\" \\backslash",
-        ] {
-            let quoted = quote_shell_argument_for_display(cursor).expect("printable cursor");
-            assert_eq!(
-                shlex::split(&format!("--cursor={quoted}")),
-                Some(vec![format!("--cursor={cursor}")]),
-                "{cursor:?} quoted as {quoted}"
-            );
-        }
-        for cursor in ["nul\0byte", "tab\there", "return\rhere", "\n\u{1b}[31m"] {
-            assert!(
-                quote_shell_argument_for_display(cursor).is_none(),
-                "{cursor:?}"
-            );
-        }
-    }
 
     #[test]
     fn key_list_pagination_parses_defaults_bounds_and_opaque_cursors() {

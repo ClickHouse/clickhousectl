@@ -1019,7 +1019,7 @@ async fn global_org_id_does_not_add_lookup_to_auth_status_or_org_list() {
     let requests = status_mock.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].url.path(), "/v1/whoami");
-    // A list call must return every org even if a shared selector is supplied.
+    // A list call is unscoped even if a shared selector is supplied.
     let organizations = serde_json::json!([
         {"id": "00000000-0000-0000-0000-000000000001", "name": "First"},
         {"id": "00000000-0000-0000-0000-000000000002", "name": "Second"}
@@ -1037,7 +1037,7 @@ async fn global_org_id_does_not_add_lookup_to_auth_status_or_org_list() {
     assert_success(&output);
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-        organizations
+        serde_json::json!({"result": organizations})
     );
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }
