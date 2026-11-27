@@ -152,6 +152,8 @@ fn declarations() -> impl Iterator<Item = &'static Declaration> {
         super::api_keys::PERMISSIONS,
         super::auth::PERMISSIONS,
         super::backups::PERMISSIONS,
+        #[cfg(feature = "experimental-claimable")]
+        super::claim::PERMISSIONS,
         super::clickpipe_endpoints::PERMISSIONS,
         super::clickpipes::PERMISSIONS,
         super::clickstack::PERMISSIONS,

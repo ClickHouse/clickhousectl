@@ -90,6 +90,7 @@ NON_INSTALL_EXACT_PATHS = frozenset(
         "crates/clickhousectl/tests/cloud/api_keys.rs",
         "crates/clickhousectl/tests/cloud/auth.rs",
         "crates/clickhousectl/tests/cloud/backups.rs",
+        "crates/clickhousectl/tests/cloud/claim.rs",
         "crates/clickhousectl/tests/cloud/clickpipes.rs",
         "crates/clickhousectl/tests/cloud/clickstack.rs",
         "crates/clickhousectl/tests/cloud/context.rs",

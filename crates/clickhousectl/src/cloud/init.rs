@@ -206,7 +206,7 @@ fn print_init_result(
         print_human(&fields)?;
         eprintln!(
             "\nWARNING: This organisation will be permanently deleted unless claimed before {expires_at}.\n\
-             To claim it, visit the ClickHouse Cloud console and import organization ID: {org_id}"
+             To claim it, run `clickhousectl cloud claim` and open the link it prints."
         );
     }
     Ok(())
