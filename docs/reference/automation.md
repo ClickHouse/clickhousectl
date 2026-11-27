@@ -43,7 +43,9 @@ Cloud structured output follows each command's API-shaped contract, usually came
 
 Human detail views summarize PEM blocks; JSON returns their original contents. `postgres certs get` deliberately emits PEM. Treat JSON results and files as potentially sensitive.
 
-`cloud clickpipe list` reads every page itself, as do `--name` lookups and organization-name and auto-detected organization lookups. Other paginated lists return one page and take `--cursor`; `cloud org list`, `cloud org role list`, `cloud clickhouse snapshot list` and `cloud key list` also take `--all` to read every page, with `--limit` setting the size of each page. `--limit` is at least 1 and `--all` conflicts with `--cursor`. Human output ends with the command to fetch the next page. The cursor is in `nextCursor`, or `pagination.nextCursor` for `cloud query-api-endpoint list`. Pass it unchanged, even when it is empty or starts with `-`. Only an absent cursor marks the last page.
+`cloud clickpipe list` reads every page itself, as do `--name` lookups and organization-name and auto-detected organization lookups. Other paginated lists return one page and take `--cursor`.
+
+`cloud org list`, `cloud org role list`, `cloud clickhouse snapshot list` and `cloud key list` also take `--all` to read every page, with `--limit` setting the size of each page. On these commands `--limit` is at least 1, `--all` conflicts with `--cursor`, and human output ends with the command for the next page, or with `--json` guidance when the cursor cannot be shown safely in a shell. The cursor is in `nextCursor`, or `pagination.nextCursor` for `cloud query-api-endpoint list`. Pass it unchanged, even when it is empty or starts with `-`. Only an absent cursor marks the last page.
 
 ## Check status and stderr
 
