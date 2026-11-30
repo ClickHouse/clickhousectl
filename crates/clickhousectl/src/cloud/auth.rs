@@ -431,7 +431,7 @@ pub async fn run(
                             }
                             verification
                         }
-                        Err(error) => classify_whoami(Err(error)),
+                        Err(error) => Verification::Unavailable(error),
                     },
                 ),
                 None => IdentityCheck::skipped(),
@@ -939,14 +939,22 @@ enum Verification {
 async fn verify_identity(client: CloudResult<CloudClient>) -> Verification {
     match client {
         Ok(client) => classify_whoami(client.get_whoami().await),
-        Err(error) => classify_whoami(Err(error)),
+        Err(error) => Verification::Unavailable(error),
     }
 }
 
 fn classify_whoami(result: CloudResult<Whoami>) -> Verification {
     match result {
         Ok(identity) => Verification::Verified(identity),
-        Err(error) if error.kind == super::CloudErrorKind::Auth => Verification::Rejected(error),
+        Err(error)
+            if error.kind == super::CloudErrorKind::Auth
+                && matches!(
+                    error.failure.and_then(|failure| failure.http_status),
+                    Some(401 | 403)
+                ) =>
+        {
+            Verification::Rejected(error)
+        }
         Err(error) => Verification::Unavailable(error),
     }
 }
@@ -2848,5 +2856,30 @@ mod tests {
             cell(&status_cells(&rejected), "OAuth").1,
             "Rejected by the API"
         );
+    }
+
+    #[test]
+    fn classify_whoami_marks_only_api_auth_refusals_as_rejected() {
+        for status in [401, 403] {
+            let error = CloudError::auth("Invalid credentials")
+                .with_failure(ApiFailure::with_status(FailureKind::Http4xx, status));
+            assert!(
+                matches!(classify_whoami(Err(error)), Verification::Rejected(_)),
+                "status {status}"
+            );
+        }
+        // A local auth error (no HTTP response, such as a `--url` mismatch
+        // before the client is built) is unavailable, never rejected by the API.
+        let local = CloudError::auth("saved key is for another API");
+        assert!(matches!(
+            classify_whoami(Err(local)),
+            Verification::Unavailable(_)
+        ));
+        let server_error = CloudError::new("Internal server error")
+            .with_failure(ApiFailure::with_status(FailureKind::Http5xx, 500));
+        assert!(matches!(
+            classify_whoami(Err(server_error)),
+            Verification::Unavailable(_)
+        ));
     }
 }

@@ -2008,3 +2008,52 @@ async fn auth_status_refreshes_a_lapsed_oauth_login_beside_a_refused_saved_key()
     assert_eq!(oauth["status"], "Valid", "{status}");
     assert_eq!(saved_access_token(&token_path), "refreshed-access");
 }
+
+/// A `--url` naming another API than the saved key's prevents the client from
+/// being built locally: the API is never called, so `auth status` reports
+/// verification as `unavailable` (not `Rejected by the API`) and keeps the
+/// mismatch explanation in the warning.
+#[tokio::test]
+async fn auth_status_url_mismatch_is_unavailable_not_rejected_by_the_api() {
+    let saved_api = MockServer::start().await;
+    let other_api = MockServer::start().await;
+    let project = tempfile::tempdir().unwrap();
+    let cloud_dir = project.path().join("home/.clickhouse");
+    std::fs::create_dir_all(&cloud_dir).unwrap();
+    write_oauth_tokens(&cloud_dir, &saved_api.uri());
+    write_project_api_credentials(project.path(), "file-key", "file-secret", &saved_api.uri());
+
+    for json in [false, true] {
+        let output = invoke_auth(project.path(), &other_api.uri(), json, &["status"]);
+        assert_success(&output);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        if json {
+            let status: Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(status["verification"], "unavailable", "{stdout}");
+            assert!(status["identity"].is_null());
+            let warning = status["warning"].as_str().unwrap();
+            assert!(warning.contains(&saved_api.uri()), "{warning}");
+            assert!(warning.contains(&other_api.uri()), "{warning}");
+            assert_eq!(
+                status["summary"], "Commands here use the saved API key.",
+                "{stdout}"
+            );
+            let saved = status["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["type"] == "API key")
+                .unwrap();
+            assert_eq!(saved["status"], "Configured (not verified)", "{stdout}");
+            assert_eq!(saved["active"], "yes");
+        } else {
+            assert!(!stdout.contains("Rejected by the API"), "{stdout}");
+            assert!(!stdout.contains("which the API refused"), "{stdout}");
+            assert!(stdout.contains("Configured (not verified)"), "{stdout}");
+            assert!(stdout.contains("Identity: unavailable ("), "{stdout}");
+            assert!(stdout.contains(&other_api.uri()), "{stdout}");
+        }
+    }
+    assert!(saved_api.received_requests().await.unwrap().is_empty());
+    assert!(other_api.received_requests().await.unwrap().is_empty());
+}
