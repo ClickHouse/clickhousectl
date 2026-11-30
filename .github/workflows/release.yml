@@ -123,12 +123,14 @@ jobs:
           python3 scripts/check-release-assets.py verify-archives --directory assets \
             --ref "$GITHUB_REF" --manifest notarized/manifest.json
           (cd assets && sha256sum clickhousectl-*.tar.gz > SHA256SUMS)
-          cp notarized/{manifest.json,notarization.json,arm64-receipt.json,x86_64-receipt.json} assets/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: authorized-release-${{ github.run_id }}-${{ github.run_attempt }}
-          path: assets/
+          # Signing evidence is verified above and retained in the private signer.
+          path: |
+            assets/clickhousectl-*.tar.gz
+            assets/SHA256SUMS
           if-no-files-found: error
 
   # Uploading the archives before Create Release means the newest release is
@@ -214,7 +216,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --generate-notes release/*
+        run: gh release create "$TAG" --verify-tag --generate-notes release/clickhousectl-*.tar.gz release/SHA256SUMS
 
   # `clickhousectl update` and install.sh read the latest version from
   # builds.clickhouse.com/clickhousectl/latest.txt rather than the

@@ -149,8 +149,9 @@ short-lived URL and audited bundle digest after use.
 
 The gate checks the bundle, tag, source SHA, release run, actual receipt
 attempt, signer, certificate, accepted notarization, and both native receipts.
-Every publisher depends on the gate. The existing `SHA256SUMS` names and
-formats stay unchanged; S3 retries accept existing bytes only if identical.
+The signing evidence stays private. The public Actions artifact and GitHub
+release contain only the verified archives and `SHA256SUMS`. Every publisher
+depends on the gate. S3 retries accept existing bytes only if identical.
 On a failed-job rerun, reuse the approved artifact IDs and hashes. A full
 rerun creates new build evidence and needs a fresh approval; it must not
 overwrite a different existing S3 release.
