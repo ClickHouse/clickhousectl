@@ -23,17 +23,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      archive_tag: ${{ steps.tag.outputs.archive_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Check tag and manifest versions
+        id: tag
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             python3 scripts/check-release-versions.py --tag "$GITHUB_REF_NAME"
+            echo "archive_tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
             python3 scripts/check-release-versions.py
+            safe_ref=$(printf '%s' "${GITHUB_REF_NAME#v}" | tr '/' '-')
+            echo "archive_tag=v${safe_ref}" >> "$GITHUB_OUTPUT"
           fi
 
   macos-build:
@@ -48,7 +54,7 @@ jobs:
     uses: ClickHouse/clickhousectl/.github/workflows/macos-build.yml@45f968dc7b3630002f25021e8c3dcd6c9239853b
 
   build:
-    name: Build ${{ matrix.target }}
+    name: Build and smoke test
     needs: preflight
     runs-on: ubuntu-latest
     strategy:
