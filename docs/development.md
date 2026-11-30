@@ -125,6 +125,9 @@ Do not bypass a failed check or publish unsigned as a fallback.
 
 ## First signed release
 
+The standard release uses `_build-binaries.yml` for Linux archives and smoke
+tests. Only the pinned `macos-build.yml` produces macOS signing inputs.
+
 For an approved tag push, use the `macos-build` job's receipt artifact ID and
 the release run ID to start the manual workflow in `ClickHouse/macos-signing`.
 Leave the public run waiting at `signed-release-publish`. A source PR merge or

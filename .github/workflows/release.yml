@@ -56,120 +56,15 @@ jobs:
   build:
     name: Build and smoke test
     needs: preflight
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable @ 2026-10-16
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Install cross
-        run: cargo install cross --version 0.2.5 --locked
-
-      - name: Build
-        run: |
-          cross build --release --locked --target ${{ matrix.target }}
-
-      - name: Verify static linking
-        run: |
-          binary="target/${{ matrix.target }}/release/clickhousectl"
-          echo "--- file output ---"
-          file "$binary"
-          file "$binary" | grep -qE "statically linked|static-pie linked"
-          echo "--- ldd output ---"
-          ldd_output=$(ldd "$binary" 2>&1 || true)
-          echo "$ldd_output"
-          echo "$ldd_output" | grep -qE "not a dynamic executable|statically linked"
-          echo "Static linking verified."
-
-      # The internal `debug-log` feature must never ship.
-      - name: Verify debug-log is compiled out
-        run: |
-          binary="target/${{ matrix.target }}/release/clickhousectl"
-          if grep -q CLICKHOUSECTL_DEBUG_LOG "$binary"; then
-            echo "Release binary contains the debug-log feature" >&2
-            exit 1
-          fi
-
-      - name: Compute version
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Package archive
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          TARGET="${{ matrix.target }}"
-          DIR="clickhousectl-${TARGET}-v${VERSION}"
-          mkdir "$DIR"
-          cp "target/${TARGET}/release/clickhousectl" "$DIR/"
-          # install.sh, npm install.js and `update` take the binary by name,
-          # so the licence beside it changes nothing they extract.
-          cp LICENSE "$DIR/"
-          tar -czf "${DIR}.tar.gz" "$DIR"
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: clickhousectl-${{ matrix.target }}-v${{ steps.version.outputs.version }}
-          path: clickhousectl-${{ matrix.target }}-v${{ steps.version.outputs.version }}.tar.gz
-
-  smoke-test:
-    name: Smoke test (${{ matrix.distro }})
-    needs: build
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        distro:
-          - ubuntu:20.04
-          - ubuntu:22.04
-          - ubuntu:24.04
-          - debian:bullseye
-          - debian:bookworm
-          - centos:7
-          - amazonlinux:2
-          - alpine:3.18
-    env:
-      TARGET: x86_64-unknown-linux-musl
-    steps:
-      - name: Compute version
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Download artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: clickhousectl-${{ env.TARGET }}-v${{ steps.version.outputs.version }}
-
-      - name: Extract archive
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          DIR="clickhousectl-${TARGET}-v${VERSION}"
-          tar -xzf "${DIR}.tar.gz"
-          chmod +x "${DIR}/clickhousectl"
-          echo "BIN_PATH=${PWD}/${DIR}/clickhousectl" >> "$GITHUB_ENV"
-
-      - name: Run smoke test in ${{ matrix.distro }}
-        run: |
-          docker run --rm \
-            -e DO_NOT_TRACK=1 \
-            -v "${BIN_PATH}:/usr/local/bin/clickhousectl:ro" \
-            ${{ matrix.distro }} \
-            sh -c 'clickhousectl --version && clickhousectl --help'
+    uses: ./.github/workflows/_build-binaries.yml
+    with:
+      archive_tag: ${{ needs.preflight.outputs.archive_tag }}
+      linux_only: true
 
   signed-release:
     name: Verify and approve publishable release bytes
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [macos-build, build, smoke-test]
+    needs: [macos-build, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Protect this environment to reviewed release tags, with Product Security
