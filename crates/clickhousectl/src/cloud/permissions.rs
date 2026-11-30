@@ -238,17 +238,6 @@ impl DeclaredNeeds {
         self.required.is_empty() && self.conditional.is_empty()
     }
 
-    /// Every declared permission, required ones first, without labels.
-    pub fn permissions(&self) -> Vec<&'static str> {
-        let mut all = self.required.clone();
-        for (_, permission) in &self.conditional {
-            if !all.contains(permission) {
-                all.push(permission);
-            }
-        }
-        all
-    }
-
     /// `a, b, (<condition>): c`, comma-separated as the help lists them.
     pub fn render(&self) -> String {
         self.required
@@ -648,21 +637,26 @@ mod tests {
         let needs = declared_needs("clickhouse update").unwrap();
         assert_eq!(needs.required, vec!["control-plane:service:manage"]);
         assert_eq!(
-            needs.render(),
-            "control-plane:service:manage, (Removing IPs/endpoints/tags): control-plane:service:view"
+            needs.conditional,
+            vec![(
+                "Removing IPs/endpoints/tags".to_string(),
+                "control-plane:service:view"
+            )]
         );
         assert_eq!(
-            needs.permissions(),
-            vec!["control-plane:service:manage", "control-plane:service:view"]
+            needs.render(),
+            "control-plane:service:manage, (Removing IPs/endpoints/tags): control-plane:service:view"
         );
         assert!(declared_needs("clickhouse list").unwrap().is_empty());
         assert!(declared_needs("no such command").is_none());
         // `clickhouse query` first use does not list the tolerated key lookup.
         let query = declared_needs("clickhouse query").unwrap();
+        assert!(query.required.is_empty());
         assert!(
             !query
-                .permissions()
-                .contains(&"control-plane:organization:view-api-keys")
+                .conditional
+                .iter()
+                .any(|(_, permission)| *permission == "control-plane:organization:view-api-keys")
         );
         assert!(
             query

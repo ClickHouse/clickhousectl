@@ -163,7 +163,7 @@ pub fn status_write_access(grant: &AccessGrant, now: Timestamp) -> String {
     text
 }
 
-const FIX_LINE: &str = "  Fix: `clickhousectl cloud access roles`, then `clickhousectl cloud access request \
+const FIX_STEPS: &str = "`clickhousectl cloud access roles`, then `clickhousectl cloud access request \
      --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`.";
 
 /// `it` / `them` for a count.
@@ -189,7 +189,7 @@ pub fn forbidden_message(
         } else {
             format!("  {command} needs: {}", needs.render())
         });
-        lines.push(FIX_LINE.into());
+        lines.push(format!("  Fix: {FIX_STEPS}"));
         return lines.join("\n");
     };
     let mut key = format!(
@@ -206,42 +206,85 @@ pub fn forbidden_message(
     } else {
         ("these roles", "lack", "grant")
     };
-    let declared = needs.permissions();
-    if declared.is_empty() {
+    if needs.is_empty() {
         lines.push(format!(
             "  {command} declares no named permission; {subject} may lack an undeclared one."
         ));
-        lines.push(FIX_LINE.into());
+        lines.push(format!("  Fix: {FIX_STEPS}"));
         return lines.join("\n");
     }
-    let verdicts: Vec<_> = declared
+    let required_verdicts: Vec<_> = needs
+        .required
         .iter()
         .map(|permission| (*permission, grant.allows(permission)))
         .collect();
-    let lacking: Vec<_> = verdicts
+    let conditional_verdicts: Vec<_> = needs
+        .conditional
+        .iter()
+        .map(|(label, permission)| (label.as_str(), *permission, grant.allows(permission)))
+        .collect();
+    let lacking_required: Vec<_> = required_verdicts
         .iter()
         .filter(|(_, allowed)| *allowed == Some(false))
         .map(|(permission, _)| *permission)
         .collect();
-    if !lacking.is_empty() {
+    let lacking_conditional: Vec<_> = conditional_verdicts
+        .iter()
+        .filter(|(_, _, allowed)| *allowed == Some(false))
+        .map(|(label, permission, _)| format!("({label}): {permission}"))
+        .collect();
+    let all_required_granted = required_verdicts
+        .iter()
+        .all(|(_, allowed)| *allowed == Some(true));
+    let all_conditional_granted = conditional_verdicts
+        .iter()
+        .all(|(_, _, allowed)| *allowed == Some(true));
+    if !lacking_required.is_empty() {
         lines.push(format!(
             "  {command} needs {}; {subject} {lacks} {}.",
-            lacking.join(", "),
-            pronoun(lacking.len())
+            lacking_required.join(", "),
+            pronoun(lacking_required.len())
         ));
-        lines.push(FIX_LINE.into());
-    } else if verdicts.iter().all(|(_, allowed)| *allowed == Some(true)) {
+        if !lacking_conditional.is_empty() {
+            lines.push(format!(
+                "  If applicable, {subject} also {lacks}: {}.",
+                lacking_conditional.join(", ")
+            ));
+        }
+        lines.push(format!("  Fix: {FIX_STEPS}"));
+    } else if all_required_granted && !lacking_conditional.is_empty() {
+        if needs.required.is_empty() {
+            lines.push(format!(
+                "  {command} declares only conditional permissions; if applicable, {subject} \
+                 {lacks}: {}. Otherwise the refusal has another cause (resource scope, quota, \
+                 precondition).",
+                lacking_conditional.join(", ")
+            ));
+        } else {
+            lines.push(format!(
+                "  {command} needs {}; {subject} {grants} {}, so unless a conditional need \
+                 applies, the refusal has another cause (resource scope, quota, precondition).",
+                needs.required.join(", "),
+                pronoun(needs.required.len())
+            ));
+            lines.push(format!(
+                "  If applicable, {subject} {lacks}: {}.",
+                lacking_conditional.join(", ")
+            ));
+        }
+        lines.push(format!("  Fix (if needed): {FIX_STEPS}"));
+    } else if all_required_granted && all_conditional_granted {
         lines.push(format!(
             "  {command} needs {}; {subject} {grants} {}, so the refusal has another cause \
              (resource scope, quota, precondition).",
-            declared.join(", "),
-            pronoun(declared.len())
+            needs.render(),
+            pronoun(needs.required.len() + needs.conditional.len())
         ));
     } else {
         // Some role's policies are unknown (the role lookup failed when the
         // key was issued), so what it lacks cannot be told.
         lines.push(format!("  {command} needs: {}", needs.render()));
-        lines.push(FIX_LINE.into());
+        lines.push(format!("  Fix: {FIX_STEPS}"));
     }
     lines.join("\n")
 }
@@ -420,13 +463,84 @@ mod tests {
             Some(&grant(vec![role("A", &[]), role("B", &[])])),
             at(NOW),
         );
-        assert!(several.contains("roles A, B, expires"), "{several}");
+        let several_lines: Vec<_> = several.lines().collect();
         assert!(
-            several.contains(
-                "needs control-plane:service:manage, control-plane:service:view; these roles lack them."
-            ),
+            several_lines[1].contains("roles A, B, expires"),
             "{several}"
         );
+        assert_eq!(
+            several_lines[2],
+            "  `cloud clickhouse update` needs control-plane:service:manage; these roles lack it."
+        );
+        assert_eq!(
+            several_lines[3],
+            "  If applicable, these roles also lack: (Removing IPs/endpoints/tags): control-plane:service:view."
+        );
+        assert!(several_lines[4].starts_with("  Fix: `clickhousectl cloud access roles`"));
+        assert_eq!(several_lines.len(), 5);
+    }
+
+    #[test]
+    fn forbidden_with_required_granted_keeps_conditional_labels_and_does_not_misattribute() {
+        let message = forbidden_message(
+            "clickhouse update",
+            &needs(
+                &["control-plane:service:manage"],
+                &[("Removing IPs/endpoints/tags", "control-plane:service:view")],
+            ),
+            Some(&grant(vec![role(
+                "Service Manager",
+                &["control-plane:service:manage"],
+            )])),
+            at(NOW),
+        );
+        let lines: Vec<_> = message.lines().collect();
+        assert_eq!(lines[0], "FORBIDDEN (the Cloud API gives no reason).");
+        assert_eq!(
+            lines[1],
+            "  Key: from `cloud access request`, role Service Manager, expires 09:56Z."
+        );
+        assert_eq!(
+            lines[2],
+            "  `cloud clickhouse update` needs control-plane:service:manage; this role grants it, \
+             so unless a conditional need applies, the refusal has another cause (resource scope, \
+             quota, precondition)."
+        );
+        assert_eq!(
+            lines[3],
+            "  If applicable, this role lacks: (Removing IPs/endpoints/tags): control-plane:service:view."
+        );
+        assert!(lines[4].starts_with("  Fix (if needed): `clickhousectl cloud access roles`"));
+        assert_eq!(lines.len(), 5);
+
+        // A command with only conditional needs reports missing conditionals without claiming they are required.
+        let conditional_only = forbidden_message(
+            "clickhouse query",
+            &needs(
+                &[],
+                &[
+                    ("service ID", "control-plane:service:view"),
+                    (
+                        "first use",
+                        "control-plane:service:manage-query-api-endpoints",
+                    ),
+                ],
+            ),
+            Some(&grant(vec![role(
+                "Viewer",
+                &["control-plane:service:view"],
+            )])),
+            at(NOW),
+        );
+        let lines: Vec<_> = conditional_only.lines().collect();
+        assert_eq!(
+            lines[2],
+            "  `cloud clickhouse query` declares only conditional permissions; if applicable, this \
+             role lacks: (first use): control-plane:service:manage-query-api-endpoints. Otherwise \
+             the refusal has another cause (resource scope, quota, precondition)."
+        );
+        assert!(lines[3].starts_with("  Fix (if needed): `clickhousectl cloud access roles`"));
+        assert_eq!(lines.len(), 4);
     }
 
     #[test]
@@ -441,7 +555,24 @@ mod tests {
         assert!(message.contains(
             "`cloud clickhouse update` needs control-plane:service:manage; this role grants it, so the refusal has another cause (resource scope, quota, precondition)."
         ), "{message}");
-        assert!(!message.contains("Fix:"), "{message}");
+        assert!(!message.contains("Fix"), "{message}");
+
+        let with_conditional = forbidden_message(
+            "clickhouse update",
+            &needs(
+                &["control-plane:service:manage"],
+                &[("Removing IPs/endpoints/tags", "control-plane:service:view")],
+            ),
+            Some(&grant(vec![role("Admin", &["control-plane:service:*"])])),
+            at(NOW),
+        );
+        assert!(
+            with_conditional.contains(
+                "`cloud clickhouse update` needs control-plane:service:manage, (Removing IPs/endpoints/tags): control-plane:service:view; this role grants them, so the refusal has another cause (resource scope, quota, precondition)."
+            ),
+            "{with_conditional}"
+        );
+        assert!(!with_conditional.contains("Fix"), "{with_conditional}");
     }
 
     #[test]
