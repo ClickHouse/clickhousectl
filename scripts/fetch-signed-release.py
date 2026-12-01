@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Fetch the approved release bundle without a private-repository credential."""
 
+import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import urllib.parse
 import urllib.request
 import zipfile
 
+HANDOFF_FIELDS = {"url", "sha256", "signer_run_id", "signer_run_attempt"}
 MAX_BUNDLE = 300 * 1024 * 1024
 LIMITS = {"arm64": 144 * 1024 * 1024, "x86_64": 144 * 1024 * 1024,
           **dict.fromkeys(("manifest.json", "notarization.json", "arm64-receipt.json",
@@ -62,16 +66,42 @@ def fetch(url, sha256, destination):
         result.rename(destination)
 
 
+def parse_handoff(raw):
+    fields = json.loads(raw, object_pairs_hook=list)
+    if (not isinstance(fields, list) or len(fields) != len(HANDOFF_FIELDS)
+            or any(not isinstance(pair, tuple) or len(pair) != 2
+                   or not isinstance(pair[1], str) for pair in fields)):
+        raise ValueError("invalid handoff record")
+    record = dict(fields)
+    if (record.keys() != HANDOFF_FIELDS
+            or any(not re.fullmatch(r"[1-9][0-9]{0,19}", record[key])
+                   for key in ("signer_run_id", "signer_run_attempt"))):
+        raise ValueError("invalid handoff record")
+    return record
+
+
 def main():
-    if len(sys.argv) != 2:
-        return 2
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
     try:
-        fetch(os.environ["MACOS_RELEASE_BUNDLE_URL"], os.environ["MACOS_RELEASE_BUNDLE_SHA256"], Path(sys.argv[1]))
+        record = parse_handoff(os.environ["MACOS_RELEASE_HANDOFF"])
+        fetch(record["url"], record["sha256"], args.directory)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError):
         # URLs and storage responses can contain temporary credentials.
         print("Signed release handoff rejected", file=sys.stderr)
         return 1
-    return 0
+    manifest_sha = hashlib.sha256((args.directory / "manifest.json").read_bytes()).hexdigest()
+    env = dict(os.environ)
+    del env["MACOS_RELEASE_HANDOFF"]
+    return subprocess.run([
+        sys.executable, str(Path(__file__).with_name("check-release-assets.py")), "verify-macos",
+        "--directory", str(args.directory), "--manifest-sha256", manifest_sha,
+        "--source-sha", env.get("GITHUB_SHA", ""), "--ref", env.get("GITHUB_REF", ""),
+        "--run-id", env.get("GITHUB_RUN_ID", ""), "--receipt-run-attempt", env.get("RECEIPT_ATTEMPT", ""),
+        "--leaf-sha256", env.get("MACOS_LEAF_SHA256", ""), "--signer-sha", env.get("MACOS_SIGNER_SHA", ""),
+        "--signer-run-id", record["signer_run_id"], "--signer-run-attempt", record["signer_run_attempt"],
+    ], env=env, check=False).returncode
 
 
 if __name__ == "__main__":

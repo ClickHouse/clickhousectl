@@ -99,8 +99,9 @@ def verify_macos(args):
     require(source["repository_id"] == 1150809931 and source["sha"] == args.source_sha
             and source["run_id"] == positive(args.run_id)
             and source["run_attempt"] == positive(args.receipt_run_attempt), "source identity mismatch")
-    require(signer["repository_id"] == 1464494971 and signer["sha"] == args.signer_sha,
-            "signer identity mismatch")
+    require(signer["repository_id"] == 1464494971 and signer["sha"] == args.signer_sha
+            and signer["run_id"] == positive(args.signer_run_id)
+            and signer["run_attempt"] == positive(args.signer_run_attempt), "signer identity mismatch")
     notarization = json_file(args.directory / "notarization.json")
     require(keys(notarization, "schema submission_id status manifest_sha256")
             and type(notarization["schema"]) is int and notarization["schema"] == 1
@@ -189,7 +190,8 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
     macos = sub.add_parser("verify-macos")
     macos.add_argument("--directory", type=Path, required=True)
-    for name in ("manifest-sha256", "source-sha", "ref", "run-id", "receipt-run-attempt", "leaf-sha256", "signer-sha"):
+    for name in ("manifest-sha256", "source-sha", "ref", "run-id", "receipt-run-attempt",
+                 "leaf-sha256", "signer-sha", "signer-run-id", "signer-run-attempt"):
         macos.add_argument("--" + name, required=True)
     archives = sub.add_parser("verify-archives")
     archives.add_argument("--directory", type=Path, required=True)

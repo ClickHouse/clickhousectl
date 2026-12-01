@@ -135,26 +135,31 @@ an uploaded unsigned artifact does not authorize publication.
 
 After the private workflow accepts the Apple submission and both native
 checks pass, a maintainer moves the exact `macos-release.zip` artifact to an
-approved private S3 staging location. Set `MACOS_RELEASE_BUNDLE_URL` as a
-temporary, GET-only presigned URL in the `signed-release-publish` environment.
-This is access to one object, not a token for the private repository.
+approved private S3 staging location and makes a short-lived, GET-only
+presigned URL. This is access to one object, not a token for the private
+repository.
 
 Set `MACOS_RELEASE_SIGNER_SHA` and `MACOS_RELEASE_LEAF_SHA256` from the
-reviewed signer and certificate pins, not the bundle. Product Security
-verifies the independent signing audit, matches it to the private
-run, records that decision, and sets `MACOS_RELEASE_AUDITED_BUNDLE_SHA256`
-from the private job before approving the protected environment. Require a
-reviewer distinct from the trigger actor and disable admin bypass. Remove the
-short-lived URL and audited bundle digest after use.
+reviewed signer and certificate pins, not the bundle, before triggering the
+release. Product Security verifies the independent signing audit, matches
+it to the private run, and records that decision. Before approving the
+protected environment, set its `MACOS_RELEASE_HANDOFF` secret to one JSON
+object with four string fields: `url` (the temporary GET URL), `sha256`
+(the exact audited ZIP digest), `signer_run_id`, and `signer_run_attempt`
+(from the verified private run). Require a reviewer distinct from the trigger
+actor and disable admin bypass. Delete the one-release secret after use.
 
 The gate checks the bundle, tag, source SHA, release run, actual receipt
-attempt, signer, certificate, accepted notarization, and both native receipts.
+attempt, signer SHA and private run/attempt, certificate, accepted
+notarization, and both native receipts.
 The signing evidence stays private. The public Actions artifact and GitHub
 release contain only the verified archives and `SHA256SUMS`. Every publisher
-depends on the gate. S3 retries accept existing bytes only if identical.
+depends on the gate. S3 and GitHub retries accept existing bytes only if
+identical. If a previous GitHub attempt left a draft or different assets,
+stop for maintainer review; the workflow does not overwrite or repair it.
 On a failed-job rerun, reuse the approved artifact IDs and hashes. A full
 rerun creates new build evidence and needs a fresh approval; it must not
-overwrite a different existing S3 release.
+overwrite different existing bytes.
 
 npm platform packages and PyPI wheels repackage the exact binaries from the
 approved release archives, including both macOS architectures. Neither
