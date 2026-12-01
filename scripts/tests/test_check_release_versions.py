@@ -21,6 +21,7 @@ def write_tree(
     dep="1.2.3",
     api="1.2.3",
     npm="1.2.3",
+    npm_optional: dict[str, str] | None = None,
     lock_cli="1.2.3",
     lock_api="1.2.3",
 ):
@@ -35,8 +36,16 @@ def write_tree(
     (root / releases.API_MANIFEST).write_text(
         f'[package]\nname = "clickhouse-cloud-api"\nversion = "{api}"\n'
     )
+    if npm_optional is None:
+        npm_optional = {pkg: npm for pkg in releases.NPM_PLATFORM_PACKAGES}
     (root / releases.NPM_MANIFEST).write_text(
-        json.dumps({"name": "clickhousectl", "version": npm})
+        json.dumps(
+            {
+                "name": "clickhousectl",
+                "version": npm,
+                "optionalDependencies": npm_optional,
+            }
+        )
     )
     (root / releases.LOCKFILE).write_text(
         "version = 4\n\n"
@@ -51,7 +60,17 @@ class ReadVersionsTests(unittest.TestCase):
     def test_reads_every_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            write_tree(root, dep="1.2.4", lock_api="1.2.5")
+            write_tree(
+                root,
+                dep="1.2.4",
+                npm_optional={
+                    "clickhousectl-darwin-arm64": "1.2.3",
+                    "clickhousectl-darwin-x64": "1.2.6",
+                    "clickhousectl-linux-arm64": "1.2.3",
+                    "clickhousectl-linux-x64": "1.2.3",
+                },
+                lock_api="1.2.5",
+            )
             versions = releases.read_versions(root)
         self.assertEqual(
             versions,
@@ -60,6 +79,10 @@ class ReadVersionsTests(unittest.TestCase):
                 "crates/clickhousectl/Cargo.toml dependencies.clickhouse-cloud-api.version": "1.2.4",
                 "crates/clickhouse-cloud-api/Cargo.toml package.version": "1.2.3",
                 "npm/package.json version": "1.2.3",
+                "npm/package.json optionalDependencies.clickhousectl-darwin-arm64": "1.2.3",
+                "npm/package.json optionalDependencies.clickhousectl-darwin-x64": "1.2.6",
+                "npm/package.json optionalDependencies.clickhousectl-linux-arm64": "1.2.3",
+                "npm/package.json optionalDependencies.clickhousectl-linux-x64": "1.2.3",
                 "Cargo.lock clickhousectl": "1.2.3",
                 "Cargo.lock clickhouse-cloud-api": "1.2.5",
             },
@@ -113,10 +136,45 @@ class MainTests(unittest.TestCase):
             write_tree(agreed)
             missed_bump = Path(tmp) / "missed"
             write_tree(missed_bump, npm="1.2.2")
+            missed_opt = Path(tmp) / "missed-opt"
+            write_tree(
+                missed_opt,
+                npm_optional={
+                    "clickhousectl-darwin-arm64": "1.2.3",
+                    "clickhousectl-darwin-x64": "1.2.2",
+                    "clickhousectl-linux-arm64": "1.2.3",
+                    "clickhousectl-linux-x64": "1.2.3",
+                },
+            )
+            ranged_opt = Path(tmp) / "ranged-opt"
+            write_tree(
+                ranged_opt,
+                npm_optional={
+                    "clickhousectl-darwin-arm64": "^1.2.3",
+                    "clickhousectl-darwin-x64": "1.2.3",
+                    "clickhousectl-linux-arm64": "1.2.3",
+                    "clickhousectl-linux-x64": "1.2.3",
+                },
+            )
+            missing_opt = Path(tmp) / "missing-opt"
+            write_tree(
+                missing_opt,
+                npm_optional={
+                    "clickhousectl-darwin-arm64": "1.2.3",
+                    "clickhousectl-darwin-x64": "1.2.3",
+                    "clickhousectl-linux-arm64": "1.2.3",
+                },
+            )
             self.assertEqual(self.run_main(agreed), 0)
             self.assertEqual(self.run_main(agreed, "--tag", "v1.2.3"), 0)
             self.assertEqual(self.run_main(agreed, "--tag", "v1.2.4"), 1)
             self.assertEqual(self.run_main(missed_bump), 1)
+            self.assertEqual(self.run_main(missed_opt), 1)
+            self.assertEqual(self.run_main(missed_opt, "--tag", "v1.2.3"), 1)
+            self.assertEqual(self.run_main(ranged_opt), 1)
+            self.assertEqual(self.run_main(ranged_opt, "--tag", "v1.2.3"), 1)
+            self.assertEqual(self.run_main(missing_opt), 1)
+            self.assertEqual(self.run_main(missing_opt, "--tag", "v1.2.3"), 1)
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ Features that depend on unreleased ClickHouse Cloud capabilities can be merged b
    experimental = ["my-feature"]
    my-feature = ["clickhouse-cloud-api/my-feature"]
    ```
-   Never enable `experimental` in `default`, and never use `--all-features` to build experimental binaries (which would also enable `debug-log`, `channel-pip`, and `deprecated-fields`).
+   Never enable `experimental` in `default`, and never use `--all-features` to build experimental binaries (which would also enable `debug-log` and `deprecated-fields`).
 2. Keep gated code building, linted, and tested with `cargo clippy -p clickhousectl --all-targets --features experimental -- -D warnings` and `cargo test -p clickhousectl --features experimental`.
 3. When the feature is ready for general availability, remove its `#[cfg(feature = "...")]` gates and remove it from `experimental`.
 

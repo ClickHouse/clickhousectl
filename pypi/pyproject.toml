@@ -13,9 +13,11 @@ classifiers = [
     "Topic :: Database",
 ]
 
+# Release wheels are repackaged from the verified release archives by
+# `scripts/package-wheels.py`, which reads the [project] metadata above so PyPI
+# ships the exact same binary bytes as the tarballs (including signed macOS
+# binaries). The maturin table remains for local builds.
 [tool.maturin]
 bindings = "bin"
 manifest-path = "../crates/clickhousectl/Cargo.toml"
 strip = true
-# Tells `clickhousectl update` that pip, uv or pipx owns this install.
-features = ["channel-pip"]
