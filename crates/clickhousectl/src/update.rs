@@ -53,8 +53,8 @@ enum PipTool {
 impl InstallChannel {
     /// The channel of the running binary: npm marks the environment of the
     /// binary it spawns; pip, uv and pipx installs are detected from the
-    /// canonical executable's path and sibling `.dist-info` metadata so PyPI
-    /// wheels ship the exact same binary as the release archives.
+    /// canonical executable's path and sibling `.dist-info/RECORD` metadata so
+    /// PyPI wheels ship the exact same binary as the release archives.
     fn current() -> Self {
         let exe = std::env::current_exe()
             .ok()
@@ -62,11 +62,12 @@ impl InstallChannel {
         Self::detect(
             std::env::var_os(INSTALL_CHANNEL_ENV).as_deref(),
             exe.as_deref(),
+            crate::build_info::VERSION,
         )
     }
 
-    fn detect(marker: Option<&std::ffi::OsStr>, exe: Option<&Path>) -> Self {
-        if let Some(tool) = exe.and_then(PipTool::detect_from_exe) {
+    fn detect(marker: Option<&std::ffi::OsStr>, exe: Option<&Path>, version: &str) -> Self {
+        if let Some(tool) = exe.and_then(|exe| PipTool::detect_from_exe(exe, version)) {
             return Self::Pip(tool);
         }
         match marker.and_then(|marker| marker.to_str()) {
@@ -114,8 +115,9 @@ impl PipTool {
     /// Detect a Python wheel install from the canonicalized executable path:
     /// uv and pipx keep each tool in its own environment under a directory
     /// that names them; plain pip installs sit in `<prefix>/bin/clickhousectl`
-    /// beside `<prefix>/lib[64]/python*/{site,dist}-packages/clickhousectl-*.dist-info`.
-    fn detect_from_exe(exe: &Path) -> Option<Self> {
+    /// and are recorded with matching size and SHA-256 in a sibling
+    /// `<prefix>/lib[64]/python*/{site,dist}-packages/clickhousectl-<version>.dist-info/RECORD`.
+    fn detect_from_exe(exe: &Path, version: &str) -> Option<Self> {
         let components: Vec<_> = exe
             .components()
             .filter_map(|component| component.as_os_str().to_str())
@@ -129,7 +131,7 @@ impl PipTool {
             Some(Self::Uv)
         } else if under("pipx", "venvs") {
             Some(Self::Pipx)
-        } else if has_sibling_dist_info(exe) {
+        } else if has_matching_dist_info_record(exe, version) {
             Some(Self::Pip)
         } else {
             None
@@ -138,8 +140,14 @@ impl PipTool {
 }
 
 /// True when `exe` lives in `<prefix>/bin/` and `<prefix>` contains a
-/// `clickhousectl-*.dist-info` directory under Python's site/dist-packages.
-fn has_sibling_dist_info(exe: &Path) -> bool {
+/// `clickhousectl-<version>.dist-info/RECORD` under Python's site/dist-packages
+/// whose entry resolves to `exe` with a matching byte size and SHA-256 digest.
+///
+/// Checking the version and `RECORD` digest prevents a standalone binary
+/// installed into a shared prefix (such as `~/.local/bin` from `install.sh`,
+/// which overlaps with `pip install --user`) from being misdetected as
+/// pip-managed due to a leftover `.dist-info` directory.
+fn has_matching_dist_info_record(exe: &Path, version: &str) -> bool {
     let Some(bin_dir) = exe.parent() else {
         return false;
     };
@@ -149,6 +157,18 @@ fn has_sibling_dist_info(exe: &Path) -> bool {
     let Some(prefix) = bin_dir.parent() else {
         return false;
     };
+    let Ok(exe_meta) = fs::metadata(exe) else {
+        return false;
+    };
+    if !exe_meta.is_file() {
+        return false;
+    }
+    let exe_size = exe_meta.len();
+    let canonical_exe = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let dist_info_name = format!("clickhousectl-{version}.dist-info");
+    // Hash the binary lazily, only if a RECORD entry matches both path and size.
+    let mut cached_sha256: Option<Option<String>> = None;
+
     for lib_name in ["lib", "lib64"] {
         let Ok(lib_entries) = fs::read_dir(prefix.join(lib_name)) else {
             continue;
@@ -163,25 +183,124 @@ fn has_sibling_dist_info(exe: &Path) -> bool {
             }
             let python_dir = lib_entry.path();
             for pkg_dir_name in ["site-packages", "dist-packages"] {
-                let Ok(pkg_entries) = fs::read_dir(python_dir.join(pkg_dir_name)) else {
+                let pkg_dir = python_dir.join(pkg_dir_name);
+                let record_path = pkg_dir.join(&dist_info_name).join("RECORD");
+                let Ok(record) = fs::read_to_string(&record_path) else {
                     continue;
                 };
-                for pkg_entry in pkg_entries.flatten() {
-                    let pkg_name = pkg_entry.file_name();
-                    let Some(pkg_name) = pkg_name.to_str() else {
-                        continue;
-                    };
-                    if pkg_name.starts_with("clickhousectl-")
-                        && pkg_name.ends_with(".dist-info")
-                        && pkg_entry.path().is_dir()
-                    {
-                        return true;
-                    }
+                if record_owns_exe(
+                    &record,
+                    &pkg_dir,
+                    &canonical_exe,
+                    exe_size,
+                    &mut cached_sha256,
+                ) {
+                    return true;
                 }
             }
         }
     }
     false
+}
+
+/// True when `record` (PEP 376 CSV) contains an entry that resolves from
+/// `pkg_dir` to `canonical_exe` with matching byte size and `sha256=` digest.
+fn record_owns_exe(
+    record: &str,
+    pkg_dir: &Path,
+    canonical_exe: &Path,
+    exe_size: u64,
+    cached_sha256: &mut Option<Option<String>>,
+) -> bool {
+    for line in record.lines() {
+        let Some((recorded_path, hash_str, size_str)) = parse_record_line(line) else {
+            continue;
+        };
+        if size_str.parse::<u64>().ok() != Some(exe_size) {
+            continue;
+        }
+        if !hash_str.starts_with("sha256=") {
+            continue;
+        }
+        if !record_path_matches_exe(pkg_dir, &recorded_path, canonical_exe) {
+            continue;
+        }
+        let actual = cached_sha256.get_or_insert_with(|| file_sha256_record(canonical_exe));
+        if actual.as_deref() == Some(hash_str) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse a single PEP 376 `RECORD` CSV row (`path,hash,size`).
+fn parse_record_line(line: &str) -> Option<(String, &str, &str)> {
+    let (rest, size_str) = line.rsplit_once(',')?;
+    let (path_field, hash_str) = rest.rsplit_once(',')?;
+    let path = if let Some(inner) = path_field
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+    {
+        inner.replace("\"\"", "\"")
+    } else {
+        path_field.to_owned()
+    };
+    if path.is_empty() {
+        return None;
+    }
+    Some((path, hash_str, size_str))
+}
+
+/// Check whether `recorded_path` (relative to `pkg_dir`, or absolute) resolves
+/// to `canonical_exe`. Normalizes `..` lexically first to match how `pip` /
+/// `installer` construct relative `RECORD` paths with `os.path.relpath`, then
+/// falls back to direct canonicalization.
+fn record_path_matches_exe(pkg_dir: &Path, recorded_path: &str, canonical_exe: &Path) -> bool {
+    let joined = pkg_dir.join(recorded_path);
+    let lexical = normalize_lexical(&joined);
+    if fs::canonicalize(&lexical).ok().as_deref() == Some(canonical_exe) {
+        return true;
+    }
+    fs::canonicalize(&joined).ok().as_deref() == Some(canonical_exe)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => out.push(component.as_os_str()),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Compute a file's PEP 376 `RECORD` digest (`sha256=<urlsafe-base64-no-pad>`).
+fn file_sha256_record(path: &Path) -> Option<String> {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize());
+    Some(format!("sha256={encoded}"))
 }
 
 #[derive(Serialize)]
@@ -959,22 +1078,57 @@ mod tests {
         assert_eq!(value["latest_version"], "0.5.0");
     }
 
+    fn write_pip_layout(
+        prefix: &Path,
+        rel_pkg_dir: &str,
+        dist_info_version: &str,
+        binary_bytes: &[u8],
+        recorded_bytes: Option<&[u8]>,
+        recorded_path: &str,
+    ) -> PathBuf {
+        let bin_dir = prefix.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("clickhousectl");
+        fs::write(&exe, binary_bytes).unwrap();
+
+        let dist_info_dir = prefix
+            .join(rel_pkg_dir)
+            .join(format!("clickhousectl-{dist_info_version}.dist-info"));
+        fs::create_dir_all(&dist_info_dir).unwrap();
+        if let Some(bytes) = recorded_bytes {
+            use base64::Engine as _;
+            use sha2::{Digest, Sha256};
+            let digest =
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(bytes));
+            let record = format!(
+                "{recorded_path},sha256={digest},{}\nclickhousectl-{dist_info_version}.dist-info/RECORD,,\n",
+                bytes.len()
+            );
+            fs::write(dist_info_dir.join("RECORD"), record).unwrap();
+        }
+        exe
+    }
+
     #[test]
     fn install_channel_comes_from_the_install_layout_or_the_npm_marker() {
         use std::ffi::OsStr;
+        const VERSION: &str = "0.6.1";
         let temp = tempfile::tempdir().unwrap();
         let plain = temp.path().join("bin/clickhousectl");
         let detect = InstallChannel::detect;
-        assert_eq!(detect(None, Some(&plain)), InstallChannel::Standalone);
-        assert_eq!(detect(None, None), InstallChannel::Standalone);
         assert_eq!(
-            detect(Some(OsStr::new("npm")), Some(&plain)),
+            detect(None, Some(&plain), VERSION),
+            InstallChannel::Standalone
+        );
+        assert_eq!(detect(None, None, VERSION), InstallChannel::Standalone);
+        assert_eq!(
+            detect(Some(OsStr::new("npm")), Some(&plain), VERSION),
             InstallChannel::Npm
         );
         // Only the exact marker counts.
         for marker in ["", "NPM", "pip", "tarball"] {
             assert_eq!(
-                detect(Some(OsStr::new(marker)), Some(&plain)),
+                detect(Some(OsStr::new(marker)), Some(&plain), VERSION),
                 InstallChannel::Standalone,
                 "{marker:?}"
             );
@@ -991,33 +1145,59 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                detect(Some(OsStr::new("npm")), Some(Path::new(exe))),
+                detect(Some(OsStr::new("npm")), Some(Path::new(exe)), VERSION),
                 InstallChannel::Pip(tool),
                 "{exe}"
             );
         }
 
-        // Plain pip installs are detected by a sibling clickhousectl-*.dist-info
-        // directory across standard venv, macOS --user, Debian dist-packages,
-        // and lib64 layouts.
-        for rel_dist_info in [
-            "lib/python3.12/site-packages/clickhousectl-0.6.1.dist-info",
-            "lib/python/site-packages/clickhousectl-0.6.1.dist-info",
-            "lib/python3.12/dist-packages/clickhousectl-0.6.1.dist-info",
-            "lib64/python3.11/site-packages/clickhousectl-0.6.1.dist-info",
+        // Plain pip installs are detected by a matching clickhousectl-<version>.dist-info/RECORD
+        // across standard venv, macOS --user, Debian dist-packages, lib64, and PyPy layouts.
+        let payload = b"fake clickhousectl binary bytes";
+        for rel_pkg_dir in [
+            "lib/python3.12/site-packages",
+            "lib/python/site-packages",
+            "lib/python3.12/dist-packages",
+            "lib64/python3.11/site-packages",
+            "lib/pypy3.10/site-packages",
         ] {
             let prefix = tempfile::tempdir().unwrap();
-            let exe = prefix.path().join("bin/clickhousectl");
-            fs::create_dir_all(prefix.path().join(rel_dist_info)).unwrap();
+            let exe = write_pip_layout(
+                prefix.path(),
+                rel_pkg_dir,
+                VERSION,
+                payload,
+                Some(payload),
+                "../../../bin/clickhousectl",
+            );
             assert_eq!(
-                detect(Some(OsStr::new("npm")), Some(&exe)),
+                detect(Some(OsStr::new("npm")), Some(&exe), VERSION),
                 InstallChannel::Pip(PipTool::Pip),
-                "{rel_dist_info}"
+                "{rel_pkg_dir}"
             );
         }
 
+        // CSV-quoted and absolute RECORD paths are also accepted.
+        let quoted_parent = tempfile::tempdir().unwrap();
+        let quoted_prefix = quoted_parent.path().join("with,comma");
+        let quoted_exe = write_pip_layout(
+            &quoted_prefix,
+            "lib/python3.12/site-packages",
+            VERSION,
+            payload,
+            Some(payload),
+            &format!("\"{}\"", quoted_prefix.join("bin/clickhousectl").display()),
+        );
+        assert_eq!(
+            detect(None, Some(&quoted_exe), VERSION),
+            InstallChannel::Pip(PipTool::Pip)
+        );
+
         // Unrelated dist-info directories or non-bin parents do not trigger pip.
         let unrelated = tempfile::tempdir().unwrap();
+        fs::create_dir_all(unrelated.path().join("bin")).unwrap();
+        let unrelated_exe = unrelated.path().join("bin/clickhousectl");
+        fs::write(&unrelated_exe, payload).unwrap();
         fs::create_dir_all(
             unrelated
                 .path()
@@ -1025,10 +1205,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            detect(None, Some(&unrelated.path().join("bin/clickhousectl"))),
+            detect(None, Some(&unrelated_exe), VERSION),
             InstallChannel::Standalone
         );
         let non_bin = tempfile::tempdir().unwrap();
+        fs::create_dir_all(non_bin.path().join("vendor")).unwrap();
+        let non_bin_exe = non_bin.path().join("vendor/clickhousectl");
+        fs::write(&non_bin_exe, payload).unwrap();
         fs::create_dir_all(
             non_bin
                 .path()
@@ -1036,7 +1219,91 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            detect(None, Some(&non_bin.path().join("vendor/clickhousectl"))),
+            detect(None, Some(&non_bin_exe), VERSION),
+            InstallChannel::Standalone
+        );
+    }
+
+    #[test]
+    fn leftover_or_mismatched_dist_info_does_not_mark_standalone_binary_as_pip() {
+        const VERSION: &str = "0.6.1";
+        let standalone = b"standalone clickhousectl binary v0.6.1";
+
+        // Stale dist-info from an older pip install in the same prefix (e.g. ~/.local).
+        let older_version = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            older_version.path(),
+            "lib/python3.12/site-packages",
+            "0.6.0",
+            standalone,
+            Some(standalone),
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info whose RECORD has a different byte size.
+        let wrong_size = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            wrong_size.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            Some(b"older pip binary"),
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info whose RECORD has the same byte size but a different digest.
+        let mut altered = standalone.to_vec();
+        altered[0] ^= 0xff;
+        let wrong_hash = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            wrong_hash.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            Some(&altered),
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info with no RECORD file.
+        let missing_record = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            missing_record.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            None,
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info whose RECORD lists a different target file.
+        let wrong_target = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            wrong_target.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            Some(standalone),
+            "../../../bin/other-binary",
+        );
+        fs::write(wrong_target.path().join("bin/other-binary"), standalone).unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
             InstallChannel::Standalone
         );
     }
