@@ -156,10 +156,10 @@ On a failed-job rerun, reuse the approved artifact IDs and hashes. A full
 rerun creates new build evidence and needs a fresh approval; it must not
 overwrite a different existing S3 release.
 
-This cutover retains Linux PyPI wheels. The macOS wheels contain a different
-`channel-pip` binary and cannot use the verified release binaries. The publish
-gate stays closed unless maintainers approve Linux-only PyPI scope and set
-`MACOS_RELEASE_PYPI_SCOPE=linux-only` in the protected environment.
+npm platform packages and PyPI wheels repackage the exact binaries from the
+approved release archives, including both macOS architectures. Neither
+package job rebuilds the executables.
+
 Do not push a proof tag through the legacy release workflow.
 
 ## Local tests

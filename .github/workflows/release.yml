@@ -90,14 +90,9 @@ jobs:
           MACOS_RELEASE_BUNDLE_SHA256: ${{ vars.MACOS_RELEASE_AUDITED_BUNDLE_SHA256 }}
           MACOS_SIGNER_SHA: ${{ vars.MACOS_RELEASE_SIGNER_SHA }}
           MACOS_LEAF_SHA256: ${{ vars.MACOS_RELEASE_LEAF_SHA256 }}
-          PYPI_SCOPE: ${{ vars.MACOS_RELEASE_PYPI_SCOPE }}
           RECEIPT_ATTEMPT: ${{ needs.macos-build.outputs.receipt-run-attempt }}
         run: |
           set -euo pipefail
-          if [[ "$PYPI_SCOPE" != linux-only ]]; then
-            echo "::error::The first-release PyPI scope must be explicitly approved"
-            exit 1
-          fi
           python3 scripts/fetch-signed-release.py notarized
           manifest_sha256=$(sha256sum notarized/manifest.json | cut -d ' ' -f 1)
           python3 scripts/check-release-assets.py verify-macos --directory notarized \
@@ -137,7 +132,7 @@ jobs:
   # never visible without its archives. `publish-latest` points
   # `clickhousectl update` and install.sh at it afterwards.
   #
-  # S3 and the GitHub/npm publishers consume the same gate artifact.
+  # S3, GitHub Releases, npm, and PyPI use archives from the same gate artifact.
   upload-builds:
     name: Upload to builds.clickhouse.com
     needs: signed-release
@@ -324,7 +319,7 @@ jobs:
 
   publish-npm:
     name: Publish to npm
-    # preflight guarantees npm/package.json already carries the tag version.
+    # Preflight checks the tag against npm/package.json and its optionalDependencies.
     needs: [preflight, release, signed-release]
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -436,35 +431,19 @@ jobs:
         working-directory: npm
         run: npm publish --provenance --access public
 
-  # Repackages the exact binaries from `release-assets` into PyPI wheels so
+  # Repackages the exact binaries from the signed release gate into PyPI wheels so
   # PyPI ships identical bytes to builds.clickhouse.com, GitHub Releases, and
   # npm (preserving macOS signatures/notarization and smoke-tested static
   # Linux binaries without rebuilding).
   build-wheels:
-    # macOS wheels currently build a separate channel-pip executable that has
-    # not passed the signing gate. Do not ship it unsigned.
-    name: Build wheel (${{ matrix.target }})
+    name: Package PyPI wheels
     # preflight guarantees crates/clickhousectl/Cargo.toml, which sets the
     # wheel version, already carries the tag version.
-    needs: [preflight, release]
-    runs-on: ${{ matrix.os }}
+    needs: [preflight, release, signed-release]
+    runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
-            manylinux: '2_28'
-          - target: aarch64-unknown-linux-gnu
-            os: ubuntu-latest
-            manylinux: '2_28'
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
-            manylinux: musllinux_1_2
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
-            manylinux: musllinux_1_2
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -474,7 +453,7 @@ jobs:
       - name: Download release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-assets
+          artifact-ids: ${{ needs.signed-release.outputs.artifact-id }}
           digest-mismatch: error
           path: release-assets
 
@@ -509,11 +488,11 @@ jobs:
 
       - name: Upload wheel artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
-          name: pypi-wheels
+          name: pypi-wheels-${{ github.run_attempt }}
           path: wheels/*.whl
           if-no-files-found: error
-          overwrite: true
 
   publish-pypi:
     name: Publish to PyPI
@@ -534,7 +513,7 @@ jobs:
       - name: Download wheel artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: pypi-wheels
+          artifact-ids: ${{ needs.build-wheels.outputs.artifact-id }}
           digest-mismatch: error
           path: wheels
 
