@@ -135,7 +135,7 @@ jobs:
           DIR="clickhousectl-${TARGET}-${ARCHIVE_TAG}"
           mkdir "$DIR"
           cp "target/${TARGET}/release/clickhousectl" "$DIR/"
-          # install.sh, install-experimental.sh, npm install.js and `update`
+          # install.sh, install-experimental.sh, `update`, and the npm/PyPI repackagers
           # take the binary by name, so the licence beside it changes nothing
           # they extract.
           cp LICENSE "$DIR/"
