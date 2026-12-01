@@ -51,23 +51,23 @@ enum PipTool {
 }
 
 impl InstallChannel {
-    /// The channel of the running binary: wheels are built with the
-    /// `channel-pip` feature (`pypi/pyproject.toml`); npm marks the
-    /// environment of the binary it spawns.
+    /// The channel of the running binary: npm marks the environment of the
+    /// binary it spawns; pip, uv and pipx installs are detected from the
+    /// canonical executable's path and sibling `.dist-info` metadata so PyPI
+    /// wheels ship the exact same binary as the release archives.
     fn current() -> Self {
         let exe = std::env::current_exe()
             .ok()
             .map(|exe| fs::canonicalize(&exe).unwrap_or(exe));
         Self::detect(
-            cfg!(feature = "channel-pip"),
             std::env::var_os(INSTALL_CHANNEL_ENV).as_deref(),
             exe.as_deref(),
         )
     }
 
-    fn detect(pip_build: bool, marker: Option<&std::ffi::OsStr>, exe: Option<&Path>) -> Self {
-        if pip_build {
-            return Self::Pip(PipTool::from_exe(exe));
+    fn detect(marker: Option<&std::ffi::OsStr>, exe: Option<&Path>) -> Self {
+        if let Some(tool) = exe.and_then(PipTool::detect_from_exe) {
+            return Self::Pip(tool);
         }
         match marker.and_then(|marker| marker.to_str()) {
             Some("npm") => Self::Npm,
@@ -111,12 +111,11 @@ impl InstallChannel {
 }
 
 impl PipTool {
+    /// Detect a Python wheel install from the canonicalized executable path:
     /// uv and pipx keep each tool in its own environment under a directory
-    /// that names them; anything else was installed by pip.
-    fn from_exe(exe: Option<&Path>) -> Self {
-        let Some(exe) = exe else {
-            return Self::Pip;
-        };
+    /// that names them; plain pip installs sit in `<prefix>/bin/clickhousectl`
+    /// beside `<prefix>/lib[64]/python*/{site,dist}-packages/clickhousectl-*.dist-info`.
+    fn detect_from_exe(exe: &Path) -> Option<Self> {
         let components: Vec<_> = exe
             .components()
             .filter_map(|component| component.as_os_str().to_str())
@@ -127,13 +126,62 @@ impl PipTool {
                 .any(|pair| pair[0] == parent && pair[1] == child)
         };
         if under("uv", "tools") {
-            Self::Uv
+            Some(Self::Uv)
         } else if under("pipx", "venvs") {
-            Self::Pipx
+            Some(Self::Pipx)
+        } else if has_sibling_dist_info(exe) {
+            Some(Self::Pip)
         } else {
-            Self::Pip
+            None
         }
     }
+}
+
+/// True when `exe` lives in `<prefix>/bin/` and `<prefix>` contains a
+/// `clickhousectl-*.dist-info` directory under Python's site/dist-packages.
+fn has_sibling_dist_info(exe: &Path) -> bool {
+    let Some(bin_dir) = exe.parent() else {
+        return false;
+    };
+    if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+        return false;
+    }
+    let Some(prefix) = bin_dir.parent() else {
+        return false;
+    };
+    for lib_name in ["lib", "lib64"] {
+        let Ok(lib_entries) = fs::read_dir(prefix.join(lib_name)) else {
+            continue;
+        };
+        for lib_entry in lib_entries.flatten() {
+            let name = lib_entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.starts_with("python") && !name.starts_with("pypy") {
+                continue;
+            }
+            let python_dir = lib_entry.path();
+            for pkg_dir_name in ["site-packages", "dist-packages"] {
+                let Ok(pkg_entries) = fs::read_dir(python_dir.join(pkg_dir_name)) else {
+                    continue;
+                };
+                for pkg_entry in pkg_entries.flatten() {
+                    let pkg_name = pkg_entry.file_name();
+                    let Some(pkg_name) = pkg_name.to_str() else {
+                        continue;
+                    };
+                    if pkg_name.starts_with("clickhousectl-")
+                        && pkg_name.ends_with(".dist-info")
+                        && pkg_entry.path().is_dir()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 #[derive(Serialize)]
@@ -912,30 +960,27 @@ mod tests {
     }
 
     #[test]
-    fn install_channel_comes_from_the_wheel_feature_or_the_npm_marker() {
+    fn install_channel_comes_from_the_install_layout_or_the_npm_marker() {
         use std::ffi::OsStr;
-        let plain = Path::new("/home/u/.local/bin/clickhousectl");
+        let temp = tempfile::tempdir().unwrap();
+        let plain = temp.path().join("bin/clickhousectl");
         let detect = InstallChannel::detect;
-        assert_eq!(detect(false, None, Some(plain)), InstallChannel::Standalone);
+        assert_eq!(detect(None, Some(&plain)), InstallChannel::Standalone);
+        assert_eq!(detect(None, None), InstallChannel::Standalone);
         assert_eq!(
-            detect(false, Some(OsStr::new("npm")), Some(plain)),
+            detect(Some(OsStr::new("npm")), Some(&plain)),
             InstallChannel::Npm
         );
         // Only the exact marker counts.
         for marker in ["", "NPM", "pip", "tarball"] {
             assert_eq!(
-                detect(false, Some(OsStr::new(marker)), Some(plain)),
+                detect(Some(OsStr::new(marker)), Some(&plain)),
                 InstallChannel::Standalone,
                 "{marker:?}"
             );
         }
-        // A wheel build is pip-owned whatever the environment says; the
-        // executable's location tells uv and pipx apart from pip.
+        // uv and pipx tool paths are detected directly from their path.
         for (exe, tool) in [
-            (
-                "/usr/lib/python3/site-packages/../bin/clickhousectl",
-                PipTool::Pip,
-            ),
             (
                 "/home/u/.local/share/uv/tools/clickhousectl/bin/clickhousectl",
                 PipTool::Uv,
@@ -946,12 +991,54 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                detect(true, Some(OsStr::new("npm")), Some(Path::new(exe))),
+                detect(Some(OsStr::new("npm")), Some(Path::new(exe))),
                 InstallChannel::Pip(tool),
                 "{exe}"
             );
         }
-        assert_eq!(detect(true, None, None), InstallChannel::Pip(PipTool::Pip));
+
+        // Plain pip installs are detected by a sibling clickhousectl-*.dist-info
+        // directory across standard venv, macOS --user, Debian dist-packages,
+        // and lib64 layouts.
+        for rel_dist_info in [
+            "lib/python3.12/site-packages/clickhousectl-0.6.1.dist-info",
+            "lib/python/site-packages/clickhousectl-0.6.1.dist-info",
+            "lib/python3.12/dist-packages/clickhousectl-0.6.1.dist-info",
+            "lib64/python3.11/site-packages/clickhousectl-0.6.1.dist-info",
+        ] {
+            let prefix = tempfile::tempdir().unwrap();
+            let exe = prefix.path().join("bin/clickhousectl");
+            fs::create_dir_all(prefix.path().join(rel_dist_info)).unwrap();
+            assert_eq!(
+                detect(Some(OsStr::new("npm")), Some(&exe)),
+                InstallChannel::Pip(PipTool::Pip),
+                "{rel_dist_info}"
+            );
+        }
+
+        // Unrelated dist-info directories or non-bin parents do not trigger pip.
+        let unrelated = tempfile::tempdir().unwrap();
+        fs::create_dir_all(
+            unrelated
+                .path()
+                .join("lib/python3.12/site-packages/other-1.0.0.dist-info"),
+        )
+        .unwrap();
+        assert_eq!(
+            detect(None, Some(&unrelated.path().join("bin/clickhousectl"))),
+            InstallChannel::Standalone
+        );
+        let non_bin = tempfile::tempdir().unwrap();
+        fs::create_dir_all(
+            non_bin
+                .path()
+                .join("lib/python3.12/site-packages/clickhousectl-0.6.1.dist-info"),
+        )
+        .unwrap();
+        assert_eq!(
+            detect(None, Some(&non_bin.path().join("vendor/clickhousectl"))),
+            InstallChannel::Standalone
+        );
     }
 
     #[test]
