@@ -380,10 +380,18 @@ jobs:
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           for pkg in clickhousectl-darwin-arm64 clickhousectl-darwin-x64 clickhousectl-linux-arm64 clickhousectl-linux-x64; do
-            if [ "$(npm view "${pkg}@${version}" version 2>/dev/null || true)" = "$version" ]; then
-              echo "${pkg}@${version} already published; skipping."
-            else
+            status=0
+            python3 scripts/package-npm.py \
+              --check-published "${pkg}" \
+              --tag "${GITHUB_REF_NAME}" \
+              --staged "npm-packages/${pkg}" \
+              --commit "${GITHUB_SHA}" || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "${pkg}@${version} already published with verified provenance and matching binary; skipping."
+            elif [ "$status" -eq 2 ]; then
               (cd "npm-packages/${pkg}" && npm publish --provenance --access public)
+            else
+              exit "$status"
             fi
           done
 
