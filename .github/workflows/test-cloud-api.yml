@@ -15,6 +15,7 @@ on:
       - "scripts/fetch-signed-release.py"
       - "scripts/package-npm.py"
       - "scripts/package-wheels.py"
+      - "scripts/publish-github-release.sh"
       - "scripts/release_artifacts.py"
       - "scripts/upload-release-assets.sh"
       - "scripts/tests/**"

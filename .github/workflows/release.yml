@@ -86,19 +86,11 @@ jobs:
           digest-mismatch: error
       - name: Validate the manually approved signer handoff
         env:
-          MACOS_RELEASE_BUNDLE_URL: ${{ secrets.MACOS_RELEASE_BUNDLE_URL }}
-          MACOS_RELEASE_BUNDLE_SHA256: ${{ vars.MACOS_RELEASE_AUDITED_BUNDLE_SHA256 }}
+          MACOS_RELEASE_HANDOFF: ${{ secrets.MACOS_RELEASE_HANDOFF }}
           MACOS_SIGNER_SHA: ${{ vars.MACOS_RELEASE_SIGNER_SHA }}
           MACOS_LEAF_SHA256: ${{ vars.MACOS_RELEASE_LEAF_SHA256 }}
           RECEIPT_ATTEMPT: ${{ needs.macos-build.outputs.receipt-run-attempt }}
-        run: |
-          set -euo pipefail
-          python3 scripts/fetch-signed-release.py notarized
-          manifest_sha256=$(sha256sum notarized/manifest.json | cut -d ' ' -f 1)
-          python3 scripts/check-release-assets.py verify-macos --directory notarized \
-            --manifest-sha256 "$manifest_sha256" --source-sha "$GITHUB_SHA" --ref "$GITHUB_REF" \
-            --run-id "$GITHUB_RUN_ID" --receipt-run-attempt "$RECEIPT_ATTEMPT" \
-            --leaf-sha256 "$MACOS_LEAF_SHA256" --signer-sha "$MACOS_SIGNER_SHA"
+        run: python3 scripts/fetch-signed-release.py notarized
       - name: Package exactly the verified macOS bytes
         run: |
           set -euo pipefail
@@ -181,9 +173,8 @@ jobs:
         working-directory: artifacts
         run: bash "$GITHUB_WORKSPACE/scripts/upload-release-assets.sh"
 
-  # One `gh release create` uploads the archives and SHA256SUMS together, so
-  # the release (and the `releases/latest` fallback that names it) is never
-  # visible without the sums that `update` and install.sh require.
+  # Create the release with assets together, then read back its exact bytes
+  # before allowing any downstream publisher to run.
   release:
     name: Create Release
     needs: [signed-release, upload-builds]
@@ -203,15 +194,11 @@ jobs:
           digest-mismatch: error
           path: release
 
-      - name: Check release assets
+      - name: Create or verify GitHub Release
         working-directory: release
-        run: sha256sum --check --strict SHA256SUMS
-
-      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --generate-notes release/clickhousectl-*.tar.gz release/SHA256SUMS
+        run: bash "$GITHUB_WORKSPACE/scripts/publish-github-release.sh"
 
   # `clickhousectl update` and install.sh read the latest version from
   # builds.clickhouse.com/clickhousectl/latest.txt rather than the

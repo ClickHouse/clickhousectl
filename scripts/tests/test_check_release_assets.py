@@ -2,16 +2,24 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
+import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
+import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "check-release-assets.py"
 spec = importlib.util.spec_from_file_location("check_release_assets", SCRIPT)
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
+
+handoff_spec = importlib.util.spec_from_file_location("release_handoff", SCRIPT.with_name("fetch-signed-release.py"))
+handoff = importlib.util.module_from_spec(handoff_spec)
+handoff_spec.loader.exec_module(handoff)
 
 
 def sha(data):
@@ -41,7 +49,8 @@ class ReleaseAssetsTest(unittest.TestCase):
             self.write_json(self.bundle / f"{arch}-receipt.json", {"schema": 1, "arch": arch, "macos": "15.5", "manifest_sha256": self.manifest_sha, "source": self.source, "signer": self.signer, "binary_sha256": sha(binary), "leaf_sha256": "c" * 64, "gatekeeper": "Notarized Developer ID", "version": "1.2.3"})
         self.args = types.SimpleNamespace(directory=self.bundle, manifest_sha256=self.manifest_sha,
                                           source_sha="a" * 40, signer_sha="b" * 40, leaf_sha256="c" * 64,
-                                          ref=self.ref, run_id="12", receipt_run_attempt="2")
+                                          ref=self.ref, run_id="12", receipt_run_attempt="2",
+                                          signer_run_id="13", signer_run_attempt="1")
 
     def write_json(self, path, value):
         path.write_text(json.dumps(value), encoding="utf-8")
@@ -69,10 +78,40 @@ class ReleaseAssetsTest(unittest.TestCase):
     def test_valid_bundle(self):
         gate.verify_macos(self.args)
 
+    def test_handoff_record_binds_private_attempt(self):
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as archive:
+            for file in self.bundle.iterdir():
+                archive.write(file, file.name)
+        raw = bundle.getvalue()
+        record = {
+            "url": "https://staging.s3.us-east-1.amazonaws.com/item?X-Amz-Signature=fixture",
+            "sha256": sha(raw),
+            "signer_run_id": "13",
+            "signer_run_attempt": "1",
+        }
+        for attempt, expected in (("1", 0), ("2", 1)):
+            record["signer_run_attempt"] = attempt
+            env = {
+                "MACOS_RELEASE_HANDOFF": json.dumps(record),
+                "GITHUB_SHA": self.args.source_sha,
+                "GITHUB_REF": self.args.ref,
+                "GITHUB_RUN_ID": self.args.run_id,
+                "RECEIPT_ATTEMPT": self.args.receipt_run_attempt,
+                "MACOS_LEAF_SHA256": self.args.leaf_sha256,
+                "MACOS_SIGNER_SHA": self.args.signer_sha,
+            }
+            with self.subTest(attempt=attempt), patch.dict(os.environ, env), \
+                    patch.object(sys, "argv", ["fetch-signed-release.py", str(self.root / f"handoff-{attempt}")]), \
+                    patch.object(handoff.urllib.request, "build_opener") as build:
+                build.return_value.open.return_value = io.BytesIO(raw)
+                self.assertEqual(handoff.main(), expected)
+
     def test_pins_and_identity(self):
         for field, value in [("manifest_sha256", "0" * 64), ("source_sha", "0" * 40),
                              ("signer_sha", "0" * 40), ("leaf_sha256", "0" * 64),
-                             ("run_id", "13"), ("receipt_run_attempt", "1"), ("ref", "refs/tags/v1.2.4")]:
+                             ("run_id", "13"), ("receipt_run_attempt", "1"), ("signer_run_id", "12"),
+                             ("signer_run_attempt", "2"), ("ref", "refs/tags/v1.2.4")]:
             with self.subTest(field=field):
                 args = types.SimpleNamespace(**vars(self.args))
                 setattr(args, field, value)
