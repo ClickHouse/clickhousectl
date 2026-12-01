@@ -57,7 +57,7 @@ jobs:
   # This job also fixes the release's bytes: SHA256SUMS and the provenance
   # attestation describe the archives builds.clickhouse.com serves, and the
   # `release-assets` artifact carries exactly those archives and SHA256SUMS to
-  # Create Release and the npm package (#1307).
+  # Create Release, npm platform packages, and PyPI wheels.
   upload-builds:
     name: Upload to builds.clickhouse.com
     needs: [build]
@@ -286,7 +286,8 @@ jobs:
 
   publish-npm:
     name: Publish to npm
-    # preflight guarantees npm/package.json already carries the tag version.
+    # preflight guarantees npm/package.json and its optionalDependencies
+    # already carry the tag version.
     needs: [preflight, release]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
@@ -310,25 +311,91 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      # install.js verifies the downloaded archive against this embedded copy
-      # and refuses to install without it (#1307).
       - name: Download release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
+          digest-mismatch: error
           path: release-assets
 
-      - name: Embed SHA256SUMS
-        run: |
-          cp release-assets/SHA256SUMS npm/SHA256SUMS
-          for target in aarch64-apple-darwin aarch64-unknown-linux-musl x86_64-apple-darwin x86_64-unknown-linux-musl; do
-            grep -q " clickhousectl-${target}-${GITHUB_REF_NAME}\.tar\.gz$" npm/SHA256SUMS \
-              || { echo "::error::SHA256SUMS has no ${target} archive"; exit 1; }
-          done
-          (cd npm && npm pack --dry-run --json) | grep -q '"path": "SHA256SUMS"' \
-            || { echo "::error::SHA256SUMS is not in the npm package"; exit 1; }
+      - name: Verify release checksums
+        working-directory: release-assets
+        run: sha256sum --check --strict SHA256SUMS
 
-      - name: Publish
+      - name: Package npm platform packages
+        run: |
+          python3 scripts/package-npm.py \
+            --assets release-assets \
+            --tag "${GITHUB_REF_NAME}" \
+            --out npm-packages
+          ls -la npm-packages/
+
+      - name: Smoke test Linux x64 npm package
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          smoke_dir=$(mktemp -d)
+          trap 'rm -rf "$smoke_dir"' EXIT
+          mkdir -p "$smoke_dir/tarballs" \
+            "$smoke_dir/node_modules/clickhousectl" \
+            "$smoke_dir/node_modules/clickhousectl-linux-x64"
+
+          for pkg in clickhousectl-darwin-arm64 clickhousectl-darwin-x64 clickhousectl-linux-arm64 clickhousectl-linux-x64; do
+            (cd "npm-packages/${pkg}" && npm pack --dry-run --json) | grep -q '"path": "bin/clickhousectl"' \
+              || { echo "::error::bin/clickhousectl missing from ${pkg} tarball"; exit 1; }
+          done
+          (cd npm-packages/clickhousectl-linux-x64 && npm pack --pack-destination "$smoke_dir/tarballs")
+          (cd npm && npm pack --pack-destination "$smoke_dir/tarballs")
+
+          tar -xzf "$smoke_dir/tarballs/clickhousectl-${version}.tgz" \
+            -C "$smoke_dir/node_modules/clickhousectl" --strip-components=1
+          tar -xzf "$smoke_dir/tarballs/clickhousectl-linux-x64-${version}.tgz" \
+            -C "$smoke_dir/node_modules/clickhousectl-linux-x64" --strip-components=1
+
+          bin_path="$smoke_dir/node_modules/clickhousectl-linux-x64/bin/clickhousectl"
+          [ "$(stat -c '%a' "$bin_path")" = "755" ] \
+            || { echo "::error::expected mode 755 on unpacked npm binary, got $(stat -c '%a' "$bin_path")"; exit 1; }
+
+          expected_sha=$(tar -xOzf "release-assets/clickhousectl-x86_64-unknown-linux-musl-${GITHUB_REF_NAME}.tar.gz" \
+            "clickhousectl-x86_64-unknown-linux-musl-${GITHUB_REF_NAME}/clickhousectl" | sha256sum | cut -d ' ' -f 1)
+          actual_sha=$(sha256sum "$bin_path" | cut -d ' ' -f 1)
+          [ "$actual_sha" = "$expected_sha" ] \
+            || { echo "::error::unpacked npm binary digest mismatch"; exit 1; }
+
+          version_out=$(node "$smoke_dir/node_modules/clickhousectl/bin/cli.js" --version)
+          echo "$version_out"
+          printf '%s\n' "$version_out" | grep -qF "$version"
+
+          set +e
+          update_out=$(node "$smoke_dir/node_modules/clickhousectl/bin/cli.js" update --json 2>&1)
+          status=$?
+          set -e
+          echo "$update_out"
+          [ "$status" -eq 1 ] || { echo "::error::expected npm update to exit 1, got $status"; exit 1; }
+          printf '%s\n' "$update_out" | grep -q '"code": "package_managed"'
+          printf '%s\n' "$update_out" | grep -q 'npm install -g clickhousectl@latest'
+
+      - name: Publish platform packages
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          for pkg in clickhousectl-darwin-arm64 clickhousectl-darwin-x64 clickhousectl-linux-arm64 clickhousectl-linux-x64; do
+            status=0
+            python3 scripts/package-npm.py \
+              --check-published "${pkg}" \
+              --tag "${GITHUB_REF_NAME}" \
+              --staged "npm-packages/${pkg}" \
+              --commit "${GITHUB_SHA}" || status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "${pkg}@${version} already published with verified provenance and matching binary; skipping."
+            elif [ "$status" -eq 2 ]; then
+              (cd "npm-packages/${pkg}" && npm publish --provenance --access public)
+            else
+              exit "$status"
+            fi
+          done
+
+      - name: Publish clickhousectl
         working-directory: npm
         run: npm publish --provenance --access public
 

@@ -11,13 +11,14 @@ on:
       - "scripts/check-release-versions.py"
       - "scripts/classify-cloud-integration.py"
       - "scripts/cloud-integration-decision.py"
+      - "scripts/package-npm.py"
       - "scripts/package-wheels.py"
       - "scripts/release_artifacts.py"
       - "scripts/tests/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/clickhousectl/Cargo.toml"
-      - "npm/package.json"
+      - "npm/**"
       - "pypi/pyproject.toml"
       - ".github/workflows/release.yml"
       - ".github/workflows/test-cloud-api.yml"
@@ -49,6 +50,14 @@ jobs:
       # The release preflight runs the same check against the tag.
       - name: Check release versions agree
         run: python3 scripts/check-release-versions.py
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Test npm shim
+        run: node --test npm/test/*.test.js
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable @ 2026-10-16

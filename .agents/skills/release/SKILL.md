@@ -13,13 +13,15 @@ PyPI in separate jobs. crates.io uses a token; npm, PyPI and the S3 upload use O
 
 The binaries are served from builds.clickhouse.com, not from GitHub. `clickhousectl update` and `install.sh` read
 the latest tag from `https://builds.clickhouse.com/clickhousectl/latest.txt`, then download
-`clickhousectl-<target>-vX.Y.Z.tar.gz` from the same directory. The npm postinstall downloads its own package
-version. The upload runs before **Create Release** so a new release is never visible without its archives, and
-**Publish latest.txt** runs last so `latest.txt` never names a version without them.
+`clickhousectl-<target>-vX.Y.Z.tar.gz` from the same directory. The npm and PyPI publish jobs repackage those exact
+verified archives into platform-specific npm packages (`clickhousectl-{darwin,linux}-{arm64,x64}`) and PEP 427
+wheels, so neither runs a download script on install. The upload runs before **Create Release** so a new release is
+never visible without its archives, and **Publish latest.txt** runs last so `latest.txt` never names a version
+without them.
 
-`update`, `install.sh` and the npm postinstall refuse an archive that the release's `SHA256SUMS` does not vouch
-for. `update` and `install.sh` read it from the GitHub release; npm reads the copy the publish job embeds in the
-package. A release without `SHA256SUMS` therefore cannot be installed by the script or `update`.
+`update` and `install.sh` refuse an archive that the GitHub release's `SHA256SUMS` does not vouch for; a release
+without `SHA256SUMS` therefore cannot be installed by the script or `update`. The npm and PyPI packaging jobs also
+verify `SHA256SUMS` before extracting binaries from `release-assets`.
 
 `latest.txt` only moves forwards: re-running an older tag leaves a newer value alone. The job fails unless
 builds.clickhouse.com serves the expected tag afterwards. Clients fall back to GitHub's
@@ -32,7 +34,7 @@ Set the same `X.Y.Z` in all of:
 
 - `crates/clickhousectl/Cargo.toml` — `version` and the `clickhouse-cloud-api` dependency `version`
 - `crates/clickhouse-cloud-api/Cargo.toml` — `version`
-- `npm/package.json` — `version`
+- `npm/package.json` — `version` and its four `optionalDependencies` (`clickhousectl-darwin-arm64`, `clickhousectl-darwin-x64`, `clickhousectl-linux-arm64`, `clickhousectl-linux-x64`)
 
 In `crates/clickhouse-cloud-api/CHANGELOG.md`, rename `## Unreleased` to `## X.Y.Z` and start a new empty
 `## Unreleased` above it.

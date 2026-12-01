@@ -13,15 +13,18 @@
     "chctl": "bin/cli.js"
   },
   "scripts": {
-    "prepack": "cp ../README.md README.md",
-    "postinstall": "node install.js"
+    "prepack": "cp ../README.md README.md"
   },
   "files": [
     "bin/cli.js",
-    "install.js",
-    "SHA256SUMS",
     "README.md"
   ],
+  "optionalDependencies": {
+    "clickhousectl-darwin-arm64": "0.6.1",
+    "clickhousectl-darwin-x64": "0.6.1",
+    "clickhousectl-linux-arm64": "0.6.1",
+    "clickhousectl-linux-x64": "0.6.1"
+  },
   "os": [
     "linux",
     "darwin"
