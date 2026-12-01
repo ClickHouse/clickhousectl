@@ -17,6 +17,11 @@ on:
         required: false
         type: string
         default: ""
+      linux_only:
+        description: "Build only Linux archives; macOS is built by the signing workflow's producer"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,23 +32,18 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ endsWith(matrix.target, '-linux-musl') && 'ubuntu-latest' || 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-unknown-linux-musl
-            os: ubuntu-latest
-            cross: true
-          - target: aarch64-unknown-linux-musl
-            os: ubuntu-latest
-            cross: true
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            cross: false
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            cross: false
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+        exclude:
+          - target: ${{ inputs.linux_only && 'x86_64-apple-darwin' || '' }}
+          - target: ${{ inputs.linux_only && 'aarch64-apple-darwin' || '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,7 +56,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Install cross
-        if: matrix.cross
+        if: endsWith(matrix.target, '-linux-musl')
         run: cargo install cross --version 0.2.5 --locked
 
       - name: Build
@@ -64,7 +64,7 @@ jobs:
           EXPERIMENTAL: ${{ inputs.experimental }}
           CLICKHOUSECTL_EXPERIMENTAL_VERSION: ${{ inputs.experimental_version }}
           TARGET: ${{ matrix.target }}
-          USE_CROSS: ${{ matrix.cross }}
+          USE_CROSS: ${{ endsWith(matrix.target, '-linux-musl') }}
         run: |
           if [ "$EXPERIMENTAL" = "true" ]; then
             if [ -z "$CLICKHOUSECTL_EXPERIMENTAL_VERSION" ] || ! printf '%s' "$CLICKHOUSECTL_EXPERIMENTAL_VERSION" | grep -q "experimental"; then
@@ -135,7 +135,7 @@ jobs:
           DIR="clickhousectl-${TARGET}-${ARCHIVE_TAG}"
           mkdir "$DIR"
           cp "target/${TARGET}/release/clickhousectl" "$DIR/"
-          # install.sh, install-experimental.sh, npm install.js and `update`
+          # install.sh, install-experimental.sh, `update`, and the npm/PyPI repackagers
           # take the binary by name, so the licence beside it changes nothing
           # they extract.
           cp LICENSE "$DIR/"

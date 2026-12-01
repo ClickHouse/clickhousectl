@@ -41,6 +41,8 @@ enum InstallChannel {
     Npm,
     /// The PyPI wheel, installed by pip, uv or pipx.
     Pip(PipTool),
+    /// A Homebrew Cask or Formula install.
+    Homebrew(HomebrewTap),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,24 +52,36 @@ enum PipTool {
     Pipx,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomebrewTap {
+    /// Installed from `clickhouse/tap` (default when tap metadata is absent or custom).
+    ClickHouseTap,
+    /// Installed from `homebrew/cask` or `homebrew/core`.
+    Official,
+}
+
 impl InstallChannel {
-    /// The channel of the running binary: wheels are built with the
-    /// `channel-pip` feature (`pypi/pyproject.toml`); npm marks the
-    /// environment of the binary it spawns.
+    /// The channel of the running binary: npm marks the environment of the
+    /// binary it spawns; Homebrew and pip/uv/pipx installs are detected from
+    /// the canonical executable's path and sibling package-manager metadata so
+    /// every channel ships the exact same signed binary as the release archives.
     fn current() -> Self {
         let exe = std::env::current_exe()
             .ok()
             .map(|exe| fs::canonicalize(&exe).unwrap_or(exe));
         Self::detect(
-            cfg!(feature = "channel-pip"),
             std::env::var_os(INSTALL_CHANNEL_ENV).as_deref(),
             exe.as_deref(),
+            crate::build_info::VERSION,
         )
     }
 
-    fn detect(pip_build: bool, marker: Option<&std::ffi::OsStr>, exe: Option<&Path>) -> Self {
-        if pip_build {
-            return Self::Pip(PipTool::from_exe(exe));
+    fn detect(marker: Option<&std::ffi::OsStr>, exe: Option<&Path>, version: &str) -> Self {
+        if let Some(tap) = exe.and_then(HomebrewTap::detect_from_exe) {
+            return Self::Homebrew(tap);
+        }
+        if let Some(tool) = exe.and_then(|exe| PipTool::detect_from_exe(exe, version)) {
+            return Self::Pip(tool);
         }
         match marker.and_then(|marker| marker.to_str()) {
             Some("npm") => Self::Npm,
@@ -83,6 +97,7 @@ impl InstallChannel {
             Self::Pip(PipTool::Pip) => Some("pip"),
             Self::Pip(PipTool::Uv) => Some("uv"),
             Self::Pip(PipTool::Pipx) => Some("pipx"),
+            Self::Homebrew(_) => Some("homebrew"),
         }
     }
 
@@ -94,6 +109,10 @@ impl InstallChannel {
             Self::Pip(PipTool::Pip) => "pip install --upgrade clickhousectl",
             Self::Pip(PipTool::Uv) => "uv tool upgrade clickhousectl",
             Self::Pip(PipTool::Pipx) => "pipx upgrade clickhousectl",
+            Self::Homebrew(HomebrewTap::ClickHouseTap) => {
+                "brew upgrade clickhouse/tap/clickhousectl"
+            }
+            Self::Homebrew(HomebrewTap::Official) => "brew upgrade clickhousectl",
         }
     }
 
@@ -110,13 +129,87 @@ impl InstallChannel {
     }
 }
 
-impl PipTool {
-    /// uv and pipx keep each tool in its own environment under a directory
-    /// that names them; anything else was installed by pip.
-    fn from_exe(exe: Option<&Path>) -> Self {
-        let Some(exe) = exe else {
-            return Self::Pip;
+impl HomebrewTap {
+    /// Detect a Homebrew Cask or Formula install from the canonicalized
+    /// executable path:
+    /// - Cask: `<prefix>/Caskroom/clickhousectl/<version>/...` with a sibling
+    ///   `<prefix>/Caskroom/clickhousectl/.metadata/<version>/` directory.
+    /// - Formula: `<prefix>/Cellar/clickhousectl/<version>/bin/<exe>` with a
+    ///   sibling `<prefix>/Cellar/clickhousectl/<version>/INSTALL_RECEIPT.json`
+    ///   file.
+    fn detect_from_exe(exe: &Path) -> Option<Self> {
+        Self::detect_cask(exe).or_else(|| Self::detect_formula(exe))
+    }
+
+    fn detect_cask(exe: &Path) -> Option<Self> {
+        let mut child = exe.parent()?;
+        while let Some(cask_dir) = child.parent() {
+            if cask_dir.file_name() == Some(std::ffi::OsStr::new("clickhousectl"))
+                && cask_dir.parent().and_then(Path::file_name)
+                    == Some(std::ffi::OsStr::new("Caskroom"))
+            {
+                let cask_version = child.file_name()?;
+                if cask_version != std::ffi::OsStr::new(".metadata") {
+                    let metadata_root = cask_dir.join(".metadata");
+                    if fs::metadata(metadata_root.join(cask_version))
+                        .is_ok_and(|meta| meta.is_dir())
+                    {
+                        return Some(Self::from_receipt(
+                            &metadata_root.join("INSTALL_RECEIPT.json"),
+                        ));
+                    }
+                }
+            }
+            child = cask_dir;
+        }
+        None
+    }
+
+    fn detect_formula(exe: &Path) -> Option<Self> {
+        let bin_dir = exe.parent()?;
+        if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+            return None;
+        }
+        let version_dir = bin_dir.parent()?;
+        let formula_dir = version_dir.parent()?;
+        let cellar_dir = formula_dir.parent()?;
+        if formula_dir.file_name() != Some(std::ffi::OsStr::new("clickhousectl"))
+            || cellar_dir.file_name() != Some(std::ffi::OsStr::new("Cellar"))
+        {
+            return None;
+        }
+        let receipt_path = version_dir.join("INSTALL_RECEIPT.json");
+        if !fs::metadata(&receipt_path).is_ok_and(|meta| meta.is_file()) {
+            return None;
+        }
+        Some(Self::from_receipt(&receipt_path))
+    }
+
+    fn from_receipt(receipt_path: &Path) -> Self {
+        let Ok(contents) = fs::read_to_string(receipt_path) else {
+            return Self::ClickHouseTap;
         };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&contents) else {
+            return Self::ClickHouseTap;
+        };
+        match json
+            .get("source")
+            .and_then(|source| source.get("tap"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("homebrew/core" | "homebrew/cask") => Self::Official,
+            _ => Self::ClickHouseTap,
+        }
+    }
+}
+
+impl PipTool {
+    /// Detect a Python wheel install from the canonicalized executable path:
+    /// uv and pipx keep each tool in its own environment under a directory
+    /// that names them; plain pip installs sit in `<prefix>/bin/clickhousectl`
+    /// and are recorded with matching size and SHA-256 in a sibling
+    /// `<prefix>/lib[64]/python*/{site,dist}-packages/clickhousectl-<version>.dist-info/RECORD`.
+    fn detect_from_exe(exe: &Path, version: &str) -> Option<Self> {
         let components: Vec<_> = exe
             .components()
             .filter_map(|component| component.as_os_str().to_str())
@@ -127,13 +220,179 @@ impl PipTool {
                 .any(|pair| pair[0] == parent && pair[1] == child)
         };
         if under("uv", "tools") {
-            Self::Uv
+            Some(Self::Uv)
         } else if under("pipx", "venvs") {
-            Self::Pipx
+            Some(Self::Pipx)
+        } else if has_matching_dist_info_record(exe, version) {
+            Some(Self::Pip)
         } else {
-            Self::Pip
+            None
         }
     }
+}
+
+/// True when `exe` lives in `<prefix>/bin/` and `<prefix>` contains a
+/// `clickhousectl-<version>.dist-info/RECORD` under Python's site/dist-packages
+/// whose entry resolves to `exe` with a matching byte size and SHA-256 digest.
+///
+/// Checking the version and `RECORD` digest prevents a standalone binary
+/// installed into a shared prefix (such as `~/.local/bin` from `install.sh`,
+/// which overlaps with `pip install --user`) from being misdetected as
+/// pip-managed due to a leftover `.dist-info` directory.
+fn has_matching_dist_info_record(exe: &Path, version: &str) -> bool {
+    let Some(bin_dir) = exe.parent() else {
+        return false;
+    };
+    if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+        return false;
+    }
+    let Some(prefix) = bin_dir.parent() else {
+        return false;
+    };
+    let Ok(exe_meta) = fs::metadata(exe) else {
+        return false;
+    };
+    if !exe_meta.is_file() {
+        return false;
+    }
+    let exe_size = exe_meta.len();
+    let canonical_exe = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let dist_info_name = format!("clickhousectl-{version}.dist-info");
+    // Hash the binary lazily, only if a RECORD entry matches both path and size.
+    let mut cached_sha256: Option<Option<String>> = None;
+
+    for lib_name in ["lib", "lib64"] {
+        let Ok(lib_entries) = fs::read_dir(prefix.join(lib_name)) else {
+            continue;
+        };
+        for lib_entry in lib_entries.flatten() {
+            let name = lib_entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if !name.starts_with("python") && !name.starts_with("pypy") {
+                continue;
+            }
+            let python_dir = lib_entry.path();
+            for pkg_dir_name in ["site-packages", "dist-packages"] {
+                let pkg_dir = python_dir.join(pkg_dir_name);
+                let record_path = pkg_dir.join(&dist_info_name).join("RECORD");
+                let Ok(record) = fs::read_to_string(&record_path) else {
+                    continue;
+                };
+                if record_owns_exe(
+                    &record,
+                    &pkg_dir,
+                    &canonical_exe,
+                    exe_size,
+                    &mut cached_sha256,
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// True when `record` (PEP 376 CSV) contains an entry that resolves from
+/// `pkg_dir` to `canonical_exe` with matching byte size and `sha256=` digest.
+fn record_owns_exe(
+    record: &str,
+    pkg_dir: &Path,
+    canonical_exe: &Path,
+    exe_size: u64,
+    cached_sha256: &mut Option<Option<String>>,
+) -> bool {
+    for line in record.lines() {
+        let Some((recorded_path, hash_str, size_str)) = parse_record_line(line) else {
+            continue;
+        };
+        if size_str.parse::<u64>().ok() != Some(exe_size) {
+            continue;
+        }
+        if !hash_str.starts_with("sha256=") {
+            continue;
+        }
+        if !record_path_matches_exe(pkg_dir, &recorded_path, canonical_exe) {
+            continue;
+        }
+        let actual = cached_sha256.get_or_insert_with(|| file_sha256_record(canonical_exe));
+        if actual.as_deref() == Some(hash_str) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parse a single PEP 376 `RECORD` CSV row (`path,hash,size`).
+fn parse_record_line(line: &str) -> Option<(String, &str, &str)> {
+    let (rest, size_str) = line.rsplit_once(',')?;
+    let (path_field, hash_str) = rest.rsplit_once(',')?;
+    let path = if let Some(inner) = path_field
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+    {
+        inner.replace("\"\"", "\"")
+    } else {
+        path_field.to_owned()
+    };
+    if path.is_empty() {
+        return None;
+    }
+    Some((path, hash_str, size_str))
+}
+
+/// Check whether `recorded_path` (relative to `pkg_dir`, or absolute) resolves
+/// to `canonical_exe`. Normalizes `..` lexically first to match how `pip` /
+/// `installer` construct relative `RECORD` paths with `os.path.relpath`, then
+/// falls back to direct canonicalization.
+fn record_path_matches_exe(pkg_dir: &Path, recorded_path: &str, canonical_exe: &Path) -> bool {
+    let joined = pkg_dir.join(recorded_path);
+    let lexical = normalize_lexical(&joined);
+    if fs::canonicalize(&lexical).ok().as_deref() == Some(canonical_exe) {
+        return true;
+    }
+    fs::canonicalize(&joined).ok().as_deref() == Some(canonical_exe)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => out.push(component.as_os_str()),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Compute a file's PEP 376 `RECORD` digest (`sha256=<urlsafe-base64-no-pad>`).
+fn file_sha256_record(path: &Path) -> Option<String> {
+    use base64::Engine as _;
+    use sha2::{Digest, Sha256};
+    use std::io::Read as _;
+
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize());
+    Some(format!("sha256={encoded}"))
 }
 
 #[derive(Serialize)]
@@ -911,31 +1170,63 @@ mod tests {
         assert_eq!(value["latest_version"], "0.5.0");
     }
 
+    fn write_pip_layout(
+        prefix: &Path,
+        rel_pkg_dir: &str,
+        dist_info_version: &str,
+        binary_bytes: &[u8],
+        recorded_bytes: Option<&[u8]>,
+        recorded_path: &str,
+    ) -> PathBuf {
+        let bin_dir = prefix.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("clickhousectl");
+        fs::write(&exe, binary_bytes).unwrap();
+
+        let dist_info_dir = prefix
+            .join(rel_pkg_dir)
+            .join(format!("clickhousectl-{dist_info_version}.dist-info"));
+        fs::create_dir_all(&dist_info_dir).unwrap();
+        if let Some(bytes) = recorded_bytes {
+            use base64::Engine as _;
+            use sha2::{Digest, Sha256};
+            let digest =
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(bytes));
+            let record = format!(
+                "{recorded_path},sha256={digest},{}\nclickhousectl-{dist_info_version}.dist-info/RECORD,,\n",
+                bytes.len()
+            );
+            fs::write(dist_info_dir.join("RECORD"), record).unwrap();
+        }
+        exe
+    }
+
     #[test]
-    fn install_channel_comes_from_the_wheel_feature_or_the_npm_marker() {
+    fn install_channel_comes_from_the_install_layout_or_the_npm_marker() {
         use std::ffi::OsStr;
-        let plain = Path::new("/home/u/.local/bin/clickhousectl");
+        const VERSION: &str = "0.6.1";
+        let temp = tempfile::tempdir().unwrap();
+        let plain = temp.path().join("bin/clickhousectl");
         let detect = InstallChannel::detect;
-        assert_eq!(detect(false, None, Some(plain)), InstallChannel::Standalone);
         assert_eq!(
-            detect(false, Some(OsStr::new("npm")), Some(plain)),
+            detect(None, Some(&plain), VERSION),
+            InstallChannel::Standalone
+        );
+        assert_eq!(detect(None, None, VERSION), InstallChannel::Standalone);
+        assert_eq!(
+            detect(Some(OsStr::new("npm")), Some(&plain), VERSION),
             InstallChannel::Npm
         );
         // Only the exact marker counts.
         for marker in ["", "NPM", "pip", "tarball"] {
             assert_eq!(
-                detect(false, Some(OsStr::new(marker)), Some(plain)),
+                detect(Some(OsStr::new(marker)), Some(&plain), VERSION),
                 InstallChannel::Standalone,
                 "{marker:?}"
             );
         }
-        // A wheel build is pip-owned whatever the environment says; the
-        // executable's location tells uv and pipx apart from pip.
+        // uv and pipx tool paths are detected directly from their path.
         for (exe, tool) in [
-            (
-                "/usr/lib/python3/site-packages/../bin/clickhousectl",
-                PipTool::Pip,
-            ),
             (
                 "/home/u/.local/share/uv/tools/clickhousectl/bin/clickhousectl",
                 PipTool::Uv,
@@ -946,12 +1237,429 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                detect(true, Some(OsStr::new("npm")), Some(Path::new(exe))),
+                detect(Some(OsStr::new("npm")), Some(Path::new(exe)), VERSION),
                 InstallChannel::Pip(tool),
                 "{exe}"
             );
         }
-        assert_eq!(detect(true, None, None), InstallChannel::Pip(PipTool::Pip));
+
+        // Plain pip installs are detected by a matching clickhousectl-<version>.dist-info/RECORD
+        // across standard venv, macOS --user, Debian dist-packages, lib64, and PyPy layouts.
+        let payload = b"fake clickhousectl binary bytes";
+        for rel_pkg_dir in [
+            "lib/python3.12/site-packages",
+            "lib/python/site-packages",
+            "lib/python3.12/dist-packages",
+            "lib64/python3.11/site-packages",
+            "lib/pypy3.10/site-packages",
+        ] {
+            let prefix = tempfile::tempdir().unwrap();
+            let exe = write_pip_layout(
+                prefix.path(),
+                rel_pkg_dir,
+                VERSION,
+                payload,
+                Some(payload),
+                "../../../bin/clickhousectl",
+            );
+            assert_eq!(
+                detect(Some(OsStr::new("npm")), Some(&exe), VERSION),
+                InstallChannel::Pip(PipTool::Pip),
+                "{rel_pkg_dir}"
+            );
+        }
+
+        // CSV-quoted and absolute RECORD paths are also accepted.
+        let quoted_parent = tempfile::tempdir().unwrap();
+        let quoted_prefix = quoted_parent.path().join("with,comma");
+        let quoted_exe = write_pip_layout(
+            &quoted_prefix,
+            "lib/python3.12/site-packages",
+            VERSION,
+            payload,
+            Some(payload),
+            &format!("\"{}\"", quoted_prefix.join("bin/clickhousectl").display()),
+        );
+        assert_eq!(
+            detect(None, Some(&quoted_exe), VERSION),
+            InstallChannel::Pip(PipTool::Pip)
+        );
+
+        // Unrelated dist-info directories or non-bin parents do not trigger pip.
+        let unrelated = tempfile::tempdir().unwrap();
+        fs::create_dir_all(unrelated.path().join("bin")).unwrap();
+        let unrelated_exe = unrelated.path().join("bin/clickhousectl");
+        fs::write(&unrelated_exe, payload).unwrap();
+        fs::create_dir_all(
+            unrelated
+                .path()
+                .join("lib/python3.12/site-packages/other-1.0.0.dist-info"),
+        )
+        .unwrap();
+        assert_eq!(
+            detect(None, Some(&unrelated_exe), VERSION),
+            InstallChannel::Standalone
+        );
+        let non_bin = tempfile::tempdir().unwrap();
+        fs::create_dir_all(non_bin.path().join("vendor")).unwrap();
+        let non_bin_exe = non_bin.path().join("vendor/clickhousectl");
+        fs::write(&non_bin_exe, payload).unwrap();
+        fs::create_dir_all(
+            non_bin
+                .path()
+                .join("lib/python3.12/site-packages/clickhousectl-0.6.1.dist-info"),
+        )
+        .unwrap();
+        assert_eq!(
+            detect(None, Some(&non_bin_exe), VERSION),
+            InstallChannel::Standalone
+        );
+    }
+
+    #[test]
+    fn leftover_or_mismatched_dist_info_does_not_mark_standalone_binary_as_pip() {
+        const VERSION: &str = "0.6.1";
+        let standalone = b"standalone clickhousectl binary v0.6.1";
+
+        // Stale dist-info from an older pip install in the same prefix (e.g. ~/.local).
+        let older_version = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            older_version.path(),
+            "lib/python3.12/site-packages",
+            "0.6.0",
+            standalone,
+            Some(standalone),
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info whose RECORD has a different byte size.
+        let wrong_size = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            wrong_size.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            Some(b"older pip binary"),
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info whose RECORD has the same byte size but a different digest.
+        let mut altered = standalone.to_vec();
+        altered[0] ^= 0xff;
+        let wrong_hash = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            wrong_hash.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            Some(&altered),
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info with no RECORD file.
+        let missing_record = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            missing_record.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            None,
+            "../../../bin/clickhousectl",
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Same-version dist-info whose RECORD lists a different target file.
+        let wrong_target = tempfile::tempdir().unwrap();
+        let exe = write_pip_layout(
+            wrong_target.path(),
+            "lib/python3.12/site-packages",
+            VERSION,
+            standalone,
+            Some(standalone),
+            "../../../bin/other-binary",
+        );
+        fs::write(wrong_target.path().join("bin/other-binary"), standalone).unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+    }
+
+    fn write_homebrew_cask_layout(
+        prefix: &Path,
+        cask_version: &str,
+        rel_binary: &str,
+        metadata_version: Option<&str>,
+        receipt_tap: Option<&str>,
+    ) -> PathBuf {
+        let cask_dir = prefix.join("Caskroom/clickhousectl");
+        let exe = cask_dir.join(cask_version).join(rel_binary);
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"fake clickhousectl binary").unwrap();
+        if let Some(meta_ver) = metadata_version {
+            let meta_dir = cask_dir
+                .join(".metadata")
+                .join(meta_ver)
+                .join("20261201000000.000/Casks");
+            fs::create_dir_all(&meta_dir).unwrap();
+            fs::write(
+                meta_dir.join("clickhousectl.rb"),
+                "cask \"clickhousectl\" do\nend\n",
+            )
+            .unwrap();
+        }
+        if let Some(tap) = receipt_tap {
+            let meta_root = cask_dir.join(".metadata");
+            fs::create_dir_all(&meta_root).unwrap();
+            let receipt = serde_json::json!({
+                "homebrew_version": "7.0.0",
+                "source": { "tap": tap, "version": cask_version }
+            });
+            fs::write(
+                meta_root.join("INSTALL_RECEIPT.json"),
+                serde_json::to_string(&receipt).unwrap(),
+            )
+            .unwrap();
+        }
+        exe
+    }
+
+    fn write_homebrew_cellar_layout(
+        prefix: &Path,
+        formula_version: &str,
+        receipt: Option<&str>,
+    ) -> PathBuf {
+        let version_dir = prefix.join("Cellar/clickhousectl").join(formula_version);
+        let bin_dir = version_dir.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("clickhousectl");
+        fs::write(&exe, b"fake clickhousectl binary").unwrap();
+        if let Some(contents) = receipt {
+            fs::write(version_dir.join("INSTALL_RECEIPT.json"), contents).unwrap();
+        }
+        exe
+    }
+
+    #[test]
+    fn homebrew_cask_and_cellar_installs_are_detected_across_prefixes() {
+        use std::ffi::OsStr;
+        const VERSION: &str = "0.6.1";
+
+        // Caskroom across macOS Apple Silicon, macOS Intel, Linuxbrew, and custom prefixes.
+        for (rel_prefix, rel_binary) in [
+            (
+                "opt/homebrew",
+                "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            ),
+            (
+                "usr/local",
+                "clickhousectl-x86_64-apple-darwin-v0.6.1/clickhousectl",
+            ),
+            (
+                "home/linuxbrew/.linuxbrew",
+                "clickhousectl-x86_64-unknown-linux-musl-v0.6.1/clickhousectl",
+            ),
+            ("custom/brew-prefix", "clickhousectl"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let prefix = root.path().join(rel_prefix);
+            let exe = write_homebrew_cask_layout(
+                &prefix,
+                VERSION,
+                rel_binary,
+                Some(VERSION),
+                Some("clickhouse/tap"),
+            );
+            // Path-based Homebrew detection wins over an inherited npm marker.
+            assert_eq!(
+                InstallChannel::detect(Some(OsStr::new("npm")), Some(&exe), VERSION),
+                InstallChannel::Homebrew(HomebrewTap::ClickHouseTap),
+                "{rel_prefix}"
+            );
+        }
+
+        // Caskroom without INSTALL_RECEIPT.json (older Homebrew) still detects the tap cask.
+        let older_cask = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            older_cask.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            Some(VERSION),
+            None,
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Homebrew(HomebrewTap::ClickHouseTap)
+        );
+
+        // Caskroom installed from homebrew/cask uses the unqualified upgrade command.
+        let official_cask = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            official_cask.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            Some(VERSION),
+            Some("homebrew/cask"),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Homebrew(HomebrewTap::Official)
+        );
+
+        // Cellar formula install from clickhouse/tap (e.g. legacy v0.3.1).
+        let tap_cellar = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(
+            tap_cellar.path(),
+            "0.3.1",
+            Some(r#"{"homebrew_version":"4.4.0","source":{"tap":"clickhouse/tap"}}"#),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), "0.3.1"),
+            InstallChannel::Homebrew(HomebrewTap::ClickHouseTap)
+        );
+
+        // Cellar formula install from homebrew/core uses the unqualified upgrade command.
+        let core_cellar = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(
+            core_cellar.path(),
+            VERSION,
+            Some(r#"{"homebrew_version":"7.0.0","source":{"tap":"homebrew/core"}}"#),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Homebrew(HomebrewTap::Official)
+        );
+    }
+
+    #[test]
+    fn non_homebrew_directories_named_caskroom_or_cellar_are_not_misdetected() {
+        const VERSION: &str = "0.6.1";
+
+        // Caskroom path without .metadata/<version>/ directory.
+        let no_metadata = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            no_metadata.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            None,
+            None,
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Caskroom path where only a different version has .metadata/.
+        let mismatched_metadata = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            mismatched_metadata.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            Some("0.6.0"),
+            Some("clickhouse/tap"),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Caskroom path where .metadata/<version> is a file rather than a directory.
+        let file_metadata = tempfile::tempdir().unwrap();
+        let exe =
+            write_homebrew_cask_layout(file_metadata.path(), VERSION, "clickhousectl", None, None);
+        let meta_root = file_metadata
+            .path()
+            .join("Caskroom/clickhousectl/.metadata");
+        fs::create_dir_all(&meta_root).unwrap();
+        fs::write(meta_root.join(VERSION), b"not a dir").unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Binary placed inside .metadata itself is not a staged cask binary.
+        let inside_metadata = tempfile::tempdir().unwrap();
+        let meta_exe = inside_metadata
+            .path()
+            .join("Caskroom/clickhousectl/.metadata/0.6.1/clickhousectl");
+        fs::create_dir_all(meta_exe.parent().unwrap()).unwrap();
+        fs::write(&meta_exe, b"fake").unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&meta_exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Cellar path without INSTALL_RECEIPT.json.
+        let no_receipt = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(no_receipt.path(), VERSION, None);
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Cellar path where INSTALL_RECEIPT.json is a directory rather than a file.
+        let dir_receipt = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(dir_receipt.path(), VERSION, None);
+        fs::create_dir_all(
+            dir_receipt
+                .path()
+                .join("Cellar/clickhousectl")
+                .join(VERSION)
+                .join("INSTALL_RECEIPT.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Cellar path outside bin/ does not match formula detection.
+        let non_bin_cellar = tempfile::tempdir().unwrap();
+        let non_bin_exe = non_bin_cellar
+            .path()
+            .join("Cellar/clickhousectl")
+            .join(VERSION)
+            .join("libexec/clickhousectl");
+        fs::create_dir_all(non_bin_exe.parent().unwrap()).unwrap();
+        fs::write(&non_bin_exe, b"fake").unwrap();
+        fs::write(
+            non_bin_cellar
+                .path()
+                .join("Cellar/clickhousectl")
+                .join(VERSION)
+                .join("INSTALL_RECEIPT.json"),
+            r#"{"source":{"tap":"clickhouse/tap"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&non_bin_exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Standalone ~/.local/bin install.
+        let standalone = tempfile::tempdir().unwrap();
+        let standalone_exe = standalone.path().join(".local/bin/clickhousectl");
+        fs::create_dir_all(standalone_exe.parent().unwrap()).unwrap();
+        fs::write(&standalone_exe, b"fake").unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&standalone_exe), VERSION),
+            InstallChannel::Standalone
+        );
     }
 
     #[test]
@@ -977,6 +1685,16 @@ mod tests {
                 InstallChannel::Pip(PipTool::Pipx),
                 "pipx",
                 "pipx upgrade clickhousectl",
+            ),
+            (
+                InstallChannel::Homebrew(HomebrewTap::ClickHouseTap),
+                "homebrew",
+                "brew upgrade clickhouse/tap/clickhousectl",
+            ),
+            (
+                InstallChannel::Homebrew(HomebrewTap::Official),
+                "homebrew",
+                "brew upgrade clickhousectl",
             ),
         ] {
             let err = channel.ensure_self_updatable().unwrap_err();

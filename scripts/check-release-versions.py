@@ -21,6 +21,12 @@ TAG_RE = re.compile(r"\Av([0-9]+\.[0-9]+\.[0-9]+)\Z")
 CLI_MANIFEST = "crates/clickhousectl/Cargo.toml"
 API_MANIFEST = "crates/clickhouse-cloud-api/Cargo.toml"
 NPM_MANIFEST = "npm/package.json"
+NPM_PLATFORM_PACKAGES = (
+    "clickhousectl-darwin-arm64",
+    "clickhousectl-darwin-x64",
+    "clickhousectl-linux-arm64",
+    "clickhousectl-linux-x64",
+)
 LOCKFILE = "Cargo.lock"
 WORKSPACE_PACKAGES = ("clickhousectl", "clickhouse-cloud-api")
 
@@ -40,6 +46,9 @@ def read_versions(root: Path) -> dict[str, str | None]:
 
     dep = cli.get("dependencies", {}).get("clickhouse-cloud-api")
     dep_version = dep.get("version") if isinstance(dep, dict) else dep
+    optional_deps = npm.get("optionalDependencies")
+    if not isinstance(optional_deps, dict):
+        optional_deps = {}
     # Workspace members are the lockfile entries without a registry source.
     locked = {
         package["name"]: package.get("version")
@@ -52,6 +61,12 @@ def read_versions(root: Path) -> dict[str, str | None]:
         f"{CLI_MANIFEST} dependencies.clickhouse-cloud-api.version": dep_version,
         f"{API_MANIFEST} package.version": api.get("package", {}).get("version"),
         f"{NPM_MANIFEST} version": npm.get("version"),
+        **{
+            f"{NPM_MANIFEST} optionalDependencies.{name}": (
+                optional_deps.get(name) if isinstance(optional_deps.get(name), str) else None
+            )
+            for name in NPM_PLATFORM_PACKAGES
+        },
         **{f"{LOCKFILE} {name}": locked.get(name) for name in WORKSPACE_PACKAGES},
     }
 

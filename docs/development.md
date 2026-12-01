@@ -28,7 +28,7 @@ Features that depend on unreleased ClickHouse Cloud capabilities can be merged b
    experimental = ["my-feature"]
    my-feature = ["clickhouse-cloud-api/my-feature"]
    ```
-   Never enable `experimental` in `default`, and never use `--all-features` to build experimental binaries (which would also enable `debug-log`, `channel-pip`, and `deprecated-fields`).
+   Never enable `experimental` in `default`, and never use `--all-features` to build experimental binaries (which would also enable `debug-log` and `deprecated-fields`).
 2. Keep gated code building, linted, and tested with `cargo clippy -p clickhousectl --all-targets --features experimental -- -D warnings` and `cargo test -p clickhousectl --features experimental`.
 3. When the feature is ready for general availability, remove its `#[cfg(feature = "...")]` gates and remove it from `experimental`.
 
@@ -72,10 +72,9 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 ## macOS build provenance
 
-Call `macos-build.yml` by its full merged commit SHA. It takes no inputs or
-secrets. `release.yml` does not call the builder yet; signing remains disabled.
-Build jobs have no OIDC or AWS credentials. A separate job attests the raw
-binaries and their receipt.
+`release.yml` calls `macos-build.yml` by its full merged commit SHA, with no
+inputs or secrets. Build jobs have no OIDC or AWS credentials. A separate job
+attests the raw binaries and their receipt.
 
 Source must be a pushed `vX.Y.Z` tag naming an exact reviewed PR merge into
 `main` or a single-level `release/*` branch. The released tree must equal the
@@ -123,6 +122,45 @@ python3 builder/scripts/release_artifacts.py verify \
 
 Before enabling signing, complete an authorized-tag build and receipt verification.
 Do not bypass a failed check or publish unsigned as a fallback.
+
+## First signed release
+
+The standard release uses `_build-binaries.yml` for Linux archives and smoke
+tests. Only the pinned `macos-build.yml` produces macOS signing inputs.
+
+For an approved tag push, use the `macos-build` job's receipt artifact ID and
+the release run ID to start the manual workflow in `ClickHouse/macos-signing`.
+Leave the public run waiting at `signed-release-publish`. A source PR merge or
+an uploaded unsigned artifact does not authorize publication.
+
+After the private workflow accepts the Apple submission and both native
+checks pass, a maintainer moves the exact `macos-release.zip` artifact to an
+approved private S3 staging location. Set `MACOS_RELEASE_BUNDLE_URL` as a
+temporary, GET-only presigned URL in the `signed-release-publish` environment.
+This is access to one object, not a token for the private repository.
+
+Set `MACOS_RELEASE_SIGNER_SHA` and `MACOS_RELEASE_LEAF_SHA256` from the
+reviewed signer and certificate pins, not the bundle. Product Security
+verifies the independent signing audit, matches it to the private
+run, records that decision, and sets `MACOS_RELEASE_AUDITED_BUNDLE_SHA256`
+from the private job before approving the protected environment. Require a
+reviewer distinct from the trigger actor and disable admin bypass. Remove the
+short-lived URL and audited bundle digest after use.
+
+The gate checks the bundle, tag, source SHA, release run, actual receipt
+attempt, signer, certificate, accepted notarization, and both native receipts.
+The signing evidence stays private. The public Actions artifact and GitHub
+release contain only the verified archives and `SHA256SUMS`. Every publisher
+depends on the gate. S3 retries accept existing bytes only if identical.
+On a failed-job rerun, reuse the approved artifact IDs and hashes. A full
+rerun creates new build evidence and needs a fresh approval; it must not
+overwrite a different existing S3 release.
+
+This cutover retains Linux PyPI wheels. The macOS wheels contain a different
+`channel-pip` binary and cannot use the verified release binaries. The publish
+gate stays closed unless maintainers approve Linux-only PyPI scope and set
+`MACOS_RELEASE_PYPI_SCOPE=linux-only` in the protected environment.
+Do not push a proof tag through the legacy release workflow.
 
 ## Local tests
 
