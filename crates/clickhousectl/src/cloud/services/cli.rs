@@ -488,7 +488,7 @@ CONTEXT FOR AGENTS:
         command: UpgradeWindowCommands,
     },
 
-    /// Manage replica aware routing (Beta)
+    /// Manage replica aware routing
     #[command(
         name = "replica-aware-routing",
         after_help = "\
@@ -869,14 +869,14 @@ pub enum UpgradeWindowCommands {
 
 #[derive(Subcommand)]
 pub enum ReplicaAwareRoutingCommands {
-    /// Get replica aware routing settings (Beta)
+    /// Get replica aware routing settings
     Get {
         /// Service ID
         #[command(flatten)]
         service_id: NameSelector,
     },
 
-    /// Update replica aware routing settings (Beta)
+    /// Update replica aware routing settings
     #[command(group(
         ArgGroup::new("routing_change")
             .required(true)
