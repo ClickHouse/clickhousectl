@@ -41,6 +41,8 @@ enum InstallChannel {
     Npm,
     /// The PyPI wheel, installed by pip, uv or pipx.
     Pip(PipTool),
+    /// A Homebrew Cask or Formula install.
+    Homebrew(HomebrewTap),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,11 +52,19 @@ enum PipTool {
     Pipx,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HomebrewTap {
+    /// Installed from `clickhouse/tap` (default when tap metadata is absent or custom).
+    ClickHouseTap,
+    /// Installed from `homebrew/cask` or `homebrew/core`.
+    Official,
+}
+
 impl InstallChannel {
     /// The channel of the running binary: npm marks the environment of the
-    /// binary it spawns; pip, uv and pipx installs are detected from the
-    /// canonical executable's path and sibling `.dist-info/RECORD` metadata so
-    /// PyPI wheels ship the exact same binary as the release archives.
+    /// binary it spawns; Homebrew and pip/uv/pipx installs are detected from
+    /// the canonical executable's path and sibling package-manager metadata so
+    /// every channel ships the exact same signed binary as the release archives.
     fn current() -> Self {
         let exe = std::env::current_exe()
             .ok()
@@ -67,6 +77,9 @@ impl InstallChannel {
     }
 
     fn detect(marker: Option<&std::ffi::OsStr>, exe: Option<&Path>, version: &str) -> Self {
+        if let Some(tap) = exe.and_then(HomebrewTap::detect_from_exe) {
+            return Self::Homebrew(tap);
+        }
         if let Some(tool) = exe.and_then(|exe| PipTool::detect_from_exe(exe, version)) {
             return Self::Pip(tool);
         }
@@ -84,6 +97,7 @@ impl InstallChannel {
             Self::Pip(PipTool::Pip) => Some("pip"),
             Self::Pip(PipTool::Uv) => Some("uv"),
             Self::Pip(PipTool::Pipx) => Some("pipx"),
+            Self::Homebrew(_) => Some("homebrew"),
         }
     }
 
@@ -95,6 +109,10 @@ impl InstallChannel {
             Self::Pip(PipTool::Pip) => "pip install --upgrade clickhousectl",
             Self::Pip(PipTool::Uv) => "uv tool upgrade clickhousectl",
             Self::Pip(PipTool::Pipx) => "pipx upgrade clickhousectl",
+            Self::Homebrew(HomebrewTap::ClickHouseTap) => {
+                "brew upgrade clickhouse/tap/clickhousectl"
+            }
+            Self::Homebrew(HomebrewTap::Official) => "brew upgrade clickhousectl",
         }
     }
 
@@ -107,6 +125,80 @@ impl InstallChannel {
                 manager,
                 command: self.upgrade_command(),
             }),
+        }
+    }
+}
+
+impl HomebrewTap {
+    /// Detect a Homebrew Cask or Formula install from the canonicalized
+    /// executable path:
+    /// - Cask: `<prefix>/Caskroom/clickhousectl/<version>/...` with a sibling
+    ///   `<prefix>/Caskroom/clickhousectl/.metadata/<version>/` directory.
+    /// - Formula: `<prefix>/Cellar/clickhousectl/<version>/bin/<exe>` with a
+    ///   sibling `<prefix>/Cellar/clickhousectl/<version>/INSTALL_RECEIPT.json`
+    ///   file.
+    fn detect_from_exe(exe: &Path) -> Option<Self> {
+        Self::detect_cask(exe).or_else(|| Self::detect_formula(exe))
+    }
+
+    fn detect_cask(exe: &Path) -> Option<Self> {
+        let mut child = exe.parent()?;
+        while let Some(cask_dir) = child.parent() {
+            if cask_dir.file_name() == Some(std::ffi::OsStr::new("clickhousectl"))
+                && cask_dir.parent().and_then(Path::file_name)
+                    == Some(std::ffi::OsStr::new("Caskroom"))
+            {
+                let cask_version = child.file_name()?;
+                if cask_version != std::ffi::OsStr::new(".metadata") {
+                    let metadata_root = cask_dir.join(".metadata");
+                    if fs::metadata(metadata_root.join(cask_version))
+                        .is_ok_and(|meta| meta.is_dir())
+                    {
+                        return Some(Self::from_receipt(
+                            &metadata_root.join("INSTALL_RECEIPT.json"),
+                        ));
+                    }
+                }
+            }
+            child = cask_dir;
+        }
+        None
+    }
+
+    fn detect_formula(exe: &Path) -> Option<Self> {
+        let bin_dir = exe.parent()?;
+        if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+            return None;
+        }
+        let version_dir = bin_dir.parent()?;
+        let formula_dir = version_dir.parent()?;
+        let cellar_dir = formula_dir.parent()?;
+        if formula_dir.file_name() != Some(std::ffi::OsStr::new("clickhousectl"))
+            || cellar_dir.file_name() != Some(std::ffi::OsStr::new("Cellar"))
+        {
+            return None;
+        }
+        let receipt_path = version_dir.join("INSTALL_RECEIPT.json");
+        if !fs::metadata(&receipt_path).is_ok_and(|meta| meta.is_file()) {
+            return None;
+        }
+        Some(Self::from_receipt(&receipt_path))
+    }
+
+    fn from_receipt(receipt_path: &Path) -> Self {
+        let Ok(contents) = fs::read_to_string(receipt_path) else {
+            return Self::ClickHouseTap;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&contents) else {
+            return Self::ClickHouseTap;
+        };
+        match json
+            .get("source")
+            .and_then(|source| source.get("tap"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("homebrew/core" | "homebrew/cask") => Self::Official,
+            _ => Self::ClickHouseTap,
         }
     }
 }
@@ -1308,6 +1400,268 @@ mod tests {
         );
     }
 
+    fn write_homebrew_cask_layout(
+        prefix: &Path,
+        cask_version: &str,
+        rel_binary: &str,
+        metadata_version: Option<&str>,
+        receipt_tap: Option<&str>,
+    ) -> PathBuf {
+        let cask_dir = prefix.join("Caskroom/clickhousectl");
+        let exe = cask_dir.join(cask_version).join(rel_binary);
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"fake clickhousectl binary").unwrap();
+        if let Some(meta_ver) = metadata_version {
+            let meta_dir = cask_dir
+                .join(".metadata")
+                .join(meta_ver)
+                .join("20261201000000.000/Casks");
+            fs::create_dir_all(&meta_dir).unwrap();
+            fs::write(
+                meta_dir.join("clickhousectl.rb"),
+                "cask \"clickhousectl\" do\nend\n",
+            )
+            .unwrap();
+        }
+        if let Some(tap) = receipt_tap {
+            let meta_root = cask_dir.join(".metadata");
+            fs::create_dir_all(&meta_root).unwrap();
+            let receipt = serde_json::json!({
+                "homebrew_version": "7.0.0",
+                "source": { "tap": tap, "version": cask_version }
+            });
+            fs::write(
+                meta_root.join("INSTALL_RECEIPT.json"),
+                serde_json::to_string(&receipt).unwrap(),
+            )
+            .unwrap();
+        }
+        exe
+    }
+
+    fn write_homebrew_cellar_layout(
+        prefix: &Path,
+        formula_version: &str,
+        receipt: Option<&str>,
+    ) -> PathBuf {
+        let version_dir = prefix.join("Cellar/clickhousectl").join(formula_version);
+        let bin_dir = version_dir.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("clickhousectl");
+        fs::write(&exe, b"fake clickhousectl binary").unwrap();
+        if let Some(contents) = receipt {
+            fs::write(version_dir.join("INSTALL_RECEIPT.json"), contents).unwrap();
+        }
+        exe
+    }
+
+    #[test]
+    fn homebrew_cask_and_cellar_installs_are_detected_across_prefixes() {
+        use std::ffi::OsStr;
+        const VERSION: &str = "0.6.1";
+
+        // Caskroom across macOS Apple Silicon, macOS Intel, Linuxbrew, and custom prefixes.
+        for (rel_prefix, rel_binary) in [
+            (
+                "opt/homebrew",
+                "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            ),
+            (
+                "usr/local",
+                "clickhousectl-x86_64-apple-darwin-v0.6.1/clickhousectl",
+            ),
+            (
+                "home/linuxbrew/.linuxbrew",
+                "clickhousectl-x86_64-unknown-linux-musl-v0.6.1/clickhousectl",
+            ),
+            ("custom/brew-prefix", "clickhousectl"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let prefix = root.path().join(rel_prefix);
+            let exe = write_homebrew_cask_layout(
+                &prefix,
+                VERSION,
+                rel_binary,
+                Some(VERSION),
+                Some("clickhouse/tap"),
+            );
+            // Path-based Homebrew detection wins over an inherited npm marker.
+            assert_eq!(
+                InstallChannel::detect(Some(OsStr::new("npm")), Some(&exe), VERSION),
+                InstallChannel::Homebrew(HomebrewTap::ClickHouseTap),
+                "{rel_prefix}"
+            );
+        }
+
+        // Caskroom without INSTALL_RECEIPT.json (older Homebrew) still detects the tap cask.
+        let older_cask = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            older_cask.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            Some(VERSION),
+            None,
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Homebrew(HomebrewTap::ClickHouseTap)
+        );
+
+        // Caskroom installed from homebrew/cask uses the unqualified upgrade command.
+        let official_cask = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            official_cask.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            Some(VERSION),
+            Some("homebrew/cask"),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Homebrew(HomebrewTap::Official)
+        );
+
+        // Cellar formula install from clickhouse/tap (e.g. legacy v0.3.1).
+        let tap_cellar = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(
+            tap_cellar.path(),
+            "0.3.1",
+            Some(r#"{"homebrew_version":"4.4.0","source":{"tap":"clickhouse/tap"}}"#),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), "0.3.1"),
+            InstallChannel::Homebrew(HomebrewTap::ClickHouseTap)
+        );
+
+        // Cellar formula install from homebrew/core uses the unqualified upgrade command.
+        let core_cellar = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(
+            core_cellar.path(),
+            VERSION,
+            Some(r#"{"homebrew_version":"7.0.0","source":{"tap":"homebrew/core"}}"#),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Homebrew(HomebrewTap::Official)
+        );
+    }
+
+    #[test]
+    fn non_homebrew_directories_named_caskroom_or_cellar_are_not_misdetected() {
+        const VERSION: &str = "0.6.1";
+
+        // Caskroom path without .metadata/<version>/ directory.
+        let no_metadata = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            no_metadata.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            None,
+            None,
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Caskroom path where only a different version has .metadata/.
+        let mismatched_metadata = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cask_layout(
+            mismatched_metadata.path(),
+            VERSION,
+            "clickhousectl-aarch64-apple-darwin-v0.6.1/clickhousectl",
+            Some("0.6.0"),
+            Some("clickhouse/tap"),
+        );
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Caskroom path where .metadata/<version> is a file rather than a directory.
+        let file_metadata = tempfile::tempdir().unwrap();
+        let exe =
+            write_homebrew_cask_layout(file_metadata.path(), VERSION, "clickhousectl", None, None);
+        let meta_root = file_metadata
+            .path()
+            .join("Caskroom/clickhousectl/.metadata");
+        fs::create_dir_all(&meta_root).unwrap();
+        fs::write(meta_root.join(VERSION), b"not a dir").unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Binary placed inside .metadata itself is not a staged cask binary.
+        let inside_metadata = tempfile::tempdir().unwrap();
+        let meta_exe = inside_metadata
+            .path()
+            .join("Caskroom/clickhousectl/.metadata/0.6.1/clickhousectl");
+        fs::create_dir_all(meta_exe.parent().unwrap()).unwrap();
+        fs::write(&meta_exe, b"fake").unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&meta_exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Cellar path without INSTALL_RECEIPT.json.
+        let no_receipt = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(no_receipt.path(), VERSION, None);
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Cellar path where INSTALL_RECEIPT.json is a directory rather than a file.
+        let dir_receipt = tempfile::tempdir().unwrap();
+        let exe = write_homebrew_cellar_layout(dir_receipt.path(), VERSION, None);
+        fs::create_dir_all(
+            dir_receipt
+                .path()
+                .join("Cellar/clickhousectl")
+                .join(VERSION)
+                .join("INSTALL_RECEIPT.json"),
+        )
+        .unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Cellar path outside bin/ does not match formula detection.
+        let non_bin_cellar = tempfile::tempdir().unwrap();
+        let non_bin_exe = non_bin_cellar
+            .path()
+            .join("Cellar/clickhousectl")
+            .join(VERSION)
+            .join("libexec/clickhousectl");
+        fs::create_dir_all(non_bin_exe.parent().unwrap()).unwrap();
+        fs::write(&non_bin_exe, b"fake").unwrap();
+        fs::write(
+            non_bin_cellar
+                .path()
+                .join("Cellar/clickhousectl")
+                .join(VERSION)
+                .join("INSTALL_RECEIPT.json"),
+            r#"{"source":{"tap":"clickhouse/tap"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&non_bin_exe), VERSION),
+            InstallChannel::Standalone
+        );
+
+        // Standalone ~/.local/bin install.
+        let standalone = tempfile::tempdir().unwrap();
+        let standalone_exe = standalone.path().join(".local/bin/clickhousectl");
+        fs::create_dir_all(standalone_exe.parent().unwrap()).unwrap();
+        fs::write(&standalone_exe, b"fake").unwrap();
+        assert_eq!(
+            InstallChannel::detect(None, Some(&standalone_exe), VERSION),
+            InstallChannel::Standalone
+        );
+    }
+
     #[test]
     fn package_managed_channels_refuse_self_update_with_their_upgrade_command() {
         assert!(InstallChannel::Standalone.ensure_self_updatable().is_ok());
@@ -1331,6 +1685,16 @@ mod tests {
                 InstallChannel::Pip(PipTool::Pipx),
                 "pipx",
                 "pipx upgrade clickhousectl",
+            ),
+            (
+                InstallChannel::Homebrew(HomebrewTap::ClickHouseTap),
+                "homebrew",
+                "brew upgrade clickhouse/tap/clickhousectl",
+            ),
+            (
+                InstallChannel::Homebrew(HomebrewTap::Official),
+                "homebrew",
+                "brew upgrade clickhousectl",
             ),
         ] {
             let err = channel.ensure_self_updatable().unwrap_err();

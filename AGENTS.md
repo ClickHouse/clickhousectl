@@ -138,6 +138,9 @@ The MSRV is `rust-version` in the root `[workspace.package]` (`msrv.yml` reads i
 ## Releases
 
 Use the `release` skill (`.agents/skills/release/SKILL.md`); a release needs a manual step in another repo.
+Homebrew Cask distribution is rendered from `homebrew/clickhousectl.rb.tmpl` by `scripts/update-homebrew-cask.py`
+and published to `ClickHouse/homebrew-tap` (`Casks/clickhousectl.rb`) via the `publish-homebrew` job using the
+`HOMEBREW_TAP_DEPLOY_KEY` deploy key secret in the `release-publishing` environment.
 
 ## Git workflow and documentation
 

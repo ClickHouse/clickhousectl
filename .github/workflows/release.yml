@@ -137,7 +137,7 @@ jobs:
   # never visible without its archives. `publish-latest` points
   # `clickhousectl update` and install.sh at it afterwards.
   #
-  # S3 and the GitHub/npm/PyPI publishers consume the same gate artifact.
+  # S3 and the GitHub/npm/PyPI/Homebrew publishers consume the same gate artifact.
   upload-builds:
     name: Upload to builds.clickhouse.com
     needs: signed-release
@@ -516,3 +516,48 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: wheels
+
+  # Renders Casks/clickhousectl.rb from the authorized release SHA256SUMS,
+  # verifies every builds.clickhouse.com URL serves those exact bytes, and
+  # pushes the updated cask to ClickHouse/homebrew-tap over SSH.
+  publish-homebrew:
+    name: Publish to Homebrew tap
+    needs: [preflight, release, signed-release]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    environment: release-publishing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.signed-release.outputs.artifact-id }}
+          digest-mismatch: error
+          path: release-assets
+
+      - name: Verify release checksums
+        working-directory: release-assets
+        run: sha256sum --check --strict SHA256SUMS
+
+      - name: Render, verify, and publish Homebrew cask
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          cask_file=$(mktemp)
+          trap 'rm -f "$cask_file"' EXIT
+          python3 scripts/update-homebrew-cask.py \
+            --assets release-assets \
+            --tag "${GITHUB_REF_NAME}" \
+            --out "$cask_file"
+          ruby -c "$cask_file"
+          python3 scripts/update-homebrew-cask.py \
+            --assets release-assets \
+            --tag "${GITHUB_REF_NAME}" \
+            --verify-mirror \
+            --push

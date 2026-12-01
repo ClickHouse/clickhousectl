@@ -8,16 +8,19 @@ description: Releases a new `clickhousectl` and `clickhouse-cloud-api` version �
 One tag publishes everything. `.github/workflows/release.yml` runs on a `v*` tag push: **Check release versions**
 → build → smoke tests →
 **Upload to builds.clickhouse.com** (also writes `SHA256SUMS` and the provenance attestation) → **Create Release**
-(the GitHub release with its `.tar.gz` assets and `SHA256SUMS`) → **Publish latest.txt**, plus crates.io, npm and
-PyPI in separate jobs. crates.io uses a token; npm, PyPI and the S3 upload use OIDC.
+(the GitHub release with its `.tar.gz` assets and `SHA256SUMS`) → **Publish latest.txt**, plus crates.io, npm,
+PyPI, and Homebrew tap (`ClickHouse/homebrew-tap`) in separate jobs. crates.io uses a token; Homebrew tap uses
+`HOMEBREW_TAP_DEPLOY_KEY` over SSH; npm, PyPI and the S3 upload use OIDC.
 
 The binaries are served from builds.clickhouse.com, not from GitHub. `clickhousectl update` and `install.sh` read
 the latest tag from `https://builds.clickhouse.com/clickhousectl/latest.txt`, then download
 `clickhousectl-<target>-vX.Y.Z.tar.gz` from the same directory. The npm and PyPI publish jobs repackage those exact
 verified archives into platform-specific npm packages (`clickhousectl-{darwin,linux}-{arm64,x64}`) and PEP 427
-wheels, so neither runs a download script on install. The upload runs before **Create Release** so a new release is
-never visible without its archives, and **Publish latest.txt** runs last so `latest.txt` never names a version
-without them.
+wheels, so neither runs a download script on install. **Publish to Homebrew tap** renders `Casks/clickhousectl.rb`
+from `homebrew/clickhousectl.rb.tmpl` and the authorized `SHA256SUMS`, verifies every builds.clickhouse.com URL
+serves those exact bytes, and pushes the updated cask to `ClickHouse/homebrew-tap`. The upload runs before
+**Create Release** so a new release is never visible without its archives, and **Publish latest.txt** runs last so
+`latest.txt` never names a version without them.
 
 `update` and `install.sh` refuse an archive that the GitHub release's `SHA256SUMS` does not vouch for; a release
 without `SHA256SUMS` therefore cannot be installed by the script or `update`. The npm and PyPI packaging jobs also
@@ -92,8 +95,8 @@ cd "$(mktemp -d)" && gh release download vX.Y.Z -R ClickHouse/clickhousectl && s
 gh attestation verify clickhousectl-x86_64-unknown-linux-musl-vX.Y.Z.tar.gz -R ClickHouse/clickhousectl
 ```
 
-Then `clickhousectl update` from an older install should report and install `vX.Y.Z`. Check the crates.io, npm
-and PyPI pages show the new version.
+Then `clickhousectl update` from an older install should report and install `vX.Y.Z`. Check that crates.io, npm,
+PyPI, and `ClickHouse/homebrew-tap` (`Casks/clickhousectl.rb`) show the new version.
 
 ## Checklist
 
@@ -104,5 +107,6 @@ and PyPI pages show the new version.
 - [ ] All four builds.clickhouse.com archives return 200
 - [ ] builds.clickhouse.com/clickhousectl/latest.txt serves vX.Y.Z
 - [ ] The GitHub release has SHA256SUMS, it matches the archives, and `gh attestation verify` passes
+- [ ] `ClickHouse/homebrew-tap` `Casks/clickhousectl.rb` updated to `X.Y.Z` with matching SHA-256 digests
 - [ ] `clickhousectl update` reaches the new version
 ```

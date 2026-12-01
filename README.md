@@ -42,6 +42,7 @@ Other installation options:
 
 | Tool | Command |
 | --- | --- |
+| Homebrew | `brew install clickhouse/tap/clickhousectl` |
 | npm | `npm install -g clickhousectl` or `npx clickhousectl` |
 | uv | `uv tool install clickhousectl` |
 | pipx | `pipx install clickhousectl` |
@@ -56,7 +57,7 @@ clickhousectl update --check
 clickhousectl update
 ```
 
-`update` replaces binaries installed by the script, a download, or Cargo; npm, uv, pipx, and pip installs are upgraded with their package manager, and `update` prints that command.
+`update` replaces binaries installed by the script, a download, or Cargo; Homebrew, npm, uv, pipx, and pip installs are upgraded with their package manager, and `update` prints that command.
 
 The install script and `update` check each downloaded archive against the release's `SHA256SUMS`. See [Release verification](docs/reference/install-verification.md) to check a download or its build attestation yourself.
 

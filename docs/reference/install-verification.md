@@ -8,6 +8,7 @@ Every release publishes a `SHA256SUMS` file and a GitHub build provenance attest
 | --- | --- | --- |
 | Install script (`curl -fsSL https://clickhouse.com/cli \| sh`) | The archive against the GitHub release's `SHA256SUMS`, with `sha256sum` or `shasum -a 256` | Exits 1 and installs nothing, including when `SHA256SUMS` or both tools are missing |
 | `clickhousectl update` | The archive against the GitHub release's `SHA256SUMS`, before extracting it | Exits 1 and leaves the installed binary unchanged; `--json` reports `verification_failed` for a missing entry or a different digest |
+| Homebrew (`brew install clickhouse/tap/clickhousectl`) | The archive against the SHA-256 pinned in `ClickHouse/homebrew-tap`'s `Casks/clickhousectl.rb`; on macOS, Gatekeeper also verifies the Developer ID signature and Apple notarization | Handled by Homebrew |
 | npm, pnpm, Bun | No separate download: the verified binary is inside the platform-specific npm package (`clickhousectl-<os>-<arch>`), published with npm provenance | Handled by the package manager |
 | pip, uv, pipx | No separate download: the binary is inside the wheel that PyPI serves | Handled by the package manager |
 | `cargo install` | Builds from the crates.io source, which Cargo checks against the index checksum | Handled by Cargo |
