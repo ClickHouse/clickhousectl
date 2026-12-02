@@ -29,6 +29,22 @@ support anonymous requirements, and `CLAIMABLE_ORGANIZATION_CREATE` declares
 no permissions. The endpoint is not yet available in production. No existing
 API changes.
 
+The `claim_create` and `claim_get` methods start and read the claim
+of an organization that `claimable_organization_create` made. Both take the
+organization ID and authenticate with the agent key that call returned; the
+endpoints check the key itself and need no permission. `claim_create` sends a
+`ClaimPostRequest` (an empty body) to `POST /v1/claimable/claim/{organizationId}`
+and returns `ApiResponse<Claim>`: a one-time `claim_url` and the organization's
+`expires_at`, which a claim never changes. Each call replaces the previous
+link, and the call answers 409 once the organization is claimed or its
+`expires_at` has passed. `claim_get` reads
+`GET /v1/claimable/claim/{organizationId}` and returns
+`ApiResponse<ClaimStatus>`: `status` (`pending`, `claimed` or `denied`) and
+`claimed_at` when claimed. `status` is a string, so a value added later still
+deserializes. It answers 404 until a claim is started, and when the key belongs
+to another organization. The endpoints are not yet available in production. No
+existing API changes.
+
 ## 0.6.1
 
 The vendored OpenAPI snapshot is refreshed from the live spec.

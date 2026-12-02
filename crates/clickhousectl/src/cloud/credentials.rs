@@ -200,6 +200,21 @@ pub(crate) fn save_claimable_credentials(
     save_credentials_in(&dir, &creds)
 }
 
+/// Replace the saved claimable organisation's expiry, keeping every other
+/// field. `None` removes it: the organisation is claimed and no longer
+/// expires. The lock must be held (see `cloud/claim.rs`).
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn update_claimable_expiry(expires_at: Option<jiff::Timestamp>) -> CloudResult<()> {
+    update_claimable_expiry_in(&init::local_dir()?, expires_at)
+}
+
+#[cfg(feature = "experimental-claimable")]
+fn update_claimable_expiry_in(dir: &Path, expires_at: Option<jiff::Timestamp>) -> CloudResult<()> {
+    let mut creds = load_credentials_from(&dir.join(CREDENTIALS_FILE))?.unwrap_or_default();
+    creds.expires_at = expires_at;
+    save_credentials_in(dir, &creds)
+}
+
 /// Save a management key pair along with the API it belongs to: `api_url` is
 /// the resolved base URL the key was minted or verified against, not whether
 /// `--url` was passed.
@@ -504,6 +519,36 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn updating_the_claimable_expiry_keeps_every_other_field() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".clickhouse");
+        std::fs::create_dir(&dir).unwrap();
+        let saved = serde_json::json!({
+            "api_key": "k", "api_secret": "s",
+            "api_url": "https://api.control-plane.clickhouse-dev.com/v1",
+            "organization_id": "org-1",
+            "expires_at": "2026-12-31T23:59:59Z",
+            "service_query_keys": {"svc-1": {"key_id": "kid"}}
+        });
+        std::fs::write(dir.join(CREDENTIALS_FILE), saved.to_string()).unwrap();
+        let read = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.join(CREDENTIALS_FILE)).unwrap())
+                .unwrap()
+        };
+
+        let later: jiff::Timestamp = "2027-01-01T00:00:00Z".parse().unwrap();
+        update_claimable_expiry_in(&dir, Some(later)).unwrap();
+        let mut expected = saved.clone();
+        expected["expires_at"] = "2027-01-01T00:00:00Z".into();
+        assert_eq!(read(), expected);
+
+        update_claimable_expiry_in(&dir, None).unwrap();
+        expected.as_object_mut().unwrap().remove("expires_at");
+        assert_eq!(read(), expected);
     }
 
     #[test]

@@ -102,6 +102,24 @@ pub const BACKUP_GET_LIST: OperationMetadata = OperationMetadata {
     required_permissions: &["control-plane:service:view-backups"],
 };
 
+/// `POST /v1/claimable/claim/{organizationId}` (`claimCreate`).
+pub const CLAIM_CREATE: OperationMetadata = OperationMetadata {
+    operation_id: "claimCreate",
+    rust_method: "claim_create",
+    method: "POST",
+    path: "/v1/claimable/claim/{organizationId}",
+    required_permissions: &[],
+};
+
+/// `GET /v1/claimable/claim/{organizationId}` (`claimGet`).
+pub const CLAIM_GET: OperationMetadata = OperationMetadata {
+    operation_id: "claimGet",
+    rust_method: "claim_get",
+    method: "GET",
+    path: "/v1/claimable/claim/{organizationId}",
+    required_permissions: &[],
+};
+
 /// `POST /v1/claimable` (`claimableOrganizationCreate`).
 pub const CLAIMABLE_ORGANIZATION_CREATE: OperationMetadata = OperationMetadata {
     operation_id: "claimableOrganizationCreate",
@@ -1784,6 +1802,8 @@ pub const ALL: &[OperationMetadata] = &[
     BACKUP_CONFIGURATION_UPDATE,
     BACKUP_GET,
     BACKUP_GET_LIST,
+    CLAIM_CREATE,
+    CLAIM_GET,
     CLAIMABLE_ORGANIZATION_CREATE,
     CLICK_PIPE_CDC_SCALING_GET,
     CLICK_PIPE_CDC_SCALING_UPDATE,

@@ -1,0 +1,768 @@
+//! Handlers for `cloud claim` — starts a claim of the organisation `cloud
+//! init` created for this project — and `cloud claim status`, which reads it.
+//!
+//! Both commands authenticate only with the project's saved credentials file:
+//! connection flags are rejected and environment credentials are never read.
+//! `claim` makes one `POST`, prints the one-time claim link and returns
+//! without waiting (a refused claim past the saved expiry adds one `GET`);
+//! `claim status` makes one `GET`. The claim link is never
+//! saved and the key secret never appears on stdout, stderr or `--debug`.
+
+use super::permissions::{Conditional, Declaration as Permission};
+use crate::cloud::cli::NoCloudConnectionArgs;
+use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::credentials::{self, Credentials};
+use crate::cloud::output::{CloudErrorCode, CloudErrorDetail};
+use clap::{Args, Subcommand};
+use clickhouse_cloud_api::meta::operations as op;
+use clickhouse_cloud_api::models::{Claim, ClaimPostRequest, ClaimStatus};
+use serde::Serialize;
+
+pub(super) const PERMISSIONS: &[Permission] = &[
+    Permission::api("claim", &[&op::CLAIM_CREATE])
+        .unscoped()
+        .when(&[Conditional::tolerated(
+            "If the claim is refused after the saved expiry",
+            &[&op::CLAIM_GET],
+        )])
+        .authorization("The API key `cloud init` saved for this project."),
+    Permission::api("claim status", &[&op::CLAIM_GET])
+        .unscoped()
+        .authorization("The API key `cloud init` saved for this project."),
+];
+
+#[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct ClaimArgs {
+    #[command(subcommand)]
+    pub command: Option<ClaimCommands>,
+
+    /// Print the claim link without opening a browser
+    #[arg(long)]
+    pub no_browser: bool,
+
+    // Hidden twins of the global --org-id/--org-name/--api-key/--api-secret: they keep
+    // those flags out of `claim --help`; `no_connection_flag_conflict` rejects them.
+    #[command(flatten)]
+    pub no_connection: NoCloudConnectionArgs,
+}
+
+impl ClaimArgs {
+    /// `claim` starts a claim and updates the saved expiry; `claim status`
+    /// only reads (its local expiry cleanup is not a Cloud write).
+    pub fn is_write(&self) -> bool {
+        match self.command {
+            None => true,
+            Some(ClaimCommands::Status(_)) => false,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ClaimCommands {
+    /// Get the state of the organization's claim (experimental)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Reports `state`: `unclaimed` (the API found no claim: none started yet, or the saved key
+  belongs to another org), `pending` (link made, not used yet),
+  `claimed` (`claimed_at` when known), or `denied` (the claim was refused).
+  Checks once and returns; exits 0 in all four states, so read `state`, not the exit code.
+  For `unclaimed` or `denied`, run `cloud claim` to make a new link.")]
+    Status(ClaimStatusArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ClaimStatusArgs {
+    // Hidden twins of the global --org-id/--org-name/--api-key/--api-secret: they keep
+    // those flags out of `claim status --help`; `no_connection_flag_conflict` rejects them.
+    #[command(flatten)]
+    pub no_connection: NoCloudConnectionArgs,
+}
+
+/// Run `cloud claim` or `cloud claim status`. `--debug` prints only the API URL.
+pub async fn run(args: ClaimArgs, url: Option<&str>, debug: bool, json: bool) -> CloudResult<()> {
+    match args.command {
+        None => run_claim(args.no_browser, url, debug, json).await,
+        Some(ClaimCommands::Status(_)) => run_status(url, debug, json).await,
+    }
+}
+
+/// Take the credentials lock and read the saved credentials under it.
+///
+/// The preflight runs outside the lock: taking the lock creates
+/// `.clickhouse/`, which would make a directory with nothing to claim a
+/// project root. The lock is then held from the read through the request and
+/// the save, so a concurrent credential write cannot interleave with the
+/// expiry update.
+fn lock_claimable_credentials() -> CloudResult<(std::fs::File, Option<Credentials>)> {
+    claimable_credentials(&credentials::try_load_credentials()?)?;
+    let lock = credentials::lock_credentials_mutation()?;
+    Ok((lock, credentials::try_load_credentials()?))
+}
+
+/// Bounds each claim request, body included. The handlers hold the
+/// credentials lock across it, so a stalled API must not block every other
+/// credential write for the project.
+const CLAIM_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn saved_claim_client(
+    creds: &Credentials,
+    url: Option<&str>,
+    debug: bool,
+) -> CloudResult<CloudClient> {
+    let timeout =
+        crate::timing::duration_override(crate::timing::CLAIM_TIMEOUT_ENV, CLAIM_REQUEST_TIMEOUT);
+    let client = CloudClient::for_saved_credentials(creds, url, timeout)?;
+    if debug {
+        eprintln!("[debug] api url: {}", client.base_url());
+    }
+    Ok(client)
+}
+
+async fn run_claim(
+    no_browser: bool,
+    url: Option<&str>,
+    debug: bool,
+    json: bool,
+) -> CloudResult<()> {
+    let (_lock, saved) = lock_claimable_credentials()?;
+    let (creds, organization_id) = claimable_credentials(&saved)?;
+    let client = saved_claim_client(creds, url, debug)?;
+
+    let claim = match client.claim_create(organization_id).await {
+        Ok(claim) => claim,
+        // The API answers the same 409 for a claimed and for an expired
+        // organisation. Before the saved expiry it can only be claimed. Past
+        // it, the org may also have been claimed since the last `claim
+        // status`, so ask the API once: `claimed` removes the expiry, as
+        // `claim status` does; any other answer, or a failed check, reads as
+        // expired. The 409 stays the error either way.
+        Err(error) if has_code(&error, CloudErrorCode::AlreadyClaimed) => {
+            if !conflict_may_be_expiry(creds.expires_at, jiff::Timestamp::now()) {
+                return Err(error);
+            }
+            if reports_claimed(organization_id, client.claim_get(organization_id).await) {
+                // Best effort: the 409 is the answer, and `claim status`
+                // removes the expiry again.
+                let _ = credentials::update_claimable_expiry(None);
+                return Err(error);
+            }
+            return Err(claim_expired(error, organization_id));
+        }
+        Err(error) => return Err(error),
+    };
+    let claim_url = claim
+        .claim_url
+        .ok_or_else(|| CloudError::new("claim response missing claimUrl"))?;
+    if claim.expires_at.is_some() {
+        credentials::update_claimable_expiry(claim.expires_at)?;
+    }
+
+    let browser_opened = {
+        use std::io::IsTerminal;
+        should_open_browser(
+            no_browser,
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+        ) && open::that(&claim_url).is_ok()
+    };
+    let report = ClaimReport {
+        organization_id,
+        claim_url: &claim_url,
+        expires_at: claim.expires_at.map(|expires_at| expires_at.to_string()),
+        browser_opened,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        crate::cloud::output::print_human(&report)?;
+        eprintln!(
+            "\nOpen the claim URL to claim the organization; it replaces any earlier link.\n\
+             Check the claim with `clickhousectl cloud claim status`."
+        );
+    }
+    Ok(())
+}
+
+async fn run_status(url: Option<&str>, debug: bool, json: bool) -> CloudResult<()> {
+    let (_lock, saved) = lock_claimable_credentials()?;
+    let (creds, organization_id) = claimable_credentials(&saved)?;
+    let client = saved_claim_client(creds, url, debug)?;
+
+    let status = client.claim_get(organization_id).await?;
+    let report = ClaimStatusReport::new(organization_id, status)?;
+    // A claimed organisation no longer expires; removing it again is harmless.
+    if report.state == ClaimState::Claimed {
+        credentials::update_claimable_expiry(None)?;
+    }
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        crate::cloud::output::print_human(&report)?;
+        match report.state {
+            ClaimState::Unclaimed => eprintln!(
+                "\nNo claim has been started. Get a claim link with `clickhousectl cloud claim`."
+            ),
+            ClaimState::Denied => eprintln!(
+                "\nThe claim was denied. Get a new claim link with `clickhousectl cloud claim`."
+            ),
+            ClaimState::Pending | ClaimState::Claimed => {}
+        }
+    }
+    Ok(())
+}
+
+/// What `cloud claim` reports. The claim URL is shown but never saved.
+#[derive(Debug, Serialize)]
+struct ClaimReport<'a> {
+    organization_id: &'a str,
+    claim_url: &'a str,
+    expires_at: Option<String>,
+    browser_opened: bool,
+}
+
+/// The state `cloud claim status` reports. `Unclaimed` means no claim was
+/// started (the API answers 404), not the server's wider "unclaimed org".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ClaimState {
+    Unclaimed,
+    Pending,
+    Claimed,
+    Denied,
+}
+
+impl ClaimState {
+    /// The API's open-set `status` string. An unknown value is an error that
+    /// names it, rather than a guess.
+    fn from_status(status: &str) -> CloudResult<Self> {
+        match status {
+            "pending" => Ok(Self::Pending),
+            "claimed" => Ok(Self::Claimed),
+            "denied" => Ok(Self::Denied),
+            other => Err(CloudError::new(format!(
+                "the API reported an unknown claim status `{other}`"
+            ))),
+        }
+    }
+}
+
+/// What `cloud claim status` reports. `claimed_at` appears only for
+/// `claimed`, when the API gave one.
+#[derive(Debug, Serialize)]
+struct ClaimStatusReport<'a> {
+    organization_id: &'a str,
+    state: ClaimState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claimed_at: Option<String>,
+}
+
+impl<'a> ClaimStatusReport<'a> {
+    /// `None` is the API's 404: no claim was started.
+    fn new(organization_id: &'a str, status: Option<ClaimStatus>) -> CloudResult<Self> {
+        let Some(status) = status else {
+            return Ok(Self {
+                organization_id,
+                state: ClaimState::Unclaimed,
+                claimed_at: None,
+            });
+        };
+        let state = ClaimState::from_status(
+            status
+                .status
+                .as_deref()
+                .ok_or_else(|| CloudError::new("claim status response missing status"))?,
+        )?;
+        Ok(Self {
+            organization_id,
+            state,
+            claimed_at: status
+                .claimed_at
+                .filter(|_| state == ClaimState::Claimed)
+                .map(|claimed_at| claimed_at.to_string()),
+        })
+    }
+}
+
+/// The saved credentials and organisation a claim is made for. The project
+/// credentials file is the only source: it must hold the key pair and the
+/// `organization_id` that `cloud init` saved.
+fn claimable_credentials(creds: &Option<Credentials>) -> CloudResult<(&Credentials, &str)> {
+    let Some(creds) = creds else {
+        return Err(not_claimable(
+            "no credentials are saved for this project; run `clickhousectl cloud init` \
+             to create a claimable organization"
+                .into(),
+        ));
+    };
+    let organization_id = creds
+        .api_credentials()
+        .and(creds.organization_id.as_deref())
+        .filter(|organization_id| !organization_id.is_empty())
+        .ok_or_else(|| {
+            not_claimable(
+                "this project's credentials do not belong to a claimable organization; \
+                 only the organization `clickhousectl cloud init` created can be claimed"
+                    .into(),
+            )
+        })?;
+    Ok((creds, organization_id))
+}
+
+/// Whether to open the claim link in a browser: only for a person at a
+/// terminal (stdin and stdout both), never when `--no-browser` is passed.
+fn should_open_browser(
+    no_browser: bool,
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+) -> bool {
+    !no_browser && stdin_is_terminal && stdout_is_terminal
+}
+
+fn has_code(error: &CloudError, code: CloudErrorCode) -> bool {
+    error
+        .details
+        .as_ref()
+        .is_some_and(|details| details.code == code)
+}
+
+/// Whether a 409 from `claim_create` may mean the organisation has expired
+/// rather than been claimed: the saved expiry is not after `now`. The API
+/// refuses a claim once `expiresAt <= now`, but also once the org is claimed,
+/// so the caller asks `claim_get` to tell them apart. With a future or no
+/// saved expiry, the 409 reads as claimed.
+fn conflict_may_be_expiry(saved_expires_at: Option<jiff::Timestamp>, now: jiff::Timestamp) -> bool {
+    saved_expires_at.is_some_and(|expires_at| expires_at <= now)
+}
+
+/// Whether a `claim_get` answer says the organisation is claimed. Any other
+/// state, no claim, an unknown status or a failed request is not a claim.
+fn reports_claimed(organization_id: &str, status: CloudResult<Option<ClaimStatus>>) -> bool {
+    status
+        .and_then(|status| ClaimStatusReport::new(organization_id, status))
+        .is_ok_and(|report| report.state == ClaimState::Claimed)
+}
+
+/// Rewrite the 409 of an expired organisation as `claim_expired`, keeping
+/// the conversion's failure classification. `cloud init` refuses to run in
+/// a project that holds a key, so it points to another directory.
+fn claim_expired(converted: CloudError, organization_id: &str) -> CloudError {
+    let message = format!(
+        "organization {organization_id} has expired and will be deleted; no claim link was \
+         created. To create a new claimable organization, run `clickhousectl cloud init` in \
+         another project directory"
+    );
+    with_claim_code(converted, CloudErrorCode::ClaimExpired, message)
+}
+
+fn not_claimable(message: String) -> CloudError {
+    CloudError::new(message.clone())
+        .with_details(CloudErrorDetail::new(CloudErrorCode::NotClaimable, message))
+}
+
+impl CloudClient {
+    async fn claim_create(&self, organization_id: &str) -> CloudResult<Claim> {
+        let response = self
+            .api()
+            .claim_create(organization_id, &ClaimPostRequest::default())
+            .await
+            .map_err(|error| self.convert_claim_create_error(error, organization_id))?;
+        Self::unwrap_response(response)
+    }
+
+    /// `Ok(None)` when the API answers 404: no claim was started (or the key
+    /// belongs to another organisation, which reads the same).
+    async fn claim_get(&self, organization_id: &str) -> CloudResult<Option<ClaimStatus>> {
+        match self.api().claim_get(organization_id).await {
+            Ok(response) => Self::unwrap_response(response).map(Some),
+            Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => Ok(None),
+            Err(error) => Err(self.convert_claim_get_error(error, organization_id)),
+        }
+    }
+
+    /// 403 → `not_claimable`, 409 → `already_claimed`; anything else, a 401
+    /// included, keeps the organization-scoped conversion.
+    fn convert_claim_create_error(
+        &self,
+        error: clickhouse_cloud_api::Error,
+        organization_id: &str,
+    ) -> CloudError {
+        let status = api_status(&error);
+        let converted = self.convert_error_for_organization(error, organization_id);
+        match status {
+            Some(403) => refused_by_the_api(converted, organization_id),
+            Some(409) => {
+                let message = format!(
+                    "organization {organization_id} is already claimed; no claim link was created"
+                );
+                with_claim_code(converted, CloudErrorCode::AlreadyClaimed, message)
+            }
+            _ => converted,
+        }
+    }
+
+    /// 403 → `not_claimable`; anything else but the 404 `claim_get` reads as
+    /// unclaimed, a 401 included, keeps the organization-scoped conversion.
+    fn convert_claim_get_error(
+        &self,
+        error: clickhouse_cloud_api::Error,
+        organization_id: &str,
+    ) -> CloudError {
+        let status = api_status(&error);
+        let converted = self.convert_error_for_organization(error, organization_id);
+        match status {
+            Some(403) => refused_by_the_api(converted, organization_id),
+            _ => converted,
+        }
+    }
+}
+
+fn api_status(error: &clickhouse_cloud_api::Error) -> Option<u16> {
+    match error {
+        clickhouse_cloud_api::Error::Api { status, .. } => Some(*status),
+        _ => None,
+    }
+}
+
+fn refused_by_the_api(converted: CloudError, organization_id: &str) -> CloudError {
+    let message =
+        format!("organization {organization_id} cannot be claimed with this project's API key");
+    with_claim_code(converted, CloudErrorCode::NotClaimable, message)
+}
+
+/// Rewrite a converted API error with a claim code. It keeps the conversion's
+/// failure classification, and the message is fixed text: the response body
+/// is not repeated.
+fn with_claim_code(converted: CloudError, code: CloudErrorCode, message: String) -> CloudError {
+    CloudError {
+        message: message.clone(),
+        ..converted
+    }
+    .with_details(CloudErrorDetail::new(code, message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Commands};
+    use crate::cloud::client::CloudErrorKind;
+    use crate::failure::FailureKind;
+    use clap::{CommandFactory, Parser};
+
+    fn claim_args(argv: &[&str]) -> (bool, ClaimArgs) {
+        let mut full = vec!["chctl", "cloud", "claim"];
+        full.extend_from_slice(argv);
+        let Commands::Cloud(cloud) = Cli::try_parse_from(full).unwrap().command else {
+            panic!("cloud")
+        };
+        let write = cloud.command.is_write_command();
+        let crate::cloud::cli::CloudCommands::Claim(args) = cloud.command else {
+            panic!("claim")
+        };
+        (write, args)
+    }
+
+    #[test]
+    fn claim_parses_no_browser_and_is_a_write() {
+        let (write, args) = claim_args(&[]);
+        assert!(write);
+        assert!(!args.no_browser);
+        assert!(args.command.is_none());
+        let (_, args) = claim_args(&["--no-browser"]);
+        assert!(args.no_browser);
+    }
+
+    #[test]
+    fn claim_status_parses_is_a_read_and_rejects_no_browser() {
+        let (write, args) = claim_args(&["status"]);
+        assert!(!write);
+        assert!(matches!(args.command, Some(ClaimCommands::Status(_))));
+        let (_, args) = claim_args(&["status", "--json", "--debug"]);
+        assert!(matches!(args.command, Some(ClaimCommands::Status(_))));
+
+        for argv in [
+            ["chctl", "cloud", "claim", "status", "--no-browser"],
+            ["chctl", "cloud", "claim", "--no-browser", "status"],
+        ] {
+            let error = Cli::try_parse_from(argv).err().unwrap();
+            assert_eq!(error.exit_code(), 2, "{argv:?}");
+            assert!(error.to_string().contains("--no-browser"), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn claim_hides_connection_flags_and_keeps_connection_free_globals() {
+        let mut command = Cli::command();
+        command.build();
+        let claim = command
+            .find_subcommand("cloud")
+            .and_then(|cloud| cloud.find_subcommand("claim"))
+            .unwrap();
+        let status = claim.find_subcommand("status").unwrap();
+        for (name, command) in [("claim", claim), ("claim status", status)] {
+            for id in ["api_key", "api_secret", "org_id", "org_name"] {
+                let arg = command
+                    .get_arguments()
+                    .find(|arg| arg.get_id() == id)
+                    .unwrap();
+                assert!(arg.is_hide_set() && !arg.is_global_set(), "{name} {id}");
+            }
+            for id in ["url", "json", "debug"] {
+                let arg = command
+                    .get_arguments()
+                    .find(|arg| arg.get_id() == id)
+                    .unwrap();
+                assert!(arg.is_global_set(), "{name} {id}");
+            }
+        }
+    }
+
+    fn creds(key: bool, organization_id: Option<&str>) -> Option<Credentials> {
+        Some(Credentials {
+            api_key: key.then(|| "key-id".to_string()),
+            api_secret: Some("key-secret".to_string()),
+            organization_id: organization_id.map(str::to_string),
+            ..Default::default()
+        })
+    }
+
+    fn code(result: CloudResult<(&Credentials, &str)>) -> CloudErrorCode {
+        result.err().unwrap().details.unwrap().code
+    }
+
+    #[test]
+    fn only_saved_key_and_organization_are_claimable() {
+        assert_eq!(
+            code(claimable_credentials(&None)),
+            CloudErrorCode::NotClaimable
+        );
+        assert_eq!(
+            code(claimable_credentials(&creds(false, Some("org-1")))),
+            CloudErrorCode::NotClaimable
+        );
+        assert_eq!(
+            code(claimable_credentials(&creds(true, None))),
+            CloudErrorCode::NotClaimable
+        );
+        assert_eq!(
+            code(claimable_credentials(&creds(true, Some("")))),
+            CloudErrorCode::NotClaimable
+        );
+        let saved = creds(true, Some("org-1"));
+        let (_, organization_id) = claimable_credentials(&saved).unwrap();
+        assert_eq!(organization_id, "org-1");
+    }
+
+    #[test]
+    fn browser_opens_only_on_a_terminal_without_no_browser() {
+        for no_browser in [false, true] {
+            for stdin in [false, true] {
+                for stdout in [false, true] {
+                    assert_eq!(
+                        should_open_browser(no_browser, stdin, stdout),
+                        !no_browser && stdin && stdout,
+                        "{no_browser} {stdin} {stdout}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn convert(status: u16) -> CloudError {
+        CloudClient::for_tests("http://127.0.0.1:1/v1", None).convert_claim_create_error(
+            clickhouse_cloud_api::Error::Api {
+                status,
+                message: "refused by-the-api".into(),
+            },
+            "org-1",
+        )
+    }
+
+    #[test]
+    fn claim_errors_map_403_and_409_and_keep_the_failure() {
+        for (status, expected) in [
+            (403, CloudErrorCode::NotClaimable),
+            (409, CloudErrorCode::AlreadyClaimed),
+        ] {
+            let error = convert(status);
+            assert_eq!(error.kind, CloudErrorKind::Generic, "{status}");
+            assert_eq!(error.details.as_ref().unwrap().code, expected, "{status}");
+            assert!(error.message.contains("org-1"), "{status}");
+            assert!(!error.message.contains("by-the-api"), "{status}");
+            let failure = error.failure.unwrap();
+            assert_eq!(failure.kind, FailureKind::Http4xx, "{status}");
+            assert_eq!(failure.http_status, Some(status));
+        }
+
+        let unauthorized = convert(401);
+        assert_eq!(unauthorized.kind, CloudErrorKind::Auth);
+        assert!(unauthorized.details.is_none());
+
+        let server = convert(500);
+        assert_eq!(server.kind, CloudErrorKind::Generic);
+        assert!(server.details.is_none());
+        assert_eq!(server.failure.unwrap().kind, FailureKind::Http5xx);
+    }
+
+    #[test]
+    fn a_conflict_may_be_an_expiry_only_once_the_saved_expiry_has_passed() {
+        let now: jiff::Timestamp = "2026-06-01T12:00:00Z".parse().unwrap();
+        let at = |s: &str| Some(s.parse::<jiff::Timestamp>().unwrap());
+        assert!(conflict_may_be_expiry(at("2026-06-01T11:59:59Z"), now));
+        assert!(conflict_may_be_expiry(Some(now), now));
+        assert!(!conflict_may_be_expiry(at("2026-06-01T12:00:01Z"), now));
+        assert!(!conflict_may_be_expiry(None, now));
+    }
+
+    #[test]
+    fn only_a_claimed_status_reports_claimed() {
+        assert!(reports_claimed(
+            "org-1",
+            Ok(Some(api_status("claimed", None)))
+        ));
+        for status in [
+            Ok(None),
+            Ok(Some(api_status("pending", None))),
+            Ok(Some(api_status("denied", None))),
+            Ok(Some(api_status("revoked", None))),
+            Ok(Some(ClaimStatus::default())),
+            Err(convert_get(401)),
+            Err(convert_get(500)),
+        ] {
+            assert!(!reports_claimed("org-1", status));
+        }
+    }
+
+    #[test]
+    fn claim_expired_keeps_the_failure_and_points_to_init() {
+        let error = claim_expired(convert(409), "org-1");
+        assert_eq!(error.kind, CloudErrorKind::Generic);
+        assert_eq!(
+            error.details.as_ref().unwrap().code,
+            CloudErrorCode::ClaimExpired
+        );
+        assert!(error.message.contains("org-1"));
+        assert!(error.message.contains("clickhousectl cloud init"));
+        assert!(!error.message.contains("by-the-api"));
+        let failure = error.failure.unwrap();
+        assert_eq!(failure.kind, FailureKind::Http4xx);
+        assert_eq!(failure.http_status, Some(409));
+    }
+
+    #[test]
+    fn claim_report_carries_the_link_and_expiry() {
+        let report = ClaimReport {
+            organization_id: "org-1",
+            claim_url: "https://console.example/claim/t",
+            expires_at: Some("2099-12-31T23:59:59Z".into()),
+            browser_opened: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({
+                "organization_id": "org-1",
+                "claim_url": "https://console.example/claim/t",
+                "expires_at": "2099-12-31T23:59:59Z",
+                "browser_opened": false,
+            })
+        );
+    }
+
+    fn convert_get(status: u16) -> CloudError {
+        CloudClient::for_tests("http://127.0.0.1:1/v1", None).convert_claim_get_error(
+            clickhouse_cloud_api::Error::Api {
+                status,
+                message: "refused by-the-api".into(),
+            },
+            "org-1",
+        )
+    }
+
+    #[test]
+    fn claim_status_errors_map_only_403_and_keep_the_failure() {
+        let refused = convert_get(403);
+        assert_eq!(refused.kind, CloudErrorKind::Generic);
+        assert_eq!(
+            refused.details.as_ref().unwrap().code,
+            CloudErrorCode::NotClaimable
+        );
+        assert!(refused.message.contains("org-1"));
+        assert!(!refused.message.contains("by-the-api"));
+        assert_eq!(refused.failure.unwrap().http_status, Some(403));
+
+        assert_eq!(convert_get(401).kind, CloudErrorKind::Auth);
+        for status in [409, 500] {
+            let error = convert_get(status);
+            assert_eq!(error.kind, CloudErrorKind::Generic, "{status}");
+            assert!(error.details.is_none(), "{status}");
+        }
+    }
+
+    #[test]
+    fn claim_status_strings_map_to_states_and_an_unknown_one_is_named() {
+        for (status, state) in [
+            ("pending", ClaimState::Pending),
+            ("claimed", ClaimState::Claimed),
+            ("denied", ClaimState::Denied),
+        ] {
+            assert_eq!(ClaimState::from_status(status).unwrap(), state);
+        }
+        let error = ClaimState::from_status("expired-ish").unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Generic);
+        assert!(error.message.contains("expired-ish"));
+    }
+
+    fn status_report(status: Option<ClaimStatus>) -> serde_json::Value {
+        serde_json::to_value(ClaimStatusReport::new("org-1", status).unwrap()).unwrap()
+    }
+
+    fn api_status(status: &str, claimed_at: Option<&str>) -> ClaimStatus {
+        ClaimStatus {
+            status: Some(status.into()),
+            claimed_at: claimed_at.map(|claimed_at| claimed_at.parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn claim_status_report_carries_claimed_at_only_for_claimed() {
+        let at = Some("2099-01-02T03:04:05Z");
+        let cases = [
+            (
+                None,
+                serde_json::json!({"organization_id": "org-1", "state": "unclaimed"}),
+            ),
+            (
+                Some(api_status("pending", at)),
+                serde_json::json!({"organization_id": "org-1", "state": "pending"}),
+            ),
+            (
+                Some(api_status("denied", at)),
+                serde_json::json!({"organization_id": "org-1", "state": "denied"}),
+            ),
+            (
+                Some(api_status("claimed", at)),
+                serde_json::json!({
+                    "organization_id": "org-1",
+                    "state": "claimed",
+                    "claimed_at": "2099-01-02T03:04:05Z",
+                }),
+            ),
+            (
+                Some(api_status("claimed", None)),
+                serde_json::json!({"organization_id": "org-1", "state": "claimed"}),
+            ),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(status_report(status), expected);
+        }
+    }
+
+    #[test]
+    fn claim_status_without_a_status_or_with_an_unknown_one_fails() {
+        for status in [ClaimStatus::default(), api_status("revoked", None)] {
+            let error = ClaimStatusReport::new("org-1", Some(status)).unwrap_err();
+            assert_eq!(error.kind, CloudErrorKind::Generic);
+        }
+    }
+}

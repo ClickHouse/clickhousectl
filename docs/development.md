@@ -188,6 +188,7 @@ Subprocess tests must not wait out production timeouts. `crates/clickhousectl/sr
 | `CHCTL_BINARY_VERSION_TIMEOUT_MS` | `local install --binary` wait for the file's `--version` (60 s) |
 | `CHCTL_SKILLS_DOWNLOAD_TIMEOUT_MS` | `skills` archive download, body included (300 s; connecting is capped at 30 s) |
 | `CHCTL_OAUTH_TIMEOUT_MS` | Each OAuth request: device login, its polls, and token refresh, body included (30 s; connecting is capped at 10 s) |
+| `CHCTL_CLAIM_TIMEOUT_MS` | Each `cloud claim` and `cloud claim status` request, body included (30 s; `experimental-claimable` builds only) |
 | `CHCTL_FEEDBACK_SEND_TIMEOUT_MS` | `feedback` send (10 s) |
 | `CHCTL_FEEDBACK_WHOAMI_TIMEOUT_MS` | `feedback` Cloud organization lookup (5 s) |
 
