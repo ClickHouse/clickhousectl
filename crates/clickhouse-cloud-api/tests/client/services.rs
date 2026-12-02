@@ -828,6 +828,7 @@ async fn service_clickhouse_settings_update_sends_and_receives_objects() {
         settings
     );
     let legacy = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(settings.to_string()),
     };
     client
@@ -835,6 +836,7 @@ async fn service_clickhouse_settings_update_sends_and_receives_objects() {
         .await
         .unwrap();
     let typed = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(serde_json::from_value::<ServiceClickhouseSettingsMap>(settings).unwrap()),
     };
     client
@@ -848,6 +850,7 @@ async fn service_clickhouse_settings_update_rejects_invalid_legacy_input_before_
     let (server, client) = setup().await;
     for invalid in ["{broken", "{}", "[]", "null", "42", r#""string""#] {
         let body = ServiceClickhouseSettingsPatchRequest {
+            reset_settings: None,
             settings: Some(invalid.to_string()),
         };
         assert!(

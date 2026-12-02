@@ -62,23 +62,27 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "click_pipe_schema_discovery",
     "click_pipes_service_context_get",
     "click_stack_create_alert",
+    "click_stack_create_app",
     "click_stack_create_dashboard",
     "click_stack_create_role",
     "click_stack_create_saved_search",
     "click_stack_create_source",
     "click_stack_create_webhook",
     "click_stack_delete_alert",
+    "click_stack_delete_app",
     "click_stack_delete_dashboard",
     "click_stack_delete_role",
     "click_stack_delete_saved_search",
     "click_stack_delete_source",
     "click_stack_delete_webhook",
     "click_stack_get_alert",
+    "click_stack_get_app",
     "click_stack_get_dashboard",
     "click_stack_get_role",
     "click_stack_get_saved_search",
     "click_stack_get_source",
     "click_stack_list_alerts",
+    "click_stack_list_apps",
     "click_stack_list_dashboards",
     "click_stack_list_roles",
     "click_stack_list_saved_searches",
@@ -87,11 +91,13 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "click_stack_silence_alert",
     "click_stack_unsilence_alert",
     "click_stack_update_alert",
+    "click_stack_update_app",
     "click_stack_update_dashboard",
     "click_stack_update_role",
     "click_stack_update_saved_search",
     "click_stack_update_source",
     "click_stack_update_webhook",
+    "click_stack_validate_app",
     "click_stack_validate_dashboard",
     "click_stack_validate_webhook",
     "credit_balances_get",
@@ -105,6 +111,7 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "member_notification_settings_update",
     "notification_get_list",
     "notification_types_get_list",
+    "observability_usage_cost_get",
     "organization_byoc_infrastructure_customer_authorized_access_get",
     "organization_byoc_infrastructure_customer_authorized_access_update",
     "organization_byoc_infrastructure_enrollment_token_create",
@@ -123,8 +130,6 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "postgres_private_endpoint_patch",
     "postgres_private_endpoint_post",
     "postgres_service_create",
-    "replica_aware_routing_get",
-    "replica_aware_routing_update",
     "service_clickhouse_setting_delete",
     "service_clickhouse_setting_get",
     "service_clickhouse_settings_list_get",
@@ -263,7 +268,10 @@ mod tests {
 
     #[test]
     fn is_beta_operation_matches_constant() {
-        assert!(is_beta_operation("replica_aware_routing_get"));
+        assert!(!is_beta_operation("replica_aware_routing_get"));
+        assert!(!is_beta_operation("replica_aware_routing_update"));
+        assert!(is_beta_operation("observability_usage_cost_get"));
+        assert!(is_beta_operation("click_stack_list_apps"));
         assert!(!is_beta_operation("scaling_schedule_get"));
         assert!(is_beta_operation("click_stack_list_alerts"));
         assert!(!is_beta_operation("postgres_service_get_list"));

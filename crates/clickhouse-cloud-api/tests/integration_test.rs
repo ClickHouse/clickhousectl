@@ -490,6 +490,7 @@ async fn cloud_clickhouse_settings_native_contract(
     // Keep errors inside the future so every attempted write is followed by cleanup.
     let outcome: TestResult<()> = async {
         let request = ServiceClickhouseSettingsPatchRequest {
+            reset_settings: None,
             settings: Some(serde_json::from_value::<ServiceClickhouseSettingsMap>(
                 wanted.clone(),
             )?),
@@ -544,6 +545,7 @@ async fn cloud_clickhouse_settings_native_contract(
     }
     if !original.is_empty() {
         let request = ServiceClickhouseSettingsPatchRequest {
+            reset_settings: None,
             settings: Some(original),
         };
         if let Err(error) = client
@@ -2050,6 +2052,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                                 let org_id = ctx.org_id.clone();
                                 let service_id = service_id.clone();
                                 let body = ServiceClickhouseSettingsPatchRequest {
+                                    reset_settings: None,
                                     settings: Some(patch_body_settings.clone()),
                                 };
                                 async move {

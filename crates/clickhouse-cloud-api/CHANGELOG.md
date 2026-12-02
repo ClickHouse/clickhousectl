@@ -16,6 +16,18 @@ minor version; read the entries before raising it.
 
 ## Unreleased
 
+The vendored OpenAPI snapshot is refreshed from the live spec.
+
+`ServiceClickhouseSettingsPatchRequest` gains `reset_settings: Option<Vec<String>>`
+(`resetSettings`) to reset named ClickHouse settings back to their platform
+default in the same PATCH request. Struct-literal callers need
+`reset_settings: None` or `..Default::default()`.
+
+`replica_aware_routing_get` and `replica_aware_routing_update` graduate out of
+`meta::BETA_OPERATIONS`. `meta::operations` and `meta::BETA_OPERATIONS` are
+regenerated for the new beta ClickStack app and observability usage cost
+operations.
+
 ## 0.6.1
 
 The vendored OpenAPI snapshot is refreshed from the live spec.
