@@ -7,12 +7,13 @@ must change to upgrade.
 
 `clickhouse-cloud-api` is released in lockstep with `clickhousectl`: every release
 publishes both crates at the same version, even when this crate has not changed.
-Before 1.0, a minor release (0.x to 0.x+1) may contain breaking changes. The crate
-follows the ClickHouse Cloud OpenAPI spec, and many spec changes break Rust callers:
-a field that becomes required, a new method parameter, a renamed or added enum
-variant. Patch releases (0.x.y) do not contain breaking changes. Each entry says what
-changed and how to migrate. A Cargo requirement such as `0.6` already stays within one
-minor version; read the entries before raising it.
+Starting with 1.0, breaking changes bump the major version (`1.x` to `2.0`), while
+minor (`1.x` to `1.x+1`) and patch (`1.x.y`) releases are backwards-compatible. The
+crate follows the ClickHouse Cloud OpenAPI spec, and many spec changes break Rust
+callers: a field that becomes required, a new method parameter, a renamed or added
+enum variant. Before 1.0, minor releases (`0.x` to `0.x+1`) could contain breaking
+changes. Each entry says what changed and how to migrate. A Cargo requirement such
+as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
