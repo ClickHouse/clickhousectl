@@ -1,0 +1,75 @@
+# Organization, BYOC, and activity
+
+[All documentation](../README.md) · [Cloud authentication and access](authentication.md)
+
+Use `clickhousectl cloud org --help` and `clickhousectl cloud activity --help` for full flags and permission requirements. Read commands support OAuth; mutations and BYOC preflight `validate` require an API key.
+
+## Organization details, quotas, and billing
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud org get
+clickhousectl cloud org update --new-name "Acme Analytics"
+clickhousectl cloud org quota list
+clickhousectl cloud org balance
+clickhousectl cloud org usage --from-date 2026-01-01 --to-date 2026-01-31
+clickhousectl cloud org inference-usage --from-date 2026-01-01 --to-date 2026-01-31
+```
+
+- `org get` includes read-only AI settings (`aiDataUseForProductImprovementEnabled`, `knowledgeBasedAiSupportEnabled`) and `byocConfig` infrastructure IDs.
+- `org update` changes only the flags supplied (`--new-name`, `--enable-core-dumps`, `--remove-private-endpoint`). Removing an organization private endpoint requires both `cloud-provider` and `region`; add endpoints with `cloud clickhouse private-endpoint create` (see [Cloud services](../guides/cloud-service.md#update-scale-and-configure)).
+- `org quota list|get` and `org balance` are Beta.
+- `org usage` and `org inference-usage` (Beta) take inclusive UTC dates (`YYYY-MM-DD`, max 31 days) and report ClickHouse Credit (CHC) costs plus a grand total. `inference-usage` returns one row per day, provider, and model (unlocked rows may still change; `--json` adds per-metric token counts and prices).
+
+## Notifications and activity
+
+```bash
+clickhousectl cloud org notification-types
+clickhousectl cloud org notifications --severity warning --from-date 2026-10-01T00:00:00Z --limit 100 --json
+clickhousectl cloud activity list --from-date 2026-11-01 --to-date 2026-11-07
+clickhousectl cloud activity get <activity-id>
+```
+
+- **Notifications (Beta):** Paginated (`--limit` `1` to `250`, default `100`; pass `nextCursor` unchanged until absent, keeping filters identical). Retained for 180 days, filtered to accessible resources. Filter with `--type` (from `notification-types`), `--severity`, `--resource-id` (a service ID also matches its ClickPipes unless narrowed by `--resource-type`), and inclusive RFC 3339 `--from-date`/`--to-date`.
+- **Activity log:** `cloud activity list` takes inclusive UTC dates (`YYYY-MM-DD`). Omitting `--from-date` defaults to the 7 days ending on `--to-date` (or today). `cloud activity get <activity-id>` returns full entry details.
+
+## Preview features and Prometheus
+
+```bash
+clickhousectl cloud org preview list
+clickhousectl cloud org preview update <preview-id> --enabled true
+clickhousectl cloud org prometheus discovery
+```
+
+- `org preview list` (Beta) shows each preview feature ID, current state, and whether your organization can toggle it.
+- `org prometheus discovery` returns Prometheus HTTP service-discovery target groups. Bare `cloud org prometheus` calls the legacy metrics endpoint and prints raw Prometheus exposition text (ignoring `--json`).
+
+## Bring your own cloud (BYOC)
+
+BYOC infrastructure provisioning is asynchronous: run `byoc validate` (preflight only, requires API key), then `byoc create`, find infrastructure IDs in `org get`'s `byocConfig`, and poll `byoc get` / `byoc progress` before creating services with `cloud clickhouse profile list --byoc-id <byoc-id>`.
+
+```bash
+clickhousectl cloud org byoc tags <byoc-id>
+clickhousectl cloud org byoc update <byoc-id> --tag team=data --tag env=prod
+clickhousectl cloud org byoc update <byoc-id> --enable-private-link true
+clickhousectl cloud org byoc private-endpoint-config <byoc-id>
+clickhousectl cloud org byoc delete <byoc-id>
+```
+
+- **`byoc update`:** Changes only supplied flags, except `--tag` replaces the entire tag set (read `byoc tags` first).
+- **BYO-VPC:** `--vpc-id` requires `--private-subnet-id` and conflicts with `--vpc-cidr-range`.
+- **Support access (`byoc access`, Beta):** Controls when ClickHouse personnel may access BYOC infrastructure (`--mode always`, `--mode never`, or `--mode window` requiring `--start` and `--duration` in seconds). `update` replaces the full setting; `allowed` reports the data-plane verdict at request time:
+  ```bash
+  clickhousectl cloud org byoc access get <byoc-id>
+  clickhousectl cloud org byoc access update <byoc-id> --mode window \
+    --start <RFC3339-time> --duration 14400
+  ```
+- **Restricted EKS access (Beta):** Pass `--access-model restricted --restricted-facts <PATH|->` to `byoc validate` and `byoc create`. The JSON facts file requires at least `backupBucket`, `clusterName`, `dataBucket`, `imageMode`, and `storageRoleArn` (unknown or missing keys exit 2). Once roles are admitted, issue a one-time connector enrollment token (printed once; fails with 409 before admission; `--ttl-seconds` in whole minutes from `3600` to `86400`, default 4 hours):
+  ```bash
+  clickhousectl cloud org byoc validate --region us-east-1 --account-id <aws-account-id> \
+    --access-model restricted --restricted-facts facts.json
+  clickhousectl cloud org byoc create --region us-east-1 --account-id <aws-account-id> \
+    --access-model restricted --restricted-facts facts.json
+  clickhousectl cloud org byoc enrollment-token <byoc-id> --ttl-seconds 7200
+  clickhousectl cloud org byoc get <byoc-id>
+  ```

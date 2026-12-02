@@ -2,27 +2,7 @@
 
 [All documentation](../README.md)
 
-A directory containing `.clickhouse/` is a project root, as a directory containing `.git/` is for Git. Run `clickhousectl local init` once in your project directory; project-local commands then work from that directory and any subdirectory below it, and act on the same servers, saved API keys and UDF sources.
-
-- The nearest `.clickhouse/` wins, so a project nested inside another is its own project. Equally, one in a shared parent directory (for example created by an earlier `cloud auth login --api-key` or server start in `~/code`) becomes the project for every directory beneath it that has none of its own. Run `clickhousectl local init` in the project directory to give it its own.
-- `.clickhouse/` is git-ignored, so it does not travel with a repository. After cloning a project, run `clickhousectl local init` in its root once; it only creates what is missing. Until then, a subdirectory of the clone is not inside a project.
-- `~/.clickhouse/` is the global directory for installed binaries, tokens and configs. It is never a project for the directories under your home directory, although running commands in your home directory itself still uses it.
-- A `.clickhouse/` in a parent directory counts only when it is a directory you own, not a symlink, so one created by another user (in `/tmp`, for example) is ignored.
-- Outside any project, commands use the current directory. Commands that list, stop, remove or connect to servers then report an empty project and create nothing, unless a server started from that directory is still running, which they recover as usual. Server starts create `.clickhouse/` in the current directory, so starting without `local init` still works.
-
-ClickHouse binaries are shared globally in `~/.clickhouse/`, while each project's server data is isolated.
-
-## Name the project root explicitly
-
-Set `CLICKHOUSECTL_PROJECT_DIR` to make one directory the project root wherever commands run, for example in a script or CI job that changes directory, or a monorepo whose subdirectories have their own `.clickhouse/`:
-
-```bash
-export CLICKHOUSECTL_PROJECT_DIR=~/code/app
-clickhousectl local init               # initializes ~/code/app, not the current directory
-clickhousectl local clickhouse start   # state in ~/code/app/.clickhouse/
-```
-
-Discovery does not run: the directory is the root whether or not it holds `.clickhouse/` yet, and `local init` initializes it. A relative path is resolved against the current directory. The value must be an existing directory and not your home directory, whose `.clickhouse/` is the global one; any other value fails every command that uses the project, including Cloud commands reading saved API keys; local `--json` errors use code `invalid_project_dir`. Saved API keys, `.env` fallback, UDF sources and shell completion all follow the named root. An empty value counts as unset. The variable is read from the environment only, not from `.env`. With `--json`, `project_scope.kind` is `env_override`.
+ClickHouse binaries are shared globally under `~/.clickhouse/`, while each project keeps isolated server data in `.clickhouse/`. Run `clickhousectl local init` once in your project root; later commands work from that directory or any subdirectory.
 
 ## Start ClickHouse and run SQL
 
@@ -30,163 +10,100 @@ Discovery does not run: the directory is the root whether or not it holds `.clic
 clickhousectl local init
 clickhousectl local clickhouse start dev --version latest
 clickhousectl local client dev --query "SELECT version()"
+clickhousectl local clickhouse dotenv dev --local
 clickhousectl local clickhouse list
 ```
 
-`local ch` is short for `local clickhouse`, and `local pg` for `local postgres`. The earlier name `local server` still works as an alias for `local clickhouse`.
+Aliases: `local ch` (`local clickhouse`), `local pg` (`local postgres`), and legacy `local server` (`local clickhouse`).
 
-`local init` marks the current directory as the project root and scaffolds `clickhouse/` and `postgres/` directories for schemas, queries, seed data, [UDF sources](user-defined-functions.md#scaffold-a-function), and [server config](#apply-a-custom-clickhouse-configuration) applied on every start. It initializes the current directory, or [`CLICKHOUSECTL_PROJECT_DIR`](#name-the-project-root-explicitly) when set: run inside an existing project, it creates a nested project and names the enclosing one.
+- **Initialization:** `local init` creates `.clickhouse/`, `clickhouse/` (for `config.d/` and `udfs/`), and `postgres/`. Running it inside an existing project creates a nested project and reports the enclosing one.
+- **Startup and ports:** Named starts reuse existing data. Background starts wait up to 30 seconds for HTTP (default `8123`) and TCP (default `9000`) readiness; `--no-wait` returns after spawning, and `--foreground` (`--fg`, `-F`) runs attached to the terminal. Failures point to `.clickhouse/servers/<name>/server.log`. Free ports are chosen automatically when defaults are occupied; `--http-port` and `--tcp-port` must differ.
+- **Server args passthrough:** Pass extra ClickHouse flags after `--` (for example `local clickhouse start dev -- --max-concurrent-queries=50`). Passing `--config`, `--config-file`, or `-C` after `--` is rejected; use [custom configuration](#apply-a-custom-clickhouse-configuration) instead.
+- **Naming:** Omitting a name uses `default` (or generates a new name if `default` is running). Names ending in `-pg<digits>` (such as `dev-pg17`) are reserved for Postgres instances and rejected with exit 2 unless a ClickHouse server already has that name.
 
-Named starts reuse the server's data. Background starts wait up to 30 seconds for HTTP and TCP readiness; `--no-wait` returns after spawning. Failures point to `.clickhouse/servers/<name>/server.log`. Default ports are HTTP 8123 and TCP 9000, with free ports assigned when occupied. Use `--http-port` and `--tcp-port` to request specific ports; they must differ, and an omitted port never takes the one the other listener uses.
+### Run SQL with `local client`
 
-Without a name, the first server is `default`; if it is already running, another start generates a new name. Use an explicit name for a repeatable workflow. Names ending in `-pg` and digits, such as `dev-pg17`, are how Postgres instances are stored on disk, so `local clickhouse` and `local udf` refuse them with a usage error (exit 2) unless an existing ClickHouse server already has that name.
+`local client` connects to a managed server using the server's ClickHouse binary and TCP port, or to an explicit `--host`/`--port`:
 
-## Choose a version
+```bash
+clickhousectl local client dev
+clickhousectl local client dev --query "SELECT 1" --query "SELECT 2"
+clickhousectl local client dev --queries-file schema.sql seed.sql
+clickhousectl local client dev -q "SELECT version()" -- --format CSV
+```
+
+- `--query` (`-q`) and `--queries-file` cannot be combined. Repeated `--query` flags require ClickHouse 23.9.1.1854 or newer.
+- Arguments after `--` pass directly to `clickhouse client`. Query output and exit status come from the client unchanged, even in `--json` or agent mode; set `FORMAT JSONEachRow` in SQL when scripting.
+- `--host`/`--port` (defaults: `localhost:9000`) cannot combine with a server name. In direct mode, `--version` picks an already-installed version without downloading or changing the default.
+
+## Manage versions and native binaries
 
 | Selector | Meaning |
 | --- | --- |
 | `latest` | Rolling master build, checked remotely on each install/use/start |
 | `stable` | Latest stable release |
 | `lts` | Latest long-term support release |
-| `26.8` | Latest matching 26.8 release |
-| `26.8.1.1760` | Exact version |
+| `26.8` / `26.8.1.1760` | Latest matching minor release or exact version |
 
 ```bash
 clickhousectl local use stable
 clickhousectl local which
-clickhousectl local list
 clickhousectl local list --remote
+clickhousectl local install 26.8
+clickhousectl local install --binary ~/ClickHouse/build/programs/clickhouse --force
 ```
 
-`local use` installs if needed and sets the default for future server starts. `clickhouse start --version` chooses a version for that start without changing the default.
-
-A bare start installs `latest` if no version or default is available, without setting a default. Pin a version or use `local use stable` to avoid tracking master. Reusing `latest` requires a successful remote freshness check; an unavailable server is an error, not a fallback to an unverified build.
-
-### Install a local ClickHouse build
-
-To run a ClickHouse binary you built yourself, install it from its path:
-
-```bash
-clickhousectl local install --binary ~/ClickHouse/build/programs/clickhouse
-```
-
-`clickhousectl` copies the file into `~/.clickhouse/versions/`, runs the copy with `--version`, and installs it under the version it reports, such as `26.1.1.1`. Select that version with `local use` or `clickhouse start --version`, and remove it with `local remove`, like any other install. A later rebuild usually reports the same version, so pass `--force` to replace the installed copy; servers already running keep the old binary until restarted. A file that does not run or does not report a ClickHouse version within 60 seconds is rejected and nothing is installed.
-
-## Run SQL with `local client`
-
-Connect to a running server by name. `local client` finds its TCP port and uses the same ClickHouse binary as the server. With no name, it picks a server by the [selection rule](#choose-a-server-by-name).
-
-```bash
-# Open an interactive SQL session
-clickhousectl local client dev
-
-# Run a query, or several queries in order
-clickhousectl local client dev --query "SELECT version()"
-clickhousectl local client dev --query "SELECT 1" --query "SELECT 2"
-
-# Run SQL from files
-clickhousectl local client dev --queries-file schema.sql seed.sql
-```
-
-Create `schema.sql` and `seed.sql` with your project's SQL before running the file example. `--queries-file` accepts multiple paths or repeated flags. Use either `--query` (`-q`) or `--queries-file` in a command; they cannot be combined. Repeated `--query` flags require ClickHouse 23.9.1.1854 or newer.
-
-To connect by address, use `--host` and/or `--port` instead of a server name. Omitted values default to `localhost` and TCP port `9000`. In this mode, `--version` selects an already installed numeric version, such as `26.8`; it never downloads one or changes the default. Without `--version`, the client uses the default version, or the sole installed version if no default is set. Named connections cannot combine with `--host`, `--port`, or `--version`.
-
-Query output and exit status come from the ClickHouse client, including under `--json` or agent detection. Set the result format in SQL when scripting:
-
-```bash
-clickhousectl local client dev --query "SELECT version() FORMAT JSONEachRow"
-```
-
-## Use the native ClickHouse binary
-
-Use `clickhousectl` to manage the binary, then run `clickhouse` directly. Select the rolling master build and put the managed binary on your shell's `PATH`:
-
-```bash
-clickhousectl local use latest
-export PATH="$HOME/.local/bin:$PATH"
-clickhouse client --version
-```
-
-`local use` installs the selected version if needed, sets it as the default, and creates or updates `~/.local/bin/clickhouse`. Keep the `PATH` export in your shell startup file to use it in future sessions. An existing regular file at that path is preserved; `--no-global` skips creating or updating the symlink.
-
-You can also run the native client against servers managed by `clickhousectl`. Choose a free TCP port, such as `9001`:
-
-```bash
-clickhousectl local clickhouse start native-demo --tcp-port 9001
-clickhouse client --host localhost --port 9001 \
-  --query "SELECT version()" --format CSV
-clickhousectl local clickhouse stop native-demo
-```
-
-For an existing server, find its TCP port with `clickhousectl local clickhouse list` and pass that port to `clickhouse client`. The native client connects by host and port; `clickhousectl` manages the server's process, configuration, and data. All native client options are available directly.
-
-Run `local use latest` again to check for a newer master build, or select `stable`, `lts`, or an exact version to switch the binary. Switching changes the binary used by subsequent `clickhouse` commands and the default for new servers. Running servers keep their existing version, and a stopped server restarts on the version it last ran successfully, shown by `local clickhouse list`; pass `--version` to `local clickhouse start` to move its data to another version. To match a running server, select its version from `local clickhouse list` with `local use <version>`.
+- `local use` installs if needed, sets the default for new servers, and updates `~/.local/bin/clickhouse` (preserving an existing regular file; `--no-global` skips the symlink). Add `~/.local/bin` to `PATH` to invoke `clickhouse` directly.
+- `local install <version>` downloads a ClickHouse version (or `postgres@18` to pre-pull a Postgres Docker image) without changing the default.
+- A bare server start installs `latest` when no version or default exists (without setting a default). Reusing `latest` requires a successful remote freshness check.
+- Running servers keep their version; a stopped server restarts on the version it last ran successfully unless `--version` is passed to `local clickhouse start`.
+- `local install --binary <path>` copies a custom binary into `~/.clickhouse/versions/`, runs `--version` (60-second timeout), and installs it under the reported version. Use `--force` to overwrite an existing build.
 
 ## Apply a custom ClickHouse configuration
 
-Managed servers use embedded defaults. Partial XML, YAML, or YML configuration files override them from three locations:
+Partial XML, YAML, or YML files override embedded defaults in merge order (later files win; managed data paths and ports always win):
 
 | Location | Applies to | When |
 | --- | --- | --- |
-| `~/.clickhouse/config.d/` | every server on this machine | every start |
-| `clickhouse/config.d/` in the project root | every server in this project; check it in to share it | every start |
-| `~/.clickhouse/configs/` | the server you name it for | only with `--config NAME` |
-
-Every `local clickhouse start` merges them in that order, later files winning: built-in defaults, then every file in `~/.clickhouse/config.d/`, then every file in the project's `clickhouse/config.d/`, then the `--config` file, then the data path and ports the CLI manages. Files within a directory merge in name order. A file with the same name in both `config.d` directories applies twice, the project's last. Hidden files, other extensions and subdirectories are skipped. The CLI creates `~/.clickhouse/configs/` and `~/.clickhouse/config.d/`, and `local init` creates `clickhouse/config.d/`.
+| `~/.clickhouse/config.d/` | Every server on this machine | Every start |
+| `clickhouse/config.d/` in the project root | Every server in this project (safe to commit) | Every start |
+| `~/.clickhouse/configs/<name>` | The started server | Only with `--config <name>` |
 
 ```bash
-cat > clickhouse/config.d/logging.xml <<'XML'
-<clickhouse>
-    <logger><level>debug</level></logger>
-</clickhouse>
-XML
-cat > ~/.clickhouse/configs/analytics.xml <<'XML'
-<clickhouse>
-    <profiles>
-        <default><max_threads>4</max_threads></default>
-    </profiles>
-</clickhouse>
-XML
 clickhousectl local clickhouse configs
 clickhousectl local clickhouse stop dev
 clickhousectl local clickhouse start dev --config analytics
 ```
 
-`local clickhouse configs` lists both `config.d` directories with their files, and the named configs. A named config must be directly inside `~/.clickhouse/configs/`, not an arbitrary path; select its filename or unambiguous stem. Use a `<clickhouse>` root in XML; user profiles and query settings can be included there. The server does not automatically load `/etc/clickhouse-server/config.xml` or a separate `users.xml`.
-
-Each start copies the files into `.clickhouse/servers/<name>/data/config.d/` (as `chctl-0-global-<file>`, `chctl-1-project-<file>` and `chctl-config.<ext>`) after removing the copies from the previous start, so edits, deleted files and a dropped `--config` take effect on the next start. A file in `~/.clickhouse/config.d/` applies to every project, so a broken one breaks every start: a failed start lists each copied file and its source next to the server log path. Managed data paths and ports override config values, including after ClickHouse reloads its config. Referenced files, such as dictionaries or scripts, are not copied: give their paths as absolute paths or relative to the server's working directory, `.clickhouse/servers/<name>/data/`. Inspect the merged `preprocessed_configs/config.xml` there, but edit the source files rather than that generated file.
-
-## Test executable UDFs
-
-`local udf` deploys executable UDFs from the project root's `clickhouse/udfs/` to a local server, from the same directory `cloud udf` uploads. See [User-defined functions](user-defined-functions.md#test-on-a-local-server).
+- Hidden files, subdirectories, and other extensions are skipped. Use a `<clickhouse>` root in XML; `/etc/clickhouse-server/config.xml` and separate `users.xml` are not loaded automatically.
+- Each start refreshes staged config copies, so edited or deleted files and dropped `--config` flags take effect on the next start. Referenced files (dictionaries, scripts) are not copied; use absolute paths or paths relative to `.clickhouse/servers/<name>/data/`. Inspect merged config in `preprocessed_configs/config.xml` there, but edit the source files.
+- To deploy and test executable UDFs from `clickhouse/udfs/`, see [User-defined functions](user-defined-functions.md#scaffold-and-test-locally).
 
 ## Add Postgres
 
-Docker must be running. Postgres 17 and 18, including image sub-tags, are supported; new instances default to 18. A random password is generated unless supplied.
+Requires a running Docker daemon (set `DOCKER_HOST` for rootless or non-default Docker contexts). Postgres 17 and 18 (including sub-tags) are supported; default is `18`. Pre-pull images with `clickhousectl local install postgres@18`.
 
 ```bash
 clickhousectl local postgres start app --version 18
 clickhousectl local postgres client app --query "SELECT version()"
 clickhousectl local postgres client app --queries-file pg-schema.sql
 clickhousectl local postgres dotenv app --local
-clickhousectl local postgres list
 clickhousectl local status
 ```
 
-Each engine's `list` and `stop-all` cover only that engine. `local status` lists every ClickHouse server and Postgres instance in the project, running or stopped.
-
-Create `pg-schema.sql` with your Postgres SQL before running the file example. File and piped stdin input stop at the first failed statement and exit 3; pass `-- -v ON_ERROR_STOP=0` to run the remaining statements.
-
-Starts wait for `pg_isready`, by default for 60 seconds; `--wait-timeout` accepts 1–600 seconds. `local postgres client` uses host `psql` or the container's `psql`. File input and stdin work with either, but paths inside SQL (`\i`, `\copy`) refer to the container filesystem in Docker mode. `--json` does not change psql output. When both are supplied, `--query` runs before `--queries-file`.
-
-An instance is identified by name and major version. The name becomes part of the Docker container name, `clickhousectl-pg-<project hash>-<name>-<major>`, so it may use only letters, digits, `_`, `.`, and `-`. The short project hash lets different projects use the same instance name; containers created before it was added keep their old name. Pass `--version` when more than one major shares a name. Resuming an instance reuses its original port, user, password, database, and environment; new creation flags do not reconfigure it. If another process now holds that port, the resume fails with `port_in_use` instead of starting without it; free the port and start again. Every start also confirms Docker published the port, and stops the container if it did not. To recreate, first back up any needed data, then stop and remove the instance before starting again. Direct `--host`/`--port` client selectors cannot combine with managed name/version selectors.
-
-The generated `.env.local` includes the password. Keep it out of version control. Both engines' `dotenv` commands write a file and print an informational preview: use your application's dotenv loader, never `eval` their stdout.
+- Starts generate a random password unless `--password` is given and wait for `pg_isready` (default 60 seconds; `--wait-timeout` accepts 1 to 600). Pass extra container variables with `-e`/`--env`; `POSTGRES_USER`, `POSTGRES_DB`, and `PGDATA` are managed and rejected there (use `--user` and `--database`).
+- `local postgres client` uses host `psql` or the container's `psql` (note: `\i`/`\copy` paths resolve inside the container in Docker mode). File and stdin input stop at the first error with exit 3 (`-- -v ON_ERROR_STOP=0` overrides). When both are passed, `--query` runs before `--queries-file`. `--json` does not change `psql` output.
+- Instance names allow letters, digits, `_`, `.`, and `-`, and are scoped per project and major version (`--version` disambiguates when multiple majors share a name). Resuming reuses the original port, credentials, database, and env; if the port is now occupied, resume fails with `port_in_use`. Stop and remove to recreate.
+- `local status` lists both ClickHouse and Postgres instances in the project; each engine's `list` and `stop-all` cover only that engine.
+- Both `local clickhouse dotenv` and `local postgres dotenv` write `.env` (or `.env.local` with `--local`) containing credentials and print a preview; keep generated files out of version control and load them with your app's dotenv loader rather than `eval`.
 
 ## Choose a server by name
 
-Commands that act on an existing server take its name: `local client`, `local udf` (as `--server`), and each engine's `stop`, `client` and `dotenv`. Without one, they select the server named `default`, else the project's only server of that engine (for Postgres, the only instance name; `--version` then picks its major). With several and none named `default`, they fail with `server_selection_required` and list the names. With none, `stop` succeeds as a no-op and the others report `default` as not found. `remove` deletes data, so it never guesses: without a name it removes only `default`. Scripts should pass names explicitly.
+Commands acting on an existing server take its name: `local client`, `local postgres client`, `local udf` (via `--server`), and each engine's `stop` and `dotenv`.
+
+- Without a name, they pick `default`, else the project's sole server of that engine (for Postgres, the sole instance name, with `--version` selecting its major).
+- If multiple servers exist and none is named `default`, they fail with `server_selection_required` and list the names.
+- `remove` deletes data and never guesses: without a name it removes only `default`. Scripts should pass names explicitly.
 
 ## Stop or remove data
 
@@ -195,16 +112,27 @@ clickhousectl local clickhouse stop dev
 clickhousectl local postgres stop app --version 18
 ```
 
-Stop preserves data. Stopping a server or instance that exists but is not running succeeds and reports `already_stopped: true`; an unknown name is an error. **The following removals permanently delete the selected server's data**, including Postgres container volumes:
+Stopping preserves data (stopping an already-stopped server succeeds with `already_stopped: true`). **Removing permanently deletes server data**, including Postgres volumes, and requires stopped servers:
 
 ```bash
 clickhousectl local clickhouse remove dev
 clickhousectl local postgres remove app --version 18
 ```
 
-Both require stopped servers. `local clickhouse stop-all` and `local postgres stop-all` each stop one engine's servers in the current project. Global ClickHouse operations (`clickhouse list --global`, `stop --global`, `stop-all --global`) span projects; confirm the project and name before stopping one. `stop --global --project <project-root>` disambiguates matching names.
+- Global ClickHouse commands (`clickhouse list --global`, `stop --global`, `stop-all --global`) span projects; use `--project <project-root>` to disambiguate matching names.
+- `local remove <exact-version>` removes a shared ClickHouse binary (not server data). It refuses the default version or a version in use by running servers; `--force` stops those servers and removes the version.
+- If metadata is corrupt, follow the reported recovery guidance and verify running processes (`clickhouse list --global`) or containers (`docker ps`) before moving metadata aside.
 
-`local remove <exact-version>` removes a shared ClickHouse binary, not server data. It refuses a default or a version used by running servers in any project, and refuses when the running processes cannot be read, since then other projects' servers are unknown. Its `--force` stops those servers across projects and removes the version even if it is the default; after a failed process scan it stops only this project's servers.
+## Project roots and `CLICKHOUSECTL_PROJECT_DIR`
 
+- The nearest parent directory holding `.clickhouse/` owned by your user (not a symlink) is the project root. `~/.clickhouse/` is the global directory and never acts as a project for subdirectories of `$HOME`.
+- Because `.clickhouse/` is git-ignored, run `local init` once after cloning a repository. Outside any project, server starts create `.clickhouse/` in the current directory.
+- Set `CLICKHOUSECTL_PROJECT_DIR` (environment only, not `.env`) to pin the project root explicitly in scripts, CI, or monorepos:
 
-If metadata is corrupt, follow the reported recovery guidance. Confirm the running process with `clickhouse list --global`, or the Postgres container with Docker, before moving metadata aside. Do not delete state or force-remove an unverified server. A Docker inspection failure is an error, not evidence that Postgres is stopped.
+```bash
+export CLICKHOUSECTL_PROJECT_DIR=~/code/app
+clickhousectl local init
+clickhousectl local clickhouse start
+```
+
+Discovery is bypassed: `CLICKHOUSECTL_PROJECT_DIR` must be an existing directory other than `$HOME`, or project-scoped commands (including Cloud saved-key lookups) fail with `invalid_project_dir`. See [automation and output contracts](../reference/automation.md#local-error-codes) for `project_scope` JSON fields.
