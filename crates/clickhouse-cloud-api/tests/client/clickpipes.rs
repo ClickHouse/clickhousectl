@@ -4,10 +4,6 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::{ok_empty, ok_json, setup};
 
-// ===========================================================================
-// ClickPipes
-// ===========================================================================
-
 #[tokio::test]
 async fn list_click_pipes() {
     let (s, c) = setup().await;
@@ -85,7 +81,6 @@ async fn list_click_pipes_pagination_encodes_parameters_and_preserves_envelope()
     );
 }
 
-/// The last page, and a total the server cannot compute, are explicit `null`s.
 #[tokio::test]
 async fn list_click_pipes_last_page_has_null_cursor_and_total() {
     let (server, client) = setup().await;
@@ -108,11 +103,8 @@ async fn list_click_pipes_last_page_has_null_cursor_and_total() {
     assert_eq!(response.next_cursor, None);
 }
 
-/// Mirror the shape the live API actually returns for a Kafka pipe — including
-/// `reversePrivateEndpointIds: null`, which the spec declares as a required
-/// array but the server happily emits as null when unset. Response fields are
-/// `Option<T>`, so `null` lands as `None` rather than failing with
-/// `invalid type: null, expected a sequence`.
+/// Live API quirk: returns `reversePrivateEndpointIds: null` when unset despite
+/// the spec declaring a required array.
 #[tokio::test]
 async fn list_click_pipes_with_null_array_fields() {
     let (s, c) = setup().await;
@@ -533,10 +525,6 @@ async fn update_click_pipe_settings() {
     );
 }
 
-// ===========================================================================
-// ClickPipes Schema Discovery (Beta)
-// ===========================================================================
-
 #[tokio::test]
 async fn click_pipe_schema_discovery_kafka() {
     let (s, c) = setup().await;
@@ -593,10 +581,6 @@ async fn click_pipe_schema_discovery_kafka() {
     assert_eq!(fields[1].optional, Some(true));
 }
 
-// ===========================================================================
-// ClickPipes CDC Scaling
-// ===========================================================================
-
 #[tokio::test]
 async fn get_cdc_scaling() {
     let (s, c) = setup().await;
@@ -650,10 +634,6 @@ async fn update_cdc_scaling() {
     let scaling = resp.result.unwrap();
     assert_eq!(scaling.replica_cpu_millicores, Some(4000));
 }
-
-// ===========================================================================
-// ClickPipes Reverse Private Endpoints
-// ===========================================================================
 
 #[tokio::test]
 async fn list_reverse_private_endpoints() {

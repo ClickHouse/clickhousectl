@@ -4,10 +4,6 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::{ok_empty, ok_json, setup};
 
-// ===========================================================================
-// BYOC Infrastructure
-// ===========================================================================
-
 #[tokio::test]
 async fn create_byoc_infrastructure() {
     let (s, c) = setup().await;
@@ -493,10 +489,6 @@ async fn delete_byoc_infrastructure() {
     assert_eq!(resp.status, Some(200));
 }
 
-// ===========================================================================
-// BYOC customer-authorized access
-// ===========================================================================
-
 #[tokio::test]
 async fn get_byoc_customer_authorized_access() {
     let (s, c) = setup().await;
@@ -599,10 +591,6 @@ async fn byoc_customer_authorized_access_surfaces_api_errors() {
         matches!(err, clickhouse_cloud_api::Error::Api { status: 400, message } if message == "durationSeconds is required")
     );
 }
-
-// ===========================================================================
-// BYOC enrollment tokens
-// ===========================================================================
 
 #[tokio::test]
 async fn byoc_enrollment_token_create_sends_ttl_and_decodes_the_token() {

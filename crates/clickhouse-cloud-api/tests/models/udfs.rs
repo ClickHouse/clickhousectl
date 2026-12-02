@@ -41,9 +41,6 @@ fn udf_responses_tolerate_dropped_and_null_fields() {
 
 #[test]
 fn udf_response_models_tolerate_absent_and_null_fields() {
-    // These models are reached only from Client response types. A dropped key
-    // and an explicit null must therefore both deserialize to None, and None
-    // must be omitted again when rendered as JSON.
     macro_rules! assert_tolerant_response {
         ($response:ty, $null_payload:literal) => {{
             let dropped: $response = serde_json::from_str("{}").unwrap();
@@ -79,9 +76,6 @@ fn udf_response_models_tolerate_absent_and_null_fields() {
 
 #[test]
 fn udf_create_request_variants_keep_required_fields_strict() {
-    // The discriminator is intentionally lossless at the union boundary. Once
-    // it selects a known request shape, serde rejects a body missing a required
-    // field rather than inventing a default value.
     assert!(
         serde_json::from_str::<UdfCreateRequestV1>(
             r#"{"arguments":[],"functionName":"my_udf","returnType":"String","runtime":"native","type":"executable"}"#,

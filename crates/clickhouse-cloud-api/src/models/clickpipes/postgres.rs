@@ -231,26 +231,19 @@ impl std::fmt::Display for ClickPipePostgresSourceType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickPipeMutatePostgresSource {
     pub authentication: ClickPipeMutatePostgresSourceAuthentication,
-    // caCertificate is `undefinedOr(isValidPEMCertificate)` server-side — sending
-    // `""` (the bare-String default) fails PEM validation. Modeled as
-    // `Option<String>` so callers can omit it.
+    // Server rejects `""` with PEM validation; `Option<String>` lets callers omit it.
     #[serde(rename = "caCertificate", skip_serializing_if = "Option::is_none")]
     pub ca_certificate: Option<String>,
-    // credentials is the basic-auth username/password pair. The schema carries
-    // no `required[]`, so requiredness resolves from the description heuristic
-    // and the field reads as required, but IAM_ROLE authentication has no
-    // username or password: the role ARN in `iamRole` is the whole credential.
-    // Modeled as `Option<PLAIN>` so an IAM_ROLE request can omit the object
-    // entirely instead of sending an empty `{"username":"","password":""}`.
+    // Basic-auth credentials; omitted for `IAM_ROLE` auth (which uses `iamRole`).
+    // Spec has no `required[]`, so modeled as `Option<PLAIN>` to avoid sending
+    // empty credentials on IAM_ROLE requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credentials: Option<PLAIN>,
     pub database: String,
     #[serde(rename = "disableTls")]
     pub disable_tls: bool,
     pub host: String,
-    // iamRole only applies to RDS-style Postgres + IAM_ROLE auth. Spec marks
-    // it required but the server rejects "" for Basic-auth Postgres. Modeled
-    // as Option<String> so callers can omit it; same pattern as ca_certificate.
+    // RDS-style `IAM_ROLE` auth only; server rejects `""` for Basic-auth Postgres.
     #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
     pub iam_role: Option<String>,
     pub port: i64,

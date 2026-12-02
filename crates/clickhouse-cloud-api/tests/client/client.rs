@@ -4,10 +4,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_json, setup};
 
-// ===========================================================================
-// Authentication
-// ===========================================================================
-
 #[tokio::test]
 async fn bearer_auth_sends_token() {
     let mock_server = MockServer::start().await;
@@ -65,8 +61,7 @@ async fn with_http_client_basic_auth() {
         .mount(&mock_server)
         .await;
 
-    // Built through the crate's re-export, so the caller's `reqwest` always
-    // matches the version `Client` takes.
+    // Use the crate's `reqwest` re-export so callers do not need a matching direct dep.
     let http = clickhouse_cloud_api::reqwest::Client::new();
     let client = Client::with_http_client(http, mock_server.uri(), "custom-key", "custom-secret");
     let resp = client.organization_get_list(None, None).await.unwrap();
@@ -99,10 +94,6 @@ fn set_bearer_token_errors_on_basic_auth() {
         "unexpected error: {err}"
     );
 }
-
-// ===========================================================================
-// Error handling
-// ===========================================================================
 
 #[tokio::test]
 async fn api_error_response() {
@@ -248,7 +239,6 @@ async fn api_error_non_json_body() {
     match err {
         clickhouse_cloud_api::Error::Api { status, message } => {
             assert_eq!(status, 502);
-            // Falls back to raw body text when JSON parsing fails
             assert_eq!(message, "Bad Gateway");
         }
         other => panic!("Expected Api error, got: {:?}", other),
@@ -306,10 +296,6 @@ async fn api_error_on_postgres_certs_endpoint() {
     }
 }
 
-// ===========================================================================
-// Malformed responses (Error::Json coverage)
-// ===========================================================================
-
 #[tokio::test]
 async fn malformed_json_success_response() {
     let (s, c) = setup().await;
@@ -322,7 +308,7 @@ async fn malformed_json_success_response() {
 
     let err = c.organization_get_list(None, None).await.unwrap_err();
     match err {
-        clickhouse_cloud_api::Error::Json(_) => {} // expected
+        clickhouse_cloud_api::Error::Json(_) => {}
         other => panic!("Expected Json error, got: {:?}", other),
     }
 }
@@ -339,14 +325,10 @@ async fn truncated_json_success_response() {
 
     let err = c.organization_get_list(None, None).await.unwrap_err();
     match err {
-        clickhouse_cloud_api::Error::Json(_) => {} // expected
+        clickhouse_cloud_api::Error::Json(_) => {}
         other => panic!("Expected Json error, got: {:?}", other),
     }
 }
-
-// ===========================================================================
-// Additional HTTP status codes
-// ===========================================================================
 
 #[tokio::test]
 async fn api_error_429_rate_limited() {
@@ -430,10 +412,6 @@ async fn api_error_422_validation() {
     }
 }
 
-// ===========================================================================
-// Base URL handling
-// ===========================================================================
-
 #[tokio::test]
 async fn base_url_trailing_slash_stripped() {
     let mock_server = MockServer::start().await;
@@ -452,8 +430,7 @@ async fn base_url_trailing_slash_stripped() {
 
 #[tokio::test]
 async fn default_base_url_is_production() {
-    // Client::new() uses https://api.clickhouse.cloud -- we can't hit it,
-    // but we can verify the client is constructable without panicking.
+    // Smoke-test construction only; `Client::new` targets production.
     let _client = Client::new("key", "secret");
 }
 

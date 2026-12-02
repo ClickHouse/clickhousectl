@@ -35,11 +35,8 @@ pub enum Error {
     /// reached the service, which rejected the statement itself and answered
     /// with a `{"error": {"code": …, "details": …}}` body.
     ///
-    /// Split out from [`Error::Api`] so callers can tell "the server refused
-    /// this SQL" from "the request never got that far" *structurally* — the
-    /// previous shape forced them to sniff the formatted message for a
-    /// `SQL error ` prefix. The `Display` text is unchanged, so user-facing
-    /// output is identical either way.
+    /// Distinct from [`Error::Api`] so callers can tell a SQL rejection from a
+    /// transport or gateway failure structurally.
     #[error("SQL error {code}: {details}")]
     Sql {
         status: u16,

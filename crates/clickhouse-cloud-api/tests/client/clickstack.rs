@@ -4,10 +4,6 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::{ok_empty, ok_json, setup};
 
-// ===========================================================================
-// ClickStack: Alerts
-// ===========================================================================
-
 #[tokio::test]
 async fn list_alerts() {
     let (s, c) = setup().await;
@@ -413,10 +409,6 @@ async fn unsilence_alert_sends_delete_without_a_body() {
     assert!(requests[0].body.is_empty());
 }
 
-// ===========================================================================
-// ClickStack: Saved Searches
-// ===========================================================================
-
 #[tokio::test]
 async fn list_saved_searches() {
     let (s, c) = setup().await;
@@ -560,10 +552,6 @@ async fn delete_saved_search() {
     assert_eq!(resp.status, Some(200));
 }
 
-// ===========================================================================
-// ClickStack: Dashboards
-// ===========================================================================
-
 #[tokio::test]
 async fn list_dashboards() {
     let (s, c) = setup().await;
@@ -699,10 +687,6 @@ async fn delete_dashboard() {
         .unwrap();
     assert_eq!(resp.status, Some(200));
 }
-
-// ===========================================================================
-// ClickStack: Sources & Webhooks
-// ===========================================================================
 
 #[tokio::test]
 async fn list_sources() {
@@ -881,10 +865,6 @@ async fn list_webhooks() {
     let webhooks = resp.result.unwrap();
     assert_eq!(webhooks.len(), 0);
 }
-
-// ===========================================================================
-// ClickStack: Roles
-// ===========================================================================
 
 #[tokio::test]
 async fn list_roles() {
@@ -1067,10 +1047,6 @@ async fn delete_role() {
     assert_eq!(resp.status, Some(200));
 }
 
-// ===========================================================================
-// ClickStack: Webhooks & Dashboard validation
-// ===========================================================================
-
 #[tokio::test]
 async fn create_webhook() {
     let (s, c) = setup().await;
@@ -1146,7 +1122,6 @@ async fn update_webhook() {
         .click_stack_update_webhook("org-1", "svc-1", "webhook-1", &body)
         .await
         .unwrap();
-    // The response union resolves to a concrete Slack webhook variant.
     match resp.result.unwrap() {
         ClickStackWebhook::ClickStackSlackWebhook(w) => {
             assert_eq!(w.id.as_deref(), Some("webhook-1"));
@@ -1188,8 +1163,6 @@ async fn create_webhook_incidentio_response() {
         .click_stack_create_webhook("org-1", "svc-1", &body)
         .await
         .unwrap();
-    // The response union resolves to a concrete IncidentIO webhook variant
-    // rather than greedily matching the structurally-identical Slack variant.
     match resp.result.unwrap() {
         ClickStackWebhook::ClickStackIncidentIOWebhook(w) => {
             assert_eq!(w.id.as_deref(), Some("webhook-2"));
@@ -1232,8 +1205,6 @@ async fn update_webhook_generic_response() {
         .click_stack_update_webhook("org-1", "svc-1", "webhook-3", &body)
         .await
         .unwrap();
-    // The response union resolves to the Generic variant and preserves its
-    // optional `body` field, which the greedy Slack match would have discarded.
     match resp.result.unwrap() {
         ClickStackWebhook::ClickStackGenericWebhook(w) => {
             assert_eq!(w.id.as_deref(), Some("webhook-3"));
@@ -1309,8 +1280,6 @@ async fn validate_dashboard() {
 async fn validate_webhook() {
     let (s, c) = setup().await;
 
-    // The full body is matched, so optional fields left as `None` must be
-    // omitted from the request rather than sent as `null`.
     Mock::given(method("POST"))
         .and(path(
             "/v1/organizations/org-1/services/svc-1/clickstack/webhooks/validate",

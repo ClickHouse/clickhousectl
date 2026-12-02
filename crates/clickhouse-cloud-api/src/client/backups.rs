@@ -33,8 +33,10 @@ impl Client {
     ///
     /// Requires an ADMIN auth key role. Provide at least one field; omitted fields
     /// stay unchanged, and the API rejects explicit nulls. When snapshots are
-    /// enabled, the resulting `(gap, timeFrame)` pair in minutes must be
-    /// `(30, 1440)` or `(60, 2880)`. The server validates the resulting configuration.
+    /// enabled, the resulting configuration (in minutes) must satisfy: `gap` is
+    /// one of `10`, `20`, `30`, or `60`; `timeFrame` is a multiple of `1440`
+    /// and at least `1440`; and `timeFrame / gap` is at most `300`. The server
+    /// validates the resulting configuration.
     pub async fn snapshot_configuration_update(
         &self,
         organization_id: &str,

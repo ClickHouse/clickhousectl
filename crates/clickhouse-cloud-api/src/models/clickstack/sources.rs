@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 /// `ClickStackSource` - one of multiple variants.
 ///
-/// Dispatched on the `kind` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `kind` field (`"log"`, `"trace"`, `"metric"`,
+/// `"session"`, `"promql"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackSource {

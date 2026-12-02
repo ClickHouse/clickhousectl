@@ -1,11 +1,5 @@
-// ClickPipes-specific AWS test infrastructure: S3/IAM/EC2/Kinesis provisioning
-// helpers, Redpanda TLS cert generation, and the `AwsCleanupRegistry` that
-// tracks resources for end-of-run teardown.
-//
-// Generic test infra (TestContext, FailureRecorder, CleanupRegistry,
-// poll_until, ClickHouse provisioning, etc.) lives in `tests/common/support.rs`
-// and is re-exported below so callers can pull both surfaces from a single
-// `use crate::support::*;`.
+// ClickPipes-specific AWS test infrastructure (S3/IAM/EC2/Kinesis, TLS certs,
+// `AwsCleanupRegistry`). Re-exports `common::support::*` for callers.
 
 #![allow(dead_code)]
 
@@ -14,28 +8,13 @@ pub use crate::common::support::*;
 use clickhouse_cloud_api::models::ClickPipe;
 use std::time::Duration;
 
-// ── ClickPipe response accessors ─────────────────────────────────────
-//
-// Every field of the `ClickPipe` response model is `Option<T>`, so tests read
-// through these instead of unwrapping: an id a test cannot proceed without is
-// an explicit error, and a state used only for logging or matching degrades to
-// an empty string (which matches no known state).
-
-/// A pipe's id as a string — every follow-up call needs it.
 pub fn clickpipe_id(pipe: &ClickPipe) -> TestResult<String> {
     Ok(require_field(pipe.id.as_ref(), "id")?.to_string())
 }
 
-/// A pipe's state as a string, or an empty string when the API omitted it.
 pub fn clickpipe_state(pipe: &ClickPipe) -> String {
     field_string(pipe.state.as_ref())
 }
-
-// ── AWS Cleanup Registry ─────────────────────────────────────────────
-//
-// Tracks AWS-side resources (S3 buckets, IAM roles) created by E2E tests
-// against integration sources, so a single teardown call removes them
-// regardless of which test step failed.
 
 #[derive(Default)]
 pub struct AwsCleanupRegistry {
@@ -44,8 +23,7 @@ pub struct AwsCleanupRegistry {
     ec2_instances: Vec<String>,
     ec2_security_groups: Vec<String>,
     ec2_elastic_ips: Vec<String>,
-    /// `(region, stream_name)` — the region is required so cleanup can build a
-    /// regional Kinesis client even if the parent SDK config lives elsewhere.
+    /// `(region, stream_name)` so cleanup uses a regional Kinesis client.
     kinesis_streams: Vec<(String, String)>,
 }
 
@@ -140,8 +118,7 @@ impl AwsCleanupRegistry {
             }
         }
 
-        // Elastic IPs are auto-disassociated when their instance is terminated,
-        // so by this point release is unconditional.
+        // Terminating instances auto-disassociates EIPs, so release can run directly.
         while let Some(allocation_id) = self.ec2_elastic_ips.pop() {
             if let Err(error) = ec2_client
                 .release_address()
@@ -156,8 +133,6 @@ impl AwsCleanupRegistry {
             }
         }
 
-        // Kinesis streams: build a regional client per entry so cleanup works
-        // even if the parent aws_config is in a different region.
         while let Some((region, stream_name)) = self.kinesis_streams.pop() {
             let kinesis_config = aws_sdk_kinesis::config::Builder::from(aws_config)
                 .region(aws_sdk_kinesis::config::Region::new(region.clone()))
@@ -234,7 +209,6 @@ async fn empty_and_delete_bucket(s3: &aws_sdk_s3::Client, bucket: &str) -> TestR
 async fn delete_iam_role(iam: &aws_sdk_iam::Client, role_name: &str) -> TestResult<()> {
     eprintln!("  cleanup: detaching inline policies on iam role");
 
-    // Inline policies first.
     let policies = match iam.list_role_policies().role_name(role_name).send().await {
         Ok(r) => r.policy_names,
         Err(e) if e.to_string().contains("NoSuchEntity") => return Ok(()),
@@ -249,7 +223,6 @@ async fn delete_iam_role(iam: &aws_sdk_iam::Client, role_name: &str) -> TestResu
             .await;
     }
 
-    // Managed policy attachments — none expected for our tests, but be defensive.
     if let Ok(resp) = iam
         .list_attached_role_policies()
         .role_name(role_name)
@@ -276,10 +249,6 @@ async fn delete_iam_role(iam: &aws_sdk_iam::Client, role_name: &str) -> TestResu
     }
 }
 
-// ── AWS Provisioning Helpers ─────────────────────────────────────────
-
-/// Create a private S3 bucket with the given name in the given region, blocked
-/// from public access, with `BucketOwnerEnforced` ACL semantics.
 pub async fn create_private_bucket(
     s3: &aws_sdk_s3::Client,
     region: &str,
@@ -363,11 +332,6 @@ pub async fn put_object_bytes(
     Ok(())
 }
 
-// ── TLS Cert Generation (rcgen) ──────────────────────────────────────
-//
-// Self-signed CA + server cert (IP SAN) + client cert/key bundle, used by
-// the TLS Kafka stages. All PEM-encoded.
-
 pub struct RedpandaCerts {
     pub ca_pem: String,
     pub server_cert_pem: String,
@@ -383,9 +347,8 @@ pub fn generate_redpanda_certs(broker_ip: &str, client_cn: &str) -> TestResult<R
     generate_redpanda_certs_with_dns_sans(broker_ip, client_cn, &[])
 }
 
-/// Same as `generate_redpanda_certs` but allows attaching extra DNS SANs to
-/// the server cert. Used by the Postgres stage to exercise `--tls-host`:
-/// ClickPipes connects to the IP but validates the cert against a DNS name.
+/// Like `generate_redpanda_certs`, adding extra DNS SANs to the server cert
+/// (used by Postgres `tlsHost` verification while connecting by IP).
 pub fn generate_redpanda_certs_with_dns_sans(
     broker_ip: &str,
     client_cn: &str,
@@ -397,8 +360,6 @@ pub fn generate_redpanda_certs_with_dns_sans(
         .parse()
         .map_err(|e| format!("invalid broker ip {broker_ip}: {e}"))?;
 
-    // CA — used to sign both the server cert (broker presents) and the client
-    // cert (ClickPipes presents for mTLS).
     let ca_key = KeyPair::generate()?;
     let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -409,15 +370,13 @@ pub fn generate_redpanda_certs_with_dns_sans(
     let ca_pem = ca_cert.pem();
     let issuer = Issuer::new(ca_params, ca_key);
 
-    // Server cert: SAN = broker_ip + any caller-supplied DNS names.
     let server_key = KeyPair::generate()?;
     let mut server_params = CertificateParams::new(Vec::<String>::new())?;
     server_params
         .subject_alt_names
         .push(SanType::IpAddress(parsed_ip));
     for dns in extra_dns_sans {
-        // `SanType::DnsName` wraps a private `Ia5String`; rcgen exposes
-        // `TryFrom<&str>` so we go through that without naming the type.
+        // `SanType::DnsName` wraps a private `Ia5String`; convert via `TryFrom<&str>`.
         let ia5 = (*dns)
             .try_into()
             .map_err(|e| format!("invalid DNS SAN {dns}: {e}"))?;
@@ -428,7 +387,6 @@ pub fn generate_redpanda_certs_with_dns_sans(
         .push(DnType::CommonName, "redpanda-broker");
     let server_cert = server_params.signed_by(&server_key, &issuer)?;
 
-    // Client cert: identity comes from CN.
     let client_key = KeyPair::generate()?;
     let mut client_params = CertificateParams::new(Vec::<String>::new())?;
     client_params
@@ -446,11 +404,6 @@ pub fn generate_redpanda_certs_with_dns_sans(
     })
 }
 
-// ── EC2 Helpers ──────────────────────────────────────────────────────
-
-/// Resolve the default VPC for the configured region. Both us-east-2 and
-/// every Integrations_Tester region we use today have one — fail loudly if
-/// not.
 pub async fn default_vpc_id(ec2: &aws_sdk_ec2::Client) -> TestResult<String> {
     use aws_sdk_ec2::types::Filter;
 
@@ -479,7 +432,6 @@ pub async fn first_subnet_in_vpc(ec2: &aws_sdk_ec2::Client, vpc_id: &str) -> Tes
         .ok_or_else(|| format!("no subnets in vpc {vpc_id}").into())
 }
 
-/// Find the most recent Canonical-published Ubuntu 24.04 LTS amd64 AMI.
 pub async fn latest_ubuntu_noble_amd64_ami(ec2: &aws_sdk_ec2::Client) -> TestResult<String> {
     use aws_sdk_ec2::types::Filter;
 
@@ -509,8 +461,6 @@ pub async fn latest_ubuntu_noble_amd64_ami(ec2: &aws_sdk_ec2::Client) -> TestRes
         .ok_or_else(|| "no Ubuntu Noble AMIs found".into())
 }
 
-/// Create a single-ingress-rule security group exposing one TCP port from any
-/// source. Returns the SG id. Caller must register it with `AwsCleanupRegistry`.
 pub async fn create_open_security_group(
     ec2: &aws_sdk_ec2::Client,
     vpc_id: &str,
@@ -519,9 +469,8 @@ pub async fn create_open_security_group(
 ) -> TestResult<String> {
     use aws_sdk_ec2::types::{IpPermission, IpRange, ResourceType, Tag, TagSpecification};
 
-    // Tag at creation so the IAM policy gating these tests can scope
-    // DeleteSecurityGroup / AuthorizeSecurityGroupIngress by
-    // `aws:ResourceTag/managed_by`.
+    // Tag at creation so IAM policies can gate DeleteSecurityGroup /
+    // AuthorizeSecurityGroupIngress on `aws:ResourceTag/managed_by`.
     let tag_spec = TagSpecification::builder()
         .resource_type(ResourceType::SecurityGroup)
         .tags(Tag::builder().key("Name").value(name).build())
@@ -567,10 +516,6 @@ pub async fn create_open_security_group(
     Ok(sg_id)
 }
 
-/// Launch a single Ubuntu EC2 instance with the given user_data script,
-/// associated public IP, and security group. Returns `(instance_id, public_ip)`
-/// once the instance is in `running` state. Caller must register the instance
-/// in `AwsCleanupRegistry`.
 pub async fn launch_ec2_instance(
     ec2: &aws_sdk_ec2::Client,
     ami_id: &str,
@@ -607,10 +552,8 @@ pub async fn launch_ec2_instance(
         )
         .build();
 
-    // Tag the instance and every resource RunInstances creates alongside it
-    // (root volume, primary network interface). Volumes/NICs go away with the
-    // instance, but tagging them at creation lets a tightly-scoped IAM policy
-    // gate `aws:ResourceTag/managed_by` on every action against them.
+    // Tag instance, root volume, and NIC at creation so tag-scoped IAM policies
+    // allow actions on all RunInstances-created resources.
     let instance_tags = TagSpecification::builder()
         .resource_type(ResourceType::Instance)
         .tags(Tag::builder().key("Name").value(name_tag).build())
@@ -664,7 +607,6 @@ pub async fn launch_ec2_instance(
         .ok_or("RunInstances returned instance without id")?
         .to_string();
 
-    // Poll until running + public IP allocated.
     eprintln!("  waiting for ec2 instance to enter running state");
     let public_ip = poll_until(
         "ec2 instance running with public ip",
@@ -706,15 +648,10 @@ pub async fn launch_ec2_instance(
     Ok((instance_id, public_ip))
 }
 
-/// Allocate an Elastic IP. Returns `(public_ip, allocation_id)`. Caller is
-/// responsible for `register_ec2_elastic_ip(allocation_id)` and for calling
-/// `associate_elastic_ip` once an instance exists.
 pub async fn allocate_elastic_ip(ec2: &aws_sdk_ec2::Client) -> TestResult<(String, String)> {
     use aws_sdk_ec2::types::{DomainType, ResourceType, Tag, TagSpecification};
 
-    // Tag at creation so the IAM policy gating these tests can scope
-    // ReleaseAddress / Associate / Disassociate by
-    // `aws:ResourceTag/managed_by`.
+    // Tag at creation so tag-scoped IAM policies allow Associate/ReleaseAddress.
     let tag_spec = TagSpecification::builder()
         .resource_type(ResourceType::ElasticIp)
         .tags(
@@ -755,9 +692,6 @@ pub async fn associate_elastic_ip(
     Ok(())
 }
 
-/// Poll Redpanda's admin API for an HTTP user-lookup endpoint to confirm a
-/// SCRAM user has been provisioned. Lets us replace fixed-time sleeps in
-/// kafka stages with a real readiness check.
 pub async fn wait_for_redpanda_scram_user(
     host: &str,
     admin_port: u16,
@@ -799,11 +733,8 @@ pub async fn wait_for_redpanda_scram_user(
     .await
 }
 
-/// Stable TCP-port probe: succeed only when the port has been open for
-/// `required_consecutive` checks in a row (5 s apart). Catches "port opens,
-/// then closes briefly during a service restart, then opens again" patterns
-/// that would slip past a single-success probe (e.g. MongoDB's bootstrap
-/// restarts mongod with auth enabled mid-script).
+/// Require `required_consecutive` TCP connects (5s apart) to avoid racing
+/// services that restart mid-bootstrap (e.g. mongod enabling auth).
 pub async fn wait_for_stable_tcp_port(
     host: &str,
     port: u16,
@@ -845,8 +776,6 @@ pub async fn wait_for_stable_tcp_port(
     .await
 }
 
-/// Best-effort TCP connect probe — used to wait for a service (Redpanda, etc.)
-/// to start listening after `user_data` finishes.
 pub async fn wait_for_tcp_port(host: &str, port: u16, timeout: Duration) -> TestResult<()> {
     let target = format!("{host}:{port}");
     poll_until(
@@ -882,7 +811,6 @@ async fn terminate_and_wait(ec2: &aws_sdk_ec2::Client, instance_ids: &[String]) 
         .send()
         .await?;
 
-    // Poll until all are in 'terminated'. AWS deletes them lazily after that.
     poll_until(
         "ec2 instances terminated",
         Duration::from_secs(300),
@@ -917,14 +845,8 @@ async fn terminate_and_wait(ec2: &aws_sdk_ec2::Client, instance_ids: &[String]) 
     .await
 }
 
-/// Create an IAM role whose only purpose is to be assumed by a ClickPipes
-/// service principal. The trust policy targets `service_principal_arn` exactly
-/// — no wildcards — so the role can only be assumed by this one CHC service.
-///
-/// Tags are attached best-effort after creation; the `Integrations_Tester` SSO
-/// role can `CreateRole` but is denied `iam:TagRole`, so tagging at create-time
-/// would fail the whole call. Cleanup is tracked via `AwsCleanupRegistry`, so
-/// missing tags don't affect resource lifecycle.
+/// Create an IAM role assumable only by `service_principal_arn`, tagged at
+/// creation so tag-scoped IAM policies (`aws:RequestTag/managed_by`) pass.
 pub async fn create_clickpipes_iam_role(
     iam: &aws_sdk_iam::Client,
     role_name: &str,
@@ -944,10 +866,6 @@ pub async fn create_clickpipes_iam_role(
     })
     .to_string();
 
-    // Tag at CreateRole so the role is never visible to AWS untagged. A
-    // tightly-scoped IAM policy can require `aws:RequestTag/managed_by` on
-    // iam:CreateRole, which this satisfies; the previous CreateRole→TagRole
-    // pattern left a window where the role existed without the tag.
     let aws_tags: Vec<Tag> = tags
         .iter()
         .map(|(k, v)| Tag::builder().key(k).value(v).build())
@@ -979,10 +897,6 @@ pub async fn create_clickpipes_iam_role(
     Ok(role_arn)
 }
 
-// ── Kinesis Helpers ──────────────────────────────────────────────────
-
-/// Create an on-demand Kinesis data stream with a single shard, wait for it to
-/// enter `ACTIVE`, and tag it. Returns the stream's ARN.
 pub async fn create_kinesis_stream(
     kinesis: &aws_sdk_kinesis::Client,
     stream_name: &str,
@@ -1001,7 +915,6 @@ pub async fn create_kinesis_stream(
         .send()
         .await?;
 
-    // Wait for ACTIVE — on-demand streams typically reach ACTIVE within ~30s.
     let arn = poll_until(
         &format!("kinesis stream {stream_name} ACTIVE"),
         Duration::from_secs(300),
@@ -1034,16 +947,13 @@ pub async fn create_kinesis_stream(
         for (k, v) in tags {
             req = req.tags(k, v);
         }
-        // Fail loudly: an untagged stream can't be deleted by a tag-scoped
-        // IAM policy and would leak past the test run.
+        // Fail loudly: an untagged stream cannot be deleted by a tag-scoped IAM policy.
         req.send().await?;
     }
 
     Ok(arn)
 }
 
-/// Put a single JSON-encoded record onto the stream. Partition key is the
-/// caller's choice — any string is fine for a 1-shard stream.
 pub async fn put_kinesis_record(
     kinesis: &aws_sdk_kinesis::Client,
     stream_name: &str,

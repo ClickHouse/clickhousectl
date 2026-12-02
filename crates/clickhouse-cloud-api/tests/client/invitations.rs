@@ -4,10 +4,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_empty, ok_json, setup};
 
-// ===========================================================================
-// Invitations
-// ===========================================================================
-
 #[tokio::test]
 async fn list_invitations() {
     let (s, c) = setup().await;

@@ -16,10 +16,6 @@ mod shared;
 mod udfs;
 mod whoami;
 
-/// Shared assertion for the discriminated-union `Unknown` catch-all: an
-/// unrecognized payload must deserialize into the union's lossless `Unknown`
-/// variant (confirmed by `is_unknown`) and re-serialize to the byte-identical
-/// JSON object it came from.
 fn assert_unknown_variant_round_trips<T>(json: &str, is_unknown: impl FnOnce(&T) -> bool)
 where
     T: serde::Serialize + serde::de::DeserializeOwned,

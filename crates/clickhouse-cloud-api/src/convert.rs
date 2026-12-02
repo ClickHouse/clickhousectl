@@ -5,11 +5,10 @@
 //! failing. Request models are strict: a field the API requires is `T`.
 //!
 //! A caller that fetches a resource, edits it, and writes it back therefore has
-//! to resolve absence explicitly, and that is the point of this module — the old
-//! `#[serde(default)]` policy silently fabricated `""`/`0`/`false` for a dropped
-//! field and persisted it on the next write. A conversion that can lose that
-//! information is a [`TryFrom`] reporting the missing wire field names; a
-//! conversion that cannot is a [`From`].
+//! to resolve absence explicitly rather than fabricating default values for
+//! dropped fields and persisting them on the next write. A conversion that
+//! requires present fields is a [`TryFrom`] reporting the missing wire field
+//! names; a total conversion is a [`From`].
 //!
 //! The ClickStack source tree converts as a group:
 //! [`TryFrom<crate::models::ClickStackSourceResponse>`] for

@@ -64,18 +64,13 @@ fn scim_user_enterprise_extension_uses_the_exact_wire_name() {
 
 #[test]
 fn scim_request_models_stay_strict() {
-    // The spec defines the SCIM schemas but no SCIM path, so the family is in
-    // neither direction's tree and stays strict (see the comment above
-    // `ScimEnterpriseManager` in models.rs and
-    // `scim_models_are_outside_the_response_tree` in spec_coverage_test.rs).
-    // Required fields are therefore `T` and a dropped one is a hard error.
+    // SCIM schemas have no OpenAPI paths, so they stay strict rather than all-Option.
     let err = serde_json::from_str::<ScimGroupPostRequest>(r#"{"schemas":[]}"#).unwrap_err();
     assert!(
         err.to_string().contains("displayName"),
         "unexpected error: {err}"
     );
 
-    // Absent optional fields are still omitted rather than sent as `null`.
     let group = ScimGroupPostRequest {
         display_name: "Engineering".to_string(),
         external_id: None,

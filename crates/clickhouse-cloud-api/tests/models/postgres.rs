@@ -280,7 +280,6 @@ fn serialize_postgres_service_post_request() {
     assert_eq!(json["region"], "us-east-1");
     assert_eq!(json["size"], "c6gd.large");
     assert!(json.get("storageSize").is_none());
-    // Optional fields omitted
     assert!(json.get("haType").is_none());
     assert!(json.get("pgConfig").is_none());
     assert!(json.get("pgBouncerConfig").is_none());
@@ -347,10 +346,8 @@ fn serialize_postgres_instance_config() {
 
 #[test]
 fn serialize_postgres_instance_config_always_includes_both_nested() {
-    // The live API rejects PATCH/POST bodies that omit either `pgConfig` or
-    // `pgBouncerConfig` with `BAD_REQUEST: ... 'undefined'`, so the envelope
-    // always serializes both — defaulting to `{}` — while inner pgConfig
-    // fields stay opt-in. See #163 for the matrix evidence.
+    // The live API rejects PATCH/POST bodies missing `pgConfig` or `pgBouncerConfig`,
+    // so the envelope always emits both (defaulting to `{}`).
     let config = PostgresInstanceConfig {
         pg_config: PgConfig {
             max_connections: Some(serde_json::json!(200)),
@@ -375,7 +372,6 @@ fn serialize_postgres_instance_config_always_includes_both_nested() {
 
 #[test]
 fn serialize_postgres_instance_config_default_envelope() {
-    // Default envelope serializes to the minimal accepted body shape.
     let json = serde_json::to_value(PostgresInstanceConfig {
         pg_bouncer_config: PgBouncerConfig::default(),
         pg_config: PgConfig::default(),
@@ -398,18 +394,12 @@ fn postgres_service_ignores_extra_fields() {
 fn postgres_service_minimal_response() {
     let pg: PostgresService =
         serde_json::from_str(r#"{"id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}"#).unwrap();
-    // Every response field is `Option<T>`: an omitted key is `None`, not a
-    // fabricated zero value.
     assert_eq!(pg.name, None);
     assert_eq!(pg.state, None);
 }
 
 #[test]
 fn postgres_service_response_tolerates_dropped_and_null_fields() {
-    // A response field the API stops sending, and one it sends as an explicit
-    // `null`, must both land as `None` rather than failing the response. `null`
-    // is the case `#[serde(default)]` never covered: it only fills a missing
-    // key.
     let dropped: PostgresService = serde_json::from_str("{}").unwrap();
     let nulled: PostgresService = serde_json::from_str(
         r#"{"id":null,"name":null,"state":null,"tags":null,"storageSize":null,"createdAt":null}"#,
@@ -423,8 +413,6 @@ fn postgres_service_response_tolerates_dropped_and_null_fields() {
 
 #[test]
 fn postgres_service_response_omits_absent_fields_when_serialized() {
-    // Absent means absent: a response field that was not returned is omitted
-    // from `--json` output rather than emitted as `null`.
     let pg = PostgresService {
         name: Some("pg-1".to_string()),
         ..Default::default()
@@ -458,8 +446,6 @@ fn postgres_instance_config_response_converts_back_into_a_request_body() {
 
 #[test]
 fn postgres_instance_config_response_conversion_reports_missing_required_fields() {
-    // Both nested objects are required in a write body, so the write-back
-    // conversion must fail loudly instead of inventing empty objects.
     let missing_bouncer = PostgresInstanceConfig::try_from(PostgresInstanceConfigResponse {
         pg_config: Some(PgConfigResponse::default()),
         pg_bouncer_config: None,
@@ -494,10 +480,8 @@ fn deserialize_postgres_instance_config() {
 
 #[test]
 fn deserialize_postgres_instance_config_string_wrapped_numbers() {
-    // The live GET endpoint returns numeric pgConfig values wrapped in JSON
-    // strings (e.g. "max_connections": "100"). The spec types these fields
-    // as string-or-number, so they are modelled as serde_json::Value and
-    // both representations must deserialize.
+    // Live GET returns numeric `pgConfig` values as JSON strings (e.g. `"100"`),
+    // so these fields are `serde_json::Value` and accept both strings and numbers.
     let json = r#"{
         "pgConfig": {
             "max_connections": "100",
@@ -619,7 +603,6 @@ fn postgres_slow_query_durations_preserve_fractions_and_integral_counts() {
     );
     assert_eq!(serde_json::to_value(parsed).unwrap(), detail);
 
-    // Existing integer-valued measurements remain accepted as durations.
     let integer: PostgresQueryExecution =
         serde_json::from_value(serde_json::json!({"durationUs": 1234})).unwrap();
     assert_eq!(integer.duration_us, Some(1234.0));
@@ -807,9 +790,6 @@ fn postgres_ip_access_list_entry_response_tolerates_missing_and_null() {
 
 #[test]
 fn postgres_ip_access_list_request_types_are_strict() {
-    // `source` and `portRange` are required on a rule, `id` on a rule
-    // reference, and both lists on a patch: a body missing one is rejected
-    // rather than silently defaulted.
     assert!(serde_json::from_str::<PostgresIpAccessListEntry>("{}").is_err());
     assert!(
         serde_json::from_str::<PostgresIpAccessListEntry>(r#"{"source":"203.0.113.0/24"}"#)
@@ -820,7 +800,6 @@ fn postgres_ip_access_list_request_types_are_strict() {
     assert!(serde_json::from_str::<PostgresIpAccessListPatch>(r#"{"add":[]}"#).is_err());
     assert!(serde_json::from_str::<PostgresIpAccessListPatch>(r#"{"remove":[]}"#).is_err());
 
-    // A new rule omits `id` and `description`.
     let entry = PostgresIpAccessListEntry {
         source: "203.0.113.0/24".to_string(),
         port_range: "5432".to_string(),
@@ -842,7 +821,6 @@ fn postgres_ip_access_list_entry_response_converts_back_into_a_request_entry() {
         description: Some("office".to_string()),
     })
     .unwrap();
-    // The returned `id` survives, so writing the rule back edits it.
     assert_eq!(
         serde_json::to_value(&entry).unwrap(),
         serde_json::json!({
@@ -1037,8 +1015,6 @@ fn pg_config_carries_io_logging_and_replication_gucs_through_write_back() {
         serde_json::from_value(serde_json::Value::Object(null_fields)).unwrap();
     assert_eq!(nulls, PgConfigResponse::default());
 
-    // Write-back is lossless: every new GUC survives the response -> request
-    // conversion with its wire name and value unchanged.
     let request = PgConfig::from(response);
     assert_eq!(serde_json::to_value(&request).unwrap(), wire);
 }

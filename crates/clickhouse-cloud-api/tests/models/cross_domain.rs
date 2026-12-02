@@ -2,17 +2,8 @@ use clickhouse_cloud_api::models::*;
 
 use crate::assert_unknown_variant_round_trips;
 
-/// Every `discriminated_union!` enum with a `Default` is reachable from a
-/// response that drops a field carrying that union, so its default must be a
-/// fixed point of its own `Deserialize`: it has to come back as the same
-/// variant. It is not automatic — variants of one union can share the same
-/// inline `enum` values for the discriminating field (both alert channels
-/// declare `["webhook", "email"]`), so a variant defaulting its discriminator to
-/// another variant's value would silently retype the value on the next
-/// deserialize. The covered list is enforced structurally, not by convention:
-/// it must equal the set of hand-written `impl Default for` blocks in the model
-/// module tree (via the analyzer's `model_types_with_manual_default_impl`), so a
-/// new union gaining a `Default` without a list entry fails this test.
+/// Every `discriminated_union!` with a manual `Default` must deserialize back to
+/// the same variant; the list is cross-checked against all manual `Default` impls.
 #[test]
 fn discriminated_union_defaults_round_trip_to_the_same_variant() {
     let mut covered: Vec<&str> = Vec::new();
@@ -59,8 +50,6 @@ fn discriminated_union_defaults_round_trip_to_the_same_variant() {
     );
 }
 
-/// In the default build the deprecated request fields don't exist on the
-/// struct, so callers can't set them and they never reach the wire.
 #[cfg(not(feature = "deprecated-fields"))]
 #[test]
 fn deprecated_request_fields_absent_by_default() {
@@ -89,10 +78,6 @@ fn deprecated_request_fields_absent_by_default() {
     assert!(scaling.get("maxTotalMemoryGb").is_none());
 }
 
-/// In the default build (no `deprecated-fields` feature) deprecated response
-/// fields don't exist on the struct, so they can't be read and never appear in
-/// serialized output. Deserializing a payload that contains them simply ignores
-/// the extra keys.
 #[cfg(not(feature = "deprecated-fields"))]
 #[test]
 fn deprecated_fields_absent_by_default() {
@@ -111,9 +96,6 @@ fn deprecated_fields_absent_by_default() {
 
 #[test]
 fn infrastructure_responses_tolerate_dropped_and_null_fields() {
-    // Reverse private endpoints and quotas are response-only, so every field is
-    // `Option<T>`: a dropped key and an explicit `null` both land as `None`.
-    // `null` is the case `#[serde(default)]` never covered.
     let dropped: ReversePrivateEndpoint = serde_json::from_str("{}").unwrap();
     let nulled: ReversePrivateEndpoint = serde_json::from_str(
         r#"{"id":null,"description":null,"status":null,"type":null,"dnsNames":null,
@@ -124,8 +106,6 @@ fn infrastructure_responses_tolerate_dropped_and_null_fields() {
     .unwrap();
     assert_eq!(dropped, ReversePrivateEndpoint::default());
     assert_eq!(nulled, ReversePrivateEndpoint::default());
-    // A `null` on a list field is the residual case the previous
-    // `#[serde(default)]` policy still failed on.
     assert_eq!(nulled.dns_names, None);
     assert_eq!(nulled.custom_private_dns_mappings, None);
     assert_eq!(nulled.dns_targets, None);
@@ -140,9 +120,6 @@ fn infrastructure_responses_tolerate_dropped_and_null_fields() {
 
 #[test]
 fn infrastructure_shared_leaves_stay_strict_on_the_request_side() {
-    // `customPrivateDnsMapping` and `RBACPolicyTags` are sent as well as
-    // returned, so each splits: only the `{Name}Response` variant is used by a
-    // response type, and neither variant fabricates a value for a missing key.
     let mapping = CustomPrivateDnsMapping {
         private_dns_name: Some("db.internal".to_string()),
         target_id: None,
@@ -162,9 +139,6 @@ fn infrastructure_shared_leaves_stay_strict_on_the_request_side() {
             "targetId": "rcfg-097648d8068504966",
         })
     );
-    // Both schemas are all-optional upstream, so the request variants accept an
-    // empty object too — what the split guarantees is that the response variant
-    // can never regain a required field.
     assert_eq!(
         serde_json::from_str::<CustomPrivateDnsMappingResponse>("{}").unwrap(),
         CustomPrivateDnsMappingResponse::default()

@@ -55,10 +55,6 @@ async fn list_snapshots_pagination_encodes_parameters_and_preserves_envelope() {
     );
 }
 
-// ===========================================================================
-// Backups & Backup Configuration
-// ===========================================================================
-
 #[tokio::test]
 async fn get_snapshot_configuration() {
     let (server, client) = setup().await;
@@ -501,10 +497,6 @@ async fn update_backup_configuration() {
     let config = resp.result.unwrap();
     assert_eq!(config.backup_period_in_hours, Some(12.0));
 }
-
-// ===========================================================================
-// Backup Buckets
-// ===========================================================================
 
 #[tokio::test]
 async fn get_backup_bucket() {

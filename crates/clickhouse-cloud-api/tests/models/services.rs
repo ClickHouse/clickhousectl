@@ -140,8 +140,7 @@ fn serialize_service_post_request_horizontal_autoscaling() {
     assert_eq!(json["minReplicas"], 1);
     assert_eq!(json["maxReplicas"], 5);
 
-    // Omitted entirely when unset — mutually exclusive with the vertical
-    // scaling fields, so they must not serialize as null/defaults.
+    // Mutually exclusive with vertical scaling fields; must be omitted when unset.
     let json = serde_json::to_value(ServicePostRequest {
         autoscaling_mode: None,
         backup_id: None,
@@ -360,8 +359,6 @@ fn service_state_enum_roundtrip() {
 
 #[test]
 fn default_response_struct_has_no_values() {
-    // A response model's `Default` means "nothing was returned", not a set of
-    // fabricated zero values.
     let svc = Service::default();
     assert_eq!(svc.id, None);
     assert_eq!(svc.name, None);
@@ -371,7 +368,6 @@ fn default_response_struct_has_no_values() {
 
 #[test]
 fn unknown_enum_variant_deserializes() {
-    // An unknown service state from the API should deserialize into Unknown(String)
     let json = r#"{"state": "brand-new-state"}"#;
     let svc: Service = serde_json::from_str(json).unwrap();
     assert_eq!(
@@ -417,7 +413,6 @@ fn serialize_service_patch_request() {
     assert_eq!(json["name"], "renamed");
     assert_eq!(json["releaseChannel"], "default");
     assert_eq!(json["enableCoreDumps"], false);
-    // None fields must be omitted
     assert!(json.get("ipAccessList").is_none());
     assert!(json.get("privateEndpointIds").is_none());
     assert!(json.get("endpoints").is_none());
@@ -500,7 +495,6 @@ fn serialize_service_scaling_patch_request() {
 fn serialize_service_password_patch_request_default() {
     let req = ServicePasswordPatchRequest::default();
     let json = serde_json::to_value(&req).unwrap();
-    // All fields should be omitted, leaving just {}
     assert_eq!(json, serde_json::json!({}));
 }
 
@@ -561,8 +555,6 @@ fn deserialize_scaling_schedule_entry_fixed_scaling_fields() {
     assert_eq!(entry.min_replica_memory_gb, Some(16.0));
     assert_eq!(entry.max_replica_memory_gb, Some(32.0));
 
-    // Writing a fetched entry back goes through the explicit conversion, which
-    // resolves the fields the request requires.
     let req = ScalingScheduleEntryRequest::try_from(entry).unwrap();
     let json = serde_json::to_value(&req).unwrap();
     assert_eq!(json["autoscalingMode"], "vertical");
@@ -590,8 +582,6 @@ fn service_minimal_response() {
                 .unwrap()
         )
     );
-    // Every response field is `Option<T>`: an omitted key is `None`, not a
-    // fabricated zero value.
     assert_eq!(svc.name, None);
     assert_eq!(svc.provider, None);
     assert_eq!(svc.state, None);
@@ -601,9 +591,6 @@ fn service_minimal_response() {
 #[cfg(feature = "deprecated-fields")]
 #[test]
 fn service_deserializes_deprecated_fields() {
-    // With the `deprecated-fields` feature on, deprecated fields exist on the
-    // struct and deserialize normally. Without the feature they are absent from
-    // the struct entirely (see `deprecated_fields_absent_by_default`).
     let json = r#"{"tier":"production","minTotalMemoryGb":24,"maxTotalMemoryGb":48}"#;
     let svc: Service = serde_json::from_str(json).unwrap();
     assert_eq!(svc.min_total_memory_gb, Some(24.0));
@@ -619,11 +606,9 @@ fn service_hides_deprecated_fields_when_serializing() {
     .unwrap();
     let value = serde_json::to_value(&svc).unwrap();
     let obj = value.as_object().unwrap();
-    // Deprecated fields are omitted from serialized output by default.
     assert!(!obj.contains_key("tier"), "tier should be hidden");
     assert!(!obj.contains_key("minTotalMemoryGb"));
     assert!(!obj.contains_key("maxTotalMemoryGb"));
-    // Non-deprecated fields are still present.
     assert_eq!(obj.get("name").and_then(|v| v.as_str()), Some("svc"));
 }
 
@@ -651,10 +636,6 @@ fn service_empty_object() {
 
 #[test]
 fn service_response_tolerates_dropped_and_null_fields() {
-    // A response field the API stops sending, and one it sends as an explicit
-    // `null`, must both land as `None` rather than failing the response. `null`
-    // is the case `#[serde(default)]` never covered: it only fills a missing
-    // key.
     let dropped: Service = serde_json::from_str("{}").unwrap();
     let nulled: Service = serde_json::from_str(
         r#"{"id":null,"name":null,"state":null,"endpoints":null,"ipAccessList":null,
@@ -686,8 +667,6 @@ fn scaling_schedule_entry_response_converts_back_into_a_request_entry() {
     assert_eq!(request.end_hour_utc, 18);
     assert_eq!(request.min_replica_memory_gb, Some(16.0));
 
-    // An upsert replaces the whole schedule, so an entry the API returned
-    // without its window bounds, weekdays or name cannot be re-sent.
     let missing =
         ScalingScheduleEntryRequest::try_from(ScalingScheduleEntry::default()).unwrap_err();
     assert_eq!(
@@ -699,7 +678,6 @@ fn scaling_schedule_entry_response_converts_back_into_a_request_entry() {
 #[test]
 fn upgrade_window_response_converts_back_into_a_put_body() {
     let request = UpgradeWindowPutRequest::try_from(UpgradeWindow {
-        // `duration` is response-only and does not cross over.
         duration: Some(UpgradeWindowDuration::SixHours),
         start_hour_utc: Some(UpgradeWindowStartHourUtc::Hour6),
         weekday: Some(2),
@@ -748,10 +726,6 @@ fn deserialize_usage_cost_with_records() {
     assert_eq!(cost.grand_total_chc, Some(35.5));
     assert_eq!(cost.costs.as_deref().map(<[_]>::len), Some(2));
 }
-
-// ===========================================================================
-// Upgrade window (issue #203 drift)
-// ===========================================================================
 
 #[test]
 fn deserialize_upgrade_window() {
@@ -1010,7 +984,6 @@ fn backup_encryption_config_round_trips_opaque_nested_contents() {
     );
     assert_eq!(serde_json::to_value(&config).unwrap(), file);
 
-    // The file is an object; a non-object is not a valid config.
     assert!(serde_json::from_value::<BackupEncryptionConfig>(serde_json::json!([1])).is_err());
 }
 
@@ -1108,8 +1081,6 @@ fn serialize_replica_aware_routing_patch_request() {
     );
 }
 
-/// `new` leaves every optional and deprecated field unset, so the body is the
-/// same with or without `deprecated-fields`.
 #[test]
 fn service_post_request_new_sends_only_required_fields() {
     let req = ServicePostRequest::new(
@@ -1166,8 +1137,6 @@ fn service_deletion_protection_round_trips_both_values() {
     }
 }
 
-/// Unset deletion protection is omitted, so a create or update that does not
-/// mention it leaves the server default (create) or current value (update).
 #[test]
 fn service_requests_send_deletion_protection_only_when_set() {
     let mut create = ServicePostRequest::new(
@@ -1250,7 +1219,6 @@ fn deserialize_inference_usage_cost() {
     assert_eq!(record.total_chc, Some(3.0));
     assert_eq!(record.locked, Some(false));
     let metrics = record.metrics.as_ref().unwrap();
-    // Metric names are an open set, so a new name still decodes.
     assert_eq!(metrics[1].metric.as_deref(), Some("cache_write_5m"));
     assert_eq!(metrics[1].price_per_million_tokens_chc, Some(20.0));
     assert_eq!(metrics[0].tokens_millions, Some(0.2));

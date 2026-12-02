@@ -4,10 +4,6 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::{created_json, ok_empty, ok_json, setup};
 
-// ===========================================================================
-// UDFs
-// ===========================================================================
-
 #[tokio::test]
 async fn delete_udf() {
     let (s, c) = setup().await;

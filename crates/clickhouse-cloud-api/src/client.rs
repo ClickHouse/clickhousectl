@@ -22,7 +22,6 @@ mod services;
 mod udfs;
 mod whoami;
 
-/// Authentication mode for the API client.
 #[derive(Debug, Clone)]
 enum Auth {
     Basic { key_id: String, key_secret: String },
@@ -37,7 +36,6 @@ pub struct Client {
     http: reqwest::Client,
     base_url: String,
     auth: Auth,
-    /// Explicit Query API host override; see [`Client::with_query_host`].
     query_host: Option<String>,
 }
 
@@ -132,12 +130,6 @@ impl Client {
         }
     }
 
-    /// Start a request for a Cloud API operation.
-    ///
-    /// The method and path template come from the operation's generated
-    /// [`OperationMetadata`], so a hand-typed path cannot drift from the spec.
-    /// `params` fill the template's `{placeholder}` segments in order; each is
-    /// sent as one percent-encoded segment (see [`endpoint_url`]).
     fn request(
         &self,
         operation: &OperationMetadata,
@@ -154,17 +146,6 @@ impl Client {
     }
 }
 
-/// Join `base` and a path `template`, sending each parameter as one segment.
-///
-/// `template` is a `/`-separated path whose `{placeholder}` segments are
-/// replaced, in order, by `params`. A parameter is percent-encoded, so `/`,
-/// `?`, `#` and `%` inside an ID stay inside its segment and cannot re-target
-/// the request. URL parsing always resolves `.` and `..` segments (encoded or
-/// not), and an empty segment changes the route, so such a parameter is
-/// rejected with [`Error::InvalidPathParameter`] before any request is made.
-///
-/// A `base` that is not a valid base URL is passed through unchanged, so the
-/// HTTP client reports it when the request is sent, as it always has.
 fn endpoint_url(base: &str, template: &str, params: &[&str]) -> Result<String, Error> {
     let placeholders = template
         .split('/')
@@ -175,9 +156,12 @@ fn endpoint_url(base: &str, template: &str, params: &[&str]) -> Result<String, E
         params.len(),
         "path template {template} takes {placeholders} parameter(s)"
     );
+    // `url::Url` resolves `.`/`..` segments even when percent-encoded, and an
+    // empty segment changes the route.
     if let Some(bad) = params.iter().find(|p| matches!(**p, "" | "." | "..")) {
         return Err(Error::InvalidPathParameter((*bad).to_string()));
     }
+    // Pass unparseable base URLs through so `reqwest` reports the error on send.
     let Ok(mut url) = url::Url::parse(base) else {
         return Ok(format!("{base}{template}"));
     };

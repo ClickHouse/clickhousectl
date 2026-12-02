@@ -38,10 +38,6 @@ fn deserialize_api_response_error() {
     assert!(resp.result.is_none());
 }
 
-// ===========================================================================
-// ApiResponse envelope edge cases
-// ===========================================================================
-
 #[test]
 fn api_response_result_explicitly_null() {
     let json = r#"{"status": 200, "requestId": "req-1", "result": null}"#;
@@ -87,9 +83,6 @@ fn api_response_empty_object() {
 
 #[test]
 fn service_response_omits_absent_fields_when_serialized() {
-    // Absent means absent, at every level of the response tree: a field that
-    // was not returned is omitted from `--json` output, never emitted as
-    // `null`.
     let svc = Service {
         name: Some("svc".to_string()),
         ip_access_list: Some(vec![IpAccessListEntryResponse {
@@ -114,9 +107,6 @@ fn service_response_omits_absent_fields_when_serialized() {
 
 #[test]
 fn shared_leaves_stay_strict_on_the_request_side() {
-    // `ipAccessListEntry` and `resourceTagsV1` are sent as well as returned, so
-    // each splits: the request variant keeps the schema's required fields as
-    // `T`, and only the response variant is all-`Option`.
     let entry = IpAccessListEntry {
         source: "0.0.0.0/0".to_string(),
         description: None,
@@ -125,10 +115,8 @@ fn shared_leaves_stay_strict_on_the_request_side() {
         serde_json::to_value(&entry).unwrap(),
         serde_json::json!({ "source": "0.0.0.0/0" })
     );
-    // A request payload missing a required field is rejected, not defaulted.
     assert!(serde_json::from_str::<IpAccessListEntry>("{}").is_err());
     assert!(serde_json::from_str::<ResourceTagsV1>("{}").is_err());
-    // The response variants accept the same payload.
     assert_eq!(
         serde_json::from_str::<IpAccessListEntryResponse>("{}").unwrap(),
         IpAccessListEntryResponse::default()
@@ -149,8 +137,6 @@ fn resource_tag_response_converts_back_into_a_request_tag() {
     assert_eq!(tag.key, "env");
     assert_eq!(tag.value.as_deref(), Some("dev"));
 
-    // A tag is identified by its key, so a keyless response tag cannot be
-    // written back.
     let missing = ResourceTagsV1::try_from(ResourceTagsV1Response {
         key: None,
         value: Some("dev".to_string()),

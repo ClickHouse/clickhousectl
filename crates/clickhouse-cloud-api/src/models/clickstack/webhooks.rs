@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 /// `ClickStackWebhook` - one of multiple variants.
 ///
-/// Dispatched on the `service` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `service` field (`"slack"`, `"incidentio"`, `"generic"`,
+/// `"slack_api"`, `"pagerduty_api"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackWebhook {

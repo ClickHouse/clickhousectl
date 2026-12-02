@@ -4,10 +4,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_json, setup};
 
-// ===========================================================================
-// Organizations
-// ===========================================================================
-
 #[tokio::test]
 async fn list_organizations() {
     let mock_server = MockServer::start().await;
@@ -88,7 +84,6 @@ async fn organization_assignable_roles_get_list_rejects_basic_without_catalog_fa
     ));
     assert!(server.received_requests().await.unwrap().is_empty());
 
-    // The pre-existing administrative method still uses Basic and its legacy DTO.
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org/roles"))
         .and(basic_auth("key", "secret"))
@@ -482,10 +477,6 @@ async fn list_organizations_pagination_encodes_parameters_and_preserves_envelope
     );
 }
 
-// ===========================================================================
-// Organization quotas
-// ===========================================================================
-
 #[tokio::test]
 async fn list_quotas() {
     let (s, c) = setup().await;
@@ -642,10 +633,6 @@ async fn credit_balances_get_includes_trial_and_prepaid_balances() {
     assert_eq!(balances[0].r#type, Some(CreditBalanceType::Trial));
     assert_eq!(balances[1].r#type, Some(CreditBalanceType::Prepaid));
 }
-
-// ---------------------------------------------------------------------------
-// Notification types
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn list_notification_types() {
@@ -841,10 +828,6 @@ async fn notification_get_list_surfaces_api_errors() {
         matches!(error, clickhouse_cloud_api::Error::Api { status: 400, message } if message == "invalid cursor")
     );
 }
-
-// ===========================================================================
-// Organization public previews
-// ===========================================================================
 
 #[tokio::test]
 async fn list_organization_public_previews() {

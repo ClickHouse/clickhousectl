@@ -20,10 +20,6 @@ mod whoami;
 use clickhouse_cloud_api::Client;
 use wiremock::{MockServer, ResponseTemplate};
 
-// ---------------------------------------------------------------------------
-// Helper
-// ---------------------------------------------------------------------------
-
 fn ok_json(result: serde_json::Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(serde_json::json!({
         "status": 200,

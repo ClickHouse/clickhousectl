@@ -6,10 +6,6 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::{ok_empty, ok_json, setup};
 
-// ===========================================================================
-// PostgreSQL Services
-// ===========================================================================
-
 #[tokio::test]
 async fn list_postgres_logs_with_filters() {
     let (s, c) = setup().await;
@@ -760,10 +756,6 @@ async fn postgres_org_prometheus_get_returns_metrics() {
     assert!(resp.contains("pg_org_metric"));
 }
 
-// ===========================================================================
-// Postgres service backups
-// ===========================================================================
-
 #[tokio::test]
 async fn postgres_service_backup_get_list_encodes_cursor_and_reads_envelope_pagination() {
     for (cursor, limit) in [
@@ -879,10 +871,6 @@ async fn postgres_service_backup_get_list_propagates_api_errors() {
         );
     }
 }
-
-// ===========================================================================
-// Postgres private endpoints
-// ===========================================================================
 
 fn private_endpoint_json() -> serde_json::Value {
     serde_json::json!({
@@ -1053,7 +1041,6 @@ async fn patch_postgres_private_endpoint() {
         .result
         .unwrap();
     assert_eq!(endpoint.state.as_deref(), Some("available"));
-    // `supportedRegions: None` is omitted, so the server keeps that list.
     let requests = s.received_requests().await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(

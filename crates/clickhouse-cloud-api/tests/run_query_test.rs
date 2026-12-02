@@ -1,11 +1,6 @@
-//! Request-shape tests for the ClickHouse and Postgres Query API methods
-//! against a local wiremock server.
-//!
-//! These assert the auth header, request body shape, and headers each
-//! variant puts on the wire, without touching any cloud infrastructure —
-//! the real Query API is exercised by the cloud integration tests. The
-//! query host is pinned with `with_query_host` so the tests are independent
-//! of the `CLICKHOUSE_CLOUD_QUERY_HOST` env var and host derivation.
+//! Wiremock request-shape tests for the ClickHouse and Postgres Query API methods.
+//! Each test pins `with_query_host` so it is independent of `CLICKHOUSE_CLOUD_QUERY_HOST`
+//! and management-host derivation.
 
 use base64::Engine as _;
 use wiremock::matchers::{method, path};
@@ -47,8 +42,7 @@ async fn run_query_sends_basic_auth_with_query_key() {
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
 
-    // Basic auth must use the per-service Query API key, not the client's
-    // primary (org-level) credentials.
+    // Basic auth must use the per-service Query API key, not the client's org credentials.
     let auth = request
         .headers
         .get("authorization")
@@ -162,13 +156,8 @@ async fn run_query_wake_service_sends_wake_header() {
     assert_eq!(requests[0].headers.get("wake-service").unwrap(), "true");
 }
 
-// ── 206 responses: the query host's service-state protocol ─────────────────
-//
-// An idled or stopped service answers 206 with `{"data": "<state>"}` instead
-// of running the query. `Confirm wake service` invites a resend with the
-// `wake-service: true` header (which wakes the service); `Service is
-// stopped` is terminal until the service is started.
-
+// Idled/stopped services return HTTP 206 with `{"data": "<state>"}`:
+// `Confirm wake service` invites a retry with `wake-service: true`; `Service is stopped` is terminal.
 #[tokio::test]
 async fn run_query_206_confirm_wake_maps_to_service_idle() {
     let mock = start_mock_query_host(206, r#"{"data":"Confirm wake service"}"#).await;
@@ -273,9 +262,6 @@ async fn run_query_formats_documented_sql_error_envelope() {
         .run_query_bearer("svc-1", "SELECT broken FROM", None, "CSV", false)
         .await
         .expect_err("expected Sql error");
-    // The documented envelope maps to the structural Error::Sql variant so
-    // callers match on it instead of sniffing the "SQL error " prefix; the
-    // Display text is the stable user-facing string.
     assert_eq!(
         err.to_string(),
         "SQL error 62: Syntax error near FROM",
@@ -317,13 +303,8 @@ async fn run_query_preserves_malformed_json_error_with_status() {
     }
 }
 
-// ── the gateway's own timeout (issue #644) ─────────────────────────────────
-//
-// The Query API gateway stops waiting after roughly 30 seconds and answers
-// HTTP 500 with `{"error": "Timeout error."}`. The statement keeps running on
-// the service, so the failure gets its own variant: a caller that read it as
-// a transient 500 and resent the request would run the statement twice.
-
+// The Query API gateway times out after ~30s with HTTP 500 `{"error":"Timeout error."}`
+// while the statement keeps running, so it maps to `Error::QueryTimeout` and is never retried.
 #[tokio::test]
 async fn run_query_500_gateway_timeout_maps_to_query_timeout() {
     let mock = start_mock_query_host(500, r#"{"error":"Timeout error."}"#).await;
@@ -337,8 +318,6 @@ async fn run_query_500_gateway_timeout_maps_to_query_timeout() {
         matches!(err, Error::QueryTimeout),
         "expected QueryTimeout, got: {err:?}"
     );
-    // Exactly one request: the library never resends a statement that may
-    // still be running.
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }
 
@@ -364,7 +343,7 @@ async fn run_query_other_500_body_stays_an_api_error() {
     }
 }
 
-// ── Postgres Query API (outside the published OpenAPI) ─────────────────────
+// Postgres Query API (outside the published OpenAPI spec).
 
 async fn start_mock_postgres_query_host(status: u16, body: &str) -> MockServer {
     let mock = MockServer::start().await;
