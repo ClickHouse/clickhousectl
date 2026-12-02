@@ -1,4 +1,4 @@
-//! Regression coverage for ClickHouse startup readiness (issue #330).
+//! Subprocess coverage for ClickHouse startup readiness.
 
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -145,7 +145,6 @@ fn failed_start_captures_log_and_names_it_in_json_details() {
             .unwrap()
             .contains("'default'")
     );
-    // The human text, which names the log, travels in `details` (#1072).
     let details = error["error"]["details"].as_str().expect("startup details");
     assert!(details.contains("server.log"), "{details}");
 

@@ -8,14 +8,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-// ── Generated API key material is never silently dropped ───────────────────
-//
-// `key create` without the pre-hash flags asks the API to generate a key pair
-// returned exactly once. A response missing `keyId`/`keySecret` loses that
-// credential, so validation runs before either output branch — `--json` (which
-// agent detection also turns on by itself) must not print the incomplete
-// response and exit zero.
-
 async fn run_key_create(result: Value, extra_args: &[&str]) -> std::process::Output {
     run_key_create_with_requests(result, extra_args).await.0
 }
@@ -81,9 +73,6 @@ async fn key_create_fails_when_the_generated_material_is_absent() {
             "a generated key create with no secret must fail for args {extra_args:?}\nstdout:\n{}",
             String::from_utf8_lossy(&output.stdout),
         );
-        // The wording is unit-tested in `api_keys`. Neither the human
-        // confirmation nor the incomplete response body may reach stdout
-        // ahead of the failure.
         assert!(!output.stderr.is_empty(), "{extra_args:?}");
         assert!(
             output.stdout.is_empty(),
@@ -104,8 +93,6 @@ async fn key_create_json_prints_the_raw_response() {
     assert_success(&output);
     let body: Value =
         serde_json::from_slice(&output.stdout).expect("--json output wasn't valid JSON");
-    // --json reflects the key set the API sent; nothing is synthesized from
-    // the resolved material.
     assert_eq!(body, result);
 }
 
@@ -120,12 +107,9 @@ async fn key_create_human_output_shows_the_secret_and_warns_about_deny_all() {
         &[],
     )
     .await;
-    // Which label each value sits under is unit-tested on `render_key_created`
-    // in `api_keys`; here the confirmation must reach stdout with the secret.
     assert_success(&output);
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("generated-key-secret"), "{stdout}");
-    // No --ip-allow: one warning naming the flag and the command that adds one.
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.starts_with("Warning: "), "{stderr}");
@@ -137,8 +121,6 @@ async fn key_create_human_output_shows_the_secret_and_warns_about_deny_all() {
 
 #[tokio::test]
 async fn key_create_succeeds_for_a_pre_hashed_key_without_generated_material() {
-    // The response has no key object either, so the absent name and resource
-    // ID render as placeholders; an --ip-allow entry suppresses the warning.
     let (output, bodies) = run_key_create_with_requests(
         serde_json::json!({}),
         &[
@@ -153,7 +135,6 @@ async fn key_create_succeeds_for_a_pre_hashed_key_without_generated_material() {
         ],
     )
     .await;
-    // Placeholders for the absent name and ID, and no key material at all.
     assert_success(&output);
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
@@ -175,8 +156,6 @@ async fn key_create_succeeds_for_a_pre_hashed_key_without_generated_material() {
         })]
     );
 }
-
-// IP allowlist descriptions (#589).
 
 #[tokio::test]
 async fn api_key_create_passes_every_flag_and_allowlist_description() {
@@ -229,7 +208,6 @@ async fn api_key_create_passes_every_flag_and_allowlist_description() {
     assert_success(&output);
 }
 
-// API key nullable expiry (#698) and explicit list clearing (#597).
 async fn invoke_key_update(server: &MockServer, flags: &[&str]) -> std::process::Output {
     let project = tempfile::tempdir().unwrap();
     let mut command = Command::new(clickhousectl_binary());
@@ -259,8 +237,6 @@ async fn invoke_key_update(server: &MockServer, flags: &[&str]) -> std::process:
 
 #[tokio::test]
 async fn key_update_passes_every_flag_to_the_exact_body() {
-    // Two runs pass every update flag through the dispatcher; the other
-    // combinations are the `build_api_key_update_request_*` unit tests.
     let cases: &[(&[&str], Value)] = &[
         (
             &[
@@ -315,7 +291,6 @@ async fn key_update_passes_every_flag_to_the_exact_body() {
     }
 }
 
-// API-key pagination: explicit pages, all-page listing, and exhaustive name lookup.
 const API_KEYS_PATH: &str = "/v1/organizations/org-1/keys";
 const KEY_PAGE_CURSOR: &str = "opaque +/&?=雪";
 const PAGED_KEY_ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -417,7 +392,6 @@ async fn key_pagination_list_collects_all_pages_in_json_and_human_output() {
 
 #[tokio::test]
 async fn key_pagination_omits_a_null_cursor_from_the_page() {
-    // An absent cursor is library serde; a null one must not be printed.
     let mock = MockServer::start().await;
     let result = serde_json::json!([{ "id": PAGED_KEY_ID, "name": "only-key" }]);
     mount_key_page(
@@ -438,8 +412,6 @@ async fn key_pagination_omits_a_null_cursor_from_the_page() {
 
 #[tokio::test]
 async fn key_pagination_name_lookup_finds_later_match_and_rejects_cross_page_ambiguity() {
-    // Each command resolves the name across pages; a cross-page duplicate
-    // stops one of them before any write.
     for (command, http_method, ambiguous) in [
         ("get", "GET", false),
         ("get", "GET", true),
@@ -475,7 +447,6 @@ async fn key_pagination_name_lookup_finds_later_match_and_rejects_cross_page_amb
             assert_eq!(output.status.code(), Some(1));
             assert!(output.stdout.is_empty());
             let error = cloud_runtime_error(&output);
-            // Names the ambiguous name and the number of matches.
             let message = error["message"].as_str().unwrap();
             assert!(message.contains("'target'"), "{message}");
             assert_eq!(digits(message), "2", "{message}");
@@ -500,8 +471,6 @@ async fn key_pagination_name_lookup_finds_later_match_and_rejects_cross_page_amb
 
 #[tokio::test]
 async fn key_pagination_later_page_errors_prevent_partial_output_and_name_resolution() {
-    // The listing and the name lookup each stop at a failed later page; the
-    // status → exit code mapping is the `dispatched_cloud_*` tests'.
     for (lookup, status, exit) in [(false, 400, 1), (true, 401, 4)] {
         let mock = MockServer::start().await;
         mount_key_page(
@@ -559,8 +528,6 @@ async fn key_pagination_default_is_one_page_with_metadata() {
 
 #[tokio::test]
 async fn key_pagination_explicit_page_forwards_limit_and_opaque_cursor() {
-    // An empty cursor is passed through the same way (`collect_cursor_pages`
-    // unit tests cover it as a page token).
     let cursor = "-opaque +/=&?'雪";
     let mock = MockServer::start().await;
     mount_key_page(
@@ -630,9 +597,6 @@ async fn key_pagination_all_sends_limit_on_every_page() {
 
 #[tokio::test]
 async fn key_pagination_human_continuation_preserves_shell_tokens_and_page_context() {
-    // Quoting each kind of token is
-    // `api_keys::quote_shell_argument_for_display_round_trips_or_refuses_control_characters`;
-    // here one quoted and one refused cursor reach the printed hint.
     for cursor in ["-opaque +/=&?'雪", "\n\u{1b}[31m"] {
         let mock = MockServer::start().await;
         mount_key_page(

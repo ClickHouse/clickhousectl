@@ -1,10 +1,5 @@
-//! Cloud subprocess tests: each test runs the real `clickhousectl` binary against a local `wiremock`
-//! server standing in for the ClickHouse Cloud API, then asserts on what reached the wire, the exit
-//! code and the output streams. Only behaviour a handler alone reaches belongs here; see the
-//! "Tests" section of AGENTS.md. One module per `src/cloud` domain, plus cross-cutting client
-//! behaviour, all in one binary so link time does not grow:
-//!
-//!     cargo test -p clickhousectl --test cloud
+//! Cloud subprocess integration tests against a local `wiremock` server,
+//! combined into one test binary (`cargo test -p clickhousectl --test cloud`) to limit link time.
 
 mod support;
 

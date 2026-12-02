@@ -1,21 +1,10 @@
-// A stand-in ClickHouse server for subprocess tests, compiled by
-// `fake_clickhouse.rs` with plain `rustc` (std only, edition 2021).
-//
-// Process discovery reads the real process table, so the stand-in has to be a
-// real executable whose kernel name is `clickhouse`, which a shell script is
-// not on macOS. It ignores its arguments, records itself, and sleeps.
+// Stand-in ClickHouse binary compiled by `fake_clickhouse.rs` with plain `rustc` (std only).
 //
 // Environment:
 // - FAKE_CLICKHOUSE_PID_FILE: append `<pid>|<role>|<ppid>|<cwd>` per process.
-// - FAKE_CLICKHOUSE_WATCHDOG=1: run as a watchdog that supervises a server
-//   child, like ClickHouse's own. The watchdog re-executes itself from the
-//   `clickhouse-watchdog` copy next to this binary with `argv[0]` rewritten to
-//   `clickhouse-watchdog`, so neither its kernel name nor its arguments say
-//   `clickhouse` alone.
-// - FAKE_CLICKHOUSE_IGNORE_SIGTERM=1: the watchdog ignores SIGTERM instead of
-//   forwarding it to the server and exiting.
-// - FAKE_CLICKHOUSE_VERSION_OUTPUT: what `--version` prints, instead of a
-//   ClickHouse version line; `--version` never records or sleeps.
+// - FAKE_CLICKHOUSE_WATCHDOG=1: re-exec `clickhouse-watchdog` (argv[0] rewritten) to supervise a child.
+// - FAKE_CLICKHOUSE_IGNORE_SIGTERM=1: watchdog ignores SIGTERM instead of forwarding it.
+// - FAKE_CLICKHOUSE_VERSION_OUTPUT: printed by `--version` (exits without recording or sleeping).
 
 use std::env;
 use std::fs::OpenOptions;
@@ -107,8 +96,7 @@ fn server() -> ! {
 
 fn watchdog(ppid: u32) -> ! {
     let ignore_sigterm = env::var("FAKE_CLICKHOUSE_IGNORE_SIGTERM").as_deref() == Ok("1");
-    // The real watchdog forwards SIGTERM to the server it supervises. The
-    // handler goes in first so no SIGTERM finds the default action.
+    // Install signal handler before forking so SIGTERM never hits the default action.
     let handler = if ignore_sigterm {
         SIG_IGN
     } else {
@@ -126,8 +114,7 @@ fn watchdog(ppid: u32) -> ! {
         .spawn()
         .expect("spawn the fake server");
     CHILD.store(child.id() as i32, Ordering::SeqCst);
-    // Recorded once SIGTERM would reach it, so a test that waits for this
-    // record never signals a watchdog that cannot forward yet.
+    // Recorded after storing CHILD so tests waiting on this record can safely send SIGTERM.
     record(child.id(), "server", pid);
     let _ = child.wait();
     unsafe { _exit(0) }

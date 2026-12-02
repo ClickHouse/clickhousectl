@@ -8,7 +8,6 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// Inspect the real help path without ambient credentials or a writable real home.
 pub(crate) fn permission_help(mock: &MockServer, command: &[&str], help_flag: &str) -> String {
     let project = tempfile::tempdir().unwrap();
     let output = Command::new(clickhousectl_binary())
@@ -41,14 +40,12 @@ pub(crate) fn permission_path_matches(template: &str, actual: &str) -> bool {
         })
 }
 
-/// Check observed HTTP calls rather than duplicating the command's declared list.
 pub(crate) async fn assert_observed_permissions_advertised(mock: &MockServer, help: &str) {
     assert_observed_permissions_advertised_except(mock, help, &[]).await;
 }
 
-/// [`assert_observed_permissions_advertised`], except for `tolerated`
-/// operation ids: best-effort calls whose refusal the command carries on
-/// from, which help does not list as needs.
+/// Like [`assert_observed_permissions_advertised`], skipping `tolerated`
+/// operation IDs (best-effort calls whose refusal the command ignores).
 pub(crate) async fn assert_observed_permissions_advertised_except(
     mock: &MockServer,
     help: &str,
@@ -88,15 +85,10 @@ pub(crate) async fn assert_observed_permissions_advertised_except(
     }
 }
 
-/// Locate the `clickhousectl` binary. cargo populates `CARGO_BIN_EXE_<name>`
-/// for integration tests in the same package — so this is just the absolute
-/// path to the build output, no `cargo build` shellout needed.
 pub(crate) fn clickhousectl_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_clickhousectl"))
 }
 
-/// Assert the binary exited zero, panicking with the captured stderr/stdout
-/// so the failure cause is visible in the test output.
 pub(crate) fn assert_success(output: &std::process::Output) {
     assert!(
         output.status.success(),
@@ -107,8 +99,6 @@ pub(crate) fn assert_success(output: &std::process::Output) {
     );
 }
 
-/// Split the `next` polling hint (#1162) off a command's JSON output, leaving
-/// the API response the command printed around it.
 pub(crate) fn take_next(stdout: &[u8]) -> (Value, Option<Value>) {
     let mut value: Value = serde_json::from_slice(stdout).expect("stdout should be JSON");
     let next = value
@@ -117,15 +107,11 @@ pub(crate) fn take_next(stdout: &[u8]) -> (Value, Option<Value>) {
     (value, next)
 }
 
-/// Turns off the CLI's background update check, which would otherwise send
-/// a real request to the release server and wait up to 400 ms for it.
+/// Set to `"0"` in tests to disable the background release-server update check (default 400 ms).
 pub(crate) const UPDATE_CHECK_TIMEOUT_ENV: &str = "CHCTL_UPDATE_CHECK_TIMEOUT_MS";
 
-/// `env_clear`, keeping only what every spawned CLI needs: no background
-/// update check (see [`UPDATE_CHECK_TIMEOUT_ENV`]). Every spawn in this binary
-/// starts from it and sets `HOME` to a directory the test owns, so a
-/// developer's credentials, proxies and coding-agent variables never reach the
-/// child.
+/// Clears the inherited environment (credentials, proxies, agent env vars)
+/// and disables the background update check. Callers must still set `HOME`.
 pub(crate) trait IsolatedEnv {
     fn isolated_env(&mut self) -> &mut Self;
 }
@@ -142,10 +128,6 @@ impl IsolatedEnv for tokio::process::Command {
     }
 }
 
-/// Run the clickhousectl binary against the mock, returning the JSON body
-/// the binary POSTed. Panics with the captured stderr if the binary exits
-/// non-zero — a failure here is almost always a clap-parsing error, which
-/// is itself a bug worth surfacing.
 pub(crate) async fn invoke_cli_capture_body(mock: &MockServer, cli_args: &[&str]) -> Value {
     let mut full_args: Vec<&str> = vec!["cloud", "--url"];
     let url = mock.uri();
@@ -153,11 +135,8 @@ pub(crate) async fn invoke_cli_capture_body(mock: &MockServer, cli_args: &[&str]
     full_args.push("--json");
     full_args.extend(cli_args);
 
-    // DO_NOT_TRACK (here and on every other spawn in this binary) keeps the
-    // binary's telemetry fully silent: no `~/.clickhouse/telemetry.json` write
-    // in the developer's real home, no POST to the production endpoint.
-    // An owned cwd keeps project discovery away from any `.clickhouse/` above
-    // the checkout.
+    // Disable telemetry POSTs and isolate cwd so project discovery cannot walk
+    // into a `.clickhouse/` directory above the checkout.
     let cwd = tempfile::tempdir().unwrap();
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
@@ -183,9 +162,6 @@ pub(crate) async fn invoke_cli_capture_body(mock: &MockServer, cli_args: &[&str]
         .received_requests()
         .await
         .expect("mock requests log unavailable");
-    // The CLI's first call when --org-id is passed is just the
-    // clickpipe-create POST. If a future change adds a discovery GET it
-    // would appear here too; assert on the POST specifically.
     let post = requests
         .iter()
         .find(|r| r.method == wiremock::http::Method::POST)
@@ -318,7 +294,6 @@ pub(crate) fn invoke_cli_with_cloud_credentials_human(
 pub(crate) const BASIC_TEST_AUTH: &str =
     "Basic ZmFrZS1rZXktZm9yLXRlc3RzOmZha2Utc2VjcmV0LWZvci10ZXN0cw==";
 
-/// A saved key pair for `api_url`, the mock the test sends it to (#1202).
 pub(crate) fn write_project_api_credentials(root: &Path, key: &str, secret: &str, api_url: &str) {
     let credentials_dir = root.join(".clickhouse");
     std::fs::create_dir_all(&credentials_dir).unwrap();
@@ -342,7 +317,6 @@ pub(crate) fn manual_query_endpoint_response(result: Value) -> ResponseTemplate 
 
 pub(crate) const TEST_SERVICE_ID: &str = "11111111-2222-3333-4444-555555555555";
 
-/// The HTTP methods and paths the mock received, in order.
 pub(crate) async fn received_request_shape(mock: &MockServer) -> Vec<(String, String)> {
     mock.received_requests()
         .await
@@ -406,8 +380,7 @@ pub(crate) async fn start_mock_control_plane_with_service() -> MockServer {
         "status": 200,
         "requestId": "stub-service-list",
     });
-    // The first-use bind tests resolve a UUID organization, as `whoami`
-    // reports one (#1043); everything else uses `org-1`.
+    // Mount both `org-1` and a UUID org because `whoami`-based bind tests resolve a UUID org.
     for org_id in ["org-1", FIRST_USE_ORG_ID] {
         Mock::given(method("GET"))
             .and(path(format!(
@@ -477,9 +450,7 @@ pub(crate) fn service_query_process_in_org(
 
 pub(crate) const FIRST_USE_ORG_ID: &str = "5fae43a3-1043-4000-8000-0000000000f1";
 
-/// Write an OAuth tokens.json into `ch_dir` (the caller's `$HOME/.clickhouse`)
-/// so the binary authenticates with a bearer token against the given control
-/// plane. Callers must also set `HOME` to the parent of `ch_dir`.
+/// Writes a non-expiring `tokens.json` into `ch_dir` (caller's `$HOME/.clickhouse`).
 pub(crate) fn write_oauth_tokens(ch_dir: &std::path::Path, control_uri: &str) {
     let tokens = serde_json::json!({
         "access_token": "test-bearer-token",
@@ -495,9 +466,6 @@ pub(crate) fn write_oauth_tokens(ch_dir: &std::path::Path, control_uri: &str) {
     .unwrap();
 }
 
-/// Write an OAuth login into `ch_dir` whose access token has expired but whose
-/// refresh token `refresh` works at `issuer` (see [`mount_refresh`]); returns
-/// the token file's path.
 pub(crate) fn write_expired_oauth_tokens(
     ch_dir: &std::path::Path,
     control_uri: &str,
@@ -520,8 +488,6 @@ pub(crate) fn write_expired_oauth_tokens(
     token_path
 }
 
-/// The issuer's refresh endpoint for [`write_expired_oauth_tokens`]: a new
-/// `refreshed-access` token when `succeeds`, else `invalid_grant`.
 pub(crate) async fn mount_refresh(issuer: &MockServer, succeeds: bool, expected: u64) {
     let response = if succeeds {
         ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -545,7 +511,6 @@ pub(crate) async fn mount_refresh(issuer: &MockServer, succeeds: bool, expected:
         .await;
 }
 
-/// The access token saved in `token_path`.
 pub(crate) fn saved_access_token(token_path: &Path) -> String {
     let saved: Value = serde_json::from_slice(&std::fs::read(token_path).unwrap()).unwrap();
     saved["access_token"].as_str().unwrap().to_owned()
@@ -562,9 +527,6 @@ pub(crate) fn cdc_scaling_envelope(result: Value) -> ResponseTemplate {
     }))
 }
 
-/// Run `cloud clickhouse query` with API-key auth against a query host that
-/// fails with `status`/`body`. Returns the process output and the query host,
-/// so a test can count how many times the statement was actually sent.
 pub(crate) async fn invoke_service_query_against_failing_query_host(
     control: &MockServer,
     status: u16,
@@ -590,8 +552,6 @@ pub(crate) async fn invoke_service_query_against_failing_query_host(
     (output, query_host)
 }
 
-/// Run the binary with credentials but *without* `--json`, so human output can
-/// be asserted. `invoke_cli_with_cloud_credentials` always adds `--json`.
 pub(crate) fn invoke_cli_human(mock: &MockServer, cli_args: &[&str]) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
@@ -600,8 +560,7 @@ pub(crate) fn invoke_cli_human(mock: &MockServer, cli_args: &[&str]) -> std::pro
     let mut args = vec!["cloud", "--url", &url];
     args.extend(cli_args);
     let mut command = Command::new(clickhousectl_binary());
-    // Agent detection turns on `--json` on its own, so the inherited
-    // environment has to go for human output to be observable at all.
+    // Clear inherited agent env vars that would auto-enable `--json`.
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
@@ -613,12 +572,10 @@ pub(crate) fn invoke_cli_human(mock: &MockServer, cli_args: &[&str]) -> std::pro
     command.output().expect("failed to spawn clickhousectl")
 }
 
-/// A well-formed UUID that no resource has. All-zero is still a syntactically
-/// valid UUID.
 pub(crate) const UNKNOWN_UUID: &str = "00000000-0000-0000-0000-000000000000";
 pub(crate) const LOOKUP_ORG_ID: &str = "00000000-0000-4000-8000-000000000001";
 
-/// The 400 the API really answers for a well-formed id it cannot resolve.
+/// Mirrors the upstream API's HTTP 400 response for a syntactically valid but unknown UUID.
 pub(crate) fn invalid_id_400_response(thing: &str, id: &str) -> ResponseTemplate {
     ResponseTemplate::new(400).set_body_json(serde_json::json!({
         "status": 400,
@@ -644,9 +601,6 @@ pub(crate) fn unknown_postgres_path(suffix: &str) -> String {
     format!("/v1/organizations/{LOOKUP_ORG_ID}/postgres/{UNKNOWN_UUID}{suffix}")
 }
 
-/// The not-found message `postgres get` prints for [`UNKNOWN_UUID`]: it names
-/// the ID and organization and ends in the rejected request's own server
-/// message.
 pub(crate) fn assert_postgres_not_found_message(message: &str, server_message: &str) {
     assert!(message.contains(UNKNOWN_UUID), "{message}");
     assert!(message.contains(LOOKUP_ORG_ID), "{message}");
@@ -664,8 +618,7 @@ pub(crate) fn assert_postgres_not_found_human(output: &std::process::Output, ser
     assert_postgres_not_found_message(message, server_message);
 }
 
-/// The write-path response, plus for a restore the ID, tags and (blocked)
-/// rules the CLI reads to decide whether the restored rules need a PATCH.
+/// For `/restoredService`, includes ID, empty tags, and empty `ipAccessList` so the CLI skips a follow-up rule PATCH.
 pub(crate) fn restored_service_response(endpoint: &str, result: &Value) -> Value {
     let mut result = result.clone();
     if endpoint.ends_with("/restoredService") {
@@ -676,7 +629,6 @@ pub(crate) fn restored_service_response(endpoint: &str, result: &Value) -> Value
     result
 }
 
-/// The digits in `text`, in order: for messages whose only numbers are counts.
 pub(crate) fn digits(text: &str) -> String {
     text.chars().filter(char::is_ascii_digit).collect()
 }
@@ -710,8 +662,6 @@ pub(crate) fn cloud_runtime_error(output: &std::process::Output) -> Value {
     error
 }
 
-/// A clean environment makes explicit, automatically detected, and human
-/// output observable independently. Each invocation gets isolated credentials.
 pub(crate) fn cloud_runtime_error_command(root: &Path, url: &str, mode: &str) -> Command {
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -747,7 +697,6 @@ pub(crate) fn custom_oauth_command(root: &Path, api_url: &str) -> Command {
 
 pub(crate) const WHOAMI_ORG_ID: &str = "55555555-6666-4777-8888-999999999999";
 
-/// Run a cloud command with API-key flags, or with saved OAuth tokens only.
 pub(crate) fn invoke_cloud_as(
     server: &MockServer,
     project: &Path,

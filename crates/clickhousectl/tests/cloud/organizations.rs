@@ -8,8 +8,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-// ── Organization auto-detection (issue #337) ───────────────────────────────
-
 const AUTO_DETECTED_ORG_ID: &str = "11111111-2222-3333-4444-555555555555";
 
 async fn start_mock_org_auto_detection_api() -> MockServer {
@@ -148,7 +146,6 @@ async fn org_balance_human_output_handles_sparse_and_future_balances() {
 
     assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    // The sparse total renders as the `-` placeholder, outside the table.
     assert!(
         stdout
             .lines()
@@ -173,7 +170,6 @@ fn organization_role_envelope(result: Value) -> ResponseTemplate {
 
 #[tokio::test]
 async fn organization_role_writes_use_expected_routes_auth_and_bodies() {
-    // The `--config-file` alias is `organizations::cli::primary_json_file_argument_contract`.
     organization_role_writes_use_expected_routes_auth_and_bodies_with_file_flag("--file").await;
 }
 
@@ -223,8 +219,6 @@ async fn organization_role_writes_use_expected_routes_auth_and_bodies_with_file_
     );
     assert_success(&create);
 
-    // Update selects the role by name: `org role get` is the selector table's
-    // case, so this is the update dispatcher's own lookup.
     Mock::given(method("GET"))
         .and(path(ORG_ROLES_PATH))
         .and(header("authorization", BASIC_TEST_AUTH))
@@ -325,7 +319,6 @@ async fn organization_role_list_and_name_lookup_follow_every_page() {
         .collect();
     assert_eq!(ids, ["system-1", "role-2"]);
 
-    // A role on the second page still resolves by name.
     let get = invoke_cli_with_cloud_credentials(
         &mock,
         &[
@@ -631,7 +624,6 @@ async fn org_prometheus_discovery_preserves_groups_and_supports_oauth() {
 #[tokio::test]
 async fn org_prometheus_discovery_renders_sparse_human_output() {
     let mock = MockServer::start().await;
-    // Without --filtered-metrics the query string stays empty.
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org-1/prometheus/discovery"))
         .and(wiremock::matchers::query_param_is_missing(
@@ -770,13 +762,11 @@ fn invoke_org_usage(mock: &MockServer, json: bool) -> std::process::Output {
 
 #[tokio::test]
 async fn org_usage_marks_uuid_only_entities_as_unknown_only_in_human_output() {
-    // The label itself is `usage_entity_label_distinguishes_named_unknown_and_absent_entities`.
     let mock = start_mock_usage_entities_api().await;
     let output = invoke_org_usage(&mock, false);
     assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("production"));
-    // Human output annotates the UUID-only entity; the label itself is unit-tested.
     let cell = stdout
         .split('|')
         .map(str::trim)
@@ -792,11 +782,8 @@ async fn org_usage_marks_uuid_only_entities_as_unknown_only_in_human_output() {
     assert!(unknown.get("entityName").is_none());
 }
 
-// Explicit list clearing (#597).
-
 #[tokio::test]
 async fn member_update_sends_set_and_cleared_role_lists() {
-    // The omitted body is `members::build_member_update_request_supports_minimal_fields`.
     let cases: &[(&[&str], Value)] = &[
         (
             &["--role-id", "role-1", "--role-id", "role-2"],
@@ -829,8 +816,6 @@ async fn member_update_sends_set_and_cleared_role_lists() {
         assert_eq!(mock.received_requests().await.unwrap().len(), 1);
     }
 }
-
-// BYOC infrastructure and service placement (#578).
 
 #[tokio::test]
 async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
@@ -905,7 +890,6 @@ async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
         serde_json::json!({"id": "byoc-1", "displayName": "production"})
     );
 
-    // Human mode: the handler renders the returned infrastructure.
     let update = invoke_cli_with_cloud_credentials_human(
         &mock,
         &[
@@ -1122,7 +1106,7 @@ async fn byoc_validate_prints_denied_checks_and_exits_one() {
         serde_json::from_slice::<Value>(&json.stdout).unwrap(),
         result
     );
-    // The summary's only numbers: one denied of two checks.
+    // Extracted digits: 1 denied of 2 checks.
     assert_eq!(
         digits(cloud_runtime_error(&json)["message"].as_str().unwrap()),
         "12"
@@ -1134,7 +1118,7 @@ async fn byoc_validate_prints_denied_checks_and_exits_one() {
     for shown in ["Tag resources", "ec2:CreateTags", "explicitDeny"] {
         assert!(stdout.contains(shown), "{shown}: {stdout}");
     }
-    // The summary's only numbers: one denied of two checks.
+    // Extracted digits: 1 denied of 2 checks.
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert_eq!(digits(&stderr), "12", "{stderr}");
 }
@@ -1169,7 +1153,7 @@ async fn byoc_validate_unsupported_configuration_is_reported_not_failed() {
             "org-1",
         ],
     );
-    // The response's three fields, then one notice line; no failure.
+    // Three response fields plus one notice line.
     assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("supported: false"), "{stdout}");
@@ -1467,7 +1451,7 @@ async fn org_get_and_update_select_explicit_or_detected_organization() {
 
 #[tokio::test]
 async fn org_get_and_update_require_one_organization_for_autodetection() {
-    // No organization is a runtime failure; several is a usage error (#1198).
+    // Zero organizations is a runtime error (exit 1); multiple is a usage error (exit 2).
     for (subcommand, organizations, exit) in [
         ("get", serde_json::json!([]), 1),
         (
@@ -1573,7 +1557,6 @@ async fn org_name_resolution_and_auto_detection_read_every_page() {
         .mount(&mock)
         .await;
 
-    // A name found only on the second page resolves to that organization.
     let named = invoke_cli_with_cloud_credentials(
         &mock,
         &["clickhouse", "list", "--org-name", "second-org"],
@@ -1584,8 +1567,7 @@ async fn org_name_resolution_and_auto_detection_read_every_page() {
         serde_json::json!([])
     );
 
-    // One organization per page is still two organizations, not an auto-detected
-    // one: a usage error (exit 2, clap text even in JSON mode) that lists both.
+    // Multiple orgs across pages is a usage error (exit 2, plain stderr even under `--json`).
     let detected = invoke_cli_with_cloud_credentials(&mock, &["clickhouse", "list"]);
     assert_eq!(detected.status.code(), Some(2), "{detected:?}");
     assert!(detected.stdout.is_empty());
@@ -1671,8 +1653,6 @@ async fn org_notifications_forwards_filters_as_an_oauth_read_and_keeps_paginatio
 
 #[tokio::test]
 async fn org_notifications_human_output_prints_rows_and_the_next_cursor() {
-    // The table itself is `notifications_table_tolerates_absent_fields`; the
-    // handler adds the cursor line.
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org-1/notifications"))
@@ -1696,9 +1676,6 @@ async fn org_notifications_human_output_prints_rows_and_the_next_cursor() {
     let requests = mock.received_requests().await.unwrap();
     assert_eq!(requests[0].url.query(), None);
 }
-
-// BYOC customer-authorized access, organization previews and member
-// notification settings (#1279).
 
 #[tokio::test]
 async fn byoc_access_get_and_update_send_exact_paths_and_bodies() {
@@ -1915,8 +1892,6 @@ async fn member_notification_settings_list_and_update_send_exact_requests() {
         serde_json::json!({"settings": [setting]})
     );
 }
-
-// AI inference usage and BYOC connector enrollment (#1519).
 
 #[tokio::test]
 async fn org_inference_usage_sends_the_window_and_prints_rows_and_total() {

@@ -68,8 +68,6 @@ async fn api_key_login_saves_a_nonempty_pair_and_status_selects_it() {
     .unwrap();
     assert_eq!(saved["api_key"], "new-key");
     assert_eq!(saved["api_secret"], "new-secret");
-    // The key was verified against a non-prod API, so that API is saved with
-    // it and later commands go there without `--url` (#1202).
     let api_url = format!("{}/v1", mock.uri());
     assert_eq!(saved["api_url"], api_url.as_str());
     let output = Command::new(clickhousectl_binary())
@@ -86,7 +84,6 @@ async fn api_key_login_saves_a_nonempty_pair_and_status_selects_it() {
     let rows = status["sources"].as_array().unwrap();
     let saved = rows.iter().find(|row| row["type"] == "API key").unwrap();
     assert_eq!(saved["status"], "Valid");
-    // No key record to read: the role is unknown.
     assert_eq!(saved["scope"], "role unknown");
     assert_eq!(saved["active"], "yes");
     assert_eq!(saved["api_url"], api_url.as_str());
@@ -95,7 +92,6 @@ async fn api_key_login_saves_a_nonempty_pair_and_status_selects_it() {
 #[tokio::test]
 async fn auth_status_never_selects_empty_saved_credentials() {
     let mock = MockServer::start().await;
-    // The empty-field forms are `client::empty_saved_credentials_do_not_shadow_usable_sources`.
     for (key, secret, with_env) in [("", "saved-secret", false), ("saved-key", "", true)] {
         let dir = tempfile::tempdir().unwrap();
         write_project_api_credentials(dir.path(), key, secret, &mock.uri());
@@ -146,7 +142,6 @@ async fn api_key_login_preserves_malformed_credentials() {
     let output = invoke_api_key_login(dir.path(), &mock.uri());
 
     assert_eq!(output.status.code(), Some(1));
-    // The parser's own diagnostic for the file, naming it.
     let stderr = String::from_utf8_lossy(&output.stderr);
     let source = serde_json::from_slice::<Value>(original).unwrap_err();
     assert!(
@@ -191,7 +186,6 @@ async fn auth_status_explicit_flags_win_without_revealing_credentials() {
         .mount(&mock)
         .await;
     mount_key_get(&mock, key_record(&["Service API Reader"], Value::Null)).await;
-    // Both output formats render the same rows, so each runs once.
     for (configure_other_sources, json) in [(false, true), (true, false)] {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -245,7 +239,6 @@ async fn auth_status_explicit_flags_win_without_revealing_credentials() {
             assert!(!stderr.contains(credential), "credential exposed on stderr");
         }
         assert!(stderr.contains("CLI flags"), "{stderr}");
-        // Compare the same source, scope and selection fields in both formats.
         let rows: Vec<(String, String, String, String)> = if json {
             let status: Value = serde_json::from_str(&stdout).unwrap();
             assert_eq!(status["verification"], "verified");
@@ -322,8 +315,6 @@ async fn auth_status_explicit_flags_win_without_revealing_credentials() {
             }
         }
     }
-    // The identity check and the role lookup use the winning source: the
-    // explicit flags.
     let requests = mock.received_requests().await.unwrap();
     let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
     assert_eq!(
@@ -341,8 +332,6 @@ async fn auth_status_explicit_flags_win_without_revealing_credentials() {
 #[tokio::test]
 async fn auth_status_incomplete_flags_explain_missing_credential_without_falling_back() {
     let mock = MockServer::start().await;
-    // Each configured source once, rotating which half of the pair is missing
-    // and the output format.
     for (configured_source, (supplied, missing), json) in [
         (None, ("--api-key", "--api-secret"), false),
         (Some("API key"), ("--api-secret", "--api-key"), true),
@@ -387,7 +376,6 @@ async fn auth_status_incomplete_flags_explain_missing_credential_without_falling
         assert_success(&output);
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        // One debug line naming the missing flag.
         let context =
             format!("supplied={supplied}, configured_source={configured_source:?}, json={json}");
         assert_eq!(stderr.lines().count(), 1, "{context}: {stderr}");
@@ -426,8 +414,7 @@ async fn auth_status_incomplete_flags_explain_missing_credential_without_falling
                 .skip(2)
                 .take_while(|line| !line.is_empty())
                 .map(|line| {
-                    // The fifth column, the API URL, has no JSON counterpart
-                    // for these rows.
+                    // Column 5 (API URL) has no JSON counterpart for these rows.
                     let cells: Vec<String> = line
                         .trim_matches('|')
                         .split('|')
@@ -447,8 +434,7 @@ async fn auth_status_incomplete_flags_explain_missing_credential_without_falling
                 assert!(row[1].contains(missing), "{row:?}");
                 assert_eq!(row[2], "-");
             } else if Some(row[0].as_str()) == configured_source {
-                // Incomplete flags block fallback; a valid OAuth login is
-                // still valid locally.
+                // OAuth stays locally Valid even when incomplete CLI flags block fallback.
                 if row[0] == "OAuth" {
                     assert_eq!(row[1], "Valid");
                 } else {
@@ -508,7 +494,6 @@ async fn auth_status_marks_outranked_environment_credentials_not_in_use() {
     assert_eq!(env["active"], "-");
     assert_eq!(row("API key")["active"], "yes");
     assert_eq!(row("API key")["status"], "Valid");
-    // The row not in use names the source that outranks it.
     assert_eq!(
         env["status"],
         "Configured, not in use (outranked by saved API key)"
@@ -516,10 +501,6 @@ async fn auth_status_marks_outranked_environment_credentials_not_in_use() {
     assert_eq!(status["summary"], "Commands here use the saved API key.");
 }
 
-/// The one end-to-end copy of the OAuth write check (`cloud::run`); which
-/// commands count as writes is `is_write_command_classifies_reads_and_writes_in_every_domain`.
-/// The check runs before any input is read and before organization or target
-/// names are resolved, so neither run makes a request.
 #[tokio::test]
 async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
     let mock = MockServer::start().await;
@@ -571,13 +552,11 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
         assert_eq!(output.status.code(), Some(4), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        // The block names the command's needs and the access commands instead of API-key setup.
         assert!(
             stderr.contains("Write refused: the OAuth login is read-only."),
             "{stderr}"
         );
         assert!(stderr.contains("needs: control-plane:"), "{stderr}");
-        // No project here or above: the block names the directory searched.
         let cwd = project.path().canonicalize().unwrap();
         assert!(
             stderr.contains(&format!(
@@ -599,9 +578,6 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
     assert!(mock.received_requests().await.unwrap().is_empty());
 }
 
-/// A found project (`.clickhouse/` in the working directory) was the only
-/// place a key was looked for, so the write block makes no claim about the
-/// directories above it.
 #[tokio::test]
 async fn oauth_write_block_names_no_directory_inside_a_project() {
     let mock = MockServer::start().await;
@@ -642,12 +618,6 @@ async fn oauth_write_block_names_no_directory_inside_a_project() {
     );
 }
 
-// An expired login that cannot be refreshed is kept (#1224): no refresh
-// token, a rejected refresh, an unreachable issuer and a stalled one all exit 4
-// without deleting the file or calling the API. A stalled issuer is cut off by
-// the OAuth request bound (#1444). The resolver unit test
-// `client::expired_oauth_login_reports_expiry_not_missing_credentials` owns
-// which message is reported.
 #[tokio::test]
 async fn unrefreshable_expired_oauth_login_is_kept_and_reported() {
     for case in ["no-refresh-token", "rejected", "unreachable", "stalled"] {
@@ -710,9 +680,6 @@ async fn old_oauth_records_require_login_even_for_known_hosts_and_fresh_tokens()
     let dir = tempfile::tempdir().unwrap();
     let token_dir = dir.path().join("home/.clickhouse");
     std::fs::create_dir_all(&token_dir).unwrap();
-    // `auth::load_tokens_rejects_old_records_for_known_and_custom_hosts` covers
-    // custom hosts and expired tokens; a fresh token for a known host is the
-    // case a refresh could otherwise mask.
     let old = serde_json::json!({
         "access_token": "old-access", "refresh_token": "old-refresh",
         "expires_at": 4102444800_i64, "api_url": "https://api.clickhouse.cloud/v1"
@@ -733,8 +700,6 @@ async fn old_oauth_records_require_login_even_for_known_hosts_and_fresh_tokens()
     assert!(mock.received_requests().await.unwrap().is_empty());
 }
 
-// Legacy production records cannot be refreshed: issuer configuration must be
-// saved by a new login, not reconstructed from the built-in table or current env.
 #[tokio::test]
 async fn expired_legacy_production_tokens_require_login_instead_of_refresh() {
     let mock = MockServer::start().await;
@@ -757,7 +722,6 @@ async fn expired_legacy_production_tokens_require_login_instead_of_refresh() {
         let output = command
             .env_remove("CLICKHOUSE_CLOUD_API_KEY")
             .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
-            // No environment or built-in configuration may repair the record.
             .env("CLICKHOUSECTL_AUTH_URL", mock.uri())
             .env("CLICKHOUSECTL_CLIENT_ID", "must-not-be-used")
             .args(["auth", "whoami"])
@@ -778,8 +742,6 @@ async fn expired_legacy_production_tokens_require_login_instead_of_refresh() {
     assert!(mock.received_requests().await.unwrap().is_empty());
 }
 
-/// An unusable saved login points only at `cloud auth login`; missing
-/// credentials list every source, API-key flags and variables included.
 fn assert_unusable_login_message(message: &str) {
     assert!(
         message.contains("`clickhousectl cloud auth login`"),
@@ -797,10 +759,6 @@ fn assert_missing_credentials_message(message: &str) {
 #[tokio::test]
 async fn unusable_oauth_login_is_distinct_from_missing_credentials() {
     let mock = MockServer::start().await;
-    // One run per distinct outcome: no login, and an unusable one in each
-    // output format. Which records are unusable is
-    // `auth::load_tokens_reports_unusable_files_without_modifying_them` and
-    // `auth::token_deserialization_requires_complete_configuration`.
     for (mode, format) in [
         ("human", "absent"),
         ("explicit", "malformed"),
@@ -967,8 +925,7 @@ async fn auth_status_reports_unusable_oauth_alongside_api_key_identity() {
 async fn oauth_login_and_refresh_never_follow_redirects() {
     let api = MockServer::start().await;
     let destination = MockServer::start().await;
-    // One client builder serves both flows, and its redirect policy treats
-    // every 3xx alike; 307/308 are the ones that would replay the body.
+    // 307/308 would replay the POST body if redirects were followed.
     for (status, login) in [(307, true), (308, false)] {
         let issuer = MockServer::start().await;
         let endpoint = if login {
@@ -1014,9 +971,6 @@ async fn oauth_login_and_refresh_never_follow_redirects() {
             "{status}: {output:?}"
         );
         assert!(destination.received_requests().await.unwrap().is_empty());
-        // A refused login saves nothing (a refused refresh keeps the saved
-        // login: `unrefreshable_expired_oauth_login_is_kept_and_reported`),
-        // and in JSON mode stderr holds only the error object.
         if login {
             assert!(!token_path.exists());
         }
@@ -1028,7 +982,6 @@ async fn oauth_login_and_refresh_never_follow_redirects() {
 #[tokio::test]
 async fn oauth_rejects_insecure_authorization_config_before_requests() {
     let api = MockServer::start().await;
-    // Other schemes: `auth::authorization_url_requires_https_except_for_loopback`.
     let auth_url = "http://auth.example.invalid";
     let dir = tempfile::tempdir().unwrap();
     let output = custom_oauth_command(dir.path(), &api.uri())
@@ -1082,8 +1035,7 @@ async fn custom_oauth_login_pins_config_through_refresh_and_relogin() {
         .mount(&api)
         .await;
 
-    // An absent local path makes the best-effort opener fail without launching
-    // a real browser. This test drives the token response, not interactive login.
+    // Absent local path makes the best-effort opener fail without launching a real browser.
     let verification_uri = dir.path().join("no-browser-target");
     for (issuer, client_id, access, refresh) in [
         (&issuer_a, "client-a", "access-a", "refresh-a"),
@@ -1132,8 +1084,6 @@ async fn custom_oauth_login_pins_config_through_refresh_and_relogin() {
     assert_eq!(saved["api_url"], format!("{}/v1", api.uri()));
     assert_eq!(saved["refresh_token"], "refresh-a");
 
-    // First refresh removes the variables and rotates the token. The second
-    // changes both variables to B and omits rotation: both must still use A.
     for (changed_env, old_refresh, response) in [
         (
             false,
@@ -1183,7 +1133,6 @@ async fn custom_oauth_login_pins_config_through_refresh_and_relogin() {
         assert!(issuer_b.received_requests().await.unwrap().is_empty());
     }
 
-    // Only a deliberate new login changes the saved issuer/token pairing.
     let output = custom_oauth_command(dir.path(), &api.uri())
         .env("CLICKHOUSECTL_AUTH_URL", issuer_b.uri())
         .env("CLICKHOUSECTL_CLIENT_ID", "client-b")
@@ -1203,8 +1152,6 @@ async fn custom_oauth_login_pins_config_through_refresh_and_relogin() {
     assert_eq!(issuer_a.received_requests().await.unwrap().len(), 4);
     assert_eq!(issuer_b.received_requests().await.unwrap().len(), 2);
 }
-
-// ── auth login/logout keep stdout to one JSON object (#1233) ──────────────
 
 #[tokio::test]
 async fn oauth_device_login_in_json_mode_puts_instructions_on_stderr() {
@@ -1257,7 +1204,6 @@ async fn oauth_device_login_in_json_mode_puts_instructions_on_stderr() {
     });
     assert_eq!(report["verification"], "verified");
     assert!(report["saved"].as_str().unwrap().ends_with("tokens.json"));
-    // The code and URL a human must act on are still relayed, on stderr.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("WXYZ-1234"), "{stderr}");
     assert!(
@@ -1324,8 +1270,6 @@ async fn auth_whoami_renders_both_identities_without_an_organization() {
     });
     let future = serde_json::json!({"actorType": "robot", "robotId": "r2"});
 
-    // (identity, oauth, output in JSON, human lines). JSON and human output
-    // alternate: both print the identity unchanged.
     for (identity, oauth, json, human_expected) in [
         (
             user.clone(),
@@ -1385,7 +1329,6 @@ async fn auth_whoami_renders_both_identities_without_an_organization() {
             }
         }
 
-        // No organization lookup or other call: exactly the one whoami request.
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
         assert!(
@@ -1410,7 +1353,6 @@ async fn auth_whoami_auth_failures_exit_4() {
         .mount(&server)
         .await;
     let project = tempfile::tempdir().unwrap();
-    // Human rendering of a 401 is `dispatched_cloud_401_exits_with_auth_required`'s.
     let output = invoke_cloud_as(&server, project.path(), false, true, &["auth", "whoami"]);
     assert_eq!(output.status.code(), Some(4));
     assert!(output.stdout.is_empty());
@@ -1419,7 +1361,6 @@ async fn auth_whoami_auth_failures_exit_4() {
     let error: Value = serde_json::from_str(&stderr).unwrap();
     assert_eq!(error["error"]["code"], "auth_required");
 
-    // With no credentials at all, whoami fails as auth-required before any request.
     let empty = MockServer::start().await;
     let output = invoke_cli_without_cloud_credentials(&empty, &["auth".into(), "whoami".into()]);
     assert_eq!(
@@ -1431,8 +1372,6 @@ async fn auth_whoami_auth_failures_exit_4() {
     assert!(empty.received_requests().await.unwrap().is_empty());
 }
 
-// ── auth login / status verify the identity via whoami (#1044) ────────────
-
 fn whoami_rejected() -> ResponseTemplate {
     ResponseTemplate::new(401).set_body_json(serde_json::json!({
         "status": 401,
@@ -1441,7 +1380,6 @@ fn whoami_rejected() -> ResponseTemplate {
     }))
 }
 
-/// A URL nothing listens on, so requests fail before any HTTP response.
 fn unreachable_url() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1522,8 +1460,7 @@ async fn api_key_login_verifies_and_prints_the_identity_before_saving() {
 
 #[tokio::test]
 async fn api_key_login_rejected_by_whoami_exits_4_and_saves_nothing() {
-    // whoami refusing the key with a 403 blocks the save as a 401 does, even
-    // though a 403 elsewhere is a request refusal, not auth_required (#1225).
+    // Unlike other Cloud commands, a 403 from whoami during login still exits 4 and blocks saving.
     for status in [401, 403] {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1594,9 +1531,6 @@ async fn auth_status_without_credentials_skips_the_identity_check() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// A saved `cloud access request` key past its expiry, with a valid OAuth
-/// login: the key is in use but expired, and the summary says so and points
-/// at the OAuth login.
 #[tokio::test]
 async fn auth_status_reports_an_expired_saved_key_beside_a_valid_oauth_login() {
     let server = MockServer::start().await;
@@ -1682,7 +1616,6 @@ async fn auth_status_reports_an_expired_saved_key_beside_a_valid_oauth_login() {
 const WHOAMI_PATH: &str = "/v1/whoami";
 const KEY_PATH: &str = "/v1/organizations/55555555-6666-4777-8888-999999999999/keys/key-123";
 
-/// `GET` of the API key `whoami_api_key_identity` names (`cloud key get`).
 async fn mount_key_get(server: &MockServer, response: ResponseTemplate) {
     assert!(KEY_PATH.contains(WHOAMI_ORG_ID));
     Mock::given(method("GET"))
@@ -1692,7 +1625,6 @@ async fn mount_key_get(server: &MockServer, response: ResponseTemplate) {
         .await;
 }
 
-/// A key record whose `assignedRoles` have these names.
 fn key_record(roles: &[&str], expire_at: Value) -> ResponseTemplate {
     let roles: Vec<Value> = roles
         .iter()
@@ -1705,7 +1637,6 @@ fn key_record(roles: &[&str], expire_at: Value) -> ResponseTemplate {
     }))
 }
 
-/// The Scope cell of the `API key` row, from either output format.
 fn saved_key_scope(stdout: &str, json: bool) -> String {
     if json {
         let status: Value = serde_json::from_str(stdout).unwrap();
@@ -1726,15 +1657,11 @@ fn saved_key_scope(stdout: &str, json: bool) -> String {
     }
 }
 
-/// A key saved with `auth login --api-key` (no access grant): status reads
-/// its roles once whoami has verified it, and a refused lookup only leaves
-/// the role unknown.
 #[tokio::test]
 async fn auth_status_shows_the_role_of_a_saved_key_without_a_grant() {
     let forbidden = ResponseTemplate::new(403).set_body_json(serde_json::json!({
         "status": 403, "requestId": "key-403", "error": "Forbidden"
     }));
-    // (key response, JSON, Scope cell, JSON write_access)
     let cases = [
         (
             key_record(&["Service API Reader"], Value::Null),
@@ -1786,7 +1713,6 @@ async fn auth_status_shows_the_role_of_a_saved_key_without_a_grant() {
     }
 }
 
-/// A key whoami rejects is not looked up, and its role is unknown.
 #[tokio::test]
 async fn auth_status_never_looks_up_a_rejected_key() {
     let server = MockServer::start().await;
@@ -1810,8 +1736,6 @@ async fn auth_status_never_looks_up_a_rejected_key() {
     assert_eq!(requests[0].url.path(), WHOAMI_PATH);
 }
 
-/// A saved `cloud access request` key shows its grant's roles and expiry;
-/// status never reads its key record.
 #[tokio::test]
 async fn auth_status_takes_a_grant_keys_role_from_the_grant() {
     let server = MockServer::start().await;
@@ -1869,8 +1793,6 @@ async fn auth_status_reports_the_identity_and_never_fails_on_it() {
             {"organizationId": WHOAMI_ORG_ID, "organizationName": "Analytical Engines"}
         ]
     });
-    // (response, oauth, JSON output, expected verification, expected human line).
-    // Each outcome once; the output format alternates.
     for (response, oauth, json, verification, human) in [
         (
             Some(whoami_envelope(whoami_api_key_identity())),
@@ -1929,8 +1851,7 @@ async fn auth_status_reports_the_identity_and_never_fails_on_it() {
             assert_eq!(status["verification"], verification, "{stdout}");
             assert_eq!(status["identity"].is_null(), verification != "verified");
             assert_eq!(status["warning"].is_string(), verification != "verified");
-            // A refused saved key keeps the API's short message here: the
-            // table and summary already explain it.
+            // Unlike command 401s, status keeps only the API's short warning; the table and summary explain remediation.
             if verification == "rejected" {
                 assert_eq!(status["warning"], "Invalid credentials", "{stdout}");
             }
@@ -1950,9 +1871,6 @@ async fn auth_status_reports_the_identity_and_never_fails_on_it() {
     }
 }
 
-/// `auth status` refreshes a lapsed OAuth login before reporting it, even
-/// while a saved key (here refused by the API) is the active credential: the
-/// OAuth row is `Valid` and the summary does not send the reader to log in.
 #[tokio::test]
 async fn auth_status_refreshes_a_lapsed_oauth_login_beside_a_refused_saved_key() {
     let server = MockServer::start().await;
@@ -1994,10 +1912,6 @@ async fn auth_status_refreshes_a_lapsed_oauth_login_beside_a_refused_saved_key()
     assert_eq!(saved_access_token(&token_path), "refreshed-access");
 }
 
-/// A `--url` naming another API than the saved key's prevents the client from
-/// being built locally: the API is never called, so `auth status` reports
-/// verification as `unavailable` (not `Rejected by the API`) and keeps the
-/// mismatch explanation in the warning.
 #[tokio::test]
 async fn auth_status_url_mismatch_is_unavailable_not_rejected_by_the_api() {
     let saved_api = MockServer::start().await;

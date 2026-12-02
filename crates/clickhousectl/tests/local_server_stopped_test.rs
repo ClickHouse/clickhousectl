@@ -1,5 +1,4 @@
-//! Regression coverage for stopped ClickHouse server metadata (issue #324),
-//! and for restarting a stopped server on the version it last ran (#1230).
+//! Subprocess coverage for stopped ClickHouse server metadata and version-preserving restarts.
 
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
@@ -155,8 +154,7 @@ fn stopping_clickhouse_retains_metadata_and_lists_it_as_stopped() {
     assert_eq!(saved["version"], "");
     assert_eq!(saved["http_port"], 0);
     assert_eq!(saved["tcp_port"], 0);
-    // The fake never answered readiness probes, so its version is not the
-    // one the data dir last ran (#1230).
+    // Fake never passed readiness probes, so `last_version` must not be recorded.
     assert!(saved.get("last_version").is_none());
     assert_stopped_list(
         &run(
@@ -167,8 +165,7 @@ fn stopping_clickhouse_retains_metadata_and_lists_it_as_stopped() {
         None,
     );
 
-    // A bare restart of a server last seen ready on 25.12.9.61 keeps its data
-    // dir on that version, not the default (#1230).
+    // Bare restart keeps `last_version` instead of switching to the default version.
     saved["last_version"] = json!("25.12.9.61");
     std::fs::write(&metadata, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
     install_fake_clickhouse_version(home.path(), "26.9.1.1312");
@@ -194,8 +191,6 @@ fn stopping_clickhouse_retains_metadata_and_lists_it_as_stopped() {
     assert!(stop.status.success());
     process.disarm();
 
-    // Once that version is removed, a bare restart refuses rather than
-    // switching the data dir to the default.
     std::fs::remove_dir_all(home.path().join(".clickhouse/versions/25.12.9.61")).unwrap();
     let restart = run(
         project.path(),
@@ -291,8 +286,6 @@ fn stale_clickhouse_metadata_is_retained_as_stopped() {
         home.path(),
         &["local", "--json", "server", "list"],
     );
-    // Metadata without `last_version` was never seen ready by this CLI, so a
-    // dead server records no version.
     assert_stopped_list(&first, None);
 
     let saved: Value = serde_json::from_slice(&std::fs::read(&metadata).unwrap()).unwrap();

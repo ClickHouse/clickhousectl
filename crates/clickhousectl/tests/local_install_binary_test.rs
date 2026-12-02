@@ -1,9 +1,4 @@
-//! Subprocess coverage for `local install --binary` (issue #129): a local
-//! ClickHouse build is copied in under the version its `--version` reports,
-//! then listed and removed like any other install.
-//!
-//! The build is the compiled stand-in from `support/fake_clickhouse.rs`, a
-//! real executable (not a script) whose `--version` output the test chooses.
+//! Subprocess coverage for `local install --binary` using the compiled fake in `support/fake_clickhouse.rs`.
 
 #[path = "support/fake_clickhouse.rs"]
 #[allow(dead_code)] // Only `install` is used here.
@@ -13,7 +8,6 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// What the stand-in reports by default.
 const VERSION: &str = "26.9.1.4242";
 
 struct Fixture {
@@ -55,8 +49,6 @@ impl Fixture {
         self.run(&args, version_output)
     }
 
-    /// Installed version directories, without the version manager's own
-    /// dot-prefixed staging and lock entries.
     fn installed(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.versions()) else {
             return Vec::new();
@@ -113,7 +105,6 @@ fn a_local_build_installs_under_its_reported_version_and_lists_and_removes() {
         serde_json::json!([{ "version": VERSION, "default": true }])
     );
 
-    // The same version again needs --force, which replaces it.
     assert_eq!(
         error_code(&fixture.install(&[], None)),
         "version_already_installed"
@@ -122,7 +113,6 @@ fn a_local_build_installs_under_its_reported_version_and_lists_and_removes() {
     assert_eq!(replaced["version"], VERSION);
     assert_eq!(replaced["set_as_default"], false);
 
-    // It is the default, so removing it takes --force like any default.
     stdout_json(&fixture.run(&["local", "--json", "remove", VERSION, "--force"], None));
     assert!(fixture.installed().is_empty());
 }
@@ -139,7 +129,6 @@ fn a_binary_that_does_not_report_a_clickhouse_version_installs_nothing() {
     }
     assert!(fixture.installed().is_empty());
     assert!(!fixture.home.path().join(".clickhouse/default").exists());
-    // Its staged copy is gone too.
     let staging = fixture.versions().join(".staging");
     let leftovers: Vec<_> = std::fs::read_dir(&staging)
         .map(|entries| {

@@ -1,4 +1,4 @@
-//! Regression coverage for atomic, concurrency-safe server metadata (issue #472).
+//! Subprocess coverage for atomic, concurrency-safe server metadata.
 
 use serde_json::{Value, json};
 use std::fs::OpenOptions;
@@ -104,7 +104,6 @@ fn selected_partial_json_is_not_reported_as_not_running() {
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // The parser's own diagnostic reaches the human error, naming the file.
     let source = serde_json::from_slice::<Value>(br#"{"name":"default","pid":123"#).unwrap_err();
     assert!(stderr.contains(&source.to_string()), "stderr: {stderr}");
     assert!(stderr.contains("default.json"), "stderr: {stderr}");
@@ -116,8 +115,6 @@ fn selected_partial_json_is_not_reported_as_not_running() {
     );
 }
 
-/// Runs `args` and returns the JSON error code, so a human-mode test can
-/// confirm which error branch the same case takes.
 fn assert_json_code(project: &Path, home: &Path, args: &[&str], code: &str) {
     let output = run(project, home, args);
     assert_eq!(output.status.code(), Some(1));

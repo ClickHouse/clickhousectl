@@ -101,8 +101,6 @@ async fn service_wake_handles_a_sparse_response_in_human_output() {
 
 #[tokio::test]
 async fn service_start_and_stop_human_output_reports_acceptance_and_returned_state() {
-    // One run per command, one with and one without a returned state; the
-    // `-` placeholder itself is `or_absent`'s.
     for (command, request_command, returned_state) in
         [("start", "start", Some("starting")), ("stop", "stop", None)]
     {
@@ -128,7 +126,6 @@ async fn service_start_and_stop_human_output_reports_acceptance_and_returned_sta
             &["clickhouse", command, "svc-1", "--org-id", "org-1"],
         );
 
-        // One line naming the service, the command and the returned state.
         assert_success(&output);
         assert!(output.stderr.is_empty());
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -139,8 +136,6 @@ async fn service_start_and_stop_human_output_reports_acceptance_and_returned_sta
     }
 }
 
-/// `clickhouse scale` wiring: one PATCH to the service's replicaScaling route,
-/// carrying every flag in its own field; JSON mode prints the response.
 #[tokio::test]
 async fn service_scale_sends_the_builder_body_to_the_replica_scaling_route() {
     let mock = MockServer::start().await;
@@ -448,8 +443,6 @@ async fn scaling_schedule_delete_uses_the_exact_route_and_preserves_metadata() {
     assert!(requests[0].url.query().is_none());
 }
 
-// ── Service deletion errors (issue #335) ──────────────────────────────────
-
 #[tokio::test]
 async fn service_delete_conflict_suggests_force_without_inspecting_prose() {
     let mock = MockServer::start().await;
@@ -471,7 +464,6 @@ async fn service_delete_conflict_suggests_force_without_inspecting_prose() {
     assert_eq!(output.status.code(), Some(1));
     let error = cloud_runtime_error(&output);
     assert_eq!(error["code"], "http_4xx");
-    // Both ways out, by flag and by command, then the API's own response.
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("--force"), "{message}");
     assert!(
@@ -480,8 +472,6 @@ async fn service_delete_conflict_suggests_force_without_inspecting_prose() {
     );
     assert!(message.ends_with("opaque conflict response"), "{message}");
 }
-
-// ── Deletion protection (issue #1470) ─────────────────────────────────────
 
 async fn mount_protected_service_get(mock: &MockServer, state: &str) {
     Mock::given(method("GET"))
@@ -503,7 +493,6 @@ async fn mount_protected_service_get(mock: &MockServer, state: &str) {
         .await;
 }
 
-/// The error names the update that turns protection off, re-parsed as argv.
 fn assert_deletion_protected(output: &std::process::Output) {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
@@ -526,8 +515,6 @@ fn assert_deletion_protected(output: &std::process::Output) {
     );
 }
 
-/// `--force` reads the service first; a protected one is refused before the
-/// stop, so it is neither stopped nor sent a DELETE.
 #[tokio::test]
 async fn forced_service_delete_refuses_a_protected_service_without_stopping_it() {
     let mock = MockServer::start().await;
@@ -545,8 +532,6 @@ async fn forced_service_delete_refuses_a_protected_service_without_stopping_it()
     );
 }
 
-/// Without `--force` the DELETE is sent; its 409 is diagnosed by a read, so a
-/// protected service is not reported as one that needs stopping.
 #[tokio::test]
 async fn service_delete_conflict_on_a_protected_service_reports_deletion_protection() {
     let mock = MockServer::start().await;
@@ -609,8 +594,6 @@ fn write_service_query_key(root: &Path, organization_id: Option<&str>, api_key_i
     .unwrap();
 }
 
-/// Start a `clickhouse delete` without waiting for it, so a test can close the
-/// child's pipes while the command is still running (see the #598 tests).
 fn spawn_service_delete(
     mock: &MockServer,
     project_dir: &Path,
@@ -673,9 +656,6 @@ fn invoke_service_delete(
         .expect("failed to run clickhousectl")
 }
 
-/// A stored record is never used to delete a key (#1325): the service is
-/// deleted, its record is dropped, and stderr names the key that is left
-/// with the command that deletes it.
 #[tokio::test]
 async fn service_delete_drops_a_stored_query_key_record_and_names_the_key_it_leaves() {
     let mock = MockServer::start().await;
@@ -780,7 +760,6 @@ async fn forced_service_delete_surfaces_not_found_for_an_absent_service() {
     let output = invoke_service_delete(&mock, dir.path(), true);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
-    // The server's code, then the organization the request was scoped to.
     let message = cloud_runtime_error(&output)["message"]
         .as_str()
         .unwrap()
@@ -791,9 +770,6 @@ async fn forced_service_delete_surfaces_not_found_for_an_absent_service() {
     );
     assert_eq!(cloud_runtime_error(&output)["code"], "http_4xx");
 
-    // The delete request never succeeded, so local query-key cleanup and the
-    // organization-scoped key deletion (which would follow a successful
-    // delete) must not have been attempted.
     assert_eq!(
         received_request_shape(&mock).await,
         vec![
@@ -818,14 +794,12 @@ async fn forced_service_delete_surfaces_not_found_for_an_absent_service() {
     );
 }
 
-/// Mock a `--force` delete of a service whose `GET`s answer `states` in
-/// order: the first is the pre-stop check, the rest come from the poll loop.
+/// First state answers the pre-stop check; remaining states answer poll-loop GETs.
 async fn mount_forced_delete_stop_sequence(mock: &MockServer, states: &'static [&'static str]) {
     mount_forced_stop_sequence(mock, states).await;
     mount_forced_delete_call(mock, 1).await;
 }
 
-/// The `GET`s and the stop `PATCH` of [`mount_forced_delete_stop_sequence`].
 async fn mount_forced_stop_sequence(mock: &MockServer, states: &'static [&'static str]) {
     use std::sync::{
         Arc,
@@ -882,8 +856,6 @@ async fn mount_forced_delete_call(mock: &MockServer, expected: u64) {
         .await;
 }
 
-/// `--json` with stderr redirected: the stop notice still reaches stderr, and
-/// the poll reports state transitions only, not every poll.
 #[tokio::test]
 async fn forced_service_delete_reports_only_poll_state_transitions_when_redirected() {
     let mock = MockServer::start().await;
@@ -903,12 +875,6 @@ async fn forced_service_delete_reports_only_poll_state_transitions_when_redirect
     assert_eq!(states, ["stopping", "stopped"], "{stderr}");
 }
 
-/// #598: a `--force` delete that observed the service mid-`stopping` panicked
-/// with exit 101. The stop poll streams a progress line per state change for as
-/// long as the stop takes (minutes on a real service), so it outlives readers
-/// that go away — a pager the user quit, a supervising harness that stopped
-/// reading — and `eprintln!` panics when the write fails with `BrokenPipe`.
-/// The delete must still run to completion and exit 0.
 #[tokio::test]
 async fn forced_service_delete_survives_a_closed_stderr_while_stopping() {
     let mock = MockServer::start().await;
@@ -916,10 +882,8 @@ async fn forced_service_delete_survives_a_closed_stderr_while_stopping() {
 
     let dir = tempfile::tempdir().unwrap();
     let mut child = spawn_service_delete(&mock, dir.path(), true, Stdio::null(), Stdio::piped());
-    // Dropping the read end closes the pipe while the command is still
-    // polling. Rust ignores `SIGPIPE`, so the child's next write to stderr
-    // fails with `EPIPE` rather than killing the process — exactly the state a
-    // reader that walked away leaves behind.
+    // Closing the read end while polling triggers `EPIPE` on stderr writes
+    // (Rust ignores `SIGPIPE`), exercising `BrokenPipe` handling.
     drop(child.stderr.take().expect("stderr was piped"));
     let status = child.wait().expect("failed to wait for clickhousectl");
 
@@ -928,7 +892,6 @@ async fn forced_service_delete_survives_a_closed_stderr_while_stopping() {
         Some(0),
         "a closed stderr must not turn a completed forced delete into a panic"
     );
-    // Not just "didn't panic": the stop-then-delete sequence still completed.
     let shape = received_request_shape(&mock).await;
     assert_eq!(
         shape.last(),
@@ -940,8 +903,6 @@ async fn forced_service_delete_survives_a_closed_stderr_while_stopping() {
     );
 }
 
-/// A stop that ends somewhere other than `stopped` fails the forced delete
-/// before it deletes anything (#1065).
 #[tokio::test]
 async fn forced_service_delete_fails_when_the_service_leaves_the_stop_path() {
     let mock = MockServer::start().await;
@@ -963,8 +924,6 @@ async fn forced_service_delete_fails_when_the_service_leaves_the_stop_path() {
     assert!(message.contains("softdeleted"), "{message}");
 }
 
-/// A stop that outlasts the deadline fails with `timeout`, naming the last
-/// state and the command to check, and deletes nothing (#1065).
 #[tokio::test]
 async fn forced_service_delete_times_out_waiting_for_the_stop() {
     let mock = MockServer::start().await;
@@ -999,9 +958,6 @@ async fn forced_service_delete_times_out_waiting_for_the_stop() {
     );
 }
 
-/// The stdout counterpart of #598: the result line is printed after the
-/// service is already gone, so a closed stdout must not turn a completed
-/// deletion into a panic either.
 #[tokio::test]
 async fn service_delete_survives_a_closed_stdout() {
     let mock = MockServer::start().await;
@@ -1094,7 +1050,6 @@ async fn service_delete_does_not_treat_a_missing_organization_as_an_absent_servi
     let output = invoke_service_delete(&mock, dir.path(), false);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
-    // The server's code, then the organization the request was scoped to.
     let message = cloud_runtime_error(&output)["message"]
         .as_str()
         .unwrap()
@@ -1161,13 +1116,6 @@ async fn tag_filters_preserve_repeated_equality_and_existence_filters_on_wire() 
     }
 }
 
-// ── Generated service passwords are never silently dropped ─────────────────
-//
-// `clickhouse reset-password` without either hash flag sends an empty PATCH
-// body, which asks the API to generate a password returned exactly once. A
-// response without one loses that credential, so both output modes must fail
-// instead of reporting a successful reset.
-
 async fn run_service_reset_password(
     password_response: Value,
     extra_args: &[&str],
@@ -1213,9 +1161,6 @@ async fn run_service_reset_password(
 
 #[tokio::test]
 async fn service_reset_password_fails_when_the_generated_password_is_absent() {
-    // The outcome check runs before either output branch, so one mode shows
-    // that nothing is printed; `resolve_reset_password_outcome_*` covers the
-    // modes.
     let output = run_service_reset_password(serde_json::json!({}), &[]).await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
@@ -1223,7 +1168,6 @@ async fn service_reset_password_fails_when_the_generated_password_is_absent() {
         "no success output may precede the failure:\n{}",
         String::from_utf8_lossy(&output.stdout),
     );
-    // The wording is unit-tested in `services::lifecycle`.
     assert!(!output.stderr.is_empty(), "{output:?}");
 }
 
@@ -1237,8 +1181,6 @@ async fn service_reset_password_json_prints_the_generated_password() {
     assert_eq!(body["password"], "s3cret");
 }
 
-/// Both hash flags reach the PATCH body under their own fields, and a hash
-/// reset succeeds without a password in the response.
 #[tokio::test]
 async fn service_reset_password_sends_both_hashes_and_accepts_no_password() {
     let mock = MockServer::start().await;
@@ -1276,11 +1218,6 @@ async fn service_reset_password_sends_both_hashes_and_accepts_no_password() {
     );
 }
 
-// ── `clickhouse update --remove-*` warns on unmatched entries (issue #612) ─
-
-/// Mount a `GET` returning the given `ipAccessList`/`privateEndpointIds`/`tags`
-/// snapshot and a `PATCH` that echoes it back unchanged, both scoped to
-/// `svc-1` in `org-1`.
 async fn mount_service_update_round_trip(mock: &MockServer, current: serde_json::Value) {
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org-1/services/svc-1"))
@@ -1336,9 +1273,6 @@ async fn service_update_warns_on_unmatched_private_endpoint_and_tag_removal() {
     );
 
     assert_success(&output);
-    // One warning per unmatched removal, naming its flag and value; the
-    // matched `env` tag gets none. The matching rules are the
-    // `unmatched_removal_warnings_*` unit tests.
     let stderr = String::from_utf8_lossy(&output.stderr);
     let warnings: Vec<&str> = stderr.lines().collect();
     assert_eq!(warnings.len(), 2, "{stderr}");
@@ -1363,8 +1297,6 @@ async fn service_update_warns_on_unmatched_private_endpoint_and_tag_removal() {
 #[tokio::test]
 async fn service_update_skips_get_when_no_removals_requested() {
     let mock = MockServer::start().await;
-    // No removal flags: the handler must not issue the pre-update GET at all,
-    // since idempotent adds/renames never risk a silent no-op.
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org-1/services/svc-1"))
         .respond_with(ResponseTemplate::new(500))
@@ -1418,8 +1350,6 @@ async fn service_update_skips_get_when_no_removals_requested() {
     );
 }
 
-// ── Private endpoint ID format validation (issue #611) ─────────────────────
-
 #[tokio::test]
 async fn private_endpoint_create_sends_well_formed_endpoint_id() {
     let mock = MockServer::start().await;
@@ -1460,8 +1390,7 @@ async fn private_endpoint_create_sends_well_formed_endpoint_id() {
     );
 }
 
-/// A `clickhouse delete` for an id no service has, with the organization id also
-/// a well-formed UUID so every path identifier passes the structural test.
+/// Uses UUIDs for both service and org so the 400-to-not-found refinement triggers.
 fn invoke_unknown_service_delete(mock: &MockServer, force: bool) -> std::process::Output {
     let mut args = vec![
         "clickhouse",
@@ -1476,11 +1405,8 @@ fn invoke_unknown_service_delete(mock: &MockServer, force: bool) -> std::process
     invoke_cli_human(mock, &args)
 }
 
-/// `--force` reads the service first to decide whether to stop it. That read
-/// must treat the 400 the way it treats a 404 (see
-/// `forced_service_delete_surfaces_not_found_for_an_absent_service`): carry
-/// on to the delete, rather than aborting on an id `clickhouse get` reports as
-/// missing. The delete's own 400 is then confirmed by a second read (#1226).
+/// `--force` treats a pre-stop GET 400 like 404 and proceeds to DELETE;
+/// the DELETE's 400 is then confirmed as not-found by a second GET.
 #[tokio::test]
 async fn forced_service_delete_proceeds_when_the_read_rejects_a_well_formed_id() {
     let mock = MockServer::start().await;
@@ -1504,7 +1430,6 @@ async fn forced_service_delete_proceeds_when_the_read_rejects_a_well_formed_id()
         &output,
         &format!("BAD_REQUEST: Invalid service id string:\"{UNKNOWN_UUID}\""),
     );
-    // The read did not abort the command: the delete was still attempted.
     assert_eq!(
         received_request_shape(&mock).await,
         vec![
@@ -1515,8 +1440,6 @@ async fn forced_service_delete_proceeds_when_the_read_rejects_a_well_formed_id()
     );
 }
 
-/// Without `--force`, the delete's own 400 is refined to not-found only once a
-/// read of the service rejects the id too (#1226).
 #[tokio::test]
 async fn service_delete_reports_a_well_formed_unknown_id_as_not_found() {
     let mock = MockServer::start().await;
@@ -1727,8 +1650,6 @@ async fn service_create_discovers_and_sends_a_dynamic_byoc_profile() {
     assert_success(&output);
 }
 
-/// An unlisted `--region` goes to Cloud as-is (#1383), and when Cloud rejects
-/// it the error still carries Cloud's message plus the closest known region.
 #[tokio::test]
 async fn service_create_sends_an_unlisted_region_and_hints_when_cloud_rejects_it() {
     let mock = MockServer::start().await;
@@ -1863,7 +1784,6 @@ async fn service_create_rejects_dynamic_profile_memory_mismatch_before_post() {
             "org-1",
         ],
     );
-    // Names the profile and the memory size both bounds must equal.
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("'v1-standard-byoc-4'"), "{stderr}");
@@ -1973,8 +1893,6 @@ async fn service_settings_read_routes_support_oauth_and_sparse_responses() {
     );
 }
 
-/// `settings get` renders the setting in human mode rather than passing the
-/// JSON through; the JSON branch is in the OAuth read-routes test above.
 #[tokio::test]
 async fn service_settings_get_renders_the_setting_in_human_mode() {
     let mock = MockServer::start().await;
@@ -2484,8 +2402,6 @@ async fn upgrade_window_delete_uses_basic_auth_and_prints_delete_envelope() {
 
 #[tokio::test]
 async fn service_settings_set_rejects_malformed_inputs_before_organization_discovery() {
-    // The parse errors themselves are unit-tested in `services::settings`;
-    // this pins that the handler parses before it resolves the organization.
     let mock = MockServer::start().await;
     let output = invoke_cli_with_cloud_credentials(
         &mock,
@@ -2498,8 +2414,6 @@ async fn service_settings_set_rejects_malformed_inputs_before_organization_disco
             "value=1e3",
         ],
     );
-    // The wording is unit-tested in `services::settings`; the error names the
-    // flag and the setting.
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -2537,8 +2451,6 @@ async fn service_settings_list_renders_mixed_json_types_and_sparse_rows() {
         .expect(1)
         .mount(&mock)
         .await;
-    // JSON mode passes the response through; the OAuth read-routes test
-    // covers it. The table is the handler's own rendering.
     let args = [
         "clickhouse",
         "settings",
@@ -2621,8 +2533,6 @@ async fn service_snapshot_reads_use_exact_routes_and_preserve_json() {
 
 #[tokio::test]
 async fn service_snapshot_config_patch_sends_the_builder_body() {
-    // Omission and the --gap/--time-frame pairing are builder rules; see
-    // `snapshot_config_builder_preserves_partial_and_complete_updates`.
     let body = serde_json::json!({"enabled": true, "gap": 30.0, "timeFrame": 1440.0});
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
@@ -2712,7 +2622,6 @@ async fn replica_aware_routing_get_supports_oauth_and_human_output() {
         routing
     );
 
-    // A sparse response renders without inventing the missing protocol.
     let human = invoke_cli_with_cloud_credentials_human(
         &mock,
         &[
@@ -2732,9 +2641,7 @@ async fn replica_aware_routing_get_supports_oauth_and_human_output() {
 
 #[tokio::test]
 async fn replica_aware_routing_update_sends_each_flag_to_its_field_with_basic_auth() {
-    // Omitting an unsupplied field is the builder's rule; see
-    // `build_replica_aware_routing_request_supports_minimal_and_maximal_values`.
-    // Opposite values here catch the two flags being swapped on the way in.
+    // Opposite booleans catch the two flags being swapped.
     let body = serde_json::json!({"httpEnabled": false, "nativeEnabled": true});
     let mock = MockServer::start().await;
     let result = serde_json::json!({"httpEnabled": false, "nativeEnabled": true});
@@ -2817,8 +2724,6 @@ async fn snapshot_list_reads_every_page_in_json_and_human_output() {
         "{stdout}"
     );
 }
-
-// ── Cloud service .env output (issue #1164) ────────────────────────────────
 
 const DOTENV_SERVICE_ID: &str = "22222222-3333-4444-5555-666666666666";
 

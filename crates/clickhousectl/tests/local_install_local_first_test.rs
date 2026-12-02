@@ -1,17 +1,4 @@
-//! Regression tests for local-first installs. Issue #217 requires
-//! `local install <concrete-spec>` to satisfy the request from already-installed
-//! versions without any remote call, while issue #339 requires exact and partial
-//! spellings of an installed version to both be successful no-ops.
-//!
-//! Strategy: spawn the binary with `HOME=<tempdir>`, pre-seed a fake installed
-//! version, run both partial and exact `local install` commands in human-output
-//! mode with every proxy variable pointed at a closed port, and assert that:
-//!   - the command exits 0, which it cannot if any remote request is made,
-//!   - stderr names the requested spec, the installed version and `--force`,
-//!   - stdout has no generic "Installed version" confirmation.
-//!
-//! Issue #1302: the same no-op, with stderr a pipe whose reader has gone, must
-//! still exit 0 rather than panic (exit 101) on its stderr notice.
+//! Subprocess coverage for offline local-first `local install` no-ops.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -45,8 +32,7 @@ fn install_with_existing_version_to(
     std::fs::set_permissions(&binary, perms).unwrap();
 
     let output = Command::new(clickhousectl_binary())
-        // Prevent coding-agent detection from switching the subprocess to JSON
-        // so this exercises the human output reported in issue #328.
+        // Clear env so coding-agent detection does not switch output to JSON.
         .env_clear()
         .env("DO_NOT_TRACK", "1")
         .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
@@ -60,8 +46,6 @@ fn install_with_existing_version_to(
         .stderr(stderr)
         .output()
         .expect("run clickhousectl");
-    // A zero timeout skips the background update request, so nothing writes
-    // the update cache. Any attempt, even a failed one, would leave it behind.
     assert!(
         !tempdir
             .path()
@@ -115,8 +99,7 @@ fn local_install_exact_with_existing_match_is_a_successful_no_op() {
 
 #[test]
 fn local_install_no_op_survives_a_closed_stderr() {
-    // EPIPE, not EBADF: a closed descriptor (`2>&-`) is treated as success by
-    // std, so only a pipe whose reader is gone reaches the failing write.
+    // Use a broken pipe (EPIPE) rather than a closed fd: Rust's Unix runtime maps closed stdio fds to /dev/null.
     let (reader, writer) = std::io::pipe().expect("create pipe");
     drop(reader);
     let version = "25.12.9.61";

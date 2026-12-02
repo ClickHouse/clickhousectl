@@ -1,15 +1,9 @@
-//! A compiled stand-in ClickHouse binary for subprocess tests that exercise
-//! process discovery.
+//! Compiled stand-in ClickHouse binary for subprocess tests exercising native process discovery.
 //!
-//! Discovery reads the native process table (issue #1301), so a fake server
-//! has to be a real process whose kernel name is `clickhouse`, run from the
-//! fixture's data directory with the fixture's binary path as `argv[0]`. A
-//! shell script is not one on macOS, where the kernel names it after its
-//! interpreter, so `fake_clickhouse_program.rs` is compiled once with the
-//! toolchain's own `rustc` and copied into each fixture.
-//!
-//! Each process the fake starts appends `<pid>|<role>|<ppid>|<cwd>` to
-//! `FAKE_CLICKHOUSE_PID_FILE`; see the program for the other variables.
+//! Process discovery reads the native process table, where macOS names shell scripts after
+//! their interpreter; compiling `fake_clickhouse_program.rs` with `rustc` yields a real
+//! `clickhouse` executable. Processes append `<pid>|<role>|<ppid>|<cwd>` to
+//! `FAKE_CLICKHOUSE_PID_FILE`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -18,8 +12,7 @@ use std::sync::OnceLock;
 
 const PROGRAM: &str = include_str!("fake_clickhouse_program.rs");
 
-/// The compiled fake, built at most once per test process and cached across
-/// test processes by the program's content.
+/// Compiles once per test process and caches on disk by source hash.
 fn compiled() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {
@@ -45,15 +38,12 @@ fn compiled() -> &'static Path {
             String::from_utf8_lossy(&output.stderr)
         );
         let _ = std::fs::remove_file(&source);
-        // A rename is atomic, so a concurrent test process sees either no
-        // binary or a complete one.
+        // Atomic rename prevents concurrent test processes from observing a partial binary.
         std::fs::rename(&partial, &binary).expect("publish the fake ClickHouse");
         binary
     })
 }
 
-/// The `rustc` beside the `cargo` that built these tests, so the toolchain
-/// matches; `rustc` on `PATH` otherwise.
 fn rustc() -> PathBuf {
     let beside_cargo = Path::new(env!("CARGO")).with_file_name("rustc");
     if beside_cargo.exists() {
@@ -69,8 +59,7 @@ fn fnv1a(text: &str) -> u64 {
     })
 }
 
-/// Install the fake as the `clickhouse` binary at `path`, with the
-/// `clickhouse-watchdog` copy beside it that its watchdog mode re-executes.
+/// Installs `clickhouse` and a sibling `clickhouse-watchdog` copy for watchdog mode.
 pub fn install(path: &Path) {
     std::fs::create_dir_all(path.parent().expect("fake binary parent"))
         .expect("create fake version directory");
@@ -84,7 +73,6 @@ pub fn install(path: &Path) {
     }
 }
 
-/// One `<pid>|<role>|<ppid>|<cwd>` record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)] // Not every test reads every field.
 pub struct Record {
@@ -94,7 +82,6 @@ pub struct Record {
     pub cwd: String,
 }
 
-/// Every record the fake processes have written to `pid_file` so far.
 pub fn records(pid_file: &Path) -> Vec<Record> {
     std::fs::read_to_string(pid_file)
         .unwrap_or_default()
@@ -111,8 +98,7 @@ pub fn records(pid_file: &Path) -> Vec<Record> {
         .collect()
 }
 
-/// SIGKILLs every process recorded in `pid_file` on drop, so a failed
-/// assertion cannot leak a sleeping fake.
+/// SIGKILLs all processes recorded in `pid_file` on drop.
 pub struct ProcessGuard {
     pub pid_file: PathBuf,
 }

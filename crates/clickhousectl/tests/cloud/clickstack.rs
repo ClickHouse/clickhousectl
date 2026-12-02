@@ -9,8 +9,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-// ── ClickStack source and role commands (issue #692) ────────────────────────
-
 fn invoke_clickstack_cli(
     mock: &MockServer,
     cli_args: &[&str],
@@ -136,7 +134,6 @@ async fn mount_clickstack_success_routes(mock: &MockServer) {
         .await;
 }
 
-// The `--config-file` alias is `primary_json_file_argument_contract`.
 #[tokio::test]
 async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
     let file_flag = "--file";
@@ -292,7 +289,6 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 String::from_utf8_lossy(&output.stdout)
             )
         });
-        // A delete confirms the id it was given, not the service's.
         if args[2] == "delete" {
             assert_eq!(printed, serde_json::json!({"deleted": args[4]}), "{args:?}");
         }
@@ -328,9 +324,6 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
     );
 }
 
-/// Each ClickStack list renders its own table in human mode. A sparse `{}`
-/// row shows every column as `-`, and an unknown webhook variant still shows
-/// the fields it carries.
 #[tokio::test]
 async fn clickstack_human_lists_render_every_resource_table() {
     for (resource, route, result, header, rows) in [
@@ -427,9 +420,6 @@ async fn clickstack_human_lists_render_every_resource_table() {
     }
 }
 
-// ── ClickStack saved-search commands (issue #694) ──────────────────────────
-
-// The `--config-file` alias is `primary_json_file_argument_contract`.
 #[tokio::test]
 async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output() {
     let file_flag = "--file";
@@ -561,7 +551,6 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
                 String::from_utf8_lossy(&output.stdout)
             )
         });
-        // A delete confirms the id it was given, not the service's.
         if args[2] == "delete" {
             assert_eq!(printed, serde_json::json!({"deleted": args[4]}), "{args:?}");
         }
@@ -594,9 +583,6 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
     assert_eq!(write_bodies, vec![body.clone(), body]);
 }
 
-// ── ClickStack dashboard commands (issue #693) ─────────────────────────────
-
-// The `--config-file` alias is `primary_json_file_argument_contract`.
 #[tokio::test]
 async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
     let file_flag = "--file";
@@ -744,7 +730,6 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
         let output = invoke_clickstack_cli(&mock, &args, stdin, true);
         assert_success(&output);
         let printed = serde_json::from_slice::<Value>(&output.stdout).unwrap();
-        // A delete confirms the id it was given, not the service's.
         if args[2] == "delete" {
             assert_eq!(printed, serde_json::json!({"deleted": args[4]}), "{args:?}");
         }
@@ -790,9 +775,6 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
     );
 }
 
-// ── ClickStack alert and webhook commands (issue #695) ─────────────────────
-
-// The `--config-file` alias is `primary_json_file_argument_contract`.
 #[tokio::test]
 async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth() {
     let file_flag = "--file";
@@ -988,7 +970,6 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
         let output = invoke_clickstack_cli(&mock, &args, stdin, true);
         assert_success(&output);
         let printed = serde_json::from_slice::<Value>(&output.stdout).unwrap();
-        // A delete confirms the id it was given, not the service's.
         if args[2] == "delete" {
             assert_eq!(printed, serde_json::json!({"deleted": args[4]}), "{args:?}");
         }
@@ -1016,8 +997,6 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
         .collect::<Vec<_>>();
     assert_eq!(bodies, vec![alert.clone(), alert, webhook.clone(), webhook]);
 }
-
-// ── ClickStack webhook validation and inline alerts (issue #1127) ──────────
 
 #[tokio::test]
 async fn clickstack_webhook_validate_posts_full_body_and_reports_results() {
@@ -1080,7 +1059,6 @@ async fn clickstack_webhook_validate_posts_full_body_and_reports_results() {
                 .starts_with("Basic ")
         );
         assert_eq!(requests[0].body_json::<Value>().unwrap(), body);
-        // A null `normalized` (an invalid body) is omitted from the output.
         let normalized = result.get("normalized").filter(|value| !value.is_null());
         if json {
             let output: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -1111,7 +1089,6 @@ async fn clickstack_alert_list_filters_and_name_selector_use_display_name() {
             {"id":"alert-2","displayName":"Latency","tags":[]}
         ]
     });
-    // `list` sends every filter, repeated flags as repeated parameters.
     Mock::given(method("GET"))
         .and(path(alerts))
         .and(|request: &wiremock::Request| {
@@ -1136,7 +1113,6 @@ async fn clickstack_alert_list_filters_and_name_selector_use_display_name() {
         .expect(1)
         .mount(&mock)
         .await;
-    // A `--name` lookup pages through every alert, unfiltered.
     Mock::given(method("GET"))
         .and(path(alerts))
         .and(query_param("offset", "0"))
@@ -1209,8 +1185,6 @@ async fn clickstack_alert_list_filters_and_name_selector_use_display_name() {
     }
 }
 
-// ── ClickStack alert silencing (issue #1522) ───────────────────────────────
-
 #[tokio::test]
 async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it() {
     let mock = MockServer::start().await;
@@ -1235,8 +1209,6 @@ async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it(
         .mount(&mock)
         .await;
 
-    // `--until` is sent as the instant given, normalized to UTC; `--json`
-    // passes the updated alert through.
     let output = invoke_clickstack_cli(
         &mock,
         &[
@@ -1259,8 +1231,6 @@ async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it(
     assert_eq!(printed["silenced"]["until"], "2999-01-01T00:00:00Z");
     assert_eq!(printed["silenced"]["by"], "user-1");
 
-    // `--for` counts from now; the human confirmation names the alert and
-    // shows the silence record.
     let before = jiff::Timestamp::now().as_second();
     let output = invoke_clickstack_cli(
         &mock,
