@@ -1,34 +1,20 @@
-//! Canonical construction of outbound HTTP clients.
+//! Outbound HTTP client builders.
 //!
-//! Two builders, chosen by who receives the request:
+//! - [`client_builder`]: `User-Agent` only. Use for third-party hosts (GitHub,
+//!   etc.) and anonymous telemetry (must not be correlated with an agent session).
+//! - [`clickhouse_client_builder`]: `User-Agent` plus `agent-session-id` and
+//!   `traceparent`. Use only for ClickHouse-operated hosts (Cloud API, OAuth, `feedback`).
 //!
-//! - [`client_builder`]: the `User-Agent` (built in `crate::user_agent`) only.
-//!   For requests that may reach a host ClickHouse does not run — the updater
-//!   (GitHub release fallback and downloads), the version manager (GitHub API
-//!   and release assets) — and for anonymous telemetry, which must not be
-//!   correlated with an agent session.
-//! - [`clickhouse_client_builder`]: the `User-Agent` plus the agent
-//!   session/trace correlation headers (`agent-session-id`, `traceparent`).
-//!   Only for ClickHouse-operated hosts whose backends group a single agent
-//!   run's calls: the Cloud API, OAuth, and `feedback`.
-//!
-//! Clients that talk to something other than these do not use either builder:
-//! the Cloud UDF artifact upload (`crate::cloud::udfs`) keeps a bare client so
-//! nothing reaches the storage host but the presigned URL, and the loopback
-//! probes of a local server (`crate::local::server`, `crate::local::udf`) send
-//! nothing worth identifying.
+//! Presigned storage uploads (`crate::cloud::udfs`) and loopback probes
+//! (`crate::local::server`, `crate::local::udf`) intentionally use bare `reqwest` clients.
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
-/// `agent-session-id`: the calling agent's stable per-session/conversation id.
 const AGENT_SESSION_ID: HeaderName = HeaderName::from_static("agent-session-id");
-/// `traceparent`: the raw W3C Trace Context value the agent published.
 const TRACEPARENT: HeaderName = HeaderName::from_static("traceparent");
 
-/// Default headers that correlate a request to a ClickHouse host with the
-/// calling AI agent's session/trace, so backend telemetry can group a single
-/// agent run's calls. Empty when not running under a detected agent (or the agent exposes
-/// neither id).
+/// Agent session/trace correlation headers for ClickHouse-operated hosts, or an
+/// empty map when no agent or correlation id is present.
 pub fn agent_headers() -> HeaderMap {
     match is_ai_agent::detect() {
         Some(agent) => {
@@ -38,9 +24,7 @@ pub fn agent_headers() -> HeaderMap {
     }
 }
 
-/// Build the header map from the raw id values. Split out from [`agent_headers`]
-/// so it can be unit-tested without constructing an `is_ai_agent::Agent` (which
-/// is `#[non_exhaustive]` and not constructible outside its crate).
+// Split out for testing because `is_ai_agent::Agent` is `#[non_exhaustive]`.
 fn agent_headers_from(session_id: Option<&str>, traceparent: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     // Session ids / traceparent are opaque vendor strings; an invalid header
@@ -54,16 +38,14 @@ fn agent_headers_from(session_id: Option<&str>, traceparent: Option<&str>) -> He
     headers
 }
 
-/// `reqwest::ClientBuilder` with only the `User-Agent`: the default for
-/// outbound HTTP. Callers chain any extra config (`.timeout(..)`, etc.) and
-/// `.build()`.
+/// Default outbound HTTP builder (`User-Agent` only).
 pub fn client_builder() -> reqwest::ClientBuilder {
     builder_with_headers(HeaderMap::new())
 }
 
-/// `reqwest::ClientBuilder` for ClickHouse-operated hosts only: the
-/// `User-Agent` plus the agent session/trace correlation headers. Never use it
-/// for a client that can reach a third-party host, including via redirects.
+/// Outbound HTTP builder for ClickHouse-operated hosts only (`User-Agent` plus
+/// agent correlation headers). Do not use if requests can reach third parties,
+/// including via redirects.
 pub fn clickhouse_client_builder() -> reqwest::ClientBuilder {
     builder_with_headers(agent_headers())
 }
@@ -110,8 +92,6 @@ mod tests {
 
     #[test]
     fn invalid_header_value_is_dropped_without_panic() {
-        // A newline is not a legal header value; the entry is skipped, the
-        // valid one still lands.
         let headers = agent_headers_from(Some("bad\nvalue"), Some("00-ok-01"));
         assert!(headers.get("agent-session-id").is_none());
         assert_eq!(headers.get("traceparent").unwrap(), "00-ok-01");
@@ -148,8 +128,6 @@ mod tests {
 
     #[tokio::test]
     async fn clickhouse_builder_sends_user_agent_and_correlation_headers() {
-        // `clickhouse_client_builder` reads the detected agent from the
-        // environment; drive the same construction with fixed ids instead.
         let builder = builder_with_headers(agent_headers_from(Some("sess-123"), Some("00-abc-01")));
         let headers = received_headers(builder).await;
         assert_eq!(

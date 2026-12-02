@@ -5,8 +5,6 @@ use crate::cloud::config::{
     config_source_label, deserialize_strict_config, read_flag_config_value, read_flag_text,
 };
 
-/// Parse `name:type` column specifications into library destination columns.
-/// A name given twice is a usage error.
 pub(super) fn parse_columns(
     columns: &[String],
 ) -> CloudResult<Vec<clickhouse_cloud_api::models::ClickPipeDestinationColumn>> {
@@ -40,11 +38,8 @@ fn parse_column(
     })
 }
 
-/// Convert a `clickpipe schema-discover --json` response into destination
-/// columns, in discovery order. Source fields and default-enabled metadata
-/// (`isVirtual`) are kept; metadata the API marks `isVirtualDisabledDefault`
-/// is left out, as the console does. `type` is used as given and `optional`
-/// is ignored.
+/// Convert discovery output to destination columns in order, omitting
+/// `isVirtualDisabledDefault` metadata fields (matching the Cloud console) and ignoring `optional`.
 pub(super) fn columns_from_discovery(
     response: clickhouse_cloud_api::models::ClickPipeSchemaDiscoveryResponse,
 ) -> CloudResult<Vec<clickhouse_cloud_api::models::ClickPipeDestinationColumn>> {
@@ -80,9 +75,6 @@ pub(super) fn columns_from_discovery(
     Ok(columns)
 }
 
-/// Read `--columns-from` from a file or stdin and convert it with
-/// [`columns_from_discovery`]. An unreadable file is an I/O failure; empty or
-/// malformed input is a usage error.
 fn read_columns_from(
     source: &str,
 ) -> CloudResult<Vec<clickhouse_cloud_api::models::ClickPipeDestinationColumn>> {
@@ -101,8 +93,6 @@ fn read_columns_from(
     columns_from_discovery(response)
 }
 
-/// Refuse more than one flag reading stdin (`-`) in one invocation: the first
-/// reader would consume the stream and leave the others empty.
 fn refuse_more_than_one_stdin_reader(readers: &[(&str, Option<&str>)]) -> CloudResult<()> {
     let flags: Vec<&str> = readers
         .iter()
@@ -118,19 +108,15 @@ fn refuse_more_than_one_stdin_reader(readers: &[(&str, Option<&str>)]) -> CloudR
     Ok(())
 }
 
-/// Validate the same grammar as the request builder before credential lookup.
 pub(super) fn parse_destination_column(column: &str) -> Result<String, String> {
     parse_column(column)
         .map(|_| column.to_string())
         .map_err(|error| error.message)
 }
 
-/// Role names the API reserves for ClickPipes itself and rejects in
-/// `destination.roles`. Caught client-side so the failure names the flag
-/// instead of relaying a server-side validation error.
+/// API-reserved role names rejected client-side so the error names `--role`.
 const RESERVED_DESTINATION_ROLES: &[&str] = &["clickpipes", "clickpipes_system"];
 
-/// Validate one `--role` value, returning the trimmed role name.
 fn parse_destination_role_name(role: &str) -> CloudResult<String> {
     let trimmed = role.trim();
     if trimmed.is_empty() {
@@ -148,17 +134,10 @@ fn parse_destination_role_name(role: &str) -> CloudResult<String> {
     Ok(trimmed.to_string())
 }
 
-/// clap `value_parser` wrapper for `--role`, so a bad name is a usage error
-/// (exit 2) formatted against the create subcommand that was invoked, before
-/// any credential lookup or network call.
 pub(super) fn parse_destination_role(role: &str) -> Result<String, String> {
     parse_destination_role_name(role).map_err(|error| error.message)
 }
 
-/// Resolve the repeatable `--role` values into `destination.roles`. Every value
-/// is already validated and trimmed by `parse_destination_role`; duplicates are
-/// dropped with declaration order preserved, and no flags at all leave the
-/// field absent from the request body.
 pub(super) fn build_destination_roles(roles: &[String]) -> Option<Vec<String>> {
     if roles.is_empty() {
         return None;
@@ -178,9 +157,8 @@ fn read_destination_table_definition(
     use clickhouse_cloud_api::models::ClickPipeDestinationTableEngineType;
 
     let mut value = read_flag_config_value("--table-definition-file", config_file)?;
-    // TTL was added after table-definition files shipped. Preserve omission in
-    // existing files; the strict library request omits this empty sentinel when
-    // serialized. Explicit nulls or wrong types still fail strict parsing.
+    // Default omitted `ttl` to `""` so callers need not specify it; the request
+    // model omits empty `ttl` on serialize while still rejecting nulls/wrong types.
     if let Some(object) = value.as_object_mut() {
         object
             .entry("ttl")
@@ -196,9 +174,6 @@ fn read_destination_table_definition(
     Ok(definition)
 }
 
-/// The table definition sent for a managed destination table when no
-/// `--table-definition-file` is given: a MergeTree engine with no keys. The
-/// empty `ttl` is omitted when serialized.
 fn managed_merge_tree_table_definition()
 -> clickhouse_cloud_api::models::ClickPipeDestinationTableDefinition {
     use clickhouse_cloud_api::models::{
@@ -219,8 +194,6 @@ fn managed_merge_tree_table_definition()
     }
 }
 
-/// Build the destination shared by Kafka, Kinesis, object-storage, and Pub/Sub.
-/// Omitting both new flags retains the historical managed MergeTree request.
 pub(super) fn build_streaming_destination(
     database: &str,
     table: &str,
@@ -246,9 +219,6 @@ pub(super) fn build_streaming_destination(
 }
 
 impl StreamingDestinationArgs {
-    /// The destination columns: those read from `--columns-from` first, then
-    /// each `--column`. A name given by both is a usage error. Columns already
-    /// resolved by [`Self::resolve_columns_from_file`] are reused.
     pub(super) fn parsed_columns(
         &self,
     ) -> CloudResult<Vec<clickhouse_cloud_api::models::ClickPipeDestinationColumn>> {
@@ -280,15 +250,12 @@ impl StreamingDestinationArgs {
         Ok(columns)
     }
 
-    /// Validate the explicit `--column` values without any I/O.
     pub(super) fn validate_explicit_columns(&self) -> CloudResult<()> {
         parse_columns(&self.columns).map(|_| ())
     }
 
-    /// Read and validate a `--columns-from` file before credentials are
-    /// resolved, keeping the result for [`Self::parsed_columns`]. Stdin (`-`)
-    /// is left for the handler, so it is read once and never blocks a run
-    /// that is about to fail on credentials.
+    /// Cache `--columns-from` file contents before credential lookup; stdin (`-`)
+    /// is deferred to the handler so it is read once and never blocks before auth.
     pub(super) fn resolve_columns_from_file(&mut self) -> CloudResult<()> {
         if matches!(self.columns_from.as_deref(), Some(source) if source != "-") {
             self.resolved_columns = Some(self.read_columns()?);
@@ -296,8 +263,6 @@ impl StreamingDestinationArgs {
         Ok(())
     }
 
-    /// Refuse an invocation where this destination's file flags and the
-    /// source's `source_readers` name stdin more than once.
     pub(super) fn refuse_shared_stdin(
         &self,
         source_readers: &[(&'static str, Option<&str>)],
@@ -313,8 +278,6 @@ impl StreamingDestinationArgs {
         refuse_more_than_one_stdin_reader(&readers)
     }
 
-    /// Build this create's destination from columns the caller already parsed,
-    /// so each handler keeps its own validation order.
     pub(super) fn build(
         &self,
         columns: Vec<clickhouse_cloud_api::models::ClickPipeDestinationColumn>,
@@ -329,22 +292,17 @@ impl StreamingDestinationArgs {
     }
 }
 
-/// Build a managed-table destination with the default MergeTree engine.
 pub(super) fn build_destination(
     database: &str,
     table: &str,
     columns: Vec<clickhouse_cloud_api::models::ClickPipeDestinationColumn>,
     roles: Option<Vec<String>>,
 ) -> clickhouse_cloud_api::models::ClickPipeMutateDestination {
-    // Database pipes (Postgres/MySQL/BigQuery) carry the destination table on
-    // the per-mapping `targetTable` and reject any of {table, managedTable,
-    // tableDefinition, columns} at the top level. Detect that case via empty
-    // `table` and emit a destination with only `database` populated.
+    // Database pipes (Postgres, MySQL, MongoDB, BigQuery) set target tables per
+    // mapping and reject top-level table/columns/managedTable/tableDefinition (though `roles` is allowed).
     if table.is_empty() {
         return clickhouse_cloud_api::models::ClickPipeMutateDestination {
             database: database.to_string(),
-            // `roles` is not one of the four fields database pipes reject, so
-            // it is wired here too.
             roles,
             columns: None,
             managed_table: None,
@@ -422,7 +380,6 @@ mod tests {
             assert_eq!(error.exit_code(), 2);
             assert_names(&error.to_string(), &["--column", "--columns-from"]);
 
-            // Either flag alone satisfies the requirement.
             let mut with_file = args.clone();
             with_file.extend(["--columns-from", "discovery.json"]);
             let ClickPipeCommands::Create { command } = parse_clickpipe(&with_file) else {
@@ -549,8 +506,6 @@ mod tests {
         assert_names(&error.message, &["--column", "id"]);
     }
 
-    /// Parse `json` the way `--columns-from` does: as the response type that
-    /// `clickpipe schema-discover --json` prints.
     fn discovery(
         json: serde_json::Value,
     ) -> clickhouse_cloud_api::models::ClickPipeSchemaDiscoveryResponse {
@@ -699,7 +654,6 @@ mod tests {
             .unwrap();
         let mut destination = destination_reading(file.path().to_str().unwrap());
         destination.resolve_columns_from_file().unwrap();
-        // The handler reuses the resolved columns rather than reading again.
         drop(file);
         assert_eq!(
             name_type_pairs(&destination.parsed_columns().unwrap()),
@@ -858,7 +812,6 @@ mod tests {
             assert_names(&error.message, &["--columns-from", path]);
         }
 
-        // Other creates have no destination columns to read.
         let mut postgres = parse_clickpipe(&postgres_cli_args(Some("public.events:events")));
         postgres.prepare_create_before_credentials().unwrap();
     }
@@ -908,7 +861,6 @@ mod tests {
         ];
         pubsub.extend(pubsub_source_flags("-"));
 
-        // Each source's own stdin flag collides with --columns-from -.
         for (mut args, source_flag) in [
             (object_storage, "--service-account-file"),
             (kafka, "--protobuf-schema-file"),
@@ -921,8 +873,6 @@ mod tests {
             assert_names(&message, &["--columns-from", source_flag]);
         }
 
-        // So does the destination's own --table-definition-file -; one
-        // reader alone is accepted.
         kinesis.extend(["--format", "JSONEachRow", "--columns-from", "-"]);
         assert_eq!(
             clickpipe_validation_message(&parse_clickpipe(&kinesis)),
@@ -947,7 +897,6 @@ mod tests {
         assert_eq!(destination.database, "mydb");
         assert_eq!(destination.table.as_deref(), Some("events"));
         assert_eq!(destination.managed_table, Some(true));
-        // Default table engine is MergeTree, not something else.
         assert_eq!(
             destination
                 .table_definition
@@ -1167,16 +1116,11 @@ mod tests {
         assert_eq!(destination.table_definition, None);
     }
 
-    // `--role` → `destination.roles` (issue #568). Omitted means the field is
-    // absent from the body, so ClickPipes applies the default role on its own.
-
     #[test]
     fn build_destination_carries_roles_on_both_destination_shapes() {
         let roles = Some(vec!["reader".to_string(), "writer".to_string()]);
         let streaming = build_destination("mydb", "events", vec![], roles.clone());
         assert_eq!(streaming.roles, roles);
-        // Database pipes send only `database`, but `roles` is not one of the
-        // four fields they reject, so it must survive that branch too.
         let database_pipe = build_destination("default", "", vec![], roles.clone());
         assert_eq!(database_pipe.roles, roles);
         assert_eq!(database_pipe.table, None);
@@ -1213,7 +1157,6 @@ mod tests {
         for blank in ["", "   ", "\t"] {
             let error = parse_destination_role_name(blank)
                 .expect_err("a blank role name must be rejected client-side");
-            // Not the reserved-name rejection, which lists the reserved names.
             for name in RESERVED_DESTINATION_ROLES {
                 assert!(!error.message.contains(name), "{error:?}");
             }

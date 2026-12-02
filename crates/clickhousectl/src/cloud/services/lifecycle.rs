@@ -24,15 +24,9 @@ use clickhouse_cloud_api::models::{IpAccessListEntryResponse, ResourceTagsV1Resp
 use std::{collections::HashSet, io::IsTerminal, path::Path, time::Duration};
 use tabled::{Table, Tabled, settings::Style};
 
-/// Longest `clickhouse delete --force` waits for a stop to finish. A real stop
-/// takes minutes, so the wait can emit dozens of progress lines — see
-/// `crate::stdout` for why none of them may panic.
+/// Max wait for `clickhouse delete --force` to stop a service before deleting it.
 const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// `host:port` of a service's first endpoint, for list tables.
-///
-/// Renders [`ABSENT`] when the API returned no endpoints, and keeps whichever
-/// half of a partial endpoint it did return (`host` alone, or `-:port`).
 fn first_endpoint(endpoints: Option<&[ServiceEndpoint]>) -> String {
     endpoints
         .and_then(|endpoints| endpoints.first())
@@ -193,9 +187,8 @@ pub(super) async fn service_get(
     Ok(())
 }
 
-/// The `.env` connection settings for a service, with the same meanings as
-/// `local clickhouse dotenv`: `CLICKHOUSE_PORT` is the native (TLS) port. Keys the
-/// API response can't supply are left out rather than guessed.
+/// Matches `local clickhouse dotenv` conventions (`CLICKHOUSE_PORT` is native TLS);
+/// omits keys absent from the API response rather than guessing defaults.
 fn service_dotenv_vars(
     service: Option<&Service>,
     password: Option<&str>,
@@ -285,13 +278,8 @@ pub(super) async fn service_dotenv(
     Ok(())
 }
 
-/// The region for a create, from `--region` or its deprecated alias
-/// `--custom-region` (`flag` names the one that was passed).
-///
-/// Region is a deliberate exception to client-side validation (#1383): Cloud
-/// has private regions the spec does not list, so Cloud validates the value.
-/// A listed region becomes its variant and anything else `Unknown`; both
-/// serialize as the bare string.
+/// Unlisted regions become `Unknown` and are validated by Cloud, since private
+/// regions are not in the OpenAPI spec.
 fn parse_region(region: &str, flag: &str) -> CloudResult<ServicePostRequestRegion> {
     let region = region.trim();
     if region.is_empty() {
@@ -301,14 +289,10 @@ fn parse_region(region: &str, flag: &str) -> CloudResult<ServicePostRequestRegio
         .map_err(|error| CloudError::usage(format!("invalid {flag}: {error}")))
 }
 
-/// Furthest edit distance at which a known region still reads as a typo.
 const REGION_TYPO_DISTANCE: usize = 2;
 
-/// The known regions closest to `region`: every one at the smallest edit
-/// distance, when that distance is small enough to be a typo.
 fn closest_known_regions(region: &str) -> Vec<&'static str> {
     let known = ServicePostRequestRegion::VALUES;
-    // Known regions are all lowercase, so case alone never counts as a typo.
     let region = region.to_ascii_lowercase();
     let distance = |known: &str| strsim::damerau_levenshtein(&region, known);
     let closest = known.iter().map(|known| distance(known)).min();
@@ -322,13 +306,6 @@ fn closest_known_regions(region: &str) -> Vec<&'static str> {
     }
 }
 
-/// Point a rejected create at the closest known regions when the region sent
-/// is not a known one, e.g. a typo such as `us-esat-1`.
-///
-/// Both conditions are structural: the API answered 400 (the typed status on
-/// `failure`, never the response text) and the region is the `Unknown`
-/// variant. A known region, or one with no close match, leaves the error as
-/// it is; the kind, failure and details are always carried across.
 fn with_region_hint(error: CloudError, region: &ServicePostRequestRegion) -> CloudError {
     let ServicePostRequestRegion::Unknown(region) = region else {
         return error;
@@ -431,10 +408,6 @@ fn resolve_horizontal_autoscaling(
     })
 }
 
-/// Read a backup's `encryption_config.json` from a file or stdin (`-`), passing
-/// the object through unchanged. Every failure is raised before any request is
-/// sent: input that cannot be read is an `Io` failure (exit 1), and a document
-/// that is not a JSON object is a usage error.
 pub(super) fn read_backup_encryption_config(path: &str) -> CloudResult<BackupEncryptionConfig> {
     use std::io::Read as _;
 
@@ -625,19 +598,12 @@ fn build_update_service_request(
     })
 }
 
-/// Whether `options` requests removing anything from a service, so callers
-/// can decide whether a pre-update `GET` is needed to check the removals
-/// against the current state.
 fn has_removals(options: &ServiceUpdateOptions) -> bool {
     !options.remove_ip_allow.is_empty()
         || !options.remove_private_endpoint_ids.is_empty()
         || !options.remove_tags.is_empty()
 }
 
-/// Requested values that do not match anything in `current` (by exact string
-/// equality). The service update API silently no-ops a removal that matches
-/// nothing, which is idempotent but can hide a typo, so the caller surfaces
-/// each unmatched entry as a warning instead of failing.
 fn unmatched<'a>(requested: &'a [String], current: &HashSet<&str>) -> Vec<&'a str> {
     requested
         .iter()
@@ -646,9 +612,9 @@ fn unmatched<'a>(requested: &'a [String], current: &HashSet<&str>) -> Vec<&'a st
         .collect()
 }
 
-/// Human-readable warnings for every `--remove-*` value that does not match
-/// anything in `current`. IP entries come from the validated request so the
-/// comparison uses the same parsed source that the API receives.
+/// Warn on `--remove-*` entries absent from `current` (the update API silently
+/// no-ops unmatched removals). Uses IPs from `validated_request` so comparison
+/// matches the normalized sources sent to the API.
 fn unmatched_removal_warnings(
     options: &ServiceUpdateOptions,
     validated_request: &ServicePatchRequest,
@@ -712,8 +678,7 @@ fn unmatched_removal_warnings(
     warnings
 }
 
-/// The key portion of a `key` or `key=value` tag argument, matching how
-/// [`crate::cloud::shared::parse_tag`] splits removal/addition arguments.
+/// Match [`crate::cloud::shared::parse_tag`]: tag removal matches on key only.
 fn tag_key(value: &str) -> &str {
     value.split_once('=').map_or(value, |(key, _)| key).trim()
 }
@@ -735,7 +700,6 @@ pub(super) fn build_service_state_patch_request(
     }
 }
 
-/// The ClickHouse service operations that return before they finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServiceOperation {
     Create,
@@ -745,9 +709,6 @@ enum ServiceOperation {
     Delete,
 }
 
-/// `next` for an accepted service operation: poll `clickhouse get` for `state`
-/// (#1162). A finished delete is gone, so `clickhouse get` then fails with
-/// `resource_not_found`.
 fn service_next(org_id: &str, service_id: &str, operation: ServiceOperation) -> NextStep {
     use ServiceState::*;
     let poll = NextStep::poll(&["clickhouse", "get", service_id], org_id, "state").every(5);
@@ -885,7 +846,6 @@ pub(super) async fn service_create(
     Ok(())
 }
 
-/// The create output without `--dotenv`, which shows the one-time password.
 fn print_created_service(
     response: &ServicePostResponse,
     service_id: Option<uuid::Uuid>,
@@ -913,15 +873,13 @@ fn print_created_service(
     Ok(())
 }
 
-/// What `create --dotenv` wrote, reported in place of the password.
 #[derive(serde::Serialize)]
 struct DotenvWritten {
     file: String,
     keys: Vec<&'static str>,
 }
 
-/// Reject a `--dotenv` target that cannot be written, before the service is
-/// created. Opening for append checks write access without changing the file.
+/// Pre-flight check `--dotenv` writability; append mode probes access without modifying the file.
 fn check_dotenv_target(path: &Path) -> CloudResult<()> {
     if path.exists() {
         if !path.is_file() {
@@ -999,8 +957,6 @@ async fn validate_dynamic_byoc_profile(
     Ok(())
 }
 
-/// Classify one probe of the `delete --force` stop wait. The match is
-/// exhaustive, so a state the library learns is a compile error here.
 fn classify_stop_poll_state(state: Option<&ServiceState>) -> CloudResult<Outcome> {
     use ServiceState::*;
     match state {
@@ -1032,9 +988,8 @@ fn service_delete_conflict(error: CloudError, service_id: &str) -> CloudError {
     CloudError { message, ..error }
 }
 
-/// A delete refused because the service has deletion protection on, known
-/// from a read of the service. `error` is the API's 409 when the DELETE was
-/// sent; `None` when `--force` found protection before stopping anything.
+/// `error` is `Some` after a DELETE 409, or `None` when `--force` caught
+/// deletion protection before stopping the service.
 pub(super) fn service_delete_protected(
     error: Option<CloudError>,
     service_id: &str,
@@ -1065,9 +1020,6 @@ pub(super) fn service_delete_protected(
     }
 }
 
-/// A delete the API rejected for a service that a read shows still exists,
-/// such as one still provisioning (#1226). The service's state comes from
-/// that read, never from the response text.
 pub(super) fn service_delete_rejected(
     error: CloudError,
     service_id: &str,
@@ -1082,9 +1034,8 @@ pub(super) fn service_delete_rejected(
     CloudError { message, ..error }
 }
 
-/// Convert a failed DELETE of a service. Only the typed 404 reads as the
-/// service being missing: a 400 can be the API refusing to delete a service
-/// in its current state (#1226), so the caller confirms with a read first.
+/// Only 404 maps to not-found here; 400 can mean a non-deletable state and is
+/// disambiguated by the caller via a service read.
 pub(super) fn service_delete_error(
     client: &CloudClient,
     error: clickhouse_cloud_api::Error,
@@ -1131,10 +1082,6 @@ pub(super) async fn service_delete(
             state,
             Some(ServiceState::Running | ServiceState::Idle | ServiceState::Starting)
         ) {
-            // This loop streams progress for as long as the stop takes
-            // (minutes), so it routinely outlives whatever was reading its
-            // output; a panicking write once turned a successful delete into
-            // exit 101 (#598). The crate's print macros never panic.
             eprintln!("Stopping service {} before deletion...", service_id);
             client
                 .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Stop)
@@ -1179,8 +1126,6 @@ pub(super) async fn service_delete(
     }
 
     let response = client.delete_service(&org_id, service_id, force).await?;
-    // A Query API key an earlier version stored for the service outlives it in
-    // the organization; drop the record and name the key (#1325).
     crate::cloud::services::query_key::retire_legacy_query_key_record(service_id, &org_id);
     if json {
         let next = service_next(&org_id, service_id, ServiceOperation::Delete);
@@ -1455,9 +1400,6 @@ mod tests {
     use crate::cloud::output::{CloudErrorCode, CloudErrorDetail};
     use crate::failure::{ApiFailure, FailureKind};
 
-    /// The start/stop hints and their wiring are the subprocess tests; this
-    /// covers the create, wake and delete states, and that `state` is the field
-    /// `clickhouse get --json` prints.
     #[test]
     fn service_next_names_the_states_that_end_each_operation() {
         let create = service_next("org-1", "svc-1", ServiceOperation::Create);
@@ -1465,7 +1407,6 @@ mod tests {
         assert_eq!(create.fail_on, [serde_json::json!("failed")]);
         assert_eq!(create.until_error_code, None);
 
-        // A wake ends where a start does.
         assert_eq!(
             service_next("org-1", "svc-1", ServiceOperation::Wake),
             service_next("org-1", "svc-1", ServiceOperation::Start)
@@ -1533,7 +1474,6 @@ mod tests {
         assert_eq!(hint.lines().count(), 2, "{hint}");
     }
 
-    /// A heading, then the username and the password each under its label.
     fn assert_credentials_block(block: &str, password: &str) {
         let lines: Vec<&str> = block.lines().collect();
         assert_eq!(lines.len(), 3, "{block}");
@@ -1574,8 +1514,6 @@ mod tests {
         );
     }
 
-    /// Every typed state, so a variant added to the library has to be placed
-    /// here as well as in the exhaustive match.
     #[test]
     fn classify_stop_poll_state_covers_every_service_state() {
         use ServiceState::*;
@@ -1640,7 +1578,6 @@ mod tests {
         };
         let rewritten = service_delete_error(&client, error, false, "svc-1", "org-1");
 
-        // Both ways out, then the API's own answer verbatim at the end.
         assert!(rewritten.message.contains("--force"), "{rewritten}");
         assert!(
             rewritten
@@ -2210,7 +2147,6 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        // The value is quoted as typed, before trimming.
         assert!(error.message.contains("' =prod'"), "{error}");
     }
 
@@ -2319,7 +2255,6 @@ mod tests {
         let request = build_update_service_request(&options).unwrap();
 
         assert!(unmatched_removal_warnings(&options, &request, &current).is_empty());
-        // The removal sends the trimmed source with its description.
         assert_eq!(
             serde_json::to_value(request.ip_access_list.unwrap().remove).unwrap(),
             serde_json::json!([
@@ -2354,8 +2289,6 @@ mod tests {
 
     #[test]
     fn unmatched_removal_warnings_matches_tag_removal_by_key_only() {
-        // Removing "env=staging" should still match a current "env=prod" tag:
-        // the key is what the server matches on for removal.
         let current = service_with_ip_allow_endpoints_and_tags();
         let options = ServiceUpdateOptions {
             remove_tags: vec!["env=staging".to_string()],
@@ -2408,7 +2341,6 @@ mod tests {
                 region: "sa-east-1".to_string(),
                 ..minimal_create_options()
             },
-            // The deprecated alias takes the same path.
             CreateServiceOptions {
                 custom_region: Some("sa-east-1".to_string()),
                 ..minimal_create_options()
@@ -2480,14 +2412,11 @@ mod tests {
     fn region_hint_is_absent_without_a_rejected_unknown_region_close_to_a_known_one() {
         let typo = ServicePostRequestRegion::Unknown("us-esat-1".to_string());
         for (error, region) in [
-            // A known region is never the typo.
             (rejected_create(400), ServicePostRequestRegion::Us_east_2),
-            // Nothing close to suggest.
             (
                 rejected_create(400),
                 ServicePostRequestRegion::Unknown("private-region-7".to_string()),
             ),
-            // Not a rejected request: another status, or no API response.
             (rejected_create(403), typo.clone()),
             (CloudError::new("api said no"), typo),
         ] {

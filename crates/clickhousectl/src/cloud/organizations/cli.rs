@@ -579,7 +579,6 @@ impl ByocAccessModel {
     }
 }
 
-/// A connector enrollment token lifetime: whole minutes from one hour to one day.
 fn parse_enrollment_token_ttl(value: &str) -> Result<i64, String> {
     let seconds: i64 = value
         .parse()
@@ -1152,8 +1151,6 @@ mod tests {
             .expect("incomplete endpoint removal should fail");
 
             assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
-            // Clap wraps the parser's message, which quotes the value and
-            // names the missing keys.
             let message = error.to_string();
             assert_eq!(
                 super::super::org::tests::missing_endpoint_keys(
@@ -1335,8 +1332,6 @@ mod tests {
         }
     }
 
-    /// Both date flags go through `parse_date_only`: timestamps and impossible
-    /// calendar dates are usage errors on either one.
     #[test]
     fn rejects_org_usage_timestamps_and_invalid_calendar_dates_on_either_flag() {
         for bad in ["2025-01-01T00:00:00Z", "2025-02-31"] {
@@ -1827,8 +1822,6 @@ mod tests {
 
     #[test]
     fn byoc_validate_and_create_are_writes() {
-        // Validate creates nothing, but its endpoint needs the organization
-        // manage scope, which read-only OAuth never has.
         for subcommand in ["validate", "create"] {
             assert_write(
                 &[

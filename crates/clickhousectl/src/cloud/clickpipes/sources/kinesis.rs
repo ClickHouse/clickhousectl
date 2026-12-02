@@ -107,7 +107,6 @@ pub struct KinesisCreateArgs {
     pub destination: StreamingDestinationArgs,
 }
 
-/// Resolve authentication without reading credentials or contacting Cloud.
 fn resolve_kinesis_auth(args: &KinesisSourceFields) -> CloudResult<&str> {
     let has_keys = args.access_key_id.is_some() || args.secret_key.is_some();
     if args.auth.as_deref() == Some("IAM_ROLE") && has_keys {
@@ -152,9 +151,6 @@ pub(in crate::cloud::clickpipes) fn validate_kinesis_source_args(
     resolve_kinesis_auth(args)
 }
 
-/// Build a `ClickPipePostKinesisSource` from the CLI args. Shared by the
-/// `clickpipe create kinesis` and `clickpipe schema-discover kinesis <SERVICE_ID>`
-/// handlers.
 pub(in crate::cloud::clickpipes) fn build_kinesis_source(
     args: &KinesisSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostKinesisSource> {

@@ -46,8 +46,7 @@ pub async fn run(cmd: LocalCommands, json: bool) -> Result<()> {
         LocalCommands::Remove { version, force } => remove(&version, force, json),
         LocalCommands::Which => which(json),
         LocalCommands::Init => {
-            // Before anything is created, which would make this directory the
-            // nearest project.
+            // Check before `init::init()` creates `.clickhouse/` here.
             let enclosing = init::enclosing_project()?;
             let mut out = init_output(init::init()?);
             out.enclosing_project = enclosing.map(|dir| dir.display().to_string());
@@ -125,7 +124,6 @@ async fn install_binary(binary: &Path, force: bool, json: bool) -> Result<()> {
 }
 
 fn finish_clickhouse_install(version: String, json: bool) -> Result<()> {
-    // If this is the first installed version, set it as default
     let set_as_default = version_manager::get_default_version().is_err();
     if set_as_default {
         version_manager::set_default_version(&version)?;
@@ -138,11 +136,8 @@ fn finish_clickhouse_install(version: String, json: bool) -> Result<()> {
         version,
         set_as_default,
     };
-    // The version manager already emits outcome-aware human output: a real
-    // install is confirmed there, while a no-op says that the existing build
-    // is being reused. The generic display text always says "Installed", so
-    // reserve it for structured output to avoid a duplicate or misleading
-    // human confirmation.
+    // Version manager already prints human status (installed vs reused);
+    // only emit `InstallOutput` in JSON mode to avoid duplicate/misleading text.
     if json {
         output::print_output(&out, json);
     }
@@ -212,8 +207,7 @@ async fn use_version(
     version_manager::set_default_version(&version)?;
 
     if !no_global {
-        // Best-effort: any failures are warned to stderr inside the helper
-        // and never affect the command's exit status.
+        // Best-effort: warnings are printed inside the helper.
         let _ = symlink::ensure_global_symlink(&version);
     }
 
@@ -223,8 +217,7 @@ async fn use_version(
 }
 
 fn remove(version: &str, force: bool, json: bool) -> Result<()> {
-    // Clap already rejects these; repeat the check right before the path join
-    // that a `..` would turn into `rm -rf ~/.clickhouse` (#1291).
+    // Defense in depth before joining into `versions_dir` and calling `remove_dir_all`.
     paths::validate_installed_version(version)?;
     let version_dir = paths::version_dir(version)?;
 
@@ -232,12 +225,8 @@ fn remove(version: &str, force: bool, json: bool) -> Result<()> {
         return Err(Error::VersionNotFound(version.to_string()));
     }
 
-    // Refuse to delete the default version before the (potentially slow)
-    // running-server discovery below: removing it clears the default marker and
-    // the global symlink, and the exact build is not always re-downloadable.
-    // The raw marker is read rather than `get_default_version` so a marker whose
-    // binary is already missing still guards. This is a cheap early exit over a
-    // snapshot; the authoritative check is repeated under the commit lock.
+    // Fast-fail before process discovery if removing the default version.
+    // Read the raw marker so a stale marker still guards; re-checked under `CommitLock` below.
     if version_manager::default_version_marker().as_deref() == Some(version) && !force {
         return Err(Error::VersionIsDefault {
             version: version.to_string(),
@@ -245,10 +234,8 @@ fn remove(version: &str, force: bool, json: bool) -> Result<()> {
         });
     }
 
-    // Refuse to pull the binary out from under a server running on this
-    // version. The lookup spans every project, not just this one: a server
-    // started from another directory is invisible to project-scoped metadata,
-    // but deleting its binary breaks `local client` there just the same.
+    // Check running servers across all projects; removing a shared binary
+    // breaks running servers and `local client` in other projects too.
     let server::VersionUsers {
         users: in_use,
         scan_error,
@@ -269,10 +256,8 @@ fn remove(version: &str, force: bool, json: bool) -> Result<()> {
             });
         }
         for user in &in_use {
-            // Servers in this project are stopped through their metadata so it
-            // stays consistent; servers elsewhere can only be stopped by PID,
-            // like `clickhouse stop --global`, except that a blocker which exited
-            // on its own since discovery is already what --force wants.
+            // Stop local-project servers via metadata to keep it consistent;
+            // servers in other projects are stopped by PID (ignoring already-exited ones).
             if user.current_project {
                 server::kill_server(&user.name)?;
             } else {
@@ -291,12 +276,8 @@ fn remove(version: &str, force: bool, json: bool) -> Result<()> {
         return Err(Error::VersionNotFound(version.to_string()));
     }
 
-    // Re-read the marker under the commit lock and decide everything default-
-    // related from this one read. `set_default_version` writes the marker under
-    // the same lock, so a `local use` that raced the snapshot above has either
-    // landed (and is seen here) or is blocked until this removal finishes:
-    // without --force the guard must refuse again, and with --force the marker
-    // is cleared only if it still names this version, never a different one.
+    // Re-read the default marker under `CommitLock` (which `set_default_version`
+    // also acquires) so a racing `local use` is observed before refusing or clearing.
     let was_default = version_manager::default_version_marker().as_deref() == Some(version);
     if was_default && !force {
         return Err(Error::VersionIsDefault {
@@ -321,7 +302,6 @@ fn remove(version: &str, force: bool, json: bool) -> Result<()> {
     if was_default {
         let default_file = paths::default_file()?;
         let _ = std::fs::remove_file(default_file);
-        // Only removes the symlink if it still points into this version's dir.
         let _ = symlink::remove_global_symlink_for(version);
     }
 
@@ -336,12 +316,8 @@ fn remove(version: &str, force: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// Decide what a failed process scan means for `local remove`.
-///
-/// The scan is what finds servers in other projects, so its failure must not
-/// read as "none are running" (issue #1301): without `--force` it is the
-/// error. With `--force` the removal goes ahead, stopping only what this
-/// project's metadata knows, and the scan error comes back to warn with.
+/// Fail on a process-scan error unless `--force` is set, since an incomplete
+/// scan cannot rule out servers running in other projects.
 fn incomplete_scan_guard(
     scan_error: Option<std::io::Error>,
     force: bool,
@@ -352,9 +328,6 @@ fn incomplete_scan_guard(
     }
 }
 
-/// Prefer the newest installed version that `local use` can select and launch.
-/// Falling back to `latest` keeps the existing recovery path when no usable
-/// local alternative can be identified.
 fn default_removal_recovery_command(removing_version: &str) -> String {
     let alternative = version_manager::list_installed_versions()
         .unwrap_or_default()
@@ -394,16 +367,12 @@ fn run_client(
     queries_file: Vec<String>,
     args: Vec<String>,
 ) -> Result<()> {
-    // If --host or --port is set, connect directly (bypass local server lookup).
-    // Otherwise, look up the named server for port and version.
     let (resolved_host, tcp_port, version, binary) = if host.is_some() || port.is_some() {
         let h = host.unwrap_or_else(|| "localhost".to_string());
         let p = port.unwrap_or(9000);
         let (v, binary) = resolve_installed_client(version_spec)?;
         (h, p, v, binary)
     } else {
-        // The canonical project root, so diagnostics identify the one physical
-        // directory whose project-local state was inspected.
         let project = init::project_root()?;
         let managed_error = |kind, server_name: &str, selection, binary_version| {
             Error::ManagedClient(ManagedClientError {
@@ -414,7 +383,6 @@ fn run_client(
                 binary_version,
             })
         };
-        // Before a server is selected, the error names what was asked for.
         let requested = name.as_deref().unwrap_or("default");
         let requested_selection = if name.is_some() {
             ManagedClientSelection::Named
@@ -443,8 +411,7 @@ fn run_client(
             "clickhousectl local client <name>",
         )?;
         let server_name = server_name.as_str();
-        // `default` keeps its own start guidance; any other server, named or
-        // the project's only one, is started by its name.
+        // Only `"default"` uses bare start guidance; any other server needs its name.
         let selection =
             if requested_selection == ManagedClientSelection::Default && server_name == "default" {
                 ManagedClientSelection::Default
@@ -501,8 +468,7 @@ fn run_client(
     exec_clickhouse_client(&binary, &version, &client_args)
 }
 
-/// The installed ClickHouse build a direct client connection runs: `--version`
-/// when given, else the default, else the only installed version.
+/// Resolve the installed client binary (`--version`, else default, else the only installed version).
 pub(crate) fn resolve_installed_client(
     version_spec: Option<ClientVersionArg>,
 ) -> Result<(String, PathBuf)> {
@@ -514,28 +480,15 @@ pub(crate) fn resolve_installed_client(
     Ok((version, binary))
 }
 
-/// Hand the process over to `<binary> client <args>`; returns only on failure.
-///
-/// Shared by `local client` and `cloud clickhouse client`. `args` is the native
-/// client's argv, passed as separate arguments with no shell in between.
+/// Replace this process with `<binary> client <args>` (returns only on failure).
 pub(crate) fn exec_clickhouse_client(binary: &Path, version: &str, args: &[String]) -> Result<()> {
-    // Before the telemetry pre-exec hook, so a binary that cannot be launched
-    // is an ordinary error event rather than a censored handoff attempt (#471).
+    // Validate before pre-exec hooks so launch errors are recorded normally.
     ensure_launchable(binary, version)?;
 
     let mut cmd = Command::new(binary);
     cmd.arg("client").args(args);
-    // `exec()` replaces the process image on success, so `main`'s telemetry
-    // tail never runs for this invocation; record the censored handoff attempt
-    // now (#320, #471). Everything checkable about the launch is checked above
-    // this line, so only a race can still fail below it — and the native
-    // client, once launched, owns the terminal outright: it inherits stdin,
-    // stdout and stderr unchanged, stays in clickhousectl's process group and
-    // session on the same controlling TTY, and keeps this PID, so Ctrl-C,
-    // Ctrl-Z, window resizes and its own exit status or fatal signal reach the
-    // shell exactly as if it had been invoked directly. Preserving that is why
-    // the handoff stays an `exec()` and the outcome is censored instead of
-    // becoming a spawn-and-wait wrapper that would have to relay all of it.
+    // Flush telemetry and debug logs before `exec()` replaces the process image
+    // (`exec()` is used over spawn-and-wait so the native client directly owns the TTY and signals).
     #[cfg(feature = "telemetry")]
     crate::telemetry::finalize_before_exec();
     #[cfg(feature = "debug-log")]
@@ -544,24 +497,12 @@ pub(crate) fn exec_clickhouse_client(binary: &Path, version: &str, args: &[Strin
     Err(Error::Exec(err.to_string()))
 }
 
-/// Reject a selected ClickHouse binary that `exec()` is certain to refuse,
-/// *before* the telemetry pre-exec hook runs (#471).
-///
-/// `exec()` returns only on failure, by which point the invocation has already
-/// been recorded as a censored `exec_attempt`; a launch failure must therefore
-/// be caught here to be observable as a failure at all. The deterministic ones
-/// are: nothing at the path, a path that is not a regular file (a directory,
-/// say), a path that cannot be stat-ed, and a regular file carrying no execute
-/// bit. A binary unlinked or chmod-ed between this check and `exec()`, or one
-/// with a bad executable format, is a race no pre-flight can close — the
-/// correct exit code and message still reach the shell.
 fn ensure_launchable(binary: &Path, version: &str) -> Result<()> {
     let problem = match std::fs::metadata(binary) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => BinaryLaunchProblem::Missing,
         Err(_) => BinaryLaunchProblem::Unreadable,
         Ok(metadata) if !metadata.is_file() => BinaryLaunchProblem::NotAFile,
-        // "Can anyone execute this", not "can the owner": a build installed
-        // 0o711 or 0o111 is perfectly launchable.
+        // Any execute bit (owner, group, or other) is sufficient.
         Ok(metadata) if metadata.permissions().mode() & 0o111 == 0 => {
             BinaryLaunchProblem::NotExecutable
         }
@@ -574,6 +515,7 @@ fn ensure_launchable(binary: &Path, version: &str) -> Result<()> {
     })
 }
 
+// ClickHouse added repeatable `--query` in 23.9.1.1854.
 const REPEATED_QUERY_MIN_VERSION: &str = "23.9.1.1854";
 
 fn ensure_repeated_query_supported(version: &str, query_count: usize) -> Result<()> {
@@ -638,17 +580,13 @@ async fn start_server(
     args: Vec<String>,
     json: bool,
 ) -> Result<()> {
-    // `--foreground` streams the server's stdout/stderr and never emits a JSON
-    // summary, so it simply ignores `json` rather than erroring on `--json`.
+    // `--foreground` streams server output directly and ignores `--json`.
 
-    // A usage error, so it comes before any process scan, lock or download.
+    // Usage error: check before any process scan, lock, or download.
     server::reject_equal_ports(http_port, tcp_port)?;
 
-    // Recover any orphaned servers so name resolution and collision checks
-    // see processes that lost their metadata files.
     server::recover_current_project_servers()?;
 
-    // Resolve server name and check for collisions before any downloads
     let server_name = server::resolve_name(name.as_deref())?;
     // Fail before any download; re-checked under the lock below.
     server::reject_postgres_instance_locked(
@@ -660,8 +598,7 @@ async fn start_server(
         return Err(Error::ServerAlreadyRunning(server_name));
     }
 
-    // A restart without --version keeps the data dir on the version it last
-    // ran instead of silently moving it to the default (issue #1230).
+    // Restarting without `--version` keeps the data dir on its last version.
     let explicit_version = version_spec.is_some();
     let version = if let Some(spec) = version_spec {
         let spec = spec.into_spec();
@@ -673,45 +610,32 @@ async fn start_server(
         match version_manager::get_default_version() {
             Ok(v) => v,
             Err(Error::NoDefaultVersion) => {
-                // No version specified and no default set: bootstrap `latest`.
-                // Deliberately do NOT set it as the default, so unpinned users keep
-                // tracking latest on each start. This branch is therefore hit on every
-                // subsequent bare start too; `ensure_installed_local_first` returns the
-                // already-installed build silently if `latest` still resolves to it,
-                // otherwise it pulls the newer master build.
+                // Intentionally do not persist `latest` as default so unpinned
+                // starts keep tracking `latest`.
                 let spec = version_manager::VersionSpec::Latest;
                 let platform = version_manager::platform::Platform::detect()?;
-                // Says "using", not "installing": on repeat starts the build is
-                // usually already installed and nothing is downloaded. The install
-                // path prints its own Resolving/Downloading/up-to-date messages.
                 if !json {
                     eprintln!("No version specified and no default set; using latest");
                 }
                 version_manager::install::ensure_installed_local_first(&spec, &platform, json)
                     .await?
             }
-            // A default pointing at a removed binary stays an error.
             Err(e) => return Err(e),
         }
     };
 
-    // Metadata locking is always acquired after version installation locks.
-    // Hold it from the final collision check through the process metadata
-    // commit so concurrent start/stop/client commands see one lifecycle state.
+    // Lock order: always acquire metadata lock after version-install locks,
+    // holding it from collision checks through metadata commit.
     let metadata_lock = server::lock_metadata()?;
     server::recover_current_project_servers_locked(&metadata_lock)?;
     let server_name = server::resolve_name_locked(name.as_deref(), &metadata_lock)?;
-    // Before anything is written: config, the data directory and the
-    // metadata file all live under the name a Postgres instance may own.
+    // Re-check before writing config/data/metadata under a name Postgres may own.
     server::reject_postgres_instance_locked(&server_name, Some(&metadata_lock))?;
     if name.is_some() && server::is_server_running_locked(&server_name, &metadata_lock)? {
         return Err(Error::ServerAlreadyRunning(server_name));
     }
-    // Re-read under the lock: the selected server's recorded version wins
-    // over the unlocked read above. Neither path installs anything, so the
-    // lock order with install locks is kept. The new metadata carries it as
-    // `last_version`, which only a readiness observation replaces, so a start
-    // that never becomes ready keeps it instead of the attempted version.
+    // Re-read under lock so the authoritative data version wins without installing.
+    // Carried as `last_version` until readiness confirms the new version.
     let previous_version = server::clickhouse_data_version_locked(&server_name, &metadata_lock)?;
     let restart_version = if explicit_version {
         None
@@ -734,7 +658,6 @@ async fn start_server(
     }
     init::ensure_runtime_gitignore()?;
 
-    // Show running server count
     let running = server::advisory_running_server_count_locked(&metadata_lock);
     if !json && running > 0 {
         eprintln!(
@@ -751,11 +674,6 @@ async fn start_server(
             http_port, tcp_port
         );
     }
-    // Passthrough args never carry --config / -C: clap rejects them while
-    // parsing (`parse_server_passthrough_arg`), before any install.
-
-    // Resolve a named config file before any process is spawned, so a bad name
-    // fails fast with a helpful error.
     let resolved_config = match &config_file {
         Some(name) => Some(config::resolve_config(name)?),
         None => None,
@@ -767,13 +685,8 @@ async fn start_server(
     server::ensure_server_data_dir(&server_name)?;
     let data_dir = server::server_data_dir(&server_name)?;
 
-    // Stage the global and project config.d layers and the named config as
-    // config.d overlays inside the data dir. With no --config-file, ClickHouse
-    // uses its built-in defaults and merges any config.d/ next to its working
-    // directory, so a partial override file (e.g. just <query_log>) takes
-    // effect without replacing the whole config. Passing it as --config-file
-    // instead would replace the embedded defaults and a partial file would
-    // fail to start.
+    // Stage overlays into `config.d/` without passing `--config-file` so ClickHouse
+    // merges them onto its embedded defaults (passing `--config-file` replaces defaults).
     paths::ensure_dirs()?;
     let global_config_d = paths::global_config_d_dir()?;
     let project_config_d = config::project_config_d_dir()?;
@@ -785,15 +698,8 @@ async fn start_server(
             named: resolved_config.as_deref(),
         },
     )?;
-    // Point the embedded config at this server's executable UDF directories.
-    // Sorted after every staged `chctl-*` file, so the managed paths win if a
-    // config also sets them; deploy/remove rewrite the same file.
+    // UDF overlay sorts after staged `chctl-*` configs; managed config sorts last.
     udf::write_overlay(&data_dir)?;
-    // The data path and ports go in a config.d file that merges after both
-    // overlays, so they win over their contents and the managed lifecycle is
-    // preserved. Command-line overrides would win too, but only until the
-    // first config reload: ClickHouse 26.1 and earlier drop them when anything
-    // in config.d changes and rebind to the default ports.
     config::write_managed_config(&data_dir, http_port, tcp_port)?;
 
     cmd.current_dir(&data_dir);
@@ -802,8 +708,7 @@ async fn start_server(
         cmd.args(&args);
     }
 
-    // The project root, not the directory the command ran from, so global
-    // listings name the project that owns the server.
+    // Record project root (not invoking cwd) for global listings.
     let cwd = init::project_root()?.dir.display().to_string();
 
     if !foreground {
@@ -951,8 +856,6 @@ fn dotenv_server(
         .info
         .ok_or_else(|| Error::ServerNotRunning(server_name.to_string()))?;
 
-    // Only write vars we actually know from server metadata.
-    // User, password, and database are only included when explicitly provided.
     let mut vars: Vec<(&str, String)> = vec![
         ("CLICKHOUSE_HOST", "localhost".to_string()),
         ("CLICKHOUSE_PORT", info.tcp_port.to_string()),
@@ -1055,15 +958,9 @@ async fn run_server_commands(command: ServerCommands, json: bool) -> Result<()> 
     }
 }
 
-/// The one rule for which server a local command acts on when its name may be
-/// omitted (#1064): the name given, else `default` if this project has it,
-/// else the engine's only server. `names` are the engine's servers in this
-/// project. `Ok(None)` means the name was omitted and there are none; `stop`
-/// then does nothing and the other commands look up `default`, which reports
-/// it missing. Several servers, none named `default`, is
-/// [`Error::ServerSelectionRequired`] listing them; `usage` is the command to
-/// suggest, with a `<name>` placeholder. `remove` deletes data, so it keeps its
-/// stricter rule and does not use this.
+/// Resolve target server name: `explicit`, else `"default"` if present, else
+/// the only server in `names` (or `Ok(None)` if empty; errors if ambiguous).
+/// Destructive `remove` intentionally does not use implicit single-server fallback.
 pub(crate) fn select_server(
     explicit: Option<String>,
     names: &[String],
@@ -1088,8 +985,7 @@ pub(crate) fn select_server(
     }
 }
 
-/// [`select_server`] for commands that look up `default` when there is no
-/// server, so its absence is reported as for an explicit name.
+/// Like [`select_server`], defaulting to `"default"` when `names` is empty.
 pub(crate) fn select_server_or_default(
     explicit: Option<String>,
     names: &[String],
@@ -1116,9 +1012,7 @@ fn stop_server(
     let project = init::project_root()?;
     let project_state_missing = !project.is_marked();
 
-    // Recover orphaned servers so we can stop processes that lost their
-    // metadata files. Without server state or an orphan there is nothing to
-    // stop. Only ClickHouse is recovered, so Docker is never contacted.
+    // Recover ClickHouse orphans only so Docker is never contacted.
     let metadata_lock = server::lock_recovered_engine_metadata(Some(server::Engine::Clickhouse))?;
     let names = match (&explicit_name, &metadata_lock) {
         (None, Some(lock)) => server::list_clickhouse_server_names_locked(lock)?,
@@ -1146,11 +1040,9 @@ fn stop_server(
         output::print_output(&out, json);
         return Ok(());
     };
-    // An implicit selection came from this project's server list.
     let known = selection == output::ServerSelection::Implicit;
 
     let Some(metadata_lock) = metadata_lock else {
-        // Only reachable for an explicit name: an omitted one returned above.
         return Err(Error::ProjectServerNotFound(ProjectServerNotFound {
             command: ProjectServerCommand::Stop,
             project: project.clone(),
@@ -1175,9 +1067,6 @@ fn stop_server(
             Ok(())
         }
         StopOutcome::AlreadyStopped => {
-            // Server exists on disk but isn't running. `stop` is
-            // idempotent: this is the desired end state, so succeed
-            // instead of erroring.
             let out = output::ServerStopOutput {
                 name,
                 already_stopped: true,
@@ -1186,7 +1075,6 @@ fn stop_server(
             output::print_output(&out, json);
             Ok(())
         }
-        // No such server in this project — surface the typo.
         StopOutcome::NotFound => Err(Error::ProjectServerNotFound(ProjectServerNotFound {
             command: ProjectServerCommand::Stop,
             project: project.clone(),
@@ -1202,10 +1090,7 @@ fn remove_server(explicit_name: Option<String>, json: bool) -> Result<()> {
     let project = init::project_root()?;
     let project_state_missing = !project.is_marked();
 
-    // Recover orphaned servers so we correctly detect a running process even
-    // when its metadata file is missing. Without server state or an orphan
-    // there is nothing to remove. Only ClickHouse is recovered, so Docker is
-    // never contacted.
+    // Recover ClickHouse orphans only (to detect running unrecorded servers without contacting Docker).
     let metadata_lock = server::lock_recovered_engine_metadata(Some(server::Engine::Clickhouse))?;
     let (name, selection) = match explicit_name {
         Some(name) => (name, output::ServerSelection::Explicit),
@@ -1241,7 +1126,6 @@ fn remove_server(explicit_name: Option<String>, json: bool) -> Result<()> {
     };
     // Removing the directory would delete a Postgres instance's PGDATA.
     server::reject_postgres_instance_locked(&name, metadata_lock.as_ref())?;
-    // Only reachable for an explicit name: an omitted one returned above.
     let Some(metadata_lock) = metadata_lock else {
         return Err(server_not_found(name));
     };
@@ -1255,7 +1139,6 @@ fn remove_server(explicit_name: Option<String>, json: bool) -> Result<()> {
     if !data_dir.exists() {
         return Err(server_not_found(name));
     }
-    // Remove the whole server directory (parent of data/)
     let server_dir = data_dir.parent().unwrap();
     std::fs::remove_dir_all(server_dir)?;
     server::try_remove_server_info_locked(&name, &metadata_lock)?;
@@ -1267,15 +1150,10 @@ fn remove_server(explicit_name: Option<String>, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// What a project-scoped `clickhouse stop <name>` should do, given whether the
-/// server is currently running and whether its data directory exists on disk.
 #[derive(Debug, PartialEq, Eq)]
 enum StopOutcome {
-    /// Running — kill it.
     Stop,
-    /// Exists on disk but not running — idempotent noop (success).
     AlreadyStopped,
-    /// Unknown server name — error, so typos surface.
     NotFound,
 }
 
@@ -1287,7 +1165,6 @@ fn classify_stop(running: bool, exists_on_disk: bool) -> StopOutcome {
     }
 }
 
-/// List this project's servers for one engine's `list` or for `local status`.
 pub(crate) fn list_project_servers(list: output::ProjectList, json: bool) -> Result<()> {
     let project = init::project_root()?;
     let engine = match list {
@@ -1313,9 +1190,8 @@ pub(crate) fn list_project_servers(list: output::ProjectList, json: bool) -> Res
                             } else {
                                 None
                             };
-                            // A stopped ClickHouse server shows the version it
-                            // last ran, which a restart without --version reuses.
-                            // Its ports are resolved again on each start.
+                            // Stopped ClickHouse servers show their last data version
+                            // (ports are reassigned on start).
                             let version = if !is_ch || running {
                                 Some(info.version.clone())
                             } else {
@@ -1331,8 +1207,6 @@ pub(crate) fn list_project_servers(list: output::ProjectList, json: bool) -> Res
                             } else {
                                 None
                             };
-                            // For Postgres the disk key is `<name>-pg<major>`;
-                            // show users the friendly name without the suffix.
                             let display = if is_ch {
                                 e.name.clone()
                             } else {
@@ -1582,8 +1456,6 @@ fn stop_all_servers_global(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// What `local init` reports: the paths this run created, with `.clickhouse/`
-/// standing in for its own ignore file on a first run.
 fn init_output(result: init::InitResult) -> output::InitOutput {
     let mut paths = Vec::new();
     if result.clickhouse_dir_created {
@@ -1666,8 +1538,6 @@ mod tests {
 
     #[test]
     fn repeated_query_support_matches_the_native_client_contract() {
-        // ClickHouse introduced repeatable --query in v23.9.1.1854. The pinned
-        // release evidence is linked from README.md; these tests need no live binary.
         assert!(ensure_repeated_query_supported("23.8.1.2992", 1).is_ok());
         assert!(ensure_repeated_query_supported("23.9.1.1853", 2).is_err());
         assert!(ensure_repeated_query_supported(REPEATED_QUERY_MIN_VERSION, 2).is_ok());
@@ -1675,7 +1545,6 @@ mod tests {
         assert!(ensure_repeated_query_supported("26.8.1.1760", usize::MAX).is_ok());
     }
 
-    /// Write `contents` at `path` with the given mode, creating parents.
     fn write_with_mode(path: &Path, contents: &str, mode: u32) {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
         std::fs::write(path, contents).expect("write file");
@@ -1692,7 +1561,6 @@ mod tests {
         assert!(ensure_launchable(&binary, "25.12.9.61").is_ok());
     }
 
-    /// The classified problem for a path the pre-flight rejects.
     fn launch_problem(binary: &Path, version: &str) -> BinaryLaunchProblem {
         match ensure_launchable(binary, version).expect_err("path must be rejected") {
             Error::BinaryNotLaunchable { problem, .. } => problem,
@@ -1704,8 +1572,6 @@ mod tests {
     fn unlaunchable_binaries_fail_before_the_pre_exec_hook() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // No execute bit: `exec()` would return EACCES *after* the handoff had
-        // already been recorded, so the check names the file and the repair.
         let not_executable = dir.path().join("versions/25.12.9.61/clickhouse");
         write_with_mode(&not_executable, "#!/bin/sh\nexit 0\n", 0o644);
         assert_eq!(
@@ -1713,8 +1579,6 @@ mod tests {
             BinaryLaunchProblem::NotExecutable
         );
 
-        // A directory in the binary's place: `exists()` is true, so resolution
-        // accepts it and only the pre-flight can reject it.
         let directory = dir.path().join("versions/26.8.1.1760/clickhouse");
         std::fs::create_dir_all(&directory).expect("create directory");
         assert_eq!(
@@ -1722,7 +1586,6 @@ mod tests {
             BinaryLaunchProblem::NotAFile
         );
 
-        // Missing entirely: a build removed after version resolution.
         let missing = dir.path().join("versions/27.1.2.3/clickhouse");
         assert_eq!(
             launch_problem(&missing, "27.1.2.3"),
@@ -1755,9 +1618,8 @@ mod tests {
         );
     }
 
-    /// `install --force` renames a fresh binary over the path, which fails
-    /// with EISDIR when a directory sits there; that reason has to recommend
-    /// `local remove` first.
+    /// `install --force` renames over the target (EISDIR on a directory), so a
+    /// directory at the binary path must recommend `local remove` first.
     #[test]
     fn directory_at_binary_path_recommends_remove_then_install() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1787,8 +1649,6 @@ mod tests {
 
     #[test]
     fn group_and_other_execute_bits_count_as_launchable() {
-        // The check asks "can anyone execute this", not "can the owner": a
-        // build installed with 0o711 or 0o111 must not be refused.
         let dir = tempfile::tempdir().expect("tempdir");
         for mode in [0o711, 0o151, 0o111] {
             let binary = dir.path().join(format!("mode-{mode:o}/clickhouse"));
@@ -1817,7 +1677,6 @@ mod tests {
 
     #[test]
     fn classify_stop_running_server_is_stopped() {
-        // Running takes precedence regardless of on-disk state.
         assert_eq!(classify_stop(true, true), StopOutcome::Stop);
         assert_eq!(classify_stop(true, false), StopOutcome::Stop);
     }
@@ -1852,7 +1711,6 @@ mod tests {
     #[test]
     fn select_server_prefers_an_explicit_name_then_default_then_the_only_server() {
         let pick = |name: &str, selection| Some((name.to_string(), selection));
-        // An explicit name wins, whether or not it is listed.
         for names in [&[][..], &["default"], &["alpha", "beta"]] {
             assert_eq!(select(Some("dev"), names).unwrap(), pick("dev", "explicit"));
         }
@@ -1928,7 +1786,6 @@ mod tests {
         assert_eq!(output.servers[0].engine, "clickhouse");
         assert_eq!(output.servers[0].version, None);
         assert!(!output.servers[0].stopped);
-        // The entry carries the stop failure's own rendering.
         assert_eq!(
             output.servers[0].error,
             Some(Error::Exec("process stop failed".to_string()).to_string())

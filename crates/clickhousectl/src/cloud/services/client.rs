@@ -20,11 +20,9 @@ use clickhouse_cloud_api::models::{
 impl CloudClient {
     /// Send one statement to a service's Query API with an API key.
     ///
-    /// Unlike every other wrapper, this returns the library error as-is and
-    /// the response unread: the caller streams the body, and the query paths
-    /// classify the raw error themselves (idle and stopped services, wake
-    /// retries, readiness polling, key rejections) before converting it
-    /// through `convert_query_error`, which records the telemetry failure.
+    /// Returns the unread response for streaming and the raw library error so
+    /// query paths can handle idle wakes, readiness polling, and key rejections
+    /// before converting the error.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_service_query(
         &self,
@@ -464,11 +462,8 @@ impl CloudClient {
         match self.api().instance_get(org_id, service_id).await {
             Ok(response) => Self::unwrap_response(response).map(Some),
             Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => Ok(None),
-            // The API answers 400 rather than 404 for a well-formed id no
-            // service has, and this GET has no other user-controlled input,
-            // so that rejection is its way of saying the same thing (#666).
-            // Without this, `clickhouse delete --force` aborted on an id
-            // `clickhouse get` reports as missing.
+            // The API returns 400 rather than 404 for a well-formed unknown service ID;
+            // this GET takes no other user input, so treat that as absent.
             Err(error) if lookup.rejected_well_formed_ids(&error) => Ok(None),
             Err(error) => Err(self.convert_error_for_lookup(error, lookup)),
         }
@@ -513,9 +508,9 @@ impl CloudClient {
         })
     }
 
-    /// A 409 from a service DELETE: either the service is not stopped or its
-    /// deletion protection is on. A read of the service tells which; when the
-    /// read fails or shows no protection, the conflict is reported as before.
+    /// Disambiguate a DELETE 409 (either not stopped or deletion-protected) by
+    /// reading the service; falls back to the generic conflict error if the read
+    /// fails or shows protection is off.
     async fn service_delete_conflict(
         &self,
         error: clickhouse_cloud_api::Error,
@@ -541,10 +536,9 @@ impl CloudClient {
         }
     }
 
-    /// A 400 from a service DELETE. It names a missing service only once a
-    /// read of the service agrees (#666); for a service that exists, such as
-    /// one still provisioning, it names the state instead (#1226). When the
-    /// read fails too, the original error is reported unchanged.
+    /// Disambiguate a DELETE 400 by reading the service: missing services become
+    /// not-found errors, existing ones (e.g. still provisioning) report their
+    /// state, and a failed read preserves the original error.
     async fn service_delete_bad_request(
         &self,
         error: clickhouse_cloud_api::Error,
@@ -671,8 +665,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// The service's query endpoint, or `None` when the service has none yet.
-    /// Only a 404 means "none": any other failure is reported.
     pub(super) async fn get_query_endpoint_for_binding(
         &self,
         org_id: &str,
@@ -690,9 +682,6 @@ impl CloudClient {
         }
     }
 
-    /// Upsert the endpoint configuration that binds the caller's own key on
-    /// first use (#1043), waiting out key propagation (#658). Everything else
-    /// about the request is the caller's business.
     pub(super) async fn upsert_query_endpoint_binding(
         &self,
         org_id: &str,

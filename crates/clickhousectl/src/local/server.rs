@@ -45,7 +45,6 @@ impl Engine {
         }
     }
 
-    /// The engine's name in human text.
     pub fn label(&self) -> &'static str {
         match self {
             Engine::Clickhouse => "ClickHouse",
@@ -58,26 +57,19 @@ fn default_engine() -> Engine {
     Engine::Clickhouse
 }
 
-/// Metadata saved for each server instance.
-///
-/// `engine` and `container_id` are post-Postgres-support additions and default
-/// to ClickHouse + None so existing `.clickhouse/servers/*.json` files keep
-/// deserializing.
+/// Persisted metadata for a server instance. `engine` and `container_id` default
+/// for compatibility with older ClickHouse metadata files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub name: String,
     /// Active ClickHouse process PID; 0 when stopped or for Postgres.
     pub pid: u32,
     /// Running ClickHouse version like "25.12.5.44", empty when stopped, or
-    /// "postgres:<tag>" for Postgres.
+    /// `"postgres:<tag>"` for Postgres.
     pub version: String,
-    /// ClickHouse version this server was last seen ready on, so a restart
-    /// without `--version` keeps its data dir on that version (issue #1230).
-    /// A start carries the previous value and sets it to `version` only once
-    /// the server answers readiness probes; stopping never changes it, so a
-    /// start that never became ready leaves the previous version recorded.
-    /// Absent for Postgres, for a server never seen ready, and in metadata
-    /// written before this field existed.
+    /// ClickHouse version this server was last seen ready on, preserved across
+    /// stops so a bare restart reuses the data dir's version and a failed start
+    /// never overwrites it. `None` for Postgres or servers never seen ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_version: Option<String>,
     /// Running ClickHouse HTTP port; 0 when stopped or for Postgres.
@@ -93,13 +85,9 @@ pub struct ServerInfo {
 }
 
 impl ServerInfo {
-    /// The ClickHouse version this server's data dir is known to run on: the
-    /// one it was last seen ready on. A version whose start has not been seen
-    /// ready is ignored, including a dead start whose metadata was not yet
-    /// normalized. `None` for Postgres, for a server never seen ready, and for
-    /// anything that is not an exact version (such as a recovered server's
-    /// "unknown"). Only exact versions are returned because the value names a
-    /// directory under `~/.clickhouse/versions/` that `start` executes from.
+    /// The exact ClickHouse version this server's data dir was last seen ready on.
+    /// Non-exact values (e.g. `"unknown"`) are ignored because `start` resolves a
+    /// binary path under `~/.clickhouse/versions/` from this value.
     pub fn clickhouse_data_version(&self) -> Option<&str> {
         if self.engine != Engine::Clickhouse {
             return None;
@@ -112,8 +100,6 @@ impl ServerInfo {
         .then_some(version)
     }
 
-    /// Whether this ClickHouse server runs a version it has not yet been seen
-    /// ready on.
     fn start_unconfirmed(&self) -> bool {
         self.engine == Engine::Clickhouse
             && self.pid != 0
@@ -121,8 +107,6 @@ impl ServerInfo {
             && self.last_version.as_deref() != Some(self.version.as_str())
     }
 
-    /// Record that the running start answered readiness probes: its version
-    /// becomes the one the data dir last ran. Returns whether anything changed.
     fn record_ready(&mut self) -> bool {
         if !self.start_unconfirmed() {
             return false;
@@ -131,9 +115,6 @@ impl ServerInfo {
         true
     }
 
-    /// Record that the ClickHouse process is gone. `last_version` is kept as
-    /// is: it already holds the version last seen ready, so a start that
-    /// never became ready does not move the data dir's version.
     fn record_stopped(&mut self) {
         self.pid = 0;
         self.version.clear();
@@ -142,15 +123,12 @@ impl ServerInfo {
     }
 }
 
-/// A server entry shown in list output — may or may not be running.
 pub struct ServerEntry {
     pub name: String,
     pub running: bool,
     pub info: Option<ServerInfo>,
 }
 
-/// Validate that a server name is safe for use in path operations.
-/// Rejects names containing path separators, `..` components, or null bytes.
 pub fn validate_server_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.contains('/')
@@ -166,29 +144,23 @@ pub fn validate_server_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Directory where server tracking files and data live: .clickhouse/servers/
 fn servers_dir() -> Result<PathBuf> {
     Ok(init::local_dir()?.join("servers"))
 }
 
-/// The one project-wide metadata lock. Lifecycle operations hold this lock
-/// from their final state read through their state-determining write. No code
-/// holding it may acquire an install lock, and metadata helpers with a
-/// `_locked` suffix never acquire it again.
+/// Project-wide metadata lock held from final state read through state mutation.
+/// Lock order: never acquire a version install lock while holding this lock, and
+/// `*_locked` helpers must never re-acquire it.
 ///
-/// Only commands that create servers may create the lock directory
-/// ([`lock_metadata`]). Commands that read, stop or remove existing servers use
-/// [`lock_existing_metadata`], or [`lock_recovered_metadata`] when they also
-/// recover orphans. Both return `None` when the project has no server state
-/// (and, for recovery, nothing running to recover), so they never leave
-/// `.clickhouse/` behind (issue #1077).
+/// Use [`lock_metadata`] only when creating servers; [`lock_existing_metadata`]
+/// and [`lock_recovered_metadata`] return `None` without creating `.clickhouse/`
+/// when no server state (or recoverable orphan) exists.
 pub(crate) struct MetadataLock {
     _file: File,
     dir: PathBuf,
 }
 
 impl MetadataLock {
-    /// Acquire the lock in `dir`, creating the directory first.
     pub(crate) fn acquire_at(dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(dir).map_err(|source| {
             server_lock_error(
@@ -208,17 +180,12 @@ impl MetadataLock {
         })
     }
 
-    /// Acquire the lock in `dir` only if the directory already exists.
-    ///
-    /// There is no separate existence check: opening the lock file is the
-    /// check, so a concurrent `start` that creates the directory is either
-    /// seen (and waited for, through the lock) or ordered after this caller,
-    /// which then correctly observes no servers.
+    /// Acquire the lock only if `dir` already exists, using the lock-file open
+    /// itself as the check to avoid a TOCTOU race with a concurrent `start`.
     pub(crate) fn acquire_existing_at(dir: &Path) -> Result<Option<Self>> {
         Self::open_and_lock(dir)
     }
 
-    /// Open and lock `dir/.metadata.lock`. `None` means `dir` does not exist.
     fn open_and_lock(dir: &Path) -> Result<Option<Self>> {
         let path = dir.join(METADATA_LOCK_FILE);
         let file = match OpenOptions::new()
@@ -253,37 +220,28 @@ impl MetadataLock {
         }))
     }
 
-    /// The `.clickhouse/servers/` directory this lock guards.
     pub(crate) fn servers_dir(&self) -> &Path {
         &self.dir
     }
 }
 
-/// Lock this project's server metadata, creating `.clickhouse/servers/`.
-/// Only for commands that create servers.
 pub(crate) fn lock_metadata() -> Result<MetadataLock> {
     MetadataLock::acquire_at(&servers_dir()?)
 }
 
-/// Lock this project's server metadata if it has any. `None` means the project
-/// has no server state: nothing to read, recover, stop or remove.
 pub(crate) fn lock_existing_metadata() -> Result<Option<MetadataLock>> {
     MetadataLock::acquire_existing_at(&servers_dir()?)
 }
 
-/// Data directory for a ClickHouse server: .clickhouse/servers/<name>/data/.
 pub fn server_data_dir(name: &str) -> Result<PathBuf> {
     Ok(servers_dir()?.join(name).join("data"))
 }
 
-/// Combined stdout/stderr log for a background ClickHouse server.
 pub fn server_log_path(name: &str) -> Result<PathBuf> {
     Ok(servers_dir()?.join(name).join("server.log"))
 }
 
-/// Disk identifier for a Postgres instance: `<name>-pg<major>`. Used in the
-/// metadata filename, the data dir name, and the container name so that
-/// distinct (name, major) pairs never share state.
+/// Disk/container key `<name>-pg<major>` so distinct `(name, major)` pairs stay isolated.
 pub fn pg_instance_key(name: &str, major: &str) -> String {
     format!("{}-pg{}", name, major)
 }
@@ -294,11 +252,8 @@ pub(crate) fn is_pg_instance_key(name: &str) -> bool {
     })
 }
 
-/// Refuse a ClickHouse server name that is a local Postgres instance. Both
-/// engines share `.clickhouse/servers/`, so a ClickHouse command given a
-/// Postgres key would write config into, or delete, its PGDATA (#1296).
-/// Metadata decides when there is any; without it (a crash, or a new name) a
-/// `<name>-pg<major>` key is reserved for Postgres.
+/// Reject a ClickHouse server name that belongs to a Postgres instance (by
+/// metadata, or by reserved `<name>-pg<major>` shape when metadata is absent).
 pub(crate) fn reject_postgres_instance_locked(
     name: &str,
     lock: Option<&MetadataLock>,
@@ -331,20 +286,16 @@ fn reject_postgres_instance(name: &str, info: Option<&ServerInfo>) -> Result<()>
     ))))
 }
 
-/// Join a child name onto the servers directory. Exposed so handlers can
-/// remove a whole `<key>/` wrapper without poking at internals.
 pub fn servers_dir_join(child: &str) -> Result<PathBuf> {
     Ok(servers_dir()?.join(child))
 }
 
-/// Data directory for a Postgres instance.
 pub fn pg_data_dir(name: &str, major: &str) -> Result<PathBuf> {
     Ok(servers_dir()?
         .join(pg_instance_key(name, major))
         .join("data"))
 }
 
-/// Ensure the project-local server and ignore paths exist. Idempotent.
 fn ensure_servers_dir() -> Result<()> {
     let dir = servers_dir()?;
     std::fs::create_dir_all(&dir)?;
@@ -352,15 +303,13 @@ fn ensure_servers_dir() -> Result<()> {
     Ok(())
 }
 
-/// Ensure the data directory for a ClickHouse server exists.
 pub fn ensure_server_data_dir(name: &str) -> Result<()> {
     ensure_servers_dir()?;
     std::fs::create_dir_all(server_data_dir(name)?)?;
     Ok(())
 }
 
-/// Ensure the data directory for a Postgres instance exists. Returns whether
-/// this call created the instance directory, for transactional startup cleanup.
+/// Ensure a Postgres instance's data directory exists; returns whether this call created it.
 pub fn ensure_pg_data_dir(name: &str, major: &str) -> Result<bool> {
     ensure_servers_dir()?;
     let instance_dir = servers_dir()?.join(pg_instance_key(name, major));
@@ -451,10 +400,8 @@ pub(crate) fn try_remove_server_info_locked(name: &str, lock: &MetadataLock) -> 
     sync_directory(&lock.dir, &path)
 }
 
-/// Mark a ClickHouse server as stopped without discarding its metadata.
-///
-/// The PID match avoids overwriting metadata when a newer process was already
-/// recorded before this transition began.
+/// Mark a ClickHouse server stopped while retaining its metadata.
+/// Requires `pid` to match so a stale transition cannot clobber a newer start.
 pub fn mark_server_stopped(name: &str, pid: u32) -> Result<()> {
     let Some(lock) = lock_existing_metadata()? else {
         return Ok(());
@@ -473,8 +420,6 @@ pub(crate) fn mark_server_stopped_locked(name: &str, pid: u32, lock: &MetadataLo
     Ok(())
 }
 
-/// Record that the ClickHouse server started as `pid` became ready, so its
-/// version is the one a later bare restart reuses (issue #1230).
 fn mark_server_ready(name: &str, pid: u32) -> Result<()> {
     let Some(lock) = lock_existing_metadata()? else {
         return Ok(());
@@ -488,10 +433,8 @@ fn mark_server_ready(name: &str, pid: u32) -> Result<()> {
     Ok(())
 }
 
-/// Confirm a running start that has not been seen ready yet, such as one
-/// started with `--no-wait`, if it now answers readiness probes. A start that
-/// does not answer stays unconfirmed, and stopping it keeps the previous
-/// `last_version`.
+/// Lazily confirm an unconfirmed running start (e.g. from `--no-wait`) if it
+/// now answers readiness probes.
 fn confirm_ready_if_answering_locked(info: &mut ServerInfo, lock: &MetadataLock) -> Result<()> {
     if info.start_unconfirmed()
         && is_ready_blocking(info.http_port, info.tcp_port)
@@ -502,7 +445,6 @@ fn confirm_ready_if_answering_locked(info: &mut ServerInfo, lock: &MetadataLock)
     Ok(())
 }
 
-/// The ClickHouse version a project server's data dir last ran, if recorded.
 pub(crate) fn clickhouse_data_version_locked(
     name: &str,
     lock: &MetadataLock,
@@ -511,8 +453,6 @@ pub(crate) fn clickhouse_data_version_locked(
         .and_then(|info| info.clickhouse_data_version().map(str::to_string)))
 }
 
-/// [`clickhouse_data_version_locked`] for callers that must not hold the
-/// metadata lock yet; `None` when the project has no server state.
 pub fn clickhouse_data_version(name: &str) -> Result<Option<String>> {
     match lock_existing_metadata()? {
         Some(lock) => clickhouse_data_version_locked(name, &lock),
@@ -520,12 +460,8 @@ pub fn clickhouse_data_version(name: &str) -> Result<Option<String>> {
     }
 }
 
-/// Engine-aware liveness check.
-///
-/// A ClickHouse PID is only this server's while the process it names still
-/// runs from the server's data directory, where `start` spawned it. A bare
-/// liveness probe would accept whatever process reused the PID after a reboot
-/// or crash, and `stop` would then signal it (issue #1299).
+/// Engine-aware liveness check. ClickHouse PIDs must also still run from the
+/// server's data dir so a reused PID after a crash or reboot is never signalled.
 fn is_alive(info: &ServerInfo, lock: &MetadataLock) -> Result<bool> {
     match info.engine {
         Engine::Clickhouse => Ok(is_server_process(
@@ -572,8 +508,6 @@ pub(crate) fn load_info_locked(name: &str, lock: &MetadataLock) -> Result<Option
     load_info_at(&lock.dir.join(format!("{name}.json")))
 }
 
-/// Find every Postgres instance whose user-facing name is `name`. Returns
-/// one entry per major version that has a metadata file on disk.
 pub(crate) fn find_pg_instances_locked(name: &str, lock: &MetadataLock) -> Result<Vec<ServerInfo>> {
     let prefix = format!("{}-pg", name);
     let dir = match std::fs::read_dir(&lock.dir) {
@@ -610,9 +544,7 @@ pub(crate) fn find_pg_instances_locked(name: &str, lock: &MetadataLock) -> Resul
     Ok(out)
 }
 
-/// The user-facing names of this project's Postgres instances, sorted and
-/// deduplicated across major versions. Reads metadata only, so this never
-/// contacts Docker.
+/// Sorted, deduplicated user-facing Postgres names from metadata only (never contacts Docker).
 pub(crate) fn list_postgres_instance_names_locked(lock: &MetadataLock) -> Result<Vec<String>> {
     let dir = match std::fs::read_dir(&lock.dir) {
         Ok(d) => d,
@@ -640,10 +572,8 @@ pub(crate) fn list_postgres_instance_names_locked(lock: &MetadataLock) -> Result
     Ok(names)
 }
 
-/// The user-facing names of this project's servers of one engine, for shell
-/// completion. Reads metadata without the lock (taking it creates a lock file)
-/// and without liveness checks, so it never writes, scans processes or
-/// contacts Docker. Best effort: an unreadable entry is skipped.
+/// Best-effort server names for shell completion: reads metadata without
+/// taking the lock, checking liveness, or contacting Docker.
 pub(crate) fn completion_server_names(engine: Engine) -> Vec<String> {
     servers_dir()
         .map(|dir| server_names_in(&dir, engine))
@@ -672,10 +602,8 @@ fn server_names_in(dir: &Path, engine: Engine) -> Vec<String> {
     names
 }
 
-/// Load server metadata only if the underlying process/container is alive.
-/// Does not update stale metadata. `list_all_servers` is the single place that
-/// marks ClickHouse entries stopped when their PID is gone, so callers like
-/// `is_server_running` and `resolve_name` can read metadata without side effects.
+/// Load metadata only if the process/container is alive, without normalizing
+/// stale ClickHouse entries (only listing mutates dead entries to stopped).
 fn load_running_info_locked(name: &str, lock: &MetadataLock) -> Result<Option<ServerInfo>> {
     let Some(info) = load_info_locked(name, lock)? else {
         return Ok(None);
@@ -687,21 +615,12 @@ fn load_running_info_locked(name: &str, lock: &MetadataLock) -> Result<Option<Se
     }
 }
 
-/// List all known servers (both running and stopped).
-///
-/// Scans `.clickhouse/servers/*.json` for metadata. Each metadata file is one
-/// entry — for ClickHouse the disk id is the user-facing name; for Postgres
-/// it's `<name>-pg<major>`. Orphaned instances appear once the lock came from
-/// [`lock_recovered_metadata`], which recovers them first.
 pub(crate) fn list_all_servers_locked(lock: &MetadataLock) -> Result<Vec<ServerEntry>> {
     list_all_servers_locked_inner(lock, None, false)
 }
 
-/// List this project's servers of one engine (`Some`) or of both (`None`).
-///
-/// Recovery and liveness checks run only for the selected engine, so a
-/// ClickHouse-only list never contacts Docker and a Postgres-only list never
-/// scans processes.
+/// List this project's servers for `engine` (or both if `None`), isolating
+/// discovery and liveness checks so ClickHouse never contacts Docker and vice versa.
 pub fn list_project_servers(engine: Option<Engine>) -> Result<Vec<ServerEntry>> {
     let Some(lock) = lock_recovered_engine_metadata(engine)? else {
         return Ok(Vec::new());
@@ -709,8 +628,6 @@ pub fn list_project_servers(engine: Option<Engine>) -> Result<Vec<ServerEntry>> 
     list_all_servers_locked_inner(&lock, engine, false)
 }
 
-/// Running servers of one engine in this project. Take `lock` with
-/// [`lock_recovered_engine_metadata`] so that engine's orphans are included.
 pub(crate) fn list_running_engine_servers_locked(
     lock: &MetadataLock,
     engine: Engine,
@@ -776,11 +693,8 @@ fn list_all_servers_locked_inner(
     Ok(entries)
 }
 
-/// List persisted ClickHouse identities, including legacy stopped servers that
-/// have a data directory but predate retained metadata.
-///
-/// Only ClickHouse entries are checked for liveness, and Postgres data
-/// directories are excluded by metadata alone, so this never contacts Docker.
+/// Persisted ClickHouse server names, including legacy data-dir-only stopped
+/// servers. Excludes Postgres by metadata alone so this never contacts Docker.
 pub(crate) fn list_clickhouse_server_names_locked(lock: &MetadataLock) -> Result<Vec<String>> {
     let mut names: Vec<_> = list_all_servers_locked_inner(lock, Some(Engine::Clickhouse), false)?
         .into_iter()
@@ -843,7 +757,6 @@ fn server_entry_locked_with(
     }))
 }
 
-/// List only currently running servers.
 pub(crate) fn list_running_servers_locked(lock: &MetadataLock) -> Result<Vec<ServerInfo>> {
     Ok(list_all_servers_locked(lock)?
         .into_iter()
@@ -852,15 +765,13 @@ pub(crate) fn list_running_servers_locked(lock: &MetadataLock) -> Result<Vec<Ser
         .collect())
 }
 
-/// Best-effort count used only for the informational notice during start.
-/// Counts ClickHouse servers only, so Postgres metadata never contacts Docker.
+/// Best-effort ClickHouse-only running count for start notices (never contacts Docker).
 pub(crate) fn advisory_running_server_count_locked(lock: &MetadataLock) -> usize {
     list_all_servers_locked_inner(lock, Some(Engine::Clickhouse), true)
         .map(|entries| entries.iter().filter(|entry| entry.running).count())
         .unwrap_or_default()
 }
 
-/// Check if a named server is currently running.
 pub fn is_server_running(name: &str) -> Result<bool> {
     let Some(lock) = lock_existing_metadata()? else {
         validate_server_name(name)?;
@@ -873,11 +784,8 @@ pub(crate) fn is_server_running_locked(name: &str, lock: &MetadataLock) -> Resul
     Ok(load_running_info_locked(name, lock)?.is_some())
 }
 
-/// Whether `pid` is a live process whose working directory is `data_dir`.
-///
-/// A process whose working directory cannot be read, such as one owned by
-/// another user, is not treated as ours: it is never signalled, and the server
-/// is reported as not running.
+/// True if `pid` is alive and its cwd is `data_dir`; fails closed when cwd is
+/// unreadable (e.g. another user's process) so it is never signalled.
 fn is_server_process(pid: u32, data_dir: &Path) -> bool {
     if !is_process_alive(pid) {
         return false;
@@ -895,8 +803,6 @@ fn is_process_alive(pid: u32) -> bool {
     pid != 0 && i32::try_from(pid).is_ok_and(|pid| unsafe { libc::kill(pid, 0) == 0 })
 }
 
-/// Send a signal to a process and return an error if the signal could not be delivered
-/// (e.g. EPERM from a process owned by another user).
 fn send_signal(pid: u32, signal: i32) -> Result<()> {
     // A PID beyond `i32` would wrap to a negative value, which `kill` reads as
     // a process group, or as every process for -1.
@@ -918,14 +824,9 @@ fn send_signal(pid: u32, signal: i32) -> Result<()> {
     }
 }
 
-/// How long a SIGTERM is given before the escalation to SIGKILL: the 500 ms
-/// grace period and the 2 s extension the fixed sleeps used to add up to.
 const TERM_TIMEOUT: Duration = Duration::from_millis(2500);
-/// How long a SIGKILLed process is given to be reaped before it is reported as
-/// still running.
 const KILL_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// Poll until `pid` is gone, returning whether it went within `timeout`.
 fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -939,30 +840,19 @@ fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
     }
 }
 
-/// The direct children of `pid`, read while it is still alive.
-///
-/// The ClickHouse watchdog forwards SIGHUP, SIGINT, SIGQUIT and SIGTERM to the
-/// server it supervises, but a SIGKILL it cannot catch leaves that server
-/// running: the kernel reparents it to init and it keeps holding the ports and
-/// the data directory (issue #664). So the escalation path has to kill the pair,
-/// and it has to read the children before the parent dies, because afterwards
-/// the relation is gone. A process-group kill is not an alternative:
-/// `Command::spawn` leaves the watchdog in clickhousectl's own process group.
 fn child_pids(pid: u32) -> std::io::Result<Vec<u32>> {
     super::procinfo::child_pids(pid)
 }
 
-/// Attempt to terminate a process: SIGTERM, wait, SIGKILL if needed, then verify exit.
+/// Terminate `pid` via SIGTERM, escalating to SIGKILL on timeout.
 ///
-/// `pid` is normally a watchdog, which stops the server it supervises with it.
-/// That holds for the SIGTERM it forwards, but not for a SIGKILL, so the
-/// escalation path signals the supervised processes too and reports success only
-/// once every one of them is gone.
+/// ClickHouse's watchdog forwards SIGTERM to its supervised server, but SIGKILL
+/// leaves the server orphaned (and `Command::spawn` keeps it in our process
+/// group, ruling out a process-group kill), so we snapshot children before
+/// SIGKILLing the parent and verify all of them exit.
 fn kill_process(pid: u32) -> Result<()> {
     send_signal(pid, libc::SIGTERM)?;
 
-    // A watchdog that takes the SIGTERM passes it to the server and exits with
-    // it, so waiting on the watchdog waits on the pair.
     let term_timeout =
         crate::timing::duration_override(crate::timing::TERM_TIMEOUT_ENV, TERM_TIMEOUT);
     if wait_for_exit(pid, term_timeout) {
@@ -972,12 +862,9 @@ fn kill_process(pid: u32) -> Result<()> {
     kill_escalated(pid, child_pids(pid))
 }
 
-/// The SIGKILL half of [`kill_process`], given the children of `pid` read
-/// while it was still alive.
-///
-/// When the children could not be read, `pid` is still killed, but the result
-/// is an error: a server the watchdog supervised may have survived it, and
-/// reporting success would hide exactly that (issue #1301).
+/// SIGKILL `pid` and its pre-snapshotted children. If the child snapshot
+/// failed, `pid` is still killed but an error is returned because a supervised
+/// server may have survived.
 fn kill_escalated(pid: u32, supervised: std::io::Result<Vec<u32>>) -> Result<()> {
     send_signal(pid, libc::SIGKILL)?;
     let supervised = match supervised {
@@ -1016,12 +903,8 @@ fn kill_escalated(pid: u32, supervised: std::io::Result<Vec<u32>>) -> Result<()>
 }
 
 /// Stop a running server by name.
-///
-/// * ClickHouse: SIGTERM (then SIGKILL on timeout); metadata is retained with
-///   PID 0 so the stopped instance remains discoverable.
-/// * Postgres: stops the container only — does **not** remove it, and keeps
-///   the metadata file so a subsequent `start` resumes the same container
-///   (preserving the password and any other PGDATA-encoded settings).
+/// ClickHouse metadata is kept with PID 0; Postgres containers are stopped
+/// without removal so `start` can resume with the same PGDATA/env.
 pub fn kill_server(name: &str) -> Result<()> {
     let Some(lock) = lock_existing_metadata()? else {
         validate_server_name(name)?;
@@ -1048,15 +931,11 @@ pub(crate) fn kill_server_locked(name: &str, lock: &MetadataLock) -> Result<()> 
                 ))
             })?;
             docker::stop_blocking(id)?;
-            // Metadata + container preserved so `start` can resume.
         }
     }
     Ok(())
 }
 
-/// Resolve the server name: use provided name, "default" if none and no default running,
-/// or generate a random name if "default" is already running.
-/// Returns an error if the provided name contains path traversal characters.
 pub fn resolve_name(name: Option<&str>) -> Result<String> {
     match lock_existing_metadata()? {
         Some(lock) => resolve_name_locked(name, &lock),
@@ -1121,7 +1000,6 @@ fn unique_generated_name_locked(tag: &str, lock: &MetadataLock) -> Result<String
     unreachable!("a finite metadata directory cannot exhaust generated names")
 }
 
-/// Wait a moment after spawn and check if the child exited immediately.
 pub async fn check_spawn_health(
     child: &mut std::process::Child,
     name: &str,
@@ -1177,8 +1055,6 @@ async fn stop_starting_child(
     mark_server_stopped(name, pid).map_err(|e| e.to_string())
 }
 
-/// ClickHouse readiness: the TCP port accepts connections and `/ping` on the
-/// HTTP port answers `Ok.`.
 struct ReadinessProbe {
     client: reqwest::Client,
     health_url: String,
@@ -1220,8 +1096,6 @@ impl ReadinessProbe {
     }
 }
 
-/// [`ReadinessProbe`] for synchronous callers that inspect a running server,
-/// such as `list` and `stop`.
 fn is_ready_blocking(http_port: u16, tcp_port: u16) -> bool {
     use std::io::Read;
     use std::net::ToSocketAddrs;
@@ -1259,9 +1133,8 @@ fn is_ready_blocking(http_port: u16, tcp_port: u16) -> bool {
         && body.trim() == "Ok."
 }
 
-/// Wait for a `--foreground` server to exit, recording it as ready once it
-/// answers readiness probes. A child that exits before that never moves the
-/// version its data dir last ran (issue #1230).
+/// Wait for a `--foreground` server to exit, recording `last_version` once it
+/// answers readiness probes so an early crash leaves the previous version intact.
 pub async fn wait_for_foreground_exit(
     child: &mut std::process::Child,
     name: &str,
@@ -1283,7 +1156,6 @@ pub async fn wait_for_foreground_exit(
     child.wait().map_err(|e| Error::Exec(e.to_string()))
 }
 
-/// Wait until ClickHouse responds to HTTP health checks and accepts TCP connections.
 pub async fn wait_for_server_ready(
     child: &mut std::process::Child,
     name: &str,
@@ -1320,8 +1192,7 @@ pub async fn wait_for_server_ready(
         }
 
         if probe.ready().await {
-            // Best effort: a later `list`, `status` or `stop` confirms a
-            // running server that answers the same probes.
+            // Best effort: later `list`/`status`/`stop` calls confirm answering servers.
             let _ = mark_server_ready(name, child.id());
             return Ok(());
         }
@@ -1357,14 +1228,11 @@ pub async fn wait_for_server_ready(
 /// at once, so only a listener (perhaps with a full backlog) gets this far.
 const PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Check if a TCP port is free for a server that listens on loopback, as
-/// ClickHouse does on both `127.0.0.1` and `::1`.
+/// Check if `port` is free on loopback (`127.0.0.1` and `::1`).
 ///
-/// The bind alone is not enough (#1229): std sets `SO_REUSEADDR`, so on macOS
-/// it succeeds over a listener on `0.0.0.0`, `::` or `::1`. A connect to each
-/// loopback address finds those listeners on every platform, while the
-/// `SO_REUSEADDR` bind still ignores the `TIME_WAIT` sockets a just-stopped
-/// server leaves behind.
+/// `TcpListener::bind` alone is insufficient on macOS because std sets
+/// `SO_REUSEADDR`, allowing binds over `0.0.0.0`, `::`, or `::1` listeners;
+/// probing both loopback addresses catches them while still ignoring `TIME_WAIT`.
 pub(crate) fn is_port_available(port: u16) -> bool {
     if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
         return false;
@@ -1373,8 +1241,7 @@ pub(crate) fn is_port_available(port: u16) -> bool {
         && !is_loopback_listener(std::net::Ipv6Addr::LOCALHOST.into(), port)
 }
 
-/// True when something accepts, or silently holds, a connection to `ip:port`.
-/// A refusal, or a host without that loopback address, means nothing listens.
+/// True if connecting to `ip:port` succeeds or times out (refusal/unreachable means no listener).
 fn is_loopback_listener(ip: std::net::IpAddr, port: u16) -> bool {
     let addr = std::net::SocketAddr::new(ip, port);
     match std::net::TcpStream::connect_timeout(&addr, PORT_PROBE_TIMEOUT) {
@@ -1383,8 +1250,8 @@ fn is_loopback_listener(ip: std::net::IpAddr, port: u16) -> bool {
     }
 }
 
-/// Refuse one port for both listeners. Only one of them can bind it, and the
-/// readiness probe would then pass against the HTTP listener alone (#1452).
+/// Reject identical HTTP and TCP ports; otherwise only one binds and readiness
+/// probes would pass against the HTTP listener alone.
 pub(crate) fn reject_equal_ports(http_port: Option<u16>, tcp_port: Option<u16>) -> Result<()> {
     match (http_port, tcp_port) {
         (Some(http), Some(tcp)) if http == tcp => Err(Error::usage(
@@ -1398,8 +1265,6 @@ pub(crate) fn reject_equal_ports(http_port: Option<u16>, tcp_port: Option<u16>) 
     }
 }
 
-/// `default` if usable, else the first usable port in the 100 above it. A port
-/// the other listener has claimed is never usable.
 fn pick_port(default: u16, claimed: Option<u16>, available: &impl Fn(u16) -> bool) -> Option<u16> {
     let usable = |port: u16| Some(port) != claimed && available(port);
     if usable(default) {
@@ -1408,11 +1273,8 @@ fn pick_port(default: u16, claimed: Option<u16>, available: &impl Fn(u16) -> boo
     (default.saturating_add(1)..=default.saturating_add(101)).find(|&port| usable(port))
 }
 
-/// Resolve the HTTP and TCP ports to use.
-/// If explicit ports are given, use them as-is.
-/// Otherwise, try defaults (8123/9000) and auto-assign free ports if they're taken.
-/// Returns (http_port, tcp_port, auto_assigned) where auto_assigned is true if
-/// we picked non-default ports.
+/// Resolve HTTP/TCP ports; returns `(http_port, tcp_port, auto_assigned)` where
+/// `auto_assigned` indicates non-default ports were chosen.
 pub fn resolve_ports(http_port: Option<u16>, tcp_port: Option<u16>) -> Result<(u16, u16, bool)> {
     resolve_ports_with(http_port, tcp_port, is_port_available)
 }
@@ -1431,7 +1293,6 @@ fn resolve_ports_with(
         }
     }
 
-    // An omitted port skips the one the other listener uses, explicit or not.
     let http = match http_port {
         Some(port) => port,
         None => pick_port(DEFAULT_HTTP_PORT, tcp_port, &available)
@@ -1449,7 +1310,6 @@ fn resolve_ports_with(
     Ok((http, tcp, auto_assigned))
 }
 
-/// Format a timestamp for now.
 pub fn now_timestamp() -> String {
     let duration = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1457,14 +1317,8 @@ pub fn now_timestamp() -> String {
     format!("{}", duration.as_secs())
 }
 
-/// Recover orphaned servers for the current project via process discovery.
-///
-/// Scans for running ClickHouse processes whose cwd matches this project's
-/// `.clickhouse/servers/<name>/data/` path. If a process is found that has no
-/// metadata file, a new `ServerInfo` is saved so it appears in `clickhouse list`
-/// and can be managed normally. The recovered `pid` is the one discovery
-/// reports, so it is the process `stop` has to signal — the watchdog when the
-/// server has one — exactly as if `clickhouse start` had written it.
+/// Recover orphaned ClickHouse/Postgres instances for the current project into
+/// metadata (recording the discovered watchdog PID so `stop` signals it).
 pub fn recover_current_project_servers() -> Result<()> {
     lock_recovered_metadata().map(drop)
 }
@@ -1473,7 +1327,6 @@ pub(crate) fn recover_current_project_servers_locked(lock: &MetadataLock) -> Res
     recover_current_project_engine_locked(lock, None)
 }
 
-/// Recover orphans of one engine (`Some`) or of both (`None`).
 fn recover_current_project_engine_locked(
     lock: &MetadataLock,
     engine: Option<Engine>,
@@ -1481,14 +1334,9 @@ fn recover_current_project_engine_locked(
     recover_engine_from_discovered_locked(&engine_processes(engine), lock, engine)
 }
 
-/// The ClickHouse process scan an engine's discovery needs: none for Postgres,
-/// whose instances are found through Docker.
-///
-/// Recovery is best-effort: the project's metadata stays authoritative, so a
-/// process table that cannot be read recovers nothing rather than failing
-/// every command. The guards that must not mistake "could not look" for
-/// "nothing is running" read the scan's error themselves
-/// ([`servers_using_version`], [`list_all_servers_global`]).
+/// Best-effort ClickHouse process scan for orphan recovery (skipped for Postgres).
+/// Scan failures recover nothing rather than failing commands; callers that must
+/// not treat scan errors as "nothing running" call `discover_clickhouse_processes` directly.
 fn engine_processes(engine: Option<Engine>) -> Vec<discovery::DiscoveredProcess> {
     match engine {
         Some(Engine::Postgres) => Vec::new(),
@@ -1496,7 +1344,6 @@ fn engine_processes(engine: Option<Engine>) -> Vec<discovery::DiscoveredProcess>
     }
 }
 
-/// [`recover_current_project_engine_locked`] over an already-completed process scan.
 fn recover_engine_from_discovered_locked(
     processes: &[discovery::DiscoveredProcess],
     lock: &MetadataLock,
@@ -1511,29 +1358,20 @@ fn recover_engine_from_discovered_locked(
     }
 }
 
-/// Lock this project's server metadata and recover orphaned servers into it.
-///
-/// Deleting `.clickhouse/` does not stop a server, so a project without server
-/// state still runs discovery. Only when that finds an instance this project
-/// owns are `.clickhouse/servers/` created, locked and recovered into, exactly
-/// as if the state had been there. `None` means there is no server state and
-/// nothing to recover, and then nothing is created (issue #1077).
+/// Lock project metadata and recover orphans. Runs discovery even when
+/// `.clickhouse/` is absent, creating it only if an orphan is found (`None` otherwise).
 pub(crate) fn lock_recovered_metadata() -> Result<Option<MetadataLock>> {
     lock_recovered_engine_metadata(None)
 }
 
-/// [`lock_recovered_metadata`] for one engine (`Some`) or both (`None`).
-///
-/// Discovery and recovery run only for the selected engine, so a
-/// ClickHouse-only lookup never contacts Docker and a Postgres-only one never
-/// scans processes.
+/// Engine-scoped [`lock_recovered_metadata`]: avoids contacting Docker for
+/// ClickHouse-only lookups and avoids process scans for Postgres-only ones.
 pub(crate) fn lock_recovered_engine_metadata(
     engine: Option<Engine>,
 ) -> Result<Option<MetadataLock>> {
     lock_recovered_metadata_from(&engine_processes(engine), engine)
 }
 
-/// [`lock_recovered_engine_metadata`] over an already-completed process scan.
 fn lock_recovered_metadata_from(
     processes: &[discovery::DiscoveredProcess],
     engine: Option<Engine>,
@@ -1557,8 +1395,6 @@ fn lock_recovered_metadata_from(
     Ok(Some(lock))
 }
 
-/// Lock the metadata in `dir`. When `dir` is absent, `recoverable` decides
-/// whether there is anything to recover; only then is `dir` created.
 fn lock_metadata_if_recoverable_at(
     dir: &Path,
     recoverable: impl FnOnce() -> Result<bool>,
@@ -1573,34 +1409,27 @@ fn lock_metadata_if_recoverable_at(
     MetadataLock::acquire_at(dir).map(Some)
 }
 
-/// The canonical project root, as recorded in recovered metadata and in the
-/// Postgres containers' project label.
 pub(crate) fn current_project_dir() -> Result<String> {
     Ok(init::project_root()?.dir.display().to_string())
 }
 
-/// The discovered ClickHouse processes started from `current_dir`.
 fn current_project_processes<'a>(
     processes: &'a [discovery::DiscoveredProcess],
     current_dir: &'a str,
 ) -> impl Iterator<Item = &'a discovery::DiscoveredProcess> {
-    processes.iter().filter(move |proc| {
-        // Canonicalize the discovered project root for comparison
-        match Path::new(&proc.project_root).canonicalize() {
+    processes.iter().filter(
+        move |proc| match Path::new(&proc.project_root).canonicalize() {
             Ok(root) => root.display().to_string() == current_dir,
             Err(_) => proc.project_root == current_dir,
-        }
-    })
+        },
+    )
 }
 
-/// Recovery over an already-completed process scan, so a caller that also needs
-/// the global view scans the process table once.
 fn recover_from_discovered_locked(
     processes: &[discovery::DiscoveredProcess],
     lock: &MetadataLock,
 ) -> Result<()> {
     recover_clickhouse_from_discovered_locked(processes, lock)?;
-    // Also recover orphaned Postgres containers belonging to this project.
     docker::recover_project_postgres_blocking(&current_project_dir()?, lock)
 }
 
@@ -1641,7 +1470,6 @@ fn recover_clickhouse_info_locked(info: &ServerInfo, lock: &MetadataLock) -> Res
     Ok(())
 }
 
-/// A server entry for global listing — always running (discovered via process inspection).
 pub struct GlobalServerEntry {
     pub name: String,
     pub pid: u32,
@@ -1653,11 +1481,8 @@ pub struct GlobalServerEntry {
     pub container_id: Option<String>,
 }
 
-/// List all running ClickHouse servers across all projects via process discovery.
-/// (Postgres containers are not currently merged in — a future change will add
-/// `docker ps` based discovery here as well.)
-///
-/// A process table that cannot be read is an error, not an empty list.
+/// List running ClickHouse servers across all projects via process discovery
+/// (ClickHouse only; a failed process-table scan returns `Err`).
 pub fn list_all_servers_global() -> Result<Vec<GlobalServerEntry>> {
     let processes = discovery::discover_clickhouse_processes().map_err(Error::ProcessScan)?;
     Ok(global_entries(&processes))
@@ -1679,44 +1504,33 @@ fn global_entries(processes: &[discovery::DiscoveredProcess]) -> Vec<GlobalServe
         .collect()
 }
 
-/// A running server that occupies an installed ClickHouse version, wherever it
-/// was started from. Produced by [`servers_using_version`] for `local remove`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionUser {
     pub name: String,
-    /// Project root the server was started from.
     pub project: String,
     pub pid: u32,
-    /// True when the server belongs to the current project, so its metadata is
-    /// reachable and [`kill_server`] can keep it consistent. Servers in other
-    /// projects can only be stopped by PID, like `clickhouse stop --global`.
+    /// True if this server belongs to the current project (so [`kill_server`] can
+    /// update its metadata); other projects' servers can only be stopped by PID.
     pub current_project: bool,
 }
 
-/// The running servers that occupy a version, as far as they could be found.
 #[derive(Debug)]
 pub struct VersionUsers {
     pub users: Vec<VersionUser>,
-    /// Why the process table could not be read. `users` then holds only what
-    /// this project's metadata knows, and servers in other projects may be
-    /// missing from it, so the caller must not treat it as complete.
+    /// Set if process discovery failed; `users` then reflects only current-project
+    /// metadata and must not be treated as complete.
     pub scan_error: Option<std::io::Error>,
 }
 
-/// Every running server — in this project and in every other project — that is
-/// running `version`.
-///
-/// `local remove` deletes a binary that running servers hold open, so the guard
-/// has to see past the current project's metadata (issue #600).
+/// Running ClickHouse servers across all projects that use `version`
+/// (used by `local remove` to avoid deleting a binary held open elsewhere).
 pub fn servers_using_version(version: &str) -> Result<VersionUsers> {
     servers_using_version_from(
         discovery::discover_clickhouse_processes(),
         version,
         |processes| {
-            // Recover orphans first so a server whose metadata file is missing
-            // is still counted as this project's.
-            // Only ClickHouse servers hold a version's binary open, so
-            // Postgres is never consulted and Docker never contacted.
+            // Recover ClickHouse orphans first so missing metadata is still counted;
+            // Postgres never holds a ClickHouse binary open, so avoid Docker.
             match lock_recovered_metadata_from(processes, Some(Engine::Clickhouse))? {
                 Some(lock) => list_running_engine_servers_locked(&lock, Engine::Clickhouse),
                 None => Ok(Vec::new()),
@@ -1725,15 +1539,11 @@ pub fn servers_using_version(version: &str) -> Result<VersionUsers> {
     )
 }
 
-/// [`servers_using_version`] over an already-completed process scan, with the
-/// project's running servers read by `project_servers` from that same scan.
 fn servers_using_version_from(
     scan: std::io::Result<Vec<discovery::DiscoveredProcess>>,
     version: &str,
     project_servers: impl FnOnce(&[discovery::DiscoveredProcess]) -> Result<Vec<ServerInfo>>,
 ) -> Result<VersionUsers> {
-    // One process scan feeds both sources, so the guard reads the process
-    // table once.
     let (processes, scan_error) = match scan {
         Ok(processes) => (processes, None),
         Err(error) => (Vec::new(), Some(error)),
@@ -1745,17 +1555,10 @@ fn servers_using_version_from(
     })
 }
 
-/// Merge project-scoped metadata with global process discovery and select the
-/// servers running `version`.
-///
-/// Both sources are consulted because each covers a gap in the other: metadata
-/// is project-scoped but survives a failed process scan, while discovery spans
-/// projects but depends on reading the process table. The same server appears in
-/// both, so entries are de-duplicated by PID: when the watchdog is resolved,
-/// metadata for a running server carries the live PID of the discovered
-/// process, because discovery reports the supervising watchdog that
-/// `clickhouse start` recorded (issue #664). Identity is the fallback, so a server
-/// whose watchdog only one of the two sources resolved is still listed once.
+/// Merge current-project metadata with global process discovery for `version`.
+/// Both sources are needed (metadata survives scan failures; discovery spans
+/// projects). Deduplicates by PID, falling back to `(name, project)` when only
+/// one source resolved the watchdog PID.
 pub(crate) fn select_version_users(
     project_servers: &[ServerInfo],
     global: &[GlobalServerEntry],
@@ -1779,9 +1582,6 @@ pub(crate) fn select_version_users(
         if entry.version.as_deref() != Some(version) {
             continue;
         }
-        // `(name, project)` names a server uniquely, so it settles the case
-        // the PID cannot: a heuristic that resolved the watchdog on one side
-        // only would otherwise list the same server twice.
         if users.iter().any(|user| {
             user.pid == entry.pid || (user.name == entry.name && user.project == entry.project)
         }) {
@@ -1798,8 +1598,6 @@ pub(crate) fn select_version_users(
     users
 }
 
-/// Name the blocking servers for the `VersionInUse` error, so a server in
-/// another project is identifiable from the message alone.
 pub(crate) fn describe_version_users(users: &[VersionUser]) -> String {
     users
         .iter()
@@ -1808,8 +1606,6 @@ pub(crate) fn describe_version_users(users: &[VersionUser]) -> String {
         .join(", ")
 }
 
-/// Kill a server found via global process discovery.
-/// Takes a PID directly and kills it, without requiring local metadata.
 pub fn kill_server_by_pid(pid: u32) -> Result<()> {
     if !is_process_alive(pid) {
         return Err(Error::ServerNotRunning(format!("PID {}", pid)));
@@ -1818,14 +1614,8 @@ pub fn kill_server_by_pid(pid: u32) -> Result<()> {
     kill_process(pid)
 }
 
-/// Make sure the server discovered at `pid` is no longer running, for
-/// `local remove --force` stopping a blocker in another project.
-///
-/// Unlike [`kill_server_by_pid`], a process that has already exited is not an
-/// error: the discovery scan and this call are separated by other blockers
-/// being stopped, and a server that went away on its own is exactly the state
-/// the removal is after. `clickhouse stop --global` keeps the strict variant, where
-/// a PID that vanished since the listing is worth telling the user about.
+/// Stop `pid` if still running, treating an already-exited PID as success
+/// (used by `local remove --force`, where blockers may exit between scan and stop).
 pub fn ensure_stopped_by_pid(pid: u32) -> Result<()> {
     match kill_server_by_pid(pid) {
         Err(Error::ServerNotRunning(_)) => Ok(()),
@@ -1879,7 +1669,6 @@ mod tests {
         );
         assert_eq!(server_names_in(dir.path(), Engine::Postgres), ["dev"]);
         assert!(server_names_in(&dir.path().join("missing"), Engine::Clickhouse).is_empty());
-        // Reading names never creates the lock file.
         assert!(!dir.path().join(METADATA_LOCK_FILE).exists());
     }
 
@@ -1892,7 +1681,6 @@ mod tests {
         };
         let clickhouse = test_info(0, "26.8.1.922");
 
-        // Metadata decides, whatever the name looks like.
         for name in ["dev-pg17", "dev"] {
             let error = reject_postgres_instance(name, Some(&postgres)).unwrap_err();
             let Error::Usage(error) = error else {
@@ -1907,7 +1695,6 @@ mod tests {
             reject_postgres_instance(name, Some(&clickhouse)).unwrap();
         }
 
-        // Without metadata a `<name>-pg<major>` key is reserved for Postgres.
         let error = reject_postgres_instance("old-pg16", None).unwrap_err();
         let Error::Usage(error) = error else {
             panic!("{error:?}");
@@ -1933,14 +1720,11 @@ mod tests {
             Some("26.8.1.922")
         );
         assert_eq!(info("", None).clickhouse_data_version(), None);
-        // A start not yet seen ready, alive or dead, does not count.
         assert_eq!(
             info("26.9.1.585", Some("26.8.1.922")).clickhouse_data_version(),
             Some("26.8.1.922")
         );
         assert_eq!(info("26.9.1.585", None).clickhouse_data_version(), None);
-        // The value names a directory `start` executes from, so anything but
-        // an exact version is ignored.
         for not_exact in ["unknown", "latest", "26.8", "../../bin/26.8.1.922"] {
             assert_eq!(
                 info("", Some(not_exact)).clickhouse_data_version(),
@@ -1969,7 +1753,6 @@ mod tests {
             postgres("app-pg17"),
             postgres("app-pg18"),
             postgres("default-pg18"),
-            // A ClickHouse server whose name looks like a Postgres key.
             ServerInfo {
                 name: "legacy-pg1".into(),
                 ..test_info(0, "26.8.1.922")
@@ -1998,15 +1781,12 @@ mod tests {
         };
         let saved = || load_info_locked("default", &lock).unwrap().unwrap();
 
-        // Stopped, or found dead, before it was seen ready: the data dir's
-        // version stays where it was.
         save_server_info_locked(&starting(41), &lock).unwrap();
         mark_server_stopped_locked("default", 41, &lock).unwrap();
         assert_eq!(saved().pid, 0);
         assert_eq!(saved().version, "");
         assert_eq!(saved().clickhouse_data_version(), Some("26.8.1.1760"));
 
-        // Seen ready, then stopped: the version it ran is recorded.
         let mut info = starting(42);
         assert!(info.record_ready());
         assert!(!info.record_ready(), "a confirmed start changes nothing");
@@ -2014,12 +1794,10 @@ mod tests {
         mark_server_stopped_locked("default", 42, &lock).unwrap();
         assert_eq!(saved().clickhouse_data_version(), Some("26.9.1.585"));
 
-        // A new server whose first start fails records no version.
         save_server_info_locked(&test_info(43, "26.9.1.585"), &lock).unwrap();
         mark_server_stopped_locked("default", 43, &lock).unwrap();
         assert_eq!(saved().clickhouse_data_version(), None);
 
-        // Neither a stopped server nor Postgres has a start to confirm.
         assert!(!saved().record_ready());
         assert!(
             !ServerInfo {
@@ -2079,7 +1857,6 @@ mod tests {
 
     #[test]
     fn server_info_legacy_json_deserializes_as_clickhouse() {
-        // Legacy JSON written before the engine field existed.
         let legacy = r#"{
             "name": "default",
             "pid": 12345,
@@ -2139,7 +1916,6 @@ mod tests {
 
         let error = load_info_at(&path).unwrap_err();
         assert!(matches!(error, Error::ServerMetadataParse { .. }));
-        // serde's own diagnostic is carried along with the path.
         let source = std::error::Error::source(&error).unwrap().to_string();
         assert!(error.to_string().contains(&source));
         assert!(error.to_string().contains("default.json"));
@@ -2277,8 +2053,6 @@ mod tests {
         let processes = [
             process(project.path(), "default"),
             process(other.path(), "elsewhere"),
-            // A project directory that no longer canonicalizes still matches
-            // by its recorded path.
             process(Path::new("/nonexistent/project"), "gone"),
         ];
 
@@ -2548,8 +2322,6 @@ mod tests {
         assert!(!is_process_alive(u32::MAX));
     }
 
-    /// A `sleep` run from `<servers dir>/<name>/data`, as `start` runs a
-    /// server, killed on drop.
     struct ServerProcess(std::process::Child);
 
     impl ServerProcess {
@@ -2581,8 +2353,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let lock = MetadataLock::acquire_at(directory.path()).unwrap();
         std::fs::create_dir_all(directory.path().join("default/data")).unwrap();
-        // A live process that does not run from the data dir: the shape of a
-        // PID reused after a reboot.
         let unrelated = ServerProcess::spawn(directory.path(), "elsewhere");
         save_server_info_locked(&test_info(unrelated.pid(), "25.12.1.1"), &lock).unwrap();
 
@@ -2605,7 +2375,6 @@ mod tests {
         save_server_info_locked(&test_info(server.pid(), "25.12.1.1"), &lock).unwrap();
 
         assert!(is_server_running_locked("default", &lock).unwrap());
-        // Another server's data dir is not this one's.
         let mut other = test_info(server.pid(), "25.12.1.1");
         other.name = "other".into();
         std::fs::create_dir_all(directory.path().join("other/data")).unwrap();
@@ -2684,7 +2453,6 @@ mod tests {
         assert_ne!(http, tcp);
         assert!(auto_assigned);
 
-        // The search past a busy default skips the claimed port too.
         let (http, tcp, _) = resolve_ports_with(None, Some(DEFAULT_HTTP_PORT + 1), |port| {
             port != DEFAULT_HTTP_PORT
         })
@@ -2712,10 +2480,8 @@ mod tests {
         );
     }
 
-    /// A listener on either loopback address ClickHouse binds makes the port
-    /// unavailable, not just an exact `127.0.0.1` listener (#1229). Wildcard
-    /// listeners take the same connect path, but binding `0.0.0.0` here would
-    /// raise the macOS firewall prompt on every test run.
+    /// Wildcard listeners (`0.0.0.0`/`::`) take the same connect path, but aren't
+    /// bound here to avoid triggering the macOS firewall prompt on every test run.
     #[test]
     fn port_with_any_loopback_listener_is_unavailable() {
         use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
@@ -2728,9 +2494,7 @@ mod tests {
             assert!(!is_port_available(ipv6.local_addr().unwrap().port()));
         }
 
-        // A freed port is free again, so a refused probe is not a listener.
-        // Concurrent tests may take any one freed ephemeral port, so it is
-        // enough that one of several fresh candidates reads as free.
+        // Retry across a few ephemeral ports in case a parallel test claims one.
         let any_freed_port_is_available = (0..8).any(|_| {
             let freed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let port = freed.local_addr().unwrap().port();
@@ -2740,11 +2504,6 @@ mod tests {
         assert!(any_freed_port_is_available);
     }
 
-    // ── ensure_stopped_by_pid (issue #600) ─────────────────────────────
-
-    /// A PID that certainly belonged to a process and certainly has exited:
-    /// the fake server `local remove` discovered but which quit before
-    /// `--force` reached it.
     fn exited_pid() -> u32 {
         let mut child = std::process::Command::new("sh")
             .arg("-c")
@@ -2766,10 +2525,6 @@ mod tests {
         ensure_stopped_by_pid(pid).expect("an already-exited blocker must not abort the removal");
     }
 
-    // ── kill_process escalation (issue #664) ───────────────────────────
-
-    /// SIGKILLs whatever the escalation test still owns, so a failed
-    /// assertion cannot leak a sleeping process.
     struct KillOnDrop(Vec<u32>);
 
     impl Drop for KillOnDrop {
@@ -2782,13 +2537,9 @@ mod tests {
         }
     }
 
-    /// A stand-in for a watchdog started with `CLICKHOUSE_WATCHDOG_NO_FORWARD=1`:
-    /// it ignores SIGTERM and supervises a child that a SIGKILL to the parent
-    /// would leave running. Double-forked so both processes belong to init and
-    /// are reaped, instead of lingering as zombies of the test process, which
-    /// `kill(pid, 0)` cannot tell from a running server.
-    ///
-    /// Returns `(watchdog, supervised server)`.
+    /// Spawn a `(watchdog, child)` pair that ignores SIGTERM.
+    /// Double-forked so init reaps both processes instead of leaving zombies of
+    /// the test runner, which `kill(pid, 0)` cannot distinguish from live processes.
     fn spawn_sigterm_ignoring_pair() -> (u32, u32) {
         use std::io::BufRead;
 
@@ -2887,8 +2638,6 @@ mod tests {
         assert!(result.users.is_empty());
     }
 
-    // ── select_version_users / describe_version_users (issue #600) ──────
-
     fn named_info(name: &str, pid: u32, version: &str, project: &str) -> ServerInfo {
         ServerInfo {
             name: name.into(),
@@ -2967,10 +2716,6 @@ mod tests {
 
     #[test]
     fn one_server_reported_under_two_pids_is_still_listed_once() {
-        // Discovery resolved the watchdog and the metadata file still carries
-        // the supervised child (written before this CLI version, or by a
-        // recovery that could not read the parent), so the PIDs differ while
-        // the server is one and the same.
         let users = select_version_users(
             &[named_info("default", 4211, "26.9.1.217", "/here")],
             &[global_entry("default", 4210, Some("26.9.1.217"), "/here")],

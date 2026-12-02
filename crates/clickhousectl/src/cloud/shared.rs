@@ -8,14 +8,11 @@ use clickhouse_cloud_api::models::{IpAccessListEntry, ResourceTagsV1};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-/// Resolve the shared cloud organization scope lazily.
 pub(super) async fn resolve_org_id(client: &CloudClient) -> CloudResult<String> {
     client.resolve_organization_id().await
 }
 
-/// Collapses repeated states while a command polls, so a long wait prints
-/// one line per transition (or every probe when `verbose`). The lines go to
-/// stderr through the crate's non-panicking `eprintln!` (see `crate::stdout`).
+/// Emits a progress line only on state transitions unless `verbose` is set.
 #[derive(Default)]
 pub(super) struct PollProgress {
     previous_state: Option<String>,
@@ -29,34 +26,24 @@ impl PollProgress {
     }
 }
 
-/// Gap between probes while a command waits on a Cloud resource. Callers
-/// resolve their own `crate::timing` override of it into [`Wait::interval`].
+/// Default poll interval for Cloud waits; callers override via `crate::timing`.
 pub(super) const POLL_INTERVAL: Duration = Duration::from_secs(5);
 
-/// What one probe of a [`wait_for`] showed.
 pub(super) enum Outcome {
     Done,
-    /// Still on the way; the state is what the probe saw.
     Pending(String),
-    /// The wait cannot succeed; the code is the JSON code it reports.
     Failed(String, CloudErrorCode),
 }
 
-/// How [`wait_for`] polls.
 pub(super) struct Wait<'a> {
-    /// Names the wait in its failure and timeout messages.
     pub what: &'a str,
     pub timeout: Duration,
-    /// Ends the timeout message: what to check or rerun.
     pub hint: &'a str,
     pub interval: Duration,
     /// Sleep one interval before the first probe, for a change just requested.
     pub settle_first: bool,
 }
 
-/// Probe `fetch` every [`Wait::interval`] until `classify` says the wait is
-/// over or [`Wait::timeout`] passes. `observe` sees every probe that
-/// classified, so the caller renders its own progress.
 pub(super) async fn wait_for<T, Fut, F, C, O>(
     wait: Wait<'_>,
     mut fetch: F,
@@ -99,7 +86,6 @@ where
     }
 }
 
-/// What timed out, the bound, the last state seen, then the caller's hint.
 pub(super) fn wait_timeout_error(
     what: &str,
     timeout: Duration,
@@ -153,11 +139,7 @@ pub struct EmailSelector {
     pub email: Option<String>,
 }
 
-/// Resolve only after the caller has loaded every relevant page. Missing names
-/// could hide a duplicate, so an incomplete collection cannot prove uniqueness.
-///
-/// No match is a `resource_not_found` failure whose command lists `kind` in
-/// `scope`, the same as a by-identifier miss (#1237).
+/// Callers must pass all pages; an incomplete list could hide a duplicate name.
 pub(super) fn select_named_id<'a, I: std::fmt::Display>(
     kind: ResourceKind,
     scope: Scope<'_>,
@@ -169,8 +151,7 @@ pub(super) fn select_named_id<'a, I: std::fmt::Display>(
     })
 }
 
-/// [`select_named_id`] for a resource with no positional ID: `ambiguous`
-/// turns the matching IDs into the advice that ends the ambiguity error.
+/// Like [`select_named_id`], with custom disambiguation advice for duplicate matches.
 pub(super) fn select_named_id_or<'a, I: std::fmt::Display>(
     kind: ResourceKind,
     scope: Scope<'_>,
@@ -341,7 +322,6 @@ impl EmailSelector {
     }
 }
 
-/// Parse a string into a library enum after validating its known wire values.
 pub(super) fn parse_serde_enum<T: serde::de::DeserializeOwned>(
     value: &str,
     field: &str,
@@ -405,8 +385,6 @@ pub(super) fn parse_tags(values: &[String]) -> CloudResult<Option<Vec<ResourceTa
     }
 }
 
-/// Validate the API's equality and existence tag filters without changing the
-/// key or value sent on the wire. Tag values may be empty or contain `=`.
 pub(super) fn parse_tag_filter(value: &str) -> Result<String, String> {
     let key = value
         .strip_prefix("tag:")
@@ -420,10 +398,8 @@ pub(super) fn parse_tag_filter(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// Parse an IP allowlist argument in `SOURCE[=DESCRIPTION]` form.
-///
-/// `=` keeps the description delimiter unambiguous for IPv6 sources. The
-/// description is kept byte-for-byte, including an explicitly empty value.
+/// Parses `SOURCE[=DESCRIPTION]` (`=` avoids ambiguity with IPv6 colons);
+/// preserves empty descriptions verbatim.
 fn parse_ip_access_entry(value: &str) -> CloudResult<IpAccessListEntry> {
     let (source, description) = value
         .split_once('=')
@@ -439,8 +415,6 @@ fn parse_ip_access_entry(value: &str) -> CloudResult<IpAccessListEntry> {
     })
 }
 
-/// Parse an `ADDRESS[/PREFIX]` source, returning its address when the address
-/// and any prefix length are valid for the address family.
 pub(super) fn parse_ip_or_cidr(source: &str) -> Option<IpAddr> {
     let (address, prefix) = match source.split_once('/') {
         Some((address, prefix)) if !prefix.contains('/') => (address, Some(prefix)),
@@ -487,11 +461,9 @@ pub(super) fn parse_date_only(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// Parse an RFC 3339 timestamp.
-///
-/// jiff also reads wider ISO 8601 and RFC 9557 forms (no seconds, basic format,
-/// `[zone]` annotations) that the Cloud API rejects, so check the shape first.
-/// Fraction digits beyond nanoseconds are dropped, not rejected.
+/// Checks strict RFC 3339 shape before handing off to `jiff`, which also
+/// accepts wider ISO 8601/RFC 9557 forms the Cloud API rejects. Sub-nanosecond
+/// fractional digits are truncated rather than rejected.
 pub(super) fn parse_rfc3339(value: &str) -> Result<jiff::Timestamp, String> {
     let fraction_end = rfc3339_fraction_end(value)
         .ok_or_else(|| "expected a date, a time and a UTC offset".to_string())?;
@@ -505,8 +477,7 @@ pub(super) fn parse_rfc3339(value: &str) -> Result<jiff::Timestamp, String> {
 /// Length of `YYYY-MM-DDTHH:MM:SS`.
 const RFC3339_SECONDS_END: usize = 19;
 
-/// The byte offset where the fraction ends (where the offset starts), if
-/// `value` has the RFC 3339 shape. Field ranges are left to jiff.
+/// Returns the byte offset where the UTC offset starts if the shape is RFC 3339; range checks are left to `jiff`.
 fn rfc3339_fraction_end(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
     let shape = b"dddd-dd-ddTdd:dd:dd";
@@ -542,7 +513,6 @@ fn rfc3339_fraction_end(value: &str) -> Option<usize> {
     (numeric || matches!(offset, b"Z" | b"z")).then_some(end)
 }
 
-/// A timestamp as RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits.
 pub(super) fn format_rfc3339(timestamp: jiff::Timestamp) -> String {
     match timestamp.subsec_nanosecond() {
         0 => format!("{timestamp:.0}"),
@@ -614,7 +584,6 @@ mod tests {
 
     #[test]
     fn parse_tag_rejects_empty_keys() {
-        // With and without `=`, the error quotes the rejected tag.
         for value in ["=value", "   "] {
             let err = parse_tag(value).unwrap_err();
             assert!(err.message.contains(&format!("'{value}'")), "{err}");
@@ -670,7 +639,6 @@ mod tests {
             "2026-13-01",
             "2026-04-16T12:00:00Z",
         ] {
-            // The rejected value and the format to use instead.
             let error = parse_date_only(value).unwrap_err();
             assert!(error.contains(&format!("'{value}'")), "{value}: {error}");
             assert!(error.contains("YYYY-MM-DD"), "{value}: {error}");
@@ -982,7 +950,6 @@ mod selector_tests {
             ),
         ] {
             let error = select(rows).unwrap_err();
-            // Only a name that matches nothing is a missing resource (#1237).
             let detail = error.details.as_deref();
             assert_eq!(
                 detail.map(|detail| detail.code),
@@ -1252,8 +1219,7 @@ mod wait_tests {
     use crate::failure::FailureKind;
     use std::time::Duration;
 
-    /// Probes answer `states` in order (the last one repeats); "done" and
-    /// "failed" end the wait. Returns the result and the probes it made.
+    /// Mock wait harness: probes yield `states` (repeating the last); `"done"`/`"failed"` terminate.
     async fn run(states: &[&'static str], timeout: Duration) -> (CloudResult<&'static str>, usize) {
         let mut probes = 0;
         let mut observed = Vec::new();

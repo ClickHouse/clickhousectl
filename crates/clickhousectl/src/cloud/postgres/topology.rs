@@ -17,9 +17,8 @@ use clickhouse_cloud_api::models::{
 };
 use std::path::Path;
 
-/// Copy a source service's access rules as create entries, without their IDs.
-/// `None` when the source omitted its rule list or a rule's address or ports,
-/// since copying a partial list would silently drop restrictions.
+/// Returns `None` if the source omitted its rule list or any rule's address/ports,
+/// because copying a partial list would silently weaken access restrictions.
 fn postgres_entries_from_rules(
     rules: Option<&[PostgresIpAccessListEntryResponse]>,
 ) -> Option<Vec<PostgresIpAccessListEntry>> {
@@ -36,10 +35,6 @@ fn postgres_entries_from_rules(
         .collect()
 }
 
-/// The `ipAccessList` patch that turns a restored service's `current` rules
-/// into `desired`: remove each current rule with no exact match, add each
-/// desired rule with none. `None` when they already match. A rule matches on
-/// address, ports and description; an absent and an empty description match.
 fn plan_postgres_restored_access_rules(
     current: &[PostgresIpAccessListEntryResponse],
     desired: &[PostgresIpAccessListEntry],
@@ -199,9 +194,6 @@ pub async fn postgres_restore(
     Ok(())
 }
 
-/// Replace the rules a restore created with `desired`, returning the service
-/// to show. Any failure names the restored service, which then still exists
-/// with rules that may allow all addresses.
 async fn apply_restored_access_rules(
     client: &CloudClient,
     org_id: &str,
@@ -271,14 +263,6 @@ async fn apply_restored_access_rules(
         })
 }
 
-// ---------------------------------------------------------------------------
-// Role changes: promote / switchover
-// ---------------------------------------------------------------------------
-
-/// The `cloud postgres` commands that initiate primary-role operations.
-///
-/// `restart` is not one of them: it keeps going through
-/// [`postgres_state_change`], which needs no role bookkeeping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostgresRoleCommand {
     Promote,
@@ -301,7 +285,6 @@ impl PostgresRoleCommand {
     }
 }
 
-/// stderr notes for a role change, in print order.
 fn role_change_notes(cmd: PostgresRoleCommand, postgres_id: &str) -> Vec<String> {
     match cmd {
         PostgresRoleCommand::Promote => vec![format!(
@@ -318,10 +301,6 @@ fn role_change_notes(cmd: PostgresRoleCommand, postgres_id: &str) -> Vec<String>
     }
 }
 
-/// Handles `cloud postgres promote` and `cloud postgres switchover`.
-///
-/// The command is issued as-is and returns the API acknowledgment. Completion
-/// is asynchronous and must be verified according to the operation.
 pub async fn postgres_role_change(
     client: &CloudClient,
     postgres_id: &str,
@@ -450,7 +429,6 @@ mod tests {
     #[test]
     fn plan_postgres_restored_access_rules_refuses_a_rule_without_an_id() {
         let current = vec![response_rule(None, Some("0.0.0.0/0"), Some("5432"), None)];
-        // The only error the planner returns: it cannot reference the rule.
         assert!(plan_postgres_restored_access_rules(&current, &[]).is_err());
     }
 }

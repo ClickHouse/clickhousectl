@@ -1,17 +1,8 @@
-//! `clickhousectl cloud clickpipe reverse-private-endpoint` — CRUD for the
-//! reverse private endpoints ClickPipes uses to reach a source privately.
-//!
-//! The commands are nested under `clickpipe` because an endpoint is only ever
-//! useful to a pipe: a Kafka pipe references it by ID
-//! (`clickpipe create kafka --reverse-private-endpoint-id`), and a Postgres or
-//! MySQL CDC pipe references it by passing one of its DNS names as `--host`.
-//! The surface lives in its own module rather than in `clickpipes.rs`, which is
-//! already several thousand lines of pipe-creation surface.
+//! `clickhousectl cloud clickpipe reverse-private-endpoint` — CRUD for ClickPipes reverse private endpoints.
 
 use super::permissions::Declaration as Permission;
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api(
         "clickpipe reverse-private-endpoint list",
@@ -49,8 +40,6 @@ use clickhouse_cloud_api::models::{
 };
 use tabled::{Table, Tabled, settings::Style};
 
-/// Wire value of each reverse private endpoint type, so the per-type flag rules
-/// below read as the spec does rather than as string literals.
 const TYPE_VPC_ENDPOINT_SERVICE: &str = "VPC_ENDPOINT_SERVICE";
 const TYPE_VPC_RESOURCE: &str = "VPC_RESOURCE";
 const TYPE_MSK_MULTI_VPC: &str = "MSK_MULTI_VPC";
@@ -178,18 +167,13 @@ pub struct ReversePrivateEndpointCreateArgs {
     pub custom_private_dns_mappings: Vec<CustomDnsMappingArg>,
 }
 
-/// One `--custom-private-dns-mapping` value: a private DNS name and, for
-/// `VPC_RESOURCE`, the optional `dnsTargets` ID it routes to (the spec's
-/// `CustomPrivateDnsMapping.targetId`; omitted means the default target).
+/// Parsed `NAME[=TARGET_ID]` value for `--custom-private-dns-mapping`; omitted `target_id` uses the default target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomDnsMappingArg {
     pub name: String,
     pub target_id: Option<String>,
 }
 
-/// Parse `NAME` or `NAME=TARGET_ID`. A DNS name cannot contain `=`, so the
-/// first `=` always separates the two, and a bare `NAME` keeps the syntax the
-/// flag accepted before `targetId` existed.
 fn parse_custom_private_dns_mapping(value: &str) -> Result<CustomDnsMappingArg, String> {
     let (name, target_id) = match value.split_once('=') {
         Some((name, target_id)) => (name, Some(target_id)),
@@ -218,9 +202,6 @@ impl ReversePrivateEndpointCommands {
         }
     }
 
-    /// The client-side `create` validation message, for the post-parse usage
-    /// error in `main.rs`. `None` for every other subcommand and for a valid
-    /// `create`.
     pub(crate) fn create_validation_error(&self) -> Option<String> {
         let ReversePrivateEndpointCommands::Create(args) = self else {
             return None;
@@ -266,8 +247,6 @@ pub async fn run(
     }
 }
 
-/// Render a list-valued response field, treating an empty list the same as an
-/// absent one: neither tells the caller a name to connect to.
 fn join_names(names: Option<&Vec<String>>) -> String {
     match names {
         Some(names) if !names.is_empty() => names.join(", "),
@@ -275,8 +254,6 @@ fn join_names(names: Option<&Vec<String>>) -> String {
     }
 }
 
-/// The number of entries in a list-valued response field, for a compact table
-/// cell; `get` shows the entries themselves. Absent and empty render alike.
 fn count_entries<T>(entries: Option<&[T]>) -> String {
     match entries {
         Some(entries) if !entries.is_empty() => entries.len().to_string(),
@@ -347,8 +324,6 @@ async fn endpoint_get(
     Ok(())
 }
 
-/// `next` for a created endpoint: poll it until it is `Ready` (#1162). One in
-/// `PendingAcceptance` waits for the source-side owner to accept it.
 fn endpoint_create_next(org_id: &str, service_id: &str, endpoint_id: &str) -> NextStep {
     use clickhouse_cloud_api::models::ReversePrivateEndpointStatus::*;
     let args = [
@@ -368,8 +343,7 @@ async fn endpoint_create(
     args: &ReversePrivateEndpointCreateArgs,
     json: bool,
 ) -> CloudResult<()> {
-    // Built before the org is resolved so an invalid flag combination costs no
-    // request at all, even when --org-id was omitted.
+    // Validate before resolving the org so invalid flag combinations make no network calls.
     let request = build_create_reverse_private_endpoint_request(args)?;
     let org_id = resolve_org_id(client).await?;
     let endpoint = client
@@ -435,15 +409,8 @@ async fn endpoint_delete(
     Ok(())
 }
 
-/// The type-specific create flags, each paired with the endpoint type it
-/// belongs to and whether the invocation supplied it.
-///
-/// The pairing is the spec's own: `vpcResourceConfigurationId`,
-/// `vpcResourceShareArn`, `mskClusterArn`, `mskAuthentication` and
-/// `gcpServiceAttachment` are each documented as "Required for <TYPE> type".
-/// `vpcEndpointServiceName` carries no such marker, but it names its type
-/// exactly and no other type has any use for a VPC endpoint service name, so it
-/// is treated as belonging to `VPC_ENDPOINT_SERVICE` too.
+/// Pairs each type-specific create flag with its owning endpoint type (`vpcEndpointServiceName`
+/// isn't marked required in the spec, but only applies to `VPC_ENDPOINT_SERVICE`).
 fn type_specific_flags(
     args: &ReversePrivateEndpointCreateArgs,
 ) -> [(&'static str, &'static str, bool); 6] {
@@ -481,13 +448,6 @@ fn type_specific_flags(
     ]
 }
 
-/// Reject a `create` whose flags cannot describe the chosen type.
-///
-/// Only the rules the spec states are enforced: a missing flag the spec marks
-/// "Required for <TYPE> type", a flag that belongs to a different type, and
-/// `customPrivateDnsMappings` on `MSK_MULTI_VPC` ("Not supported for MSK
-/// multi-VPC"). An unrecognized `--type` is left to the API — clap's possible
-/// values already limit it to the four the library models.
 fn validate_create_args(args: &ReversePrivateEndpointCreateArgs) -> CloudResult<()> {
     let requested = args.endpoint_type.as_str();
     let flags = type_specific_flags(args);
@@ -518,9 +478,7 @@ fn validate_create_args(args: &ReversePrivateEndpointCreateArgs) -> CloudResult<
         ));
     }
 
-    // `CustomPrivateDnsMapping.targetId` is "Not supported for other endpoint types"
-    // than VPC_RESOURCE and VPC_ENDPOINT_SERVICE. Cross-region endpoint services
-    // also reject it, which only the server can tell.
+    // `targetId` is only supported on VPC_RESOURCE and VPC_ENDPOINT_SERVICE (cross-region rejection is server-side).
     if requested != TYPE_VPC_RESOURCE
         && requested != TYPE_VPC_ENDPOINT_SERVICE
         && args
@@ -537,9 +495,6 @@ fn validate_create_args(args: &ReversePrivateEndpointCreateArgs) -> CloudResult<
     Ok(())
 }
 
-/// Map repeated `--custom-private-dns-mapping` values onto the API's array of
-/// objects, omitting the field entirely when no mapping was given and omitting
-/// `targetId` from a mapping that named none.
 fn build_custom_private_dns_mappings(
     mappings: &[CustomDnsMappingArg],
 ) -> Option<Vec<CustomPrivateDnsMapping>> {
@@ -723,7 +678,6 @@ mod tests {
     use crate::cloud::cli::CloudCommands;
     use clap::Parser;
 
-    /// Wiring and `Ready` are the subprocess test; these are the end states.
     #[test]
     fn endpoint_create_next_stops_on_states_that_never_become_ready() {
         let next = endpoint_create_next("org-1", "svc-1", "rpe-1");
@@ -738,8 +692,6 @@ mod tests {
         );
     }
 
-    /// Asserts `message` names every identifier in `names` (a flag or a
-    /// `--type` value) without pinning the prose around them.
     #[track_caller]
     fn assert_names(message: &str, names: &[&str]) {
         for name in names {
@@ -805,7 +757,6 @@ mod tests {
         }
     }
 
-    /// A `VPC_ENDPOINT_SERVICE` create with only its own required flag.
     fn minimal_vpc_endpoint_service_args() -> Box<ReversePrivateEndpointCreateArgs> {
         create_args(&[
             "--type",
@@ -861,8 +812,6 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
-    /// The PATCH body only carries mappings, so clap must reject an update
-    /// without either a replacement list or an explicit clear.
     #[test]
     fn update_requires_a_mapping_change() {
         let error = parse_error(&["update", "svc-1", "rpe-1"]);
@@ -1019,7 +968,6 @@ mod tests {
             let error = validate_create_args(&args).expect_err("expected a validation error");
             assert_names(&error.message, &[&format!("--type {endpoint_type}")]);
             assert_names(&error.message, required);
-            // The same message reaches main.rs for the usage error.
             assert_eq!(
                 ReversePrivateEndpointCommands::Create(args).create_validation_error(),
                 Some(error.message)
@@ -1066,7 +1014,6 @@ mod tests {
         );
     }
 
-    /// "Not supported for MSK multi-VPC", per the spec's field description.
     #[test]
     fn validation_rejects_custom_dns_mappings_for_msk() {
         let args = create_args(&[
@@ -1120,7 +1067,6 @@ mod tests {
         }
     }
 
-    /// A non-create subcommand has nothing to validate.
     #[test]
     fn create_validation_error_is_none_for_other_subcommands() {
         assert_eq!(
@@ -1211,8 +1157,6 @@ mod tests {
         );
     }
 
-    /// The builder validates too, so a handler reached by any other route
-    /// cannot send an invalid body.
     #[test]
     fn build_create_request_refuses_an_invalid_combination() {
         let error = build_create_reverse_private_endpoint_request(&create_args(&[
@@ -1222,7 +1166,6 @@ mod tests {
             "rcfg-1",
         ]))
         .expect_err("expected a validation error");
-        // Only the missing flag is named, not the one that was given.
         assert_names(
             &error.message,
             &["--type VPC_RESOURCE", "--vpc-resource-share-arn"],
@@ -1257,8 +1200,7 @@ mod tests {
             ])
         );
 
-        // The required clap group makes this omitted shape unreachable, while
-        // the builder still preserves omitted versus explicitly cleared.
+        // Unreachable via clap's required group, but the builder still distinguishes omitted vs. cleared.
         assert_eq!(
             build_update_reverse_private_endpoint_request(&[], false).custom_private_dns_mappings,
             None
@@ -1269,8 +1211,6 @@ mod tests {
         );
     }
 
-    /// Every field of the response model is `Option`, so a list row must render
-    /// absence rather than unwrap.
     #[test]
     fn join_names_renders_absence_and_an_empty_list_alike() {
         assert_eq!(join_names(None), ABSENT);
@@ -1281,8 +1221,6 @@ mod tests {
         );
     }
 
-    /// `NAME` keeps its pre-`targetId` meaning; `NAME=TARGET_ID` adds the
-    /// target, and the flag stays repeatable on both create and update.
     #[test]
     fn parses_custom_private_dns_mapping_with_and_without_target_id() {
         let args = create_args(&[
@@ -1347,7 +1285,6 @@ mod tests {
         }
     }
 
-    /// `targetId` is only for VPC_RESOURCE and VPC_ENDPOINT_SERVICE, per the spec.
     #[test]
     fn validation_rejects_a_target_id_outside_vpc_resource() {
         let args = create_args(&[

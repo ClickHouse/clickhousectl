@@ -786,7 +786,6 @@ mod tests {
 
             let error = build_bigquery_request(&args).unwrap_err().to_string();
 
-            // Validation runs before the (missing) key file is read.
             assert_names(&error, &[flag]);
         }
     }
@@ -1112,8 +1111,6 @@ mod tests {
                 "--sync-delay-seconds" => args.sync_delay_seconds = Some(minimum - 1),
                 _ => args.pull_window_size_seconds = Some(minimum - 1),
             }
-            // The minimum, not the snapshot-mode rejection the same value
-            // would also hit.
             let error = build_bigquery_request(&args).unwrap_err();
             assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
             assert_names(&error.message, &[flag]);

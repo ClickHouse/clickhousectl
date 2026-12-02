@@ -1,7 +1,6 @@
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("saved-query list", &[&op::SAVED_QUERY_LIST]),
     Permission::api("saved-query get", &[&op::SAVED_QUERY_GET])
@@ -203,7 +202,6 @@ pub async fn run(client: &CloudClient, args: SavedQueryArgs, json: bool) -> Clou
     }
 }
 
-/// Read the SQL body from `--sql` or `--sql-file` (clap guarantees exactly one).
 fn read_sql(body: &SavedQueryBodyArgs) -> CloudResult<String> {
     use std::io::Read as _;
 
@@ -231,7 +229,6 @@ fn read_sql(body: &SavedQueryBodyArgs) -> CloudResult<String> {
         .map_err(|_| CloudError::usage(format!("SQL from {source} is not valid UTF-8")))
 }
 
-/// Build the full-replacement body shared by create and update.
 fn build_saved_query_request(
     name: String,
     sql: String,
@@ -321,7 +318,6 @@ fn output<T: Serialize>(data: &T, json: bool) -> CloudResult<()> {
     Ok(())
 }
 
-/// One list page, keeping the envelope's continuation metadata for `--json`.
 #[derive(Serialize)]
 struct SavedQueryPage {
     result: Vec<PublicSavedQueryListItem>,
@@ -692,7 +688,6 @@ mod tests {
     #[test]
     fn saved_query_clap_body_constraints() {
         let create = ["create", "svc", "--name", "q", "--database", "default"];
-        // SQL is required, from exactly one source.
         assert_eq!(
             try_parse(&create).err().unwrap().kind(),
             ErrorKind::MissingRequiredArgument
@@ -703,7 +698,6 @@ mod tests {
             try_parse(&both).err().unwrap().kind(),
             ErrorKind::ArgumentConflict
         );
-        // Name and database are required on create; update requires --new-name.
         for args in [
             vec![
                 "create",

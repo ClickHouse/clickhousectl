@@ -15,18 +15,15 @@ use clap::builder::{PossibleValue, TypedValueParser};
 pub(super) const DB_AUTHS: &[&str] = &["basic", "IAM_ROLE"];
 pub(super) const REPLICATION_MODES: &[&str] = &["cdc", "snapshot", "cdc_only"];
 
-/// Check the `--auth` (one of [`DB_AUTHS`]) rules shared by the Postgres and
-/// MySQL creates, which clap cannot express because they depend on the value
-/// of `--auth` rather than its presence. One copy, because the same bug was
-/// filed and fixed twice when each source kept its own (#662, #670).
+/// Validate `--auth` rules shared by Postgres and MySQL creates that depend
+/// on the value of `--auth` rather than flag presence.
 pub(super) fn validate_db_auth_args(
     auth: &str,
     iam_role: Option<&str>,
     username: Option<&str>,
     password: Option<&str>,
 ) -> CloudResult<()> {
-    // Clap enforces this for parsed input via `required_if_eq`; hand-built
-    // args reach it here.
+    // Clap enforces this via `required_if_eq`; kept for hand-built args.
     if auth == "IAM_ROLE" && iam_role.is_none() {
         return Err(CloudError::usage(
             "--auth IAM_ROLE requires --iam-role <IAM_ROLE>",
@@ -37,17 +34,11 @@ pub(super) fn validate_db_auth_args(
             "--iam-role cannot be used with --auth basic; use --auth IAM_ROLE",
         ));
     }
-    // IAM_ROLE authentication has no username or password: the role ARN is the
-    // whole credential. Reject the pair rather than silently dropping it, the
-    // same way basic auth rejects --iam-role.
     if auth == "IAM_ROLE" && (username.is_some() || password.is_some()) {
         return Err(CloudError::usage(
             "--username and --password cannot be used with --auth IAM_ROLE; use --auth basic",
         ));
     }
-    // clap joins --username and --password with `requires`, so half a pair is
-    // already a usage error; this owns the "basic auth needs the pair at all"
-    // rule, which clap cannot express because it depends on --auth's value.
     if auth == "basic" && (username.is_none() || password.is_none()) {
         return Err(CloudError::usage(
             "--auth basic requires --username <USERNAME> and --password <PASSWORD>",
@@ -56,9 +47,6 @@ pub(super) fn validate_db_auth_args(
     Ok(())
 }
 
-/// The `PLAIN` credentials for basic auth. `validate_db_auth_args` has already
-/// required the pair, so `zip` yields `Some` for every invocation that
-/// reaches a builder.
 pub(super) fn basic_auth_credentials(
     username: Option<&str>,
     password: Option<&str>,
@@ -77,7 +65,8 @@ pub(super) enum GcpAuthentication {
     WorkloadIdentity,
 }
 
-/// Expose canonical choices while retaining the existing authentication parser.
+/// Clap value parser that advertises canonical choices while delegating
+/// validation to a custom parser function.
 #[derive(Clone)]
 pub(super) struct AuthenticationValueParser {
     parse: fn(&str) -> Result<String, String>,
@@ -103,8 +92,7 @@ impl TypedValueParser for AuthenticationValueParser {
     }
 }
 
-// Keep I/O failures typed; an empty schema is a usage error. The API enforces
-// the encoded size limit.
+// Encoded schema size limits are enforced by the API.
 pub(super) fn read_protobuf_schema_file(path: &str) -> CloudResult<String> {
     let contents = if path == "-" {
         use std::io::Read as _;
@@ -128,16 +116,8 @@ pub(super) fn read_protobuf_schema_file(path: &str) -> CloudResult<String> {
     ))
 }
 
-/// Read a GCP service-account JSON key file from disk and return the
-/// base64-encoded contents. Used by the object-storage, BigQuery and Pub/Sub
-/// `create` handlers — the upstream API wants the encoded blob regardless
-/// of which source it ends up on.
-///
-/// A path of `-` reads the key from stdin, the same spelling
-/// `clickhouse query --queries-file -` uses, so a key held in a secret manager
-/// never has to be written to disk. An empty key is refused here rather than
-/// sent as an empty string; neither that error nor the io error names anything
-/// but the path, so the key itself cannot reach an error message.
+/// Read a GCP service-account JSON key from `path` (or stdin for `-`) and
+/// return it base64-encoded. Errors only include the path, never key contents.
 pub(super) fn read_gcp_service_account_file(path: &str) -> CloudResult<String> {
     let contents = if path == "-" {
         use std::io::Read as _;

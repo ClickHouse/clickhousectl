@@ -143,7 +143,6 @@ impl CloudArgs {
             )
     }
 
-    /// The schema-discovery source's usage error, checked before credentials.
     pub fn clickpipe_schema_discover_validation_error(&self) -> Option<(&'static str, String)> {
         let CloudCommands::ClickPipe { command } = &self.command else {
             return None;
@@ -151,7 +150,6 @@ impl CloudArgs {
         command.clickpipe_schema_discover_validation_error()
     }
 
-    /// The create source's usage error, checked before credentials.
     pub fn clickpipe_create_validation_error(&self) -> Option<(&'static str, String)> {
         let CloudCommands::ClickPipe { command } = &self.command else {
             return None;
@@ -159,8 +157,6 @@ impl CloudArgs {
         command.clickpipe_create_validation_error()
     }
 
-    /// A `clickstack` usage error clap cannot detect, with the owning
-    /// subcommand path below `clickstack`, checked before credentials.
     pub fn clickstack_validation_error(&self) -> Option<(&'static [&'static str], String)> {
         let CloudCommands::ClickStack { command } = &self.command else {
             return None;
@@ -168,10 +164,7 @@ impl CloudArgs {
         command.validation_error()
     }
 
-    /// The `clickpipe reverse-private-endpoint create` validation message, if
-    /// the flags cannot describe the chosen `--type`. clap cannot express
-    /// "forbidden for this value of another argument", so the check runs after
-    /// parsing and is reported as a usage error against the owning command.
+    /// Post-parse check for `reverse-private-endpoint create` flags that clap cannot express per `--type`.
     pub fn reverse_private_endpoint_validation_error(&self) -> Option<String> {
         let CloudCommands::ClickPipe { command } = &self.command else {
             return None;
@@ -384,12 +377,8 @@ CONTEXT FOR AGENTS:
 }
 
 impl CloudCommands {
-    /// Returns true if this command performs a write/mutating operation.
-    /// OAuth (Bearer) auth is read-only and cannot execute write commands.
-    ///
-    /// Every variant is explicitly matched — no wildcards — so the compiler
-    /// will error when a new command is added, forcing the developer to
-    /// classify it as read or write.
+    /// Whether this command mutates Cloud state (blocked under read-only OAuth).
+    /// Exhaustively matched with no wildcard so new commands must be classified.
     pub fn is_write_command(&self) -> bool {
         match self {
             CloudCommands::Auth { command } => command.is_write(),
@@ -418,7 +407,6 @@ pub(crate) mod tests {
     use crate::cli::{Cli, Commands};
     use clap::{CommandFactory, Parser};
 
-    /// Assert the cloud-wide selector while domain helpers return only their command.
     pub(crate) fn assert_org_selector(cloud: &super::CloudArgs, args: &[&str]) {
         let expected = args
             .windows(2)
@@ -428,7 +416,6 @@ pub(crate) mod tests {
         assert_eq!(cloud.org_id.as_deref(), expected, "{args:?}");
     }
 
-    /// Helper to assert a command parsed from CLI args is classified correctly.
     fn assert_write(args: &[&str], expected: bool) {
         let cli = Cli::try_parse_from(args).unwrap();
         let Commands::Cloud(cloud_args) = cli.command else {
@@ -698,9 +685,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The OAuth write gate (`cloud::run`) trusts this classification, so one
-    /// table covers a read and a write in every domain; each domain's own test
-    /// covers the rest of its commands.
     #[test]
     fn is_write_command_classifies_reads_and_writes_in_every_domain() {
         let cases: &[(&[&str], bool)] = &[
@@ -844,8 +828,6 @@ pub(crate) mod tests {
             assert_write(&full, *expected);
             domains.insert((args[0], *expected));
         }
-        // Every top-level domain has at least one read; every domain that can
-        // mutate has at least one write.
         let reads: std::collections::BTreeSet<_> = domains
             .iter()
             .filter(|(_, write)| !write)
@@ -893,8 +875,6 @@ pub(crate) mod tests {
         *cloud
     }
 
-    /// `--org-name` is the name selector at any depth, `cloud use` included,
-    /// and conflicts with `--org-id`; there is no `--org` spelling (#1509).
     #[test]
     fn org_name_selects_by_name_and_conflicts_with_org_id() {
         let cloud = cloud_args(&["org", "get", "--org-name", "acme"]);
@@ -946,9 +926,6 @@ pub(crate) mod tests {
         cloud.command
     }
 
-    /// Every spelling of `cloud clickhouse` (the name, the shown alias `ch`
-    /// and the hidden compatibility alias `service`) and of `cloud postgres`
-    /// (`pg`) parses to the same command, so it dispatches the same (#1499).
     #[test]
     fn clickhouse_and_postgres_spellings_parse_identically() {
         use super::CloudCommands;
@@ -1019,8 +996,6 @@ pub(crate) mod tests {
         assert!(!names.iter().any(|name| name == "service"), "{names:?}");
     }
 
-    /// The hidden alias reaches the same decorated help, permission lines
-    /// included, as the canonical name.
     #[test]
     fn service_alias_renders_the_clickhouse_help() {
         let help = |spelling: &str| {

@@ -10,9 +10,6 @@ use clickhouse_cloud_api::models::{
 use serde::de::DeserializeOwned;
 use std::path::Path;
 
-/// Read and parse the JSON document `flag` names, from stdin when `path` is
-/// `-`. Input that cannot be read is an `Io` failure naming the flag; input
-/// that does not parse is a usage error.
 pub(super) fn load_json_file<T: DeserializeOwned>(flag: &str, path: &Path) -> CloudResult<T> {
     let contents = read_flag_text(flag, path)?;
     serde_json::from_str(&contents).map_err(|e| {
@@ -153,15 +150,8 @@ pub(super) fn load_pg_config_file(path: &Path) -> CloudResult<PgConfig> {
         .map_err(|e| CloudError::usage(format!("invalid PgConfig file {}: {e}", path.display())))
 }
 
-/// Builds the `postgres config` write body from a user-supplied JSON document.
-///
-/// The document root must be a JSON object; anything else (a scalar, an array,
-/// `null`) is rejected rather than read as "no sections", which would send an
-/// empty body and reset the configuration.
-///
-/// The API schema requires both `pgConfig` and `pgBouncerConfig`. Require each
-/// section explicitly so a missing section cannot be mistaken for an intentional
-/// empty object.
+/// Rejects non-object roots and missing `pgConfig`/`pgBouncerConfig` sections
+/// rather than defaulting them to `{}`, which could silently reset settings.
 fn instance_config_from_json(doc: &serde_json::Value) -> CloudResult<PostgresInstanceConfig> {
     let root = doc
         .as_object()
@@ -190,10 +180,6 @@ fn instance_config_from_json(doc: &serde_json::Value) -> CloudResult<PostgresIns
     })
 }
 
-/// Parse `--set key=value` overrides into a JSON object.
-///
-/// Each value is parsed as JSON first (so `max_connections=500` becomes a number),
-/// falling back to a string if JSON parsing fails (`statement_timeout=5s`).
 pub(super) fn parse_pg_config_overrides(
     sets: &[String],
 ) -> CloudResult<serde_json::Map<String, serde_json::Value>> {
@@ -270,8 +256,6 @@ pub async fn postgres_config_patch(
     let cfg = if let Some(path) = file {
         instance_config_from_json(&load_json_file::<serde_json::Value>("--file", path)?)?
     } else {
-        // Build the request body from --set entries: the overrides become the
-        // pgConfig object, and pgBouncerConfig resolves to `{}`.
         let overrides = parse_pg_config_overrides(sets)?;
         instance_config_from_json(&serde_json::json!({
             "pgConfig": serde_json::Value::Object(overrides),
@@ -303,8 +287,6 @@ mod tests {
     use super::*;
     use clickhouse_cloud_api::models::PgBouncerConfig;
 
-    /// Values parse as JSON first and fall back to a string; the last value
-    /// wins on a duplicate key.
     #[test]
     fn parse_pg_config_overrides_reads_json_then_strings_and_keeps_the_last_duplicate() {
         let m = parse_pg_config_overrides(&[
@@ -327,14 +309,12 @@ mod tests {
         assert!(parse_pg_config_overrides(&["no_equals".into()]).is_err());
         assert!(parse_pg_config_overrides(&["=value".into()]).is_err());
 
-        // An unknown key is quoted, and the valid keys are listed.
         let err = parse_pg_config_overrides(&["max_conections=500".into()])
             .unwrap_err()
             .to_string();
         assert!(err.contains("'max_conections'"), "{err}");
         assert!(err.contains(&PG_CONFIG_KEYS.join(", ")), "{err}");
 
-        // An invalid enum value names its key and lists the allowed values.
         for (entry, key, allowed) in [
             (
                 "default_transaction_isolation=read uncommitted",
@@ -375,7 +355,6 @@ mod tests {
             assert!(err.ends_with(&allowed.join(", ")), "{entry}: {err}");
         }
 
-        // A null names its key and lists nothing.
         let err = parse_pg_config_overrides(&["work_mem=null".into()])
             .unwrap_err()
             .to_string();
@@ -396,7 +375,6 @@ mod tests {
                 "pgConfig",
             ),
         ] {
-            // The missing section, and the explicit empty value to use.
             let err = instance_config_from_json(&document)
                 .unwrap_err()
                 .to_string();
@@ -410,7 +388,6 @@ mod tests {
         .unwrap();
         assert_eq!(empty.pg_config, PgConfig::default());
         assert_eq!(empty.pg_bouncer_config, PgBouncerConfig::default());
-        // Explicitly empty sections reach the wire as `{}`, not as nulls.
         assert_eq!(
             serde_json::to_value(&empty).unwrap(),
             serde_json::json!({ "pgConfig": {}, "pgBouncerConfig": {} })
@@ -424,7 +401,6 @@ mod tests {
         let parse_error = serde_json::from_str::<serde_json::Value>("{")
             .unwrap_err()
             .to_string();
-        // Every failure names the file, and what in it was rejected.
         for (contents, expected) in [
             (r#"{"max_conections": 500}"#, &["'max_conections'"][..]),
             (r#"{"work_mem": null}"#, &["'work_mem'", "null"][..]),
@@ -469,7 +445,6 @@ mod tests {
         ] {
             let parameters = serde_json::json!({ "default_pool_size": value });
             std::fs::write(&file, parameters.to_string()).unwrap();
-            // Both paths relay serde's own diagnostic for the value.
             let serde_error = serde_json::from_value::<PgBouncerConfig>(parameters.clone())
                 .unwrap_err()
                 .to_string();
@@ -502,11 +477,8 @@ mod tests {
         assert_eq!(cfg.pg_bouncer_config["future_parameter"], "on");
     }
 
-    /// A non-object root must not read as "no sections": that would send
-    /// `{"pgConfig": {}, "pgBouncerConfig": {}}` and reset the config.
     #[test]
     fn instance_config_from_json_refuses_non_object_roots_and_invalid_or_unknown_sections() {
-        // A non-object root has its own error, not a missing-section one.
         let missing_section = instance_config_from_json(&serde_json::json!({}))
             .unwrap_err()
             .to_string();
@@ -522,7 +494,6 @@ mod tests {
             assert!(!err.contains("pgConfig"), "{root}: {err}");
         }
 
-        // Each error names the offending section, and only that one.
         for (document, expected, other) in [
             (
                 serde_json::json!({ "pgConfig": 7, "pgBouncerConfig": {} }),

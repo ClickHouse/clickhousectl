@@ -17,16 +17,10 @@ pub enum CloudErrorKind {
 pub struct CloudError {
     pub message: String,
     pub kind: CloudErrorKind,
-    /// Structural classification of the failure behind this error (#450),
-    /// resolved from the library's typed error variant at the conversion
-    /// boundary or from the local operation that failed — never from the
-    /// message. `None` when no boundary claimed it, which
-    /// [`CloudError::at_stage`] reports as [`FailureKind::Other`].
+    /// Structural failure classification (derived from typed error variants, never message text).
+    /// Defaults to [`FailureKind::Other`] in [`CloudError::at_stage`] when `None`.
     pub failure: Option<ApiFailure>,
-    /// Machine-readable form of this failure, for `--json` mode (#644).
-    /// `None` for the ordinary case, where the message is the whole error;
-    /// `Some` when the remedy is structured enough that an agent should not
-    /// have to parse prose for it.
+    /// Optional machine-readable error detail emitted in `--json` mode instead of bare prose.
     pub details: Option<Box<CloudErrorDetail>>,
 }
 
@@ -49,7 +43,6 @@ impl CloudError {
         }
     }
 
-    /// Invalid user input discovered while reading command inputs.
     pub fn usage(message: impl Into<String>) -> Self {
         Self {
             kind: CloudErrorKind::Usage,
@@ -57,32 +50,18 @@ impl CloudError {
         }
     }
 
-    /// Attach the classification of the failure this error stands for.
     pub fn with_failure(mut self, failure: ApiFailure) -> Self {
         self.failure = Some(failure);
         self
     }
 
-    /// Attach the machine-readable form of this failure, which `--json` mode
-    /// emits instead of the prose message.
     pub fn with_details(mut self, details: CloudErrorDetail) -> Self {
         self.details = Some(Box::new(details));
         self
     }
 
-    /// Record this error against the stage whose boundary is returning it,
-    /// and hand it back unchanged — the shape `map_err` wants:
-    ///
-    /// ```ignore
-    /// client.get_whoami()
-    ///     .await
-    ///     .map_err(|error| error.at_stage(FailureStage::Whoami))?;
-    /// ```
-    ///
-    /// The stage comes from the call site (which owns it) and the kind from
-    /// the error's own structural classification, so no category is ever
-    /// derived from the message. Recording is first-write-wins, so wrapping an
-    /// already-classified error at a coarser boundary is safe.
+    /// Record this error's failure classification against `stage` and return it unchanged.
+    /// Recording is first-write-wins, so outer boundaries can safely wrap already-classified errors.
     pub fn at_stage(self, stage: FailureStage) -> Self {
         crate::failure::record(
             stage,
@@ -108,9 +87,6 @@ impl From<std::io::Error> for CloudError {
 }
 
 impl CloudError {
-    /// The file a flag names could not be read. The message names the flag
-    /// and the path and keeps the OS reason, so a command with several file
-    /// flags says which one failed; the failure stays [`FailureKind::Io`].
     pub fn file_read(flag: &str, path: &std::path::Path, error: std::io::Error) -> Self {
         Self::new(format!(
             "failed to read {flag} '{}': {error}",
@@ -120,13 +96,11 @@ impl CloudError {
     }
 }
 
-/// Read the file `flag` names as UTF-8 text; see [`CloudError::file_read`].
 pub(crate) fn read_flag_file(flag: &str, path: impl AsRef<std::path::Path>) -> Result<String> {
     let path = path.as_ref();
     std::fs::read_to_string(path).map_err(|error| CloudError::file_read(flag, path, error))
 }
 
-/// Read the file `flag` names as bytes; see [`CloudError::file_read`].
 pub(crate) fn read_flag_file_bytes(
     flag: &str,
     path: impl AsRef<std::path::Path>,
@@ -148,20 +122,12 @@ enum AuthMode {
     Bearer { token: String },
 }
 
-/// The authentication a bespoke control-plane request (one made with a plain
-/// `reqwest` client, outside the typed Cloud API client) should carry. Mirrors
-/// [`AuthMode`] but owns its values so callers can build request headers after
-/// the borrow on the client ends. Used by the access-request PKCE flow
-/// (`cloud access request`), which talks to endpoints the library does not model.
+/// Owned copy of [`AuthMode`] for raw `reqwest` requests outside the typed API client (e.g. `cloud access request`).
 pub(crate) enum RequestAuth {
     Basic { key: String, secret: String },
     Bearer { token: String },
 }
 
-/// The resolved credential source that won precedence for a `CloudClient`.
-///
-/// Useful for debugging "which credential did we actually use?" questions.
-/// See `CloudClient::auth_source`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthSource {
     /// `--api-key` / `--api-secret` CLI flags
@@ -174,54 +140,31 @@ pub enum AuthSource {
     OAuthTokens,
 }
 
-/// Credentials picked by the precedence ladder, paired with the auth scheme
-/// the lib client should be built with.
 enum ResolvedCreds {
     Basic { key: String, secret: String },
     Bearer { token: String },
 }
 
-/// One winning credential set: the keys/token, the source label, and the
-/// API base URL the caller should talk to.
 struct ResolvedAuth {
     creds: ResolvedCreds,
     source: AuthSource,
     base_url: String,
 }
 
-/// Lookup function for reading process environment variables. Production
-/// callers pass a wrapper around `std::env::var`; tests pass a closure over
-/// a synthetic map so precedence can be exercised without touching the real
-/// environment (which would race with concurrently-running tests calling
-/// `env::var`, the very reason `set_var` is `unsafe` in edition 2024).
 type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 fn real_env_lookup(key: &str) -> Option<String> {
     env::var(key).ok()
 }
 
-/// Loader for the `.clickhouse/credentials.json` tier. Production passes
-/// `credentials::try_load_credentials`, which fails on an unreadable or
-/// corrupt file rather than reporting it absent (#1327); tests pass a closure over a synthetic
-/// value (or `None`). Injected for the same reason as `EnvLookup`: the file
-/// lives under the process cwd, which `cargo test` does not isolate, so a
-/// developer's saved project credentials would otherwise win precedence over
-/// the env tier these tests are exercising.
 type CredentialsLookup<'a> = &'a dyn Fn() -> Result<Option<crate::cloud::credentials::Credentials>>;
 
-/// Loader for the OAuth token tier (`~/.clickhouse/tokens.json`). Injected for
-/// the same reason as `CredentialsLookup`.
 type TokensLookup<'a> = &'a dyn Fn() -> std::result::Result<
     Option<crate::cloud::auth::TokenStore>,
     crate::cloud::auth::UnusableTokens,
 >;
 
-/// Treat empty as absent. An exported-but-empty variable (`CLICKHOUSE_..=`)
-/// or a bare `KEY=` line in `.env` yields `Some("")`; collapsing it to `None`
-/// here is the single chokepoint that keeps the resolver, the provenance
-/// helper, and the status table from disagreeing: an empty value never
-/// shadows a populated lower-precedence source, never resolves to empty
-/// Basic-auth creds, and never counts as "present" in any of the three.
+/// Collapse empty values (`KEY=`) to `None` so resolution, provenance, and `auth status` stay consistent.
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.is_empty())
 }
@@ -246,16 +189,8 @@ fn resolve_auth(
     )
 }
 
-/// Walk the precedence ladder once. Order: CLI flags, credentials file, env
-/// vars (with `.env` fallback), OAuth tokens. Errors when CLI flags are
-/// half-set (key without secret or vice versa), when the credentials file
-/// exists but cannot be read or parsed, or when nothing usable is configured.
-///
-/// `env_lookup`, `load_credentials`, and `load_tokens` are the injection
-/// points that let tests feed a controlled snapshot of every source without
-/// mutating the process environment or reading the real `.clickhouse/` files
-/// (credentials.json under cwd, tokens.json under the home dir) that `cargo
-/// test` does not isolate.
+/// Resolve credentials in precedence order: CLI flags -> credentials file -> env/`.env` -> OAuth tokens.
+/// Source loaders are injected so unit tests stay isolated from process env and disk files.
 fn resolve_auth_with_sources(
     api_key: Option<&str>,
     api_secret: Option<&str>,
@@ -311,9 +246,6 @@ fn resolve_auth_with_sources(
     let tokens =
         load_tokens().map_err(|_| CloudError::auth(crate::cloud::auth::OAUTH_LOGIN_REQUIRED))?;
     if let Some(tokens) = tokens {
-        // An expired login reaches here when a refresh failed or was not tried,
-        // and the file is kept; name the expiry rather than claiming nothing is
-        // saved.
         if !crate::cloud::auth::is_token_valid(&tokens) {
             return Err(CloudError::auth(crate::cloud::auth::OAUTH_LOGIN_EXPIRED));
         }
@@ -334,9 +266,7 @@ fn resolve_auth_with_sources(
     ))
 }
 
-/// The API a saved key pair is sent to (#1202). A key only works against the
-/// API it was minted for, so a `--url` naming any other API is refused rather
-/// than sending the key there; it does not fall through to a lower tier.
+/// Resolve the saved key's API URL, rejecting a `--url` mismatch rather than falling through.
 fn saved_key_base_url(
     creds: &crate::cloud::credentials::Credentials,
     url_override: Option<&str>,
@@ -353,9 +283,6 @@ fn saved_key_base_url(
     }
 }
 
-/// The stderr note for a command that sends a saved key to the non-production
-/// API recorded with it, so the endpoint is never a surprise. `None` when the
-/// user named the URL, or it is production.
 pub(crate) fn stored_api_url_notice(
     source: AuthSource,
     url_override: Option<&str>,
@@ -367,12 +294,6 @@ pub(crate) fn stored_api_url_notice(
         .then(|| format!("note: using {base_url}, the API saved with this project's API key"))
 }
 
-/// Peek which credential source would win precedence right now without
-/// actually building a `CloudClient`.
-///
-/// Used by `cloud auth status`, which has to render correctly even when no
-/// credentials are configured (the case `CloudClient::new` errors out on).
-/// Returns `None` if nothing usable is configured.
 pub fn resolve_active_auth_source(
     api_key: Option<&str>,
     api_secret: Option<&str>,
@@ -382,13 +303,8 @@ pub fn resolve_active_auth_source(
         .map(|r| r.source)
 }
 
-/// The path of the `.env` file that supplied env-tier credentials, if any.
-///
-/// Returns `Some(path)` only when **both** `CLICKHOUSE_CLOUD_API_KEY` and
-/// `CLICKHOUSE_CLOUD_API_SECRET` are absent from the real environment and
-/// present in `.env`. If one is exported and the other comes from `.env`,
-/// provenance is mixed and we return `None` so labels don't imply the file
-/// was the sole source.
+/// Path of the `.env` file that supplied env-tier credentials, or `None` if either
+/// variable came from the process environment (avoids misattributing mixed sources).
 pub fn dotenv_env_provenance() -> Option<std::path::PathBuf> {
     dotenv_env_provenance_with_sources(crate::dotenv::get(), &real_env_lookup)
 }
@@ -409,10 +325,6 @@ fn dotenv_env_provenance_with_sources(
     }
 }
 
-/// Per-key presence of env-tier credentials (shell env with `.env` fallback),
-/// computed through the same `env_or_dotenv` merge the resolver uses so the
-/// `cloud auth status` table can never disagree with which source actually
-/// wins precedence. Empty values count as absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvCredPresence {
     pub key: bool,
@@ -434,7 +346,6 @@ fn env_cred_presence_with_sources(
 }
 
 impl AuthSource {
-    /// One-line description including the concrete source (flag, path, env var names).
     pub fn describe(&self) -> String {
         match self {
             AuthSource::CliFlags => "CLI flags (--api-key, --api-secret)".to_string(),
@@ -460,26 +371,6 @@ impl AuthSource {
     }
 }
 
-// ── by-identifier requests (issue #666) ───────────────────────────────────
-//
-// The API answers HTTP 400 `Invalid <thing> id string:"<id>"` for a
-// syntactically valid UUID that resolves to nothing, so `cloud postgres get
-// 00000000-0000-0000-0000-000000000000` reported a bad request rather than a
-// missing resource. The fix is structural, not textual: nothing here reads the
-// response prose (the message interpolates the id, so it could never become a
-// typed library variant either). A by-identifier request has exactly one
-// class of user-controlled input — the identifiers the CLI itself formatted
-// into the URL path — so when every one of those is a well-formed UUID, "the
-// identifier is invalid" is not what happened.
-//
-// A malformed identifier keeps the server's answer verbatim: there, "invalid"
-// is both true and the more useful thing to say.
-
-// The same not-found shape covers every other by-identifier path (#1237),
-// keyed only on the typed HTTP 404 the API now returns for an identifier that
-// resolves to nothing. Those paths never take the 400 rewrite described above (#1226).
-
-/// Which kind of resource a by-identifier request or a name lookup was for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
     Service,
@@ -510,7 +401,6 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
-    /// The noun the not-found message names the resource with.
     pub const fn noun(self) -> &'static str {
         match self {
             Self::Service => "service",
@@ -541,8 +431,7 @@ impl ResourceKind {
         }
     }
 
-    /// The command that shows what does exist. BYOC infrastructure has no
-    /// list of its own: `org get` shows the organization's `byocConfig`.
+    /// Base list command for each kind (BYOC infrastructure has no list endpoint, so it points to `org get`).
     const fn list_base(self) -> &'static str {
         match self {
             Self::Service => "clickhousectl cloud clickhouse list",
@@ -575,8 +464,6 @@ impl ResourceKind {
         }
     }
 
-    /// The list command for resources of this kind in `scope`, for the
-    /// structured detail.
     pub fn list_command(self, scope: Scope<'_>) -> String {
         let base = self.list_base();
         match scope {
@@ -592,10 +479,8 @@ impl ResourceKind {
     }
 }
 
-/// Where a resource lives: what its list command and message are scoped to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope<'a> {
-    /// Above every organization: only organizations live here.
     Account,
     Organization(&'a str),
     Service {
@@ -605,7 +490,6 @@ pub enum Scope<'a> {
 }
 
 impl Scope<'_> {
-    /// The trailing scope clause of a not-found message.
     fn clause(self) -> String {
         match self {
             Scope::Account => String::new(),
@@ -617,8 +501,6 @@ impl Scope<'_> {
     }
 }
 
-/// A `--name` (or `--email`) lookup that matched nothing in `scope`, reported
-/// the way a by-identifier miss is (#1237).
 pub fn name_not_found(kind: ResourceKind, scope: Scope<'_>, name: &str) -> CloudError {
     let message = format!("no {} found matching '{name}'", kind.noun());
     CloudError::new(message.clone()).with_details(CloudErrorDetail {
@@ -631,23 +513,13 @@ pub fn name_not_found(kind: ResourceKind, scope: Scope<'_>, name: &str) -> Cloud
     })
 }
 
-/// The identifiers a by-identifier request put into its request path.
-///
-/// Built only through [`ResourceLookup::in_org`],
-/// [`ResourceLookup::in_service`] and [`ResourceLookup::organization`], so
-/// the kind and the scope cannot disagree: an organization lookup is always
-/// scoped to itself, and every other kind is always scoped to the
-/// organization (and service) it was read from.
 pub struct ResourceLookup<'a> {
     kind: ResourceKind,
-    /// The resource's own identifier, as the user supplied it.
     id: &'a str,
     scope: Scope<'a>,
 }
 
 impl<'a> ResourceLookup<'a> {
-    /// A resource looked up inside an organization: both identifiers are in
-    /// the request path.
     pub fn in_org(kind: ResourceKind, id: &'a str, org_id: &'a str) -> Self {
         Self {
             kind,
@@ -656,8 +528,6 @@ impl<'a> ResourceLookup<'a> {
         }
     }
 
-    /// A resource looked up inside a service, whose path also carries the
-    /// service and its organization.
     pub fn in_service(
         kind: ResourceKind,
         id: &'a str,
@@ -671,8 +541,6 @@ impl<'a> ResourceLookup<'a> {
         }
     }
 
-    /// An organization looked up by its own identifier, which is therefore
-    /// also the only scope the request had.
     pub fn organization(id: &'a str) -> Self {
         Self {
             kind: ResourceKind::Organization,
@@ -681,8 +549,6 @@ impl<'a> ResourceLookup<'a> {
         }
     }
 
-    /// The organization the request was scoped to: the looked-up id itself
-    /// for an organization lookup.
     fn org_id(&self) -> &'a str {
         match self.scope {
             Scope::Account => self.id,
@@ -690,14 +556,9 @@ impl<'a> ResourceLookup<'a> {
         }
     }
 
-    /// Whether the API rejected a request whose every path identifier is a
-    /// well-formed UUID: 400 for an unknown ID (#666), or 404 for a deleted
-    /// resource (#831). Use only when the path identifies the resource itself
-    /// and the request has no other user-controlled input, never a subresource.
-    ///
-    /// The single implementation of that judgement: both
-    /// [`CloudClient::convert_error_for_lookup`] and the callers that turn
-    /// the rejection into an absent resource read it from here.
+    /// True when the API returned 400/404 for a path whose identifiers are all valid UUIDs
+    /// (some endpoints return 400 `Invalid <thing> id` for nonexistent UUIDs; malformed IDs stay verbatim).
+    /// Use only when the request has no other user-controlled input that could cause a 400.
     pub fn rejected_well_formed_ids(&self, err: &clickhouse_cloud_api::Error) -> bool {
         matches!(
             err,
@@ -710,9 +571,7 @@ impl<'a> ResourceLookup<'a> {
             .all(|id| uuid::Uuid::parse_str(id).is_ok())
     }
 
-    /// The trailing scope clause of the not-found message. Keyed on the
-    /// kind, not only the scope, so the message never reads
-    /// "organization X (organization X)".
+    /// Omit scope for `Organization` so errors never read "organization X (organization X)".
     fn scope_clause(&self) -> String {
         match self.kind {
             ResourceKind::Organization => String::new(),
@@ -720,7 +579,6 @@ impl<'a> ResourceLookup<'a> {
         }
     }
 
-    /// Every identifier the CLI formatted into the request path.
     fn identifiers(&self) -> impl Iterator<Item = &str> {
         let (org_id, service_id) = match self.scope {
             Scope::Account => (None, None),
@@ -731,24 +589,19 @@ impl<'a> ResourceLookup<'a> {
     }
 }
 
-/// Whether the API answered the typed "no such resource" status.
 pub(crate) fn is_not_found(err: &clickhouse_cloud_api::Error) -> bool {
     matches!(err, clickhouse_cloud_api::Error::Api { status: 404, .. })
 }
 
-/// One page read by [`CloudClient::collect_lookup_pages`]: its records and the
-/// envelope's `totalCount` and `nextCursor`.
 pub struct LookupPage<T> {
     pub items: Vec<T>,
     pub total_count: Option<i64>,
     pub next_cursor: Option<String>,
 }
 
-/// Where a client looks for the project's `cloud use` pin.
 enum PinDir {
-    /// The project's `.clickhouse/`, found when an organization is needed.
     Project,
-    /// Nowhere: unit tests must not read the developer's own pin.
+    /// Avoid reading a developer's real pin file in unit tests.
     #[cfg(test)]
     Off,
     #[cfg(test)]
@@ -760,7 +613,6 @@ pub struct CloudClient {
     organization_name: Option<String>,
     resolved_organization_id: tokio::sync::OnceCell<String>,
     pin_dir: PinDir,
-    /// The pin that supplied the organization, once one has.
     active_pin: std::sync::OnceLock<crate::cloud::context::ActivePin>,
     lib_client: clickhouse_cloud_api::Client,
     auth_mode: AuthMode,
@@ -768,8 +620,7 @@ pub struct CloudClient {
     base_url: String,
 }
 
-/// Convert CLI base URL (with /v1 suffix) to library base URL (without /v1).
-/// The library prefixes /v1 in its own path construction.
+/// Strip `/v1` because `clickhouse_cloud_api::Client` prepends `/v1` itself.
 fn lib_base_url(cli_base_url: &str) -> String {
     cli_base_url
         .strip_suffix("/v1")
@@ -778,7 +629,6 @@ fn lib_base_url(cli_base_url: &str) -> String {
 }
 
 impl CloudClient {
-    /// Set the shared cloud organization scope without performing a lookup.
     pub(super) fn with_organization_id(mut self, organization_id: Option<String>) -> Self {
         self.organization_id = organization_id;
         self.resolved_organization_id = tokio::sync::OnceCell::new();
@@ -791,7 +641,6 @@ impl CloudClient {
         self
     }
 
-    /// The `--org-id` and `--org-name` selectors as given, unresolved.
     pub(super) fn organization_selector(&self) -> (Option<&str>, Option<&str>) {
         (
             self.organization_id.as_deref(),
@@ -805,8 +654,6 @@ impl CloudClient {
         self
     }
 
-    /// The project's pinned organization, when it belongs to this client's
-    /// API. Read only once an organization is needed and no flag gave one.
     fn pinned_org(&self) -> Result<Option<String>> {
         let dir = match &self.pin_dir {
             PinDir::Project => crate::init::local_dir()?,
@@ -823,12 +670,8 @@ impl CloudClient {
         Ok(Some(id))
     }
 
-    /// When the organization came from the pin and `error` is the API
-    /// refusing a request, list the caller's organizations, as pinning by
-    /// name does. Only when that list succeeds and lacks the pinned
-    /// organization is the pin stale, and the error then says how to change
-    /// it. A pin still listed (say, under a permission refusal) or a list
-    /// that fails keeps the original error.
+    /// If `error` is a 403/404 under a pinned org, confirm via `list_organizations` whether
+    /// the pin is stale and annotate it; keep `error` unchanged if still listed or listing fails.
     pub(super) async fn explain_pinned_org_error(&self, error: CloudError) -> CloudError {
         let Some(pin) = self.active_pin.get() else {
             return error;
@@ -858,9 +701,7 @@ impl CloudClient {
         }
     }
 
-    /// Resolve organization scope only when needed, caching successful
-    /// detection. A flag wins, then the project's pin, then the only
-    /// organization the credentials can see.
+    /// Lazily resolve and cache the org ID: explicit flag -> project pin -> sole accessible org.
     pub(super) async fn resolve_organization_id(&self) -> Result<String> {
         self.resolved_organization_id
             .get_or_try_init(|| async {
@@ -871,8 +712,6 @@ impl CloudClient {
                     (Some(id), None) => Ok(id.clone()),
                     (None, Some(name)) => {
                         let rows = self.list_organizations().await?;
-                        // Names may collide, and an organization has no
-                        // positional ID: only --org-id can choose one (#1200).
                         crate::cloud::shared::select_named_id_or(
                             ResourceKind::Organization,
                             Scope::Account,
@@ -899,8 +738,6 @@ impl CloudClient {
         Self::from_resolved_auth(resolve_auth(api_key, api_secret, url_override)?, None)
     }
 
-    /// Like [`CloudClient::new`], but every request gives up after `timeout`,
-    /// so a best-effort call cannot hang an otherwise local command.
     pub(crate) fn new_with_timeout(
         api_key: Option<&str>,
         api_secret: Option<&str>,
@@ -913,8 +750,7 @@ impl CloudClient {
         )
     }
 
-    /// A client for exactly this API key pair, bypassing the precedence
-    /// ladder: `auth login` verifies the pair before it is saved.
+    /// Build a client for this exact API key pair, bypassing credential precedence.
     pub(crate) fn for_api_key(
         key: &str,
         secret: &str,
@@ -934,9 +770,7 @@ impl CloudClient {
         Self::from_resolved_auth(resolved, Some(timeout))
     }
 
-    /// A client for exactly these OAuth tokens, bypassing the precedence
-    /// ladder: `auth login` reports who just logged in even when a
-    /// higher-precedence API key would otherwise win.
+    /// Build a client for these exact OAuth tokens, bypassing credential precedence.
     pub(crate) fn for_oauth_tokens(
         tokens: &crate::cloud::auth::TokenStore,
         timeout: std::time::Duration,
@@ -953,8 +787,7 @@ impl CloudClient {
 
     /// Access negotiation identifies the user, never a previously issued API key.
     pub(super) async fn for_access(url_override: Option<&str>) -> Result<Self> {
-        // Suppress the normal refresh warning's API-key fallback advice: this
-        // lane requires OAuth even when other credentials are configured.
+        // Quiet refresh: this path requires OAuth regardless of any configured API key.
         crate::cloud::auth::ensure_fresh_tokens(true)
             .await
             .map_err(|error| {
@@ -966,10 +799,7 @@ impl CloudClient {
             crate::cloud::auth::load_tokens()
                 .map_err(|_| CloudError::auth(crate::cloud::auth::OAUTH_LOGIN_REQUIRED))?,
             url_override,
-            // Membership and assignable-role discovery use the typed client
-            // directly, outside the handshake's `operation` wrapper, so this
-            // client carries the same 30-second access-operation bound; a
-            // server holding a response open must not stall either command.
+            // Match the handshake's per-operation timeout for typed discovery calls too.
             Some(crate::cloud::access::OPERATION_TIMEOUT),
         )
     }
@@ -1042,8 +872,6 @@ impl CloudClient {
         })
     }
 
-    /// An API-key client against `base_url`, for unit tests that drive a
-    /// handler against a local mock server.
     #[cfg(test)]
     pub(crate) fn for_tests(base_url: &str, query_host: Option<&str>) -> Self {
         let http = reqwest::Client::builder().build().unwrap();
@@ -1072,7 +900,6 @@ impl CloudClient {
         }
     }
 
-    /// [`Self::for_tests`], as if the key came from the saved credentials file.
     #[cfg(test)]
     pub(crate) fn for_tests_saved_key(base_url: &str) -> Self {
         Self {
@@ -1081,7 +908,6 @@ impl CloudClient {
         }
     }
 
-    /// An OAuth (Bearer) client against `base_url`, for unit tests.
     #[cfg(test)]
     pub(crate) fn for_tests_bearer(base_url: &str) -> Self {
         let http = reqwest::Client::builder().build().unwrap();
@@ -1104,14 +930,10 @@ impl CloudClient {
         }
     }
 
-    /// Returns true if the client is using OAuth Bearer token authentication.
-    /// Bearer auth is read-only and cannot perform write operations.
     pub fn is_bearer_auth(&self) -> bool {
         matches!(&self.auth_mode, AuthMode::Bearer { .. })
     }
 
-    /// The active API key pair, for authenticating directly to a Query API
-    /// endpoint that already authorizes this key.
     pub(crate) fn basic_auth_credentials(&self) -> Option<(&str, &str)> {
         match &self.auth_mode {
             AuthMode::Basic { key, secret } => Some((key, secret)),
@@ -1119,9 +941,6 @@ impl CloudClient {
         }
     }
 
-    /// The resolved credentials in a form a bespoke `reqwest` request can carry,
-    /// for control-plane endpoints the typed library client does not model (the
-    /// access-request PKCE flow). Clones so the value outlives the client borrow.
     pub(crate) fn request_auth(&self) -> RequestAuth {
         match &self.auth_mode {
             AuthMode::Basic { key, secret } => RequestAuth::Basic {
@@ -1134,34 +953,27 @@ impl CloudClient {
         }
     }
 
-    /// The credential source that won precedence when constructing this client.
     pub fn auth_source(&self) -> AuthSource {
         self.auth_source
     }
 
-    /// The API base URL the client is talking to (includes the `/v1` suffix).
+    /// Normalized API base URL including the `/v1` suffix.
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
 
-    /// Access the library client from domain-specific wrapper methods.
     pub fn api(&self) -> &clickhouse_cloud_api::Client {
         &self.lib_client
     }
 
-    /// Unwrap an `ApiResponse<T>` into `T`, returning an error if the result is empty.
     pub fn unwrap_response<T>(response: clickhouse_cloud_api::models::ApiResponse<T>) -> Result<T> {
         response
             .result
             .ok_or_else(|| CloudError::new("Empty response from API"))
     }
 
-    /// Read every page of a list whose response carries a top-level `nextCursor`.
-    ///
-    /// `fetch` returns one page's response for the given cursor (`None` first). Pages are
-    /// read until `nextCursor` is absent; an empty page or empty cursor is not a terminator,
-    /// since cursors are opaque. A repeated cursor fails instead of looping; `noun` names the
-    /// list in that error.
+    /// Drain all cursor-paginated pages until `nextCursor` is `None`.
+    /// Empty pages or empty cursors are not terminators (cursors are opaque); repeated cursors error.
     pub async fn collect_cursor_pages<T, F, Fut>(noun: &str, mut fetch: F) -> Result<Vec<T>>
     where
         F: FnMut(Option<String>) -> Fut,
@@ -1187,13 +999,8 @@ impl CloudClient {
         }
     }
 
-    /// Read every page of a cursor list for an exhaustive name lookup.
-    ///
-    /// Cursors follow [`Self::collect_cursor_pages`]: pages are read until `nextCursor` is
-    /// absent, an empty cursor is still a token, and a repeated cursor fails. Because a name
-    /// lookup claims the drained list is complete, it also fails on a record whose `id_of` is
-    /// `None`, on a repeated ID, and on a `totalCount` that is negative, changes between
-    /// pages, or differs from the number of records read. `noun` names the list in errors.
+    /// Drain all cursor pages for an exhaustive name lookup, failing on missing/duplicate IDs
+    /// or inconsistent `totalCount` so uniqueness claims remain sound.
     pub async fn collect_lookup_pages<T, Id, F, Fut>(
         noun: &str,
         mut fetch: F,
@@ -1248,12 +1055,10 @@ impl CloudClient {
         }
     }
 
-    /// Convert a library error into a `CloudError`.
     pub fn convert_error(&self, err: clickhouse_cloud_api::Error) -> CloudError {
         self.convert_error_with_organization(err, None)
     }
 
-    /// Add safe request scope to otherwise context-free organization errors.
     pub fn convert_error_for_organization(
         &self,
         err: clickhouse_cloud_api::Error,
@@ -1262,19 +1067,8 @@ impl CloudClient {
         self.convert_error_with_organization(err, Some(org_id))
     }
 
-    /// Re-present a by-identifier request's failure as a not-found when the
-    /// API rejected identifiers that are all well-formed UUIDs (#666).
-    ///
-    /// The discriminator is structural: the HTTP status the library reported,
-    /// plus `Uuid::parse_str` over inputs the CLI already held, both read
-    /// through [`ResourceLookup::rejected_well_formed_ids`]. No part of it
-    /// comes from the response message, which is appended verbatim so nothing
-    /// the server said is lost.
-    ///
-    /// Conversion still goes through [`Self::convert_error_with_organization`],
-    /// so the telemetry classification (#450) is inherited unchanged and
-    /// carried across the rewrite: the original HTTP status stays intact, and only the
-    /// user-facing message changes.
+    /// Convert a by-identifier lookup error, rewriting 400/404 on valid UUIDs via
+    /// [`ResourceLookup::rejected_well_formed_ids`] while preserving the server message and failure classification.
     pub fn convert_error_for_lookup(
         &self,
         err: clickhouse_cloud_api::Error,
@@ -1287,13 +1081,8 @@ impl CloudClient {
         }
     }
 
-    /// Report a 404 from a request addressed to `lookup` as that resource
-    /// being missing (#1237); any other failure converts as usual.
-    ///
-    /// Only the typed 404 counts, never a 400 (#1226). Use it where a 404
-    /// can only mean `lookup` is missing: the resource itself, or an
-    /// organization-scoped resource, whose message names the organization.
-    /// A resource inside a service uses [`Self::convert_error_in_service`].
+    /// Convert a resource error, rewriting HTTP 404 (never 400) as not-found.
+    /// Use [`Self::convert_error_in_service`] for resources nested inside a service.
     pub fn convert_error_for_resource(
         &self,
         err: clickhouse_cloud_api::Error,
@@ -1306,10 +1095,8 @@ impl CloudClient {
         }
     }
 
-    /// [`Self::convert_error_for_resource`] for a resource inside a service,
-    /// where a 404 can mean the resource or its service is missing. A 404
-    /// reads the service to tell which; when that read fails too, the
-    /// original error is reported unchanged.
+    /// Like [`Self::convert_error_for_resource`] for service-scoped resources: on 404, fetches
+    /// the service to distinguish a missing service from a missing subresource.
     pub async fn convert_error_in_service(
         &self,
         err: clickhouse_cloud_api::Error,
@@ -1322,8 +1109,6 @@ impl CloudClient {
             .await
     }
 
-    /// Send a request addressed to a resource inside a service, converting
-    /// its failure with [`Self::convert_error_in_service`].
     pub async fn request_in_service<T>(
         &self,
         lookup: ResourceLookup<'_>,
@@ -1335,10 +1120,8 @@ impl CloudClient {
         }
     }
 
-    /// Send a request whose path names only the service but whose body may
-    /// name other resources, such as a create or an update. A 404 is the
-    /// service being missing only once a read of the service confirms it;
-    /// otherwise the original error is reported unchanged.
+    /// Send a service-path request whose body may reference other resources; on 404, only
+    /// reports the service missing after confirming via a service GET.
     pub async fn request_on_service<T>(
         &self,
         org_id: &str,
@@ -1353,9 +1136,6 @@ impl CloudClient {
         }
     }
 
-    /// A 404 from a request under a service: the service is missing when a
-    /// read of it says so, else `leaf` (when there is one) is. Any other
-    /// failure, or a read that fails too, converts as usual.
     async fn convert_error_under_service(
         &self,
         err: clickhouse_cloud_api::Error,
@@ -1376,9 +1156,6 @@ impl CloudClient {
         }
     }
 
-    /// The not-found error for `lookup`, once the caller has decided that is
-    /// what the API's rejection means. The server's message is appended
-    /// verbatim, and the classification (#450) is kept.
     fn not_found_error(
         &self,
         err: clickhouse_cloud_api::Error,
@@ -1408,10 +1185,7 @@ impl CloudClient {
         })
     }
 
-    /// The single boundary where a typed library error becomes a
-    /// `CloudError`, so it is also the single place the failure
-    /// classification (#450) is attached: every cloud command inherits the
-    /// same variant-derived category without doing anything.
+    /// Single conversion boundary from `clickhouse_cloud_api::Error`, attaching its variant-derived `ApiFailure`.
     fn convert_error_with_organization(
         &self,
         err: clickhouse_cloud_api::Error,
@@ -1443,12 +1217,7 @@ impl CloudClient {
                 {
                     msg = format!("{trimmed_message}: request scoped to organization {org_id}");
                 }
-                // Only a 401 says the credentials themselves were refused. A
-                // 403 is a refusal of this request (a quota, a precondition,
-                // a policy or a missing grant) that logging in again cannot
-                // fix (#1225), so it stays a generic `http_4xx` failure.
-                // Writes under OAuth never get here: dispatch blocks them
-                // first with their own API-key guidance.
+                // Only 401 indicates rejected credentials; 403 stays generic http_4xx (OAuth writes are blocked earlier in dispatch).
                 if *status == 401 {
                     CloudError::auth(msg)
                 } else {
@@ -1466,10 +1235,6 @@ mod tests {
 
     const DEFAULT_LIB_BASE_URL: &str = "https://api.clickhouse.cloud";
 
-    /// The access client's per-request bound must actually reach reqwest and
-    /// classify as a timeout: a response held open past the bound fails with
-    /// `FailureKind::Timeout` instead of stalling. `for_access` supplies
-    /// `access::OPERATION_TIMEOUT`; a short bound here keeps the test fast.
     #[tokio::test]
     async fn access_client_applies_the_access_operation_bound_to_discovery() {
         use std::time::Duration;
@@ -1509,9 +1274,6 @@ mod tests {
 
     #[test]
     fn access_client_uses_explicit_or_saved_api_base() {
-        // Records are complete: both `api_url` and `auth_config` are required
-        // at deserialization (rejection covered by the authentication tests),
-        // and endpoint selection only runs on a loaded record.
         for (saved, explicit, expected) in [
             (
                 "https://saved.example/v1/",
@@ -1609,8 +1371,6 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
-    /// A flag beats the project's pin, and the pin beats auto-detection
-    /// without a request; a pin for another API is ignored (#1509).
     #[tokio::test]
     async fn organization_precedence_is_flag_then_pin_then_auto_detection() {
         use crate::cloud::context::tests::pin;
@@ -1651,10 +1411,6 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
-    /// A refused request under a pinned organization missing from the
-    /// caller's organization list names the pin and `cloud use --clear`,
-    /// keeping kind and failure. One still listed (a permission refusal under
-    /// a valid pin), or a list that fails, leaves the error as it was.
     #[tokio::test]
     async fn a_refusal_under_a_stale_pin_names_the_pin_and_how_to_clear_it() {
         use crate::cloud::context::tests::pin;
@@ -1709,7 +1465,6 @@ mod tests {
             server.verify().await;
         }
 
-        // An organization from a flag is never blamed on the pin.
         let client = CloudClient::for_tests(&server.uri(), None)
             .with_pin_dir(tmp.path())
             .with_organization_id(Some("flag-org".into()));
@@ -1832,13 +1587,12 @@ mod tests {
         let mut calls = 0;
         let error = CloudClient::collect_cursor_pages("thing", |_| {
             calls += 1;
-            // Bound the fake so a regression fails instead of paging forever.
+            // Guard against infinite paging on regression.
             assert!(calls <= 2, "paged past a repeated cursor");
             async { cursor_page(vec![], Some("same")) }
         })
         .await
         .unwrap_err();
-        // The repeated-cursor error names the list it was reading.
         assert!(error.message.contains("thing"), "{error}");
         assert_eq!(calls, 2);
 
@@ -1857,7 +1611,6 @@ mod tests {
         })
         .await
         .unwrap_err();
-        // An empty page body fails through the same unwrap as a single read.
         let unwrap_error = CloudClient::unwrap_response(
             clickhouse_cloud_api::models::ApiResponse::<Vec<u8>>::default(),
         )
@@ -1984,8 +1737,6 @@ mod tests {
         assert_eq!(err.failure, None);
     }
 
-    /// A 403 refuses the request, not the credentials (#1225): under an API
-    /// key or OAuth it stays generic, with the server's text as the message.
     #[test]
     fn convert_error_reports_403_as_a_generic_refusal() {
         let http = reqwest::Client::builder().build().unwrap();
@@ -2022,7 +1773,6 @@ mod tests {
 
     #[test]
     fn auth_source_describe_names_the_source() {
-        // Each description names the concrete source it was read from.
         let cli = AuthSource::CliFlags.describe();
         assert!(
             cli.contains("--api-key") && cli.contains("--api-secret"),
@@ -2065,9 +1815,6 @@ mod tests {
         assert_eq!(err.kind, CloudErrorKind::Generic);
     }
 
-    /// Conversion is the single boundary where a typed library error becomes a
-    /// `CloudError`, so every converted error carries its classification
-    /// (#450) whether or not a stage ever records it.
     #[test]
     fn convert_error_attaches_the_failure_classification() {
         let err = test_client().convert_error(clickhouse_cloud_api::Error::Api {
@@ -2079,8 +1826,6 @@ mod tests {
             Some(ApiFailure::with_status(FailureKind::RateLimited, 429))
         );
 
-        // A locally-raised error has no classification until a boundary
-        // claims one, and local I/O is classified by its own conversion.
         assert_eq!(CloudError::new("boom").failure, None);
         assert_eq!(
             CloudError::from(std::io::Error::other("disk gone")).failure,
@@ -2112,8 +1857,6 @@ mod tests {
             },
             "00000000-0000-4000-8000-000000000001",
         );
-        // The trimmed server text leads, and the organization it was scoped
-        // to follows.
         assert!(err.message.starts_with("NOT_FOUND"), "{}", err.message);
         assert!(
             err.message.contains("00000000-0000-4000-8000-000000000001"),
@@ -2136,15 +1879,6 @@ mod tests {
         assert_eq!(err.message, "Service svc-1 not found");
     }
 
-    // ── by-identifier reads (issue #666) ──────────────────────────────────
-    //
-    // The API answers 400 with "Invalid <thing> id" for a well-formed UUID
-    // that resolves to nothing. These pin the refinement to its two
-    // structural inputs — the status and whether the CLI's own path
-    // identifiers parse as UUIDs — and pin that nothing else moves.
-
-    /// A well-formed UUID that resolves to nothing. All-zero is still a
-    /// syntactically valid UUID, so it must count as well-formed.
     const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
     const ORG_UUID: &str = "00000000-0000-4000-8000-000000000001";
 
@@ -2155,10 +1889,6 @@ mod tests {
         }
     }
 
-    /// A refined lookup names the missing ID before the server's verbatim
-    /// answer, names each scope identifier once, and suggests the list command
-    /// for its kind. The ID appears once on its own and once inside the
-    /// server text, so a scope clause that repeated it would add a third.
     fn assert_missing_resource(err: &CloudError, scope: &[&str], server: &str, command: &str) {
         let details = err.details.as_deref().expect("a structured detail");
         assert_eq!(details.code, CloudErrorCode::ResourceNotFound);
@@ -2206,8 +1936,6 @@ mod tests {
         );
     }
 
-    /// The organization is itself the identifier being looked up, so the
-    /// message must not repeat it as request scope.
     #[test]
     fn lookup_400_over_a_well_formed_id_reads_as_a_missing_organization() {
         let err = test_client().convert_error_for_lookup(
@@ -2222,9 +1950,6 @@ mod tests {
         );
     }
 
-    /// The organization parenthetical is keyed on the kind, not on the two
-    /// identifiers happening to be equal: an organization lookup never names
-    /// an organization as the scope it was read from, however it was built.
     #[test]
     fn an_organization_lookup_never_names_a_scope() {
         let client = test_client();
@@ -2244,8 +1969,6 @@ mod tests {
         }
     }
 
-    /// Only the message changes: the server did answer 400, so the telemetry
-    /// classification must stay exactly what the status says (#450).
     #[test]
     fn lookup_refinement_keeps_the_failure_classification() {
         let err = test_client().convert_error_for_lookup(
@@ -2258,8 +1981,6 @@ mod tests {
         );
     }
 
-    /// `--json` gets a stable code plus the command that lists what does
-    /// exist, and the same text human mode prints.
     #[test]
     fn lookup_refinement_carries_a_structured_detail() {
         let client = test_client();
@@ -2276,7 +1997,6 @@ mod tests {
         );
         assert_eq!(details.api_key_id, None);
 
-        // An organization lookup has no scope flag to suggest.
         let err = client.convert_error_for_lookup(
             invalid_id_400("organization", NIL_UUID),
             ResourceLookup::organization(NIL_UUID),
@@ -2287,8 +2007,6 @@ mod tests {
         );
     }
 
-    /// A malformed identifier keeps the server's answer: "invalid" is then
-    /// both true and more useful than "no such service".
     #[test]
     fn lookup_400_over_a_malformed_id_is_left_alone() {
         let err = test_client().convert_error_for_lookup(
@@ -2302,8 +2020,6 @@ mod tests {
         assert!(err.details.is_none());
     }
 
-    /// Every path identifier has to parse, not just the resource's own: a
-    /// malformed organization is as plausible a cause of the 400.
     #[test]
     fn lookup_400_with_a_malformed_organization_is_left_alone() {
         let err = test_client().convert_error_for_lookup(
@@ -2378,7 +2094,6 @@ mod tests {
         }
     }
 
-    /// Other statuses and non-API errors cannot imply a missing resource.
     #[test]
     fn lookup_leaves_every_other_status_unchanged() {
         let client = test_client();
@@ -2394,7 +2109,6 @@ mod tests {
         assert_eq!(err.message, "Internal Server Error");
         assert!(err.details.is_none());
 
-        // A non-API failure has no status to reason from at all.
         let err = client.convert_error_for_lookup(
             clickhouse_cloud_api::Error::AuthMismatch("nope".into()),
             lookup(),
@@ -2413,8 +2127,6 @@ mod tests {
         }
     }
 
-    /// Only the typed 404 is a missing resource on these paths; a 400 keeps
-    /// the server's answer (#1226), and both keep their classification.
     #[test]
     fn resource_404_is_missing_but_400_is_not() {
         let lookup = || ResourceLookup::in_org(ResourceKind::Member, NIL_UUID, ORG_UUID);
@@ -2442,8 +2154,6 @@ mod tests {
         );
     }
 
-    /// Every kind, in declaration order (checked below, so a variant added
-    /// mid-enum fails until it is listed here).
     const ALL_KINDS: [ResourceKind; 25] = [
         ResourceKind::Service,
         ResourceKind::PostgresService,
@@ -2472,8 +2182,6 @@ mod tests {
         ResourceKind::ClickStackSavedSearch,
     ];
 
-    /// The scope each kind's call sites record. No wildcard: a new kind must
-    /// be given a scope here, next to `ALL_KINDS`.
     fn call_site_scope(kind: ResourceKind) -> Scope<'static> {
         use ResourceKind::*;
         let service = Scope::Service {
@@ -2501,8 +2209,6 @@ mod tests {
         }
     }
 
-    /// The suggested list command is a real command line: every kind's,
-    /// in the scope its call sites use, parses through clap (#1338).
     #[test]
     fn every_list_command_parses_through_clap() {
         use crate::cli::Cli;
@@ -2530,9 +2236,6 @@ mod tests {
         }
     }
 
-    /// A 404 under a service reads the service to tell which is missing; a
-    /// failed read, or a service-level request whose service exists, keeps
-    /// the original error rather than guessing.
     #[tokio::test]
     async fn a_404_under_a_service_names_only_what_a_read_confirms_missing() {
         use wiremock::matchers::{method, path};
@@ -2599,22 +2302,6 @@ mod tests {
         assert_eq!(err.kind, CloudErrorKind::Generic);
     }
 
-    // ── Dotenv resolver tests ──────────────────────────────────────────────
-    //
-    // Precedence is exercised by feeding `resolve_auth_with_sources` a
-    // synthetic `(env_map, dotenv)` pair. We deliberately do NOT mutate the
-    // real process environment: `std::env::set_var` is `unsafe` in edition
-    // 2024 because it races with `getenv` across threads, and a mutex
-    // around the test body cannot prevent concurrently-running tests from
-    // calling `env::var` and tripping that race.
-    //
-    // The credentials-file and OAuth-token tiers are injected as no-op
-    // loaders here. Both sit *above* the env tier in the ladder and read
-    // files under the process cwd, which `cargo test` does not isolate —
-    // without stubbing them, a developer's saved `.clickhouse/credentials.json`
-    // would short-circuit the resolver before it ever reaches the env/dotenv
-    // logic these tests assert on.
-
     fn dotenv_with(pairs: &[(&str, &str)]) -> DotenvVars {
         let mut map = std::collections::HashMap::new();
         for (k, v) in pairs {
@@ -2636,9 +2323,6 @@ mod tests {
         move |k: &str| map.get(k).cloned()
     }
 
-    // No-op loaders for the file-backed tiers, so the env/dotenv precedence
-    // tests don't depend on whatever `.clickhouse/` files happen to live under
-    // the test cwd.
     fn no_credentials() -> Result<Option<crate::cloud::credentials::Credentials>> {
         Ok(None)
     }
@@ -2650,7 +2334,6 @@ mod tests {
         Ok(None)
     }
 
-    // A populated credentials file, for asserting the file tier wins over env.
     fn some_credentials() -> Result<Option<crate::cloud::credentials::Credentials>> {
         Ok(Some(crate::cloud::credentials::Credentials {
             api_key: Some("file_k".to_string()),
@@ -2659,8 +2342,6 @@ mod tests {
         }))
     }
 
-    /// A credentials file that exists but cannot be used is an error, not an
-    /// absent tier: usable env credentials below it are not used (#1327).
     #[test]
     fn unusable_credentials_file_does_not_fall_through() {
         let env = env_map(&[
@@ -2681,7 +2362,6 @@ mod tests {
         .expect("a corrupt credentials file must not resolve to env credentials");
         assert_eq!(error.kind, CloudErrorKind::Generic);
         assert_eq!(error.message, "failed to parse credentials.json");
-        // CLI flags rank above the file, so they never read it.
         let flags = resolve_auth_with_sources(
             Some("k"),
             Some("s"),
@@ -2695,8 +2375,6 @@ mod tests {
         assert_eq!(flags.source, AuthSource::CliFlags);
     }
 
-    /// An expired saved login (#1224) is an auth error naming the expiry, not
-    /// the "no credentials" error an absent login gets.
     #[test]
     fn expired_oauth_login_reports_expiry_not_missing_credentials() {
         let expired = || {
@@ -2775,8 +2453,6 @@ mod tests {
 
     #[test]
     fn credentials_file_overrides_env() {
-        // Both the credentials file and the env tier are fully populated.
-        // The file sits above env in the ladder, so it must win.
         let dotenv = dotenv_with(&[
             ("CLICKHOUSE_CLOUD_API_KEY", "dot_k"),
             ("CLICKHOUSE_CLOUD_API_SECRET", "dot_s"),
@@ -2817,8 +2493,6 @@ mod tests {
         }
     }
 
-    /// Every row of the #1202 table: where a saved key is sent for each
-    /// combination of its recorded API and `--url`, or that it is refused.
     #[test]
     fn saved_key_goes_only_to_the_api_it_was_saved_for() {
         let other = "https://api.control-plane.clickhouse-staging.com/v1";
@@ -2831,7 +2505,6 @@ mod tests {
             ),
             (None, Some(DEV_URL), None),
             (Some(DEV_URL), None, Some(DEV_URL)),
-            // `--url` is compared normalized, so a missing `/v1` still matches.
             (
                 Some(DEV_URL),
                 Some("https://api.control-plane.clickhouse-dev.com/"),
@@ -2840,8 +2513,7 @@ mod tests {
             (Some(DEV_URL), Some(other), None),
             (Some(DEV_URL), Some(DEFAULT_BASE_URL), None),
         ];
-        // Env vars are usable, so a refusal shows the mismatch does not fall
-        // through to a lower tier.
+        // Populated env vars verify a URL mismatch refuses rather than falling through.
         let env = env_map(&[
             ("CLICKHOUSE_CLOUD_API_KEY", "env_k"),
             ("CLICKHOUSE_CLOUD_API_SECRET", "env_s"),
@@ -2875,8 +2547,6 @@ mod tests {
         }
     }
 
-    /// CLI-flag and env-var keys carry no URL, so a saved key's URL never
-    /// steers them.
     #[test]
     fn unsaved_keys_ignore_a_saved_api_url() {
         let env = env_map(&[
@@ -2952,7 +2622,6 @@ mod tests {
             }
             _ => panic!("expected Basic creds"),
         }
-        // Both creds came from .env → provenance helper should surface the path.
         assert_eq!(
             dotenv_env_provenance_with_sources(&dotenv, &lookup)
                 .unwrap()
@@ -2990,13 +2659,11 @@ mod tests {
             }
             _ => panic!("expected Basic creds"),
         }
-        // Real env supplied both: provenance is shell, not .env.
         assert!(dotenv_env_provenance_with_sources(&dotenv, &lookup).is_none());
     }
 
     #[test]
     fn mixed_real_and_dotenv() {
-        // Key from shell, secret comes from .env.
         let dotenv = dotenv_with(&[("CLICKHOUSE_CLOUD_API_SECRET", "dot_s")]);
         let env = env_map(&[("CLICKHOUSE_CLOUD_API_KEY", "shell_k")]);
         let lookup = lookup_from(&env);
@@ -3017,18 +2684,8 @@ mod tests {
             }
             _ => panic!("expected Basic creds"),
         }
-        // Mixed provenance: helper must return None so the status line
-        // doesn't imply .env was the sole source.
         assert!(dotenv_env_provenance_with_sources(&dotenv, &lookup).is_none());
     }
-
-    // ── Empty-is-absent ────────────────────────────────────────────────────
-    //
-    // An exported-but-empty shell var (or a bare `KEY=` line) must not count
-    // as a credential: it can't shadow a populated `.env` value, can't resolve
-    // to empty Basic-auth creds, and can't register as "present". All three
-    // sites route through `non_empty`/`env_or_dotenv`, so these assert the
-    // behavior once per surface.
 
     #[test]
     fn empty_shell_does_not_shadow_dotenv() {
@@ -3036,7 +2693,6 @@ mod tests {
             ("CLICKHOUSE_CLOUD_API_KEY", "dot_k"),
             ("CLICKHOUSE_CLOUD_API_SECRET", "dot_s"),
         ]);
-        // Both shell vars exported but empty — should be treated as absent.
         let env = env_map(&[
             ("CLICKHOUSE_CLOUD_API_KEY", ""),
             ("CLICKHOUSE_CLOUD_API_SECRET", ""),
@@ -3059,7 +2715,6 @@ mod tests {
             }
             _ => panic!("expected Basic creds"),
         }
-        // Empty real vars are absent, so provenance is purely .env.
         assert_eq!(
             dotenv_env_provenance_with_sources(&dotenv, &lookup)
                 .unwrap()
@@ -3067,22 +2722,18 @@ mod tests {
                 .to_string(),
             "/synthetic/.env"
         );
-        // And the status table sees both creds present.
         let presence = env_cred_presence_with_sources(&dotenv, &lookup);
         assert!(presence.key && presence.secret);
     }
 
     #[test]
     fn empty_dotenv_value_is_absent() {
-        // `.env` has the key but its value is empty; secret is populated.
         let dotenv = dotenv_with(&[
             ("CLICKHOUSE_CLOUD_API_KEY", ""),
             ("CLICKHOUSE_CLOUD_API_SECRET", "dot_s"),
         ]);
         let env = env_map(&[]);
         let lookup = lookup_from(&env);
-        // The empty key isn't a usable credential, so env-tier doesn't fully
-        // resolve and provenance must not claim .env was the sole source.
         assert!(dotenv_env_provenance_with_sources(&dotenv, &lookup).is_none());
         let presence = env_cred_presence_with_sources(&dotenv, &lookup);
         assert!(!presence.key);

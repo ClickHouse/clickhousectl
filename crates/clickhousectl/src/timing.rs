@@ -35,10 +35,8 @@ pub const FEEDBACK_SEND_TIMEOUT_ENV: &str = "CHCTL_FEEDBACK_SEND_TIMEOUT_MS";
 #[cfg(feature = "feedback")]
 pub const FEEDBACK_WHOAMI_TIMEOUT_ENV: &str = "CHCTL_FEEDBACK_WHOAMI_TIMEOUT_MS";
 
-/// `default`, unless `env` holds a whole number of milliseconds.
-///
-/// Anything else (unset, empty, not a number) keeps the default, so a stray
-/// value can never turn a wait into an error.
+/// Returns `env` parsed as whole milliseconds, or `default` on any missing or
+/// unparseable value so a stray override never fails a command.
 pub fn duration_override(env: &str, default: Duration) -> Duration {
     parse_override(std::env::var(env).ok().as_deref(), default)
 }
@@ -54,8 +52,6 @@ mod tests {
     use super::parse_override;
     use std::time::Duration;
 
-    // The parser, not the process environment: `set_var` is `unsafe` in
-    // edition 2024 because it races other threads' reads.
     #[test]
     fn overrides_are_whole_milliseconds_and_anything_else_keeps_the_default() {
         let default = Duration::from_secs(7);

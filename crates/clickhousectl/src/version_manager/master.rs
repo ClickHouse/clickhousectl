@@ -1,12 +1,7 @@
-//! Change detection for the floating `latest`/`master` build.
+//! HTTP ETag change detection for the floating `builds.clickhouse.com/master` build.
 //!
-//! `builds.clickhouse.com/master/...` is a single, stable URL whose *content*
-//! changes as master moves. Multiple builds can share a version string, so
-//! reuse requires remote validation of the installed artifact's HTTP ETag.
-//!
-//! Downloads record their response headers only after committing the binary.
-//! Later requests send that ETag with `If-None-Match`; a 304 avoids transferring
-//! the body and detecting the version again.
+//! Multiple master builds can share a version string, so reuse requires `If-None-Match`
+//! validation against the ETag recorded after committing the binary.
 
 use crate::error::Result;
 use crate::paths;
@@ -17,36 +12,29 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// One installed master build's change-detection state, per platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MasterRecord {
-    /// HTTP `etag` of the master binary at install time.
     pub etag: String,
-    /// HTTP `last-modified` at install time (informational; etag is the key).
+    /// Informational only; `etag` is the cache key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_modified: Option<String>,
-    /// The detected version string the binary was installed as (the
-    /// `versions/<version>/` directory it lives in).
     pub version: String,
 }
 
-/// Change-detection headers from the response that supplied the binary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactInfo {
     pub etag: String,
     pub last_modified: Option<String>,
 }
 
-/// The whole sidecar: platform segment (e.g. "macos-aarch64") -> record.
-/// Keyed by platform so a shared `~/.clickhouse` survives moving between
-/// architectures without a stale-etag false match.
+/// Keyed by platform segment so a shared `~/.clickhouse` never false-matches
+/// an ETag across architectures.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Sidecar {
     #[serde(default)]
     builds: BTreeMap<String, MasterRecord>,
 }
 
-/// Path to the sidecar file (`~/.clickhouse/versions/.master-builds.json`).
 fn sidecar_path() -> Result<PathBuf> {
     Ok(paths::versions_dir()?.join(".master-builds.json"))
 }
@@ -55,12 +43,10 @@ fn load_sidecar_at(path: &Path) -> Sidecar {
     let Ok(bytes) = std::fs::read(path) else {
         return Sidecar::default();
     };
-    // A corrupt/old-format sidecar is treated as absent -- worst case is one
-    // extra download that rewrites it.
+    // Treat corrupt sidecars as absent (worst case: one extra download rewrites it).
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
-/// Load the recorded master state for this platform, if any.
 fn load_record(platform: &Platform) -> Option<MasterRecord> {
     load_sidecar_at(&sidecar_path().ok()?)
         .builds
@@ -104,8 +90,6 @@ pub(crate) fn invalidate_version(
     Ok(())
 }
 
-/// Persist the master state for this platform, merging into any existing
-/// sidecar so other platforms' records are preserved.
 pub(crate) fn record_install(
     _lock: &CommitLock,
     versions_dir: &Path,
@@ -126,7 +110,6 @@ pub(crate) fn record_install(
     write_sidecar_atomic(versions_dir, scratch_dir, &sidecar)
 }
 
-/// Accept one HTTP entity-tag, never a wildcard or list of validators.
 pub(crate) fn usable_etag(etag: &str) -> bool {
     let opaque = etag.strip_prefix("W/").unwrap_or(etag);
     opaque.len() >= 2
@@ -237,8 +220,6 @@ mod tests {
 
     #[test]
     fn clear_version_keeps_record_for_other_version() {
-        // The record points at a different version dir than the one being
-        // overwritten — it still describes the binary on disk, keep it.
         let mut sidecar = Sidecar::default();
         sidecar
             .builds

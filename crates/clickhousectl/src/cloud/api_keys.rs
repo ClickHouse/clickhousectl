@@ -1,7 +1,6 @@
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("key list", &[&op::OPENAPI_KEY_GET_LIST]),
     Permission::api("key create", &[&op::OPENAPI_KEY_CREATE]),
@@ -333,8 +332,7 @@ fn build_api_key_create_request(options: &KeyCreateOptions) -> CloudResult<ApiKe
             .as_deref()
             .map(parse_expire_at)
             .transpose()?,
-        // The spec makes `state`, `assignedRoleIds` and `ipAccessList` optional;
-        // keep sending all three so the create request is unchanged.
+        // Always send explicit values for these optional fields rather than relying on server defaults.
         state: Some(match options.state.as_deref() {
             Some(value) => parse_api_key_state_post(value)?,
             None => ApiKeyPostRequestState::default(),
@@ -392,7 +390,6 @@ fn build_api_key_update_request(options: &KeyUpdateOptions) -> CloudResult<ApiKe
     })
 }
 
-/// CLI page output retains continuation metadata while requiring a valid result.
 #[derive(serde::Serialize)]
 struct KeyPage {
     result: Vec<ApiKey>,
@@ -530,8 +527,6 @@ fn resolve_key_create_material<'a>(
     }
 }
 
-/// The human confirmation of `key create`: each value on its own line, under the label
-/// that tells the management resource ID apart from the authentication key ID.
 fn render_key_created(
     name: Option<&str>,
     resource_id: Option<&uuid::Uuid>,
@@ -663,7 +658,6 @@ impl CloudClient {
         })
     }
 
-    /// Fetch all pages for explicit --all listing and exhaustive name resolution.
     pub async fn list_api_keys(
         &self,
         org_id: &str,
@@ -751,9 +745,7 @@ impl CloudClient {
         })
     }
 
-    /// The management record of one API key, or `None` when the organization
-    /// no longer has it. Only a 404 means "gone": any other failure is
-    /// reported, because it says nothing about the key.
+    /// Fetch an API key by ID, returning `Ok(None)` only on HTTP 404.
     pub(crate) async fn get_api_key_if_exists(
         &self,
         org_id: &str,
@@ -775,8 +767,6 @@ mod tests {
     use crate::cloud::output::ABSENT;
     use clap::Parser;
 
-    /// The continuation hint is pasted into a shell: quoted tokens must split
-    /// back to exactly the cursor, and control characters are never printed.
     #[test]
     fn quote_shell_argument_for_display_round_trips_or_refuses_control_characters() {
         for cursor in [
@@ -1276,8 +1266,6 @@ mod tests {
         );
     }
 
-    /// `SOURCE=` sends an empty description, which clears one; a bare
-    /// source sends none at all (#589).
     #[test]
     fn build_api_key_requests_send_an_empty_allowlist_description_only_when_asked() {
         let update = build_api_key_update_request(&KeyUpdateOptions {
@@ -1337,7 +1325,6 @@ mod tests {
         assert!(create.hash_data.is_none());
         assert_eq!(create.ip_access_list, Some(vec![]));
         assert_eq!(create.state, Some(ApiKeyPostRequestState::Enabled));
-        // The spec no longer requires these three; the wire request still carries them.
         let wire = serde_json::to_value(&create).unwrap();
         assert_eq!(wire["assignedRoleIds"], serde_json::json!([]));
         assert_eq!(wire["ipAccessList"], serde_json::json!([]));
@@ -1500,19 +1487,16 @@ mod tests {
             resolve_key_create_material(false, None, Some("key-secret"), Some("ci")).unwrap_err();
         assert_eq!(named.kind, CloudErrorKind::Generic);
         assert!(named.message.contains("'ci'"), "{}", named.message);
-        // Neither half of the material leaks into the error.
         assert!(!named.message.contains("key-secret"), "{}", named.message);
 
         let material = resolve_key_create_material(false, Some(""), Some(""), Some("ci")).unwrap();
         assert!(matches!(material, KeyCreateMaterial::Generated { .. }));
 
-        // Without a name the same error is reported, just without the name.
         let unnamed = resolve_key_create_material(false, Some("key-id"), None, None).unwrap_err();
         assert_eq!(unnamed.message, named.message.replace(" 'ci'", ""));
         assert!(!unnamed.message.contains("key-id"), "{}", unnamed.message);
     }
 
-    /// The label on the line that ends with `value`, which must be on exactly one line.
     fn label_of(output: &str, value: &str) -> String {
         let suffix = format!(": {value}");
         let lines: Vec<_> = output
@@ -1558,7 +1542,6 @@ mod tests {
             },
         );
         let output = render_key_created(None, None, &KeyCreateMaterial::PreHashed);
-        // The absent name and resource ID render as placeholders under their labels.
         let absent: Vec<_> = output
             .lines()
             .filter_map(|line| line.trim().strip_suffix(&format!(": {ABSENT}")))

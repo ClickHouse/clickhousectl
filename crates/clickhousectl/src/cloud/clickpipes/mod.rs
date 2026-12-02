@@ -14,7 +14,6 @@ mod update;
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("clickpipe list", &[&op::CLICK_PIPE_GET_LIST]),
     Permission::api("clickpipe get", &[&op::CLICK_PIPE_GET])
@@ -318,19 +317,10 @@ async fn resolve_clickpipe_id(
     )
 }
 
-/// Which source a fetched pipe reads from, as a closed vocabulary.
+/// Classified source of a fetched ClickPipe.
 ///
-/// Two decisions hang off this: whether the Kafka-only `kafka_read_committed`
-/// setting may appear in a settings PUT at all, and whether the ingestion
-/// settings endpoints exist for the pipe in the first place. The endpoints are
-/// only implemented for streaming and object-storage pipes, so a database CDC
-/// pipe gets `NOT_FOUND: ingestion for pipe "<id>" not found`, which reads like
-/// the pipe is gone (#643).
-///
-/// [`ClickPipeSourceKind::Absent`] covers a response that carries no `source`
-/// (or an unrecognized source arm). Settings commands proceed in that case
-/// unless the caller explicitly requests a Kafka-only setting: the API remains
-/// the authority for the other settings.
+/// [`Self::Absent`] covers missing or unrecognized source arms: settings commands
+/// defer to the API unless a Kafka-only setting was explicitly requested.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClickPipeSourceKind {
     Kafka,
@@ -345,16 +335,10 @@ enum ClickPipeSourceKind {
 }
 
 impl ClickPipeSourceKind {
-    /// Kafka is the only source whose settings include `kafka_read_committed`.
     fn is_kafka(self) -> bool {
         self == Self::Kafka
     }
 
-    /// The human label for a database CDC source, or `None` for a source that
-    /// does have ingestion settings.
-    ///
-    /// The label is a literal owned by this enum, never anything read out of an
-    /// API response body, so no response text can reach the error message.
     fn database_source_label(self) -> Option<&'static str> {
         match self {
             Self::Postgres => Some("Postgres CDC"),
@@ -366,12 +350,8 @@ impl ClickPipeSourceKind {
     }
 }
 
-/// Classify the source of a fetched pipe.
-///
-/// Exactly one arm of `source` is populated in practice. The streaming and
-/// object-storage arms are matched first anyway, so a response that somehow
-/// sets several arms resolves to the kind that keeps the settings commands
-/// working rather than to a refusal.
+/// Streaming and object-storage arms are checked before database arms so a
+/// response with multiple arms stays eligible for settings commands.
 fn classify_clickpipe_source(
     clickpipe: &clickhouse_cloud_api::models::ClickPipe,
 ) -> ClickPipeSourceKind {
@@ -399,9 +379,8 @@ fn classify_clickpipe_source(
     }
 }
 
-/// Parse a CLI string into a library enum. Library enums have a
-/// `#[serde(untagged)] Unknown(String)` variant so unknown inputs are
-/// forwarded to the API (which returns the canonical validation error).
+/// Deserialize a CLI string into a library enum; unknown values fall into
+/// the enum's `Unknown(String)` variant unless the caller checks for it.
 fn parse_enum<T: serde::de::DeserializeOwned>(value: &str) -> CloudResult<T> {
     serde_json::from_value(serde_json::Value::String(value.to_string()))
         .map_err(|error| CloudError::usage(format!("invalid value '{}': {}", value, error)))
@@ -489,8 +468,6 @@ mod tests {
                 }),
                 ClickPipeSourceKind::BigQuery,
             ),
-            // An absent source, and a source object with no arm set, are both
-            // unclassifiable: the API stays the authority for those.
             (ClickPipe::default(), ClickPipeSourceKind::Absent),
             (
                 pipe(ClickPipeSource::default()),
@@ -502,7 +479,6 @@ mod tests {
             assert_eq!(classify_clickpipe_source(clickpipe), *expected);
         }
 
-        // Only Kafka carries the Kafka-only settings key.
         for (clickpipe, expected) in &cases {
             assert_eq!(
                 classify_clickpipe_source(clickpipe).is_kafka(),

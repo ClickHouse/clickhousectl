@@ -1,45 +1,29 @@
-//! OS-level process discovery for running ClickHouse servers.
-//!
-//! Finds ClickHouse processes in the native process table (see
-//! [`super::procinfo`]), then reads their working directories, command-line
-//! arguments and managed config files to recover server metadata (project
-//! root, name, ports, version). Used for orphaned server recovery and global
-//! server listing.
+//! OS-level process discovery for CLI-managed ClickHouse servers, used for
+//! orphaned server recovery and global server listing.
 
 use std::{collections::HashMap, io, path::Path};
 
 use super::procinfo::{self, ProcessEntry};
 
-/// The kernel process name of a ClickHouse server. A macOS watchdog has it
-/// too, so a candidate is only a server once its `argv[0]` is not the
-/// watchdog's.
+/// Kernel process name of a ClickHouse server (and on macOS, its watchdog,
+/// which must be distinguished by `argv[0]`).
 const SERVER_PROCESS_NAME: &str = "clickhouse";
 
-/// The name the ClickHouse watchdog rewrites its `argv[0]` to, which is what
-/// `ps` reports as the command line of a supervising parent.
+/// `argv[0]` name written by the ClickHouse watchdog process.
 const WATCHDOG_PROCESS_NAME: &str = "clickhouse-watchdog";
 
-/// Shortest `argv[0]` still recognisable as the watchdog.
+/// Shortest `argv[0]` prefix accepted as the watchdog (`"clickhouse-"`).
 ///
-/// The watchdog rewrites `argv[0]` in place, so the name it reports is
-/// truncated to the length of the path the CLI spawned it with. That path is
-/// normally far longer than the new name, but a prefix still has to be
-/// accepted, and the bar it has to clear is only the server's own basename:
-/// `clickhouse` is itself a prefix of `clickhouse-watchdog`, so one character
-/// more is enough to tell the two apart. The only 11-character prefix of the
-/// watchdog's name is `clickhouse-`, which no ClickHouse binary is called.
+/// The watchdog rewrites `argv[0]` in place and truncates to the original spawn
+/// path length, so prefixes must be accepted while excluding `"clickhouse"`.
 const WATCHDOG_NAME_MIN_LEN: usize = "clickhouse".len() + 1;
 
-/// A ClickHouse process discovered via OS-level process inspection.
 #[derive(Debug, Clone)]
 pub struct DiscoveredProcess {
-    /// The PID to signal to stop this server for good: the ClickHouse watchdog
-    /// when the server has one, otherwise the server process itself.
+    /// Supervising watchdog PID when present, otherwise the server PID.
     ///
-    /// The watchdog owns the lifetime of the pair: it forwards SIGTERM to the
-    /// server it supervises and exits with it, so signalling the watchdog stops
-    /// both together. `clickhouse start` records that same supervising PID in the
-    /// server's metadata, so both views of a server agree (issue #664).
+    /// Signalling the watchdog forwards SIGTERM to the server and stops both
+    /// together, matching the PID recorded in server metadata.
     pub pid: u32,
     pub project_root: String,
     pub server_name: String,
@@ -48,14 +32,11 @@ pub struct DiscoveredProcess {
     pub version: Option<String>,
 }
 
-/// Find all running ClickHouse processes started by the CLI and parse their metadata.
+/// Discover running CLI-managed ClickHouse servers (those whose cwd is under
+/// `.clickhouse/servers/<name>`).
 ///
-/// Only returns processes whose cwd matches the `.clickhouse/servers/<name>/data/` pattern,
-/// meaning they were started by this CLI. Other ClickHouse processes are ignored.
-///
-/// An error means the process table could not be read at all, which is not
-/// the same as "no server is running" (issue #1301). A single process that
-/// exits or cannot be inspected mid-scan is skipped.
+/// Returns `Err` only if the process table cannot be read; individual processes
+/// that exit or cannot be inspected mid-scan are skipped.
 pub fn discover_clickhouse_processes() -> io::Result<Vec<DiscoveredProcess>> {
     let table = procinfo::process_table()?;
     Ok(discover_in(
@@ -65,8 +46,6 @@ pub fn discover_clickhouse_processes() -> io::Result<Vec<DiscoveredProcess>> {
     ))
 }
 
-/// [`discover_clickhouse_processes`] over an already-read process table, with
-/// the per-process reads passed in.
 fn discover_in(
     table: &[ProcessEntry],
     cwd_of: impl Fn(u32) -> Option<std::path::PathBuf>,
@@ -75,9 +54,6 @@ fn discover_in(
     let by_pid: HashMap<u32, &ProcessEntry> =
         table.iter().map(|entry| (entry.pid, entry)).collect();
 
-    // The cwd is what decides whether a process was started by this CLI, so it
-    // is resolved first: parents are then only looked up for the PIDs that
-    // survive the filter.
     let servers: Vec<(u32, String)> = table
         .iter()
         .filter(|entry| entry.name == SERVER_PROCESS_NAME)
@@ -98,18 +74,13 @@ fn discover_in(
     servers
         .iter()
         // On macOS the watchdog keeps the kernel name `clickhouse` and the
-        // server's cwd, so only its rewritten `argv[0]` tells it apart. It is
-        // the supervisor its server reports, never a server of its own.
+        // server's cwd, so exclude it via its rewritten `argv[0]`.
         .filter(|(pid, _)| {
             !commands
                 .get(pid)
                 .is_some_and(|command| is_watchdog_command(command))
         })
         .filter_map(|(pid, cwd)| {
-            // Server metadata always comes from the server process, whose
-            // command line carries the binary path and whose cwd holds the
-            // managed config.
-            // Only the reported PID is the supervisor's.
             let reported_pid = supervisors.get(pid).copied().unwrap_or(*pid);
             let command = commands.get(pid).copied().unwrap_or_default();
             inspect_process(reported_pid, cwd, command)
@@ -117,16 +88,9 @@ fn discover_in(
         .collect()
 }
 
-/// Inspect a single process to extract server metadata from its cwd and cmdline.
-///
-/// `reported_pid` is the PID the result carries, which is the supervising
-/// watchdog when there is one; `cwd` and `cmdline` belong to the server process
-/// being inspected. A process whose arguments could not be read arrives with an
-/// empty `cmdline`, which leaves every parsed field absent.
 fn inspect_process(reported_pid: u32, cwd: &str, cmdline: &str) -> Option<DiscoveredProcess> {
     let (project_root, server_name) = parse_server_cwd(cwd)?;
-    // Servers started by this CLI take their ports from the managed config
-    // file in their data directory; older releases passed them as flags.
+    // Fall back to the managed config file; older releases passed ports as CLI flags.
     let (file_http_port, file_tcp_port) = super::config::read_managed_ports(Path::new(cwd));
     let http_port = parse_port_flag(cmdline, "--http_port").or(file_http_port);
     let tcp_port = parse_port_flag(cmdline, "--tcp_port").or(file_tcp_port);
@@ -142,23 +106,15 @@ fn inspect_process(reported_pid: u32, cwd: &str, cmdline: &str) -> Option<Discov
     })
 }
 
-/// A scanned process's PID, parent and command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProcessRow {
     pid: u32,
     ppid: u32,
-    /// The process's arguments joined by spaces, whose first token names the
-    /// executable.
     command: String,
 }
 
-/// A row for each server PID and for each of their parents.
-///
-/// ClickHouse starts a watchdog that owns the lifetime of the server it
-/// supervises, so the server's own PID is not the one that stops it. On Linux
-/// the watchdog renames its kernel process, so it is not among the scanned
-/// PIDs and has to be read separately as a parent; either way it is
-/// identified by the rewritten `argv[0]` its row carries.
+/// Collect rows for `pids` and their parents. On Linux the watchdog renames its
+/// kernel process, so it is not in `pids` and must be fetched via `ppid`.
 fn process_rows(
     pids: &[u32],
     table: &HashMap<u32, &ProcessEntry>,
@@ -166,8 +122,7 @@ fn process_rows(
 ) -> Vec<ProcessRow> {
     let row = |pid: u32| {
         let entry = table.get(&pid)?;
-        // A process whose arguments cannot be read keeps its row with an empty
-        // command line: its cwd still identifies the server.
+        // Keep the row if args are unreadable; cwd alone still identifies the server.
         let command = args_of(pid).unwrap_or_default().join(" ");
         Some(ProcessRow {
             pid,
@@ -179,9 +134,8 @@ fn process_rows(
     let mut rows: Vec<ProcessRow> = pids.iter().filter_map(|&pid| row(pid)).collect();
     let mut parents = Vec::new();
     for row in &rows {
-        // PID 0 is the kernel and has no row to read. PID 1 does, and it is
-        // worth reading: in a container the watchdog can be init itself, while
-        // an ordinary init simply fails `is_watchdog_command`.
+        // Skip kernel PID 0, but include PID 1: in containers the watchdog can
+        // be init itself, while an ordinary init fails `is_watchdog_command`.
         if row.ppid > 0 && !pids.contains(&row.ppid) && !parents.contains(&row.ppid) {
             parents.push(row.ppid);
         }
@@ -191,23 +145,16 @@ fn process_rows(
     rows
 }
 
-/// Whether a command line belongs to a ClickHouse watchdog process.
 fn is_watchdog_command(command: &str) -> bool {
     let Some(argv0) = command.split_whitespace().next() else {
         return false;
     };
-    // macOS reports the full binary path; the watchdog's rewritten name has no
-    // path, so take the basename either way.
+    // macOS reports a full path for argv[0], while a rewritten watchdog name has none.
     let name = argv0.rsplit('/').next().unwrap_or(argv0);
 
     name.len() >= WATCHDOG_NAME_MIN_LEN && WATCHDOG_PROCESS_NAME.starts_with(name)
 }
 
-/// Resolve, for each of `pids`, the PID to report: its parent when that parent
-/// is a ClickHouse watchdog, otherwise the PID itself.
-///
-/// Pure over already-collected rows, which may describe the scanned
-/// processes, their parents, or both.
 fn resolve_watchdog_pids(pids: &[u32], rows: &[ProcessRow]) -> HashMap<u32, u32> {
     let by_pid: HashMap<u32, &ProcessRow> = rows.iter().map(|row| (row.pid, row)).collect();
 
@@ -223,17 +170,13 @@ fn resolve_watchdog_pids(pids: &[u32], rows: &[ProcessRow]) -> HashMap<u32, u32>
         .collect()
 }
 
-/// Parse a cwd path matching `<project_root>/.clickhouse/servers/<name>/data`
-/// to extract the project root and server name.
-///
-/// Returns `None` if the path doesn't match the expected pattern.
+/// Extract `(project_root, server_name)` from `<project_root>/.clickhouse/servers/<name>[/data]`.
 pub fn parse_server_cwd(cwd: &str) -> Option<(String, String)> {
     let marker = "/.clickhouse/servers/";
     let idx = cwd.find(marker)?;
     let project_root = &cwd[..idx];
     let rest = &cwd[idx + marker.len()..];
 
-    // rest should be "<name>/data" or "<name>/data/"
     let name = rest
         .strip_suffix("/data/")
         .or_else(|| rest.strip_suffix("/data"))
@@ -246,7 +189,7 @@ pub fn parse_server_cwd(cwd: &str) -> Option<(String, String)> {
     Some((project_root.to_string(), name.to_string()))
 }
 
-/// Parse a port value from command-line flags like `--http_port=8123`.
+/// Parse a `--flag=<port>` value from `cmdline`.
 pub fn parse_port_flag(cmdline: &str, flag: &str) -> Option<u16> {
     let prefix = format!("{}=", flag);
     cmdline.split_whitespace().find_map(|arg| {
@@ -255,9 +198,7 @@ pub fn parse_port_flag(cmdline: &str, flag: &str) -> Option<u16> {
     })
 }
 
-/// Extract the ClickHouse version from the binary path in the command line.
-///
-/// Binary paths look like: `~/.clickhouse/versions/<version>/clickhouse`
+/// Extract `<version>` from a managed binary path (`.../.clickhouse/versions/<version>/...`).
 pub fn parse_version_from_cmdline(cmdline: &str) -> Option<String> {
     let marker = "/.clickhouse/versions/";
     let idx = cmdline.find(marker)?;
@@ -273,8 +214,6 @@ pub fn parse_version_from_cmdline(cmdline: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    // ── watchdog PID resolution over a process table (issue #664) ──────
-
     const SERVER_ARGS: &str = "/Users/al/.clickhouse/versions/26.9.1.531/clickhouse server -- --path=./ --http_port=8123 --tcp_port=9000";
 
     fn entry(pid: u32, ppid: u32, name: &str) -> ProcessEntry {
@@ -285,8 +224,6 @@ mod tests {
         }
     }
 
-    /// A process table with per-process cwds and arguments, standing in for
-    /// the native reads.
     struct FakeProcesses {
         table: Vec<ProcessEntry>,
         cwds: HashMap<u32, &'static str>,
@@ -330,16 +267,12 @@ mod tests {
     fn each_server_reports_its_watchdog_parent_or_else_itself() {
         for (case, processes, expected) in [
             (
-                // The rewritten `argv[0]` and the empty arguments left by the
-                // zeroed argument area behind it.
                 "watchdog parent",
                 FakeProcesses::new()
                     .process(9, 1, "clickhouse-watc", "clickhouse-watchdog   ")
                     .server(10, 9, DEV_CWD),
                 vec![9],
             ),
-            // CLICKHOUSE_WATCHDOG_ENABLE=0, so the CLI's own child is the
-            // server and its parent is a shell.
             (
                 "parent is not a watchdog",
                 FakeProcesses::new()
@@ -347,7 +280,6 @@ mod tests {
                     .server(10, 9, DEV_CWD),
                 vec![10],
             ),
-            // The parent exited between reading the table and its arguments.
             (
                 "parent arguments unreadable",
                 {
@@ -380,8 +312,6 @@ mod tests {
 
     #[test]
     fn a_macos_watchdog_named_clickhouse_is_the_supervisor_not_a_second_server() {
-        // macOS keeps the kernel name `clickhouse` for the watchdog, and it
-        // shares the server's cwd: only its rewritten `argv[0]` tells it apart.
         let mut processes = FakeProcesses::new()
             .process(9, 1, "clickhouse", "clickhouse-watchdog ")
             .server(10, 9, DEV_CWD);
@@ -395,8 +325,6 @@ mod tests {
     #[test]
     fn only_clickhouse_processes_with_a_managed_readable_cwd_are_discovered() {
         let mut processes = FakeProcesses::new()
-            // A Linux watchdog renames its kernel process, so it is not a
-            // candidate even though it shares the server's cwd.
             .process(9, 1, "clickhouse-watc", "clickhouse-watchdog")
             .server(10, 9, DEV_CWD)
             .server(11, 1, "/var/lib/clickhouse")
@@ -404,7 +332,6 @@ mod tests {
             .process(13, 1, "sleep", SERVER_ARGS);
         processes.cwds.insert(9, DEV_CWD);
         processes.cwds.insert(13, DEV_CWD);
-        // Exited (or another user's) between the table read and the cwd read.
         processes.cwds.remove(&12);
 
         let found = processes.discover();
@@ -430,13 +357,10 @@ mod tests {
         assert_eq!(found[0].version, None);
     }
 
-    /// Set in the environment of the stand-in server, so the test binary it
-    /// re-executes runs [`stand_in_server_blocks_until_stdin_closes`] for real.
     const STAND_IN_ENV: &str = "CLICKHOUSECTL_TEST_DISCOVERY_STAND_IN";
 
-    /// The body of the stand-in server: this test binary, copied as
-    /// `clickhouse`, blocks here until its parent closes stdin or kills it. In
-    /// an ordinary run the variable is unset and it returns at once.
+    /// Re-executed by [`the_native_scan_discovers_a_live_process_named_clickhouse`]
+    /// as a stand-in `clickhouse` binary; returns immediately when `STAND_IN_ENV` is unset.
     #[test]
     fn stand_in_server_blocks_until_stdin_closes() {
         if std::env::var_os(STAND_IN_ENV).is_some() {
@@ -444,9 +368,6 @@ mod tests {
         }
     }
 
-    /// The scan end to end over the real process table: a process named
-    /// `clickhouse`, started from a managed data directory, is discovered with
-    /// its project, name and version.
     #[test]
     fn the_native_scan_discovers_a_live_process_named_clickhouse() {
         let root = tempfile::tempdir().unwrap();
@@ -454,10 +375,8 @@ mod tests {
         let data_dir = root.path().join("project/.clickhouse/servers/dev/data");
         std::fs::create_dir_all(&version_dir).unwrap();
         std::fs::create_dir_all(&data_dir).unwrap();
-        // The kernel name comes from the executed file, so a copy of this test
-        // binary runs as `clickhouse` on every OS. A copied system binary does
-        // not: a multicall coreutils (uutils on Ubuntu 26.04) exits at once
-        // when run under a name it does not know.
+        // Copy this test binary as `clickhouse` instead of a system binary:
+        // multicall coreutils (e.g. uutils) exit immediately under an unknown name.
         let binary = version_dir.join("clickhouse");
         std::fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
         let stand_in = format!(
@@ -506,24 +425,18 @@ mod tests {
     #[test]
     fn watchdog_commands_are_recognised_by_their_rewritten_argv0() {
         for (command, watchdog) in [
-            // The real row: the rewritten name and the padding of the zeroed
-            // `argv` region behind it, with no arguments.
+            // Rewritten argv[0] with zeroed argument padding.
             ("clickhouse-watchdog     ", true),
             ("clickhouse-watchdog server -- --path=./", true),
             ("/usr/bin/clickhouse-watchdog server", true),
-            // The rewrite is truncated to the length of the spawn path, so a
-            // prefix counts as long as it is longer than "clickhouse" itself.
             ("clickhouse-watc server", true),
             ("clickhouse- server", true),
-            // "clickhouse" is a prefix of "clickhouse-watchdog", so a name no
-            // longer than the server's own basename must not count.
             ("clickhouse server", false),
             ("clickhouse local --query 'SELECT 1'", false),
             (
                 "/Users/al/.clickhouse/versions/26.9.1.531/clickhouse server -- --path=./",
                 false,
             ),
-            // Long enough, but not a prefix of the watchdog's name.
             ("clickhouse-client --host localhost", false),
             ("clickhouse-watchdog-wrapper server", false),
             ("/bin/zsh", false),
@@ -533,8 +446,6 @@ mod tests {
             assert_eq!(is_watchdog_command(command), watchdog, "{command:?}");
         }
     }
-
-    // ── inspect_process over an already-scanned row ────────────────────
 
     #[test]
     fn a_scanned_row_supplies_every_field_of_the_discovered_process() {
@@ -555,8 +466,6 @@ mod tests {
 
     #[test]
     fn a_process_with_no_arguments_keeps_its_cwd_derived_fields() {
-        // The arguments could not be read (the process exited mid-scan), which
-        // leaves an empty command line.
         let proc = inspect_process(4211, "/home/al/app/.clickhouse/servers/default/data", "")
             .expect("the cwd alone still identifies the server");
 
@@ -594,8 +503,6 @@ mod tests {
         );
     }
 
-    // ── cwd, port and version parsers ──────────────────────────────────
-
     #[test]
     fn parse_server_cwd_splits_project_root_and_name_or_rejects_unmanaged_paths() {
         for (cwd, expected) in [
@@ -615,13 +522,10 @@ mod tests {
                 "/Users/al/code/projects/web/.clickhouse/servers/test/data",
                 Some(("/Users/al/code/projects/web", "test")),
             ),
-            // The server dir itself, without `/data`: the suffix is only
-            // stripped when present, and "default" is still a valid name.
             (
                 "/Users/al/project/.clickhouse/servers/default",
                 Some(("/Users/al/project", "default")),
             ),
-            // Not started by the CLI.
             ("/var/lib/clickhouse", None),
             ("/Users/al/project/.clickhouse/servers/", None),
         ] {

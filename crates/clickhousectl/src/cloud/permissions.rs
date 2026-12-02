@@ -1,8 +1,7 @@
-//! CLI workflows declare their OpenAPI calls beside their domain commands.
+//! Per-command Cloud API permission declarations rendered into clap help.
 //!
-//! The shared clap factory refuses incomplete/stale declarations, including
-//! commands which run without a required subcommand. This checks declarations,
-//! not the Rust call graph: changes to handlers still require call-path review.
+//! Validated against the clap command tree and OpenAPI catalog, not the Rust
+//! call graph; handler changes still require manual call-path review.
 
 use clap::Command;
 use clickhouse_cloud_api::meta::{OperationMetadata, operations};
@@ -21,8 +20,6 @@ pub(super) struct Conditional {
     pub condition: &'static str,
     pub operations: Operations,
     flag: Option<&'static str>,
-    /// False for a best-effort call whose refusal the command tolerates: it
-    /// stays declared and validated, but is never rendered as a need.
     rendered: bool,
 }
 
@@ -36,7 +33,7 @@ impl Conditional {
         }
     }
 
-    /// Bind an optional call to an actual flag on the owning command.
+    /// Conditional call validated against an actual `--<flag>` on the owning command.
     pub const fn flag(flag: &'static str, operations: Operations) -> Self {
         Self {
             condition: flag,
@@ -46,8 +43,7 @@ impl Conditional {
         }
     }
 
-    /// A best-effort call: the command carries on when it is refused, so its
-    /// permissions are declared (and validated) but not listed as needs.
+    /// Best-effort call whose refusal the command tolerates: validated, not rendered as a need.
     pub const fn tolerated(condition: &'static str, operations: Operations) -> Self {
         Self {
             condition,
@@ -73,8 +69,6 @@ pub(super) struct Declaration {
     pub authorization: Option<&'static str>,
     /// Organization resolution is lazy and adds a list call without --org-id.
     pub organization: bool,
-    /// The handler rejects API keys before any call, so API-key permission
-    /// lines would never apply. Unlike `non_api`, operations stay declared.
     pub oauth_only: bool,
 }
 
@@ -90,7 +84,6 @@ impl Declaration {
         }
     }
 
-    /// A command that makes no Cloud API call, so it has no operations.
     pub const fn non_api(path: &'static str, purpose: &'static str) -> Self {
         Self {
             path,
@@ -102,9 +95,7 @@ impl Declaration {
         }
     }
 
-    /// For a command that refuses API keys before resolving anything: its
-    /// calls (including org and `--name` lookups) stay declared and validated,
-    /// but help renders only the authorization line, never `API key` lines.
+    /// Keeps operations declared and validated, but renders only the authorization line (no `API key` lines).
     pub const fn oauth_only(mut self, authorization: &'static str) -> Self {
         self.authorization = Some(authorization);
         self.oauth_only = true;
@@ -166,8 +157,6 @@ fn permission_set(operations: Operations) -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// The renderer only prints additional permissions in conditional groups.
-/// Operations remain declared even when they require no named permissions.
 fn permission_lines(declaration: &Declaration) -> Vec<String> {
     if declaration.oauth_only {
         return declaration
@@ -196,8 +185,6 @@ fn permission_lines(declaration: &Declaration) -> Vec<String> {
     lines
 }
 
-/// The permissions only some runs need, beyond `required`, each with the
-/// labels of the conditions that need it. Tolerated calls are left out.
 fn conditional_permissions(
     declaration: &Declaration,
     required: &BTreeSet<&'static str>,
@@ -215,8 +202,6 @@ fn conditional_permissions(
     conditional
 }
 
-/// The named permissions a command declares, as its help renders them:
-/// the required ones, then each conditional one with its condition labels.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeclaredNeeds {
     pub required: Vec<&'static str>,
@@ -229,7 +214,6 @@ impl DeclaredNeeds {
         self.required.is_empty() && self.conditional.is_empty()
     }
 
-    /// `a, b, (<condition>): c`, comma-separated as the help lists them.
     pub fn render(&self) -> String {
         self.required
             .iter()
@@ -244,7 +228,6 @@ impl DeclaredNeeds {
     }
 }
 
-/// What the command at `path` (e.g. `clickhouse update`) declares it needs.
 pub(crate) fn declared_needs(path: &str) -> Option<DeclaredNeeds> {
     let declaration = declarations().find(|declaration| declaration.path == path)?;
     let required = permission_set(declaration.required);
@@ -258,8 +241,7 @@ pub(crate) fn declared_needs(path: &str) -> Option<DeclaredNeeds> {
     })
 }
 
-/// The cloud command path this process runs (e.g. `clickhouse update`), set
-/// once from the parsed command line so errors can name what it declares.
+/// Active cloud subcommand path (without `cloud `), set once after parsing for error hints.
 static RUNNING_COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 pub(crate) fn set_running_command(path: String) {
@@ -635,7 +617,6 @@ mod tests {
         );
         assert!(declared_needs("clickhouse list").unwrap().is_empty());
         assert!(declared_needs("no such command").is_none());
-        // `clickhouse query` first use does not list the tolerated key lookup.
         let query = declared_needs("clickhouse query").unwrap();
         assert!(query.required.is_empty());
         assert!(

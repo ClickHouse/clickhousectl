@@ -10,13 +10,11 @@ mod topology;
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-/// The GET that tells a missing service from a rejected request when a by-id
-/// subresource or write fails with a 400 or 404 (see
-/// `CloudClient::convert_postgres_by_id_result`).
+/// Follow-up GET used by `CloudClient::convert_postgres_by_id_result` to
+/// distinguish a missing service from a rejected subresource or write request.
 const CONFIRM_POSTGRES_SERVICE: Conditional =
     Conditional::new("If the ID is rejected", &[&op::POSTGRES_SERVICE_GET]);
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("postgres list", &[&op::POSTGRES_SERVICE_GET_LIST]),
     Permission::api("postgres get", &[&op::POSTGRES_SERVICE_GET])

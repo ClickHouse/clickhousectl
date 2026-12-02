@@ -39,63 +39,47 @@ use cli::{Cli, Commands, SkillsArgs, UpdateArgs};
 use error::{Error, Result};
 
 fn main() {
-    // A Tab press from the shell completion hook is answered here, before
-    // `.env` loading, telemetry and the async runtime, and exits: it records
-    // no telemetry event, refreshes no update cache and makes no network call.
-    // It is one of the two sanctioned exemptions from the single exit below.
+    // Runs before `.env`, telemetry, and tokio so Tab completion stays offline
+    // and side-effect-free. One of two exemptions from the single-exit tail below.
     completions::complete_if_requested();
     run_main();
 }
 
 #[tokio::main]
 async fn run_main() {
-    // Snapshot any project-local `.env` before anything else so credential
-    // resolution can use it. Safe to call here even though tokio has worker
-    // threads — we populate an in-process `OnceLock` rather than touching
-    // libc's environ.
+    // Snapshot project-local `.env` into an in-process `OnceLock` (safe under
+    // tokio since it never mutates libc `environ`).
     dotenv::init();
 
-    // Snapshot the executable path before the command runs: a successful
-    // `clickhousectl update` replaces the binary on disk, after which a lazy
-    // `current_exe()` lookup fails on Linux and the update's own telemetry
-    // event would be dropped.
+    // Snapshot `current_exe()` before dispatch: `update` replaces the binary on
+    // disk, which makes lazy `/proc/self/exe` lookups fail on Linux.
     #[cfg(feature = "telemetry")]
     telemetry::init();
 
-    // Parse via ArgMatches (rather than `Cli::try_parse()`) so the telemetry
-    // capture below can read the command path and passed-flag *names* from the
-    // clap definitions — argument values are never consulted. Argv is
-    // collected once so a failed parse can be re-walked by `capture_lossy`.
+    // Parse via `ArgMatches` so telemetry reads only definition-owned command
+    // and flag names; collect `argv` once so failed parses can feed `capture_lossy`.
     let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
     #[cfg(feature = "debug-log")]
     debug_log::start(&argv);
     let mut cmd = Cli::command();
 
-    // Single-exit invariant (#320): every invocation — bare, help, version,
-    // typo, dispatched command — falls through to the common telemetry tail
-    // below.
-    // The two intended exemptions are the shell completion path in `main` and
-    // the hidden `telemetry send` child inside `run_parsed`; the `exec()`
-    // handoffs (`local client`, host psql) record their event via
-    // `telemetry::finalize_before_exec` just before the process image is
-    // replaced. Child-process exit codes are returned as
-    // `Error::ChildExit` so they also flow through this tail. Do not add exit
-    // paths.
+    // Single-exit invariant: every invocation flows through the common tail
+    // below (child statuses arrive via `Error::ChildExit`). The only early exits
+    // are `completions::complete_if_requested` in `main` and the hidden
+    // `telemetry send` child in `run_parsed`; native-client `exec()` handoffs
+    // (`clickhouse client`, host `psql`) call `telemetry::finalize_before_exec`
+    // before replacing the process image.
     let outcome = match cmd.try_get_matches_from_mut(argv.iter()) {
         Ok(matches) => {
             #[cfg(feature = "telemetry")]
             let mut invocation = telemetry::capture(&cmd, &matches);
-            // Stashed so the pre-exec hook can reach it from inside a
-            // handler when `exec()` makes the tail below unreachable.
+            // Stashed for `finalize_before_exec` when `exec()` bypasses the tail below.
             #[cfg(feature = "telemetry")]
             telemetry::stash_invocation(invocation.clone());
             #[cfg(not(feature = "telemetry"))]
             let invocation = ();
-            // The matches were produced by this very `cmd`, so a mismatch is
-            // a clap derive bug, not a user error.
             let cli = Cli::from_arg_matches(&matches)
                 .expect("Cli::from_arg_matches must accept matches from Cli::command()");
-            // The cloud command path, so errors can name what it declares.
             if let Some(("cloud", mut current)) = matches.subcommand() {
                 let mut names = Vec::new();
                 while let Some((name, sub)) = current.subcommand() {
@@ -147,41 +131,30 @@ async fn run_main() {
             )
         }
         Err(e) => {
-            // clap keeps its own formatting and colors; help/version print to
-            // stdout, usage errors to stderr. A closed pipe is harmless;
-            // other output errors are handled by the common tail without
-            // replacing an established usage-error status.
+            // Record non-BrokenPipe write failures for the tail without
+            // overriding clap's usage-error exit code.
             stdout::record(e.print());
             match e.kind() {
-                // --version does the same stale-gated refresh as any command,
-                // awaited so its notice reflects it; a fresh cache means no
-                // network at all.
                 ErrorKind::DisplayVersion => {
                     update::refresh_update_cache().await;
                     update::print_cached_update_notice();
                 }
-                // --help shows the notice from cache (no blocking network call).
                 ErrorKind::DisplayHelp => update::print_cached_update_notice(),
-                // Usage errors do no update-cache work: a mistyped invocation
-                // must not cause network activity beyond the consented
-                // telemetry send.
+                // Skip update-cache network work on mistyped invocations.
                 _ => {}
             }
             #[cfg(feature = "telemetry")]
             let invocation = telemetry::capture_lossy(&mut cmd, &argv, &e);
             #[cfg(not(feature = "telemetry"))]
             let invocation = ();
-            // clap's own exit codes: 0 for help/version, 2 for usage errors.
-            // Dispatched commands reserve 3 for cancellation, so 2 remains
-            // unambiguous to shell callers.
+            // clap exits 0 for help/version and 2 for usage errors (3 is reserved for cancellation).
             (e.exit_code(), invocation, false, false)
         }
     };
     let (exit_code, telemetry_invocation, defer_telemetry_notice, read_only_telemetry_status) =
         outcome;
 
-    // Help/version are printed by clap outside run_parsed. Finish their output
-    // too, preserving any established usage/command/child status.
+    // Flush clap help/version output too without overriding non-zero statuses.
     let exit_code = match stdout::finish(Ok(())) {
         Err(error) if exit_code == 0 => {
             eprintln!("Error: {error}");
@@ -317,9 +290,7 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
         return Err(owner.error(ErrorKind::TooManyValues, message));
     }
 
-    // Each reverse private endpoint type has its own required flags, and the
-    // flags of the other types are meaningless for it; clap has no way to
-    // forbid an argument based on another argument's value.
+    // clap cannot forbid flags conditioned on another argument's value.
     if let Some(message) = args.reverse_private_endpoint_validation_error() {
         let endpoint = cmd
             .find_subcommand_mut("cloud")
@@ -345,9 +316,7 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
         .and_then(|cloud| cloud.find_subcommand_mut("clickpipe"))
         .and_then(|clickpipe| clickpipe.find_subcommand_mut(operation))
         .expect("clickpipe operation command must exist");
-    // The usage error belongs to the source subcommand. If the returned literal
-    // ever drifts from a `#[command(name)]`, report it against the parent
-    // operation instead of panicking on a valid invocation.
+    // Fall back to the parent command if `source` ever drifts from `#[command(name)]`.
     let owner = if operation_command.find_subcommand(source).is_some() {
         operation_command
             .find_subcommand_mut(source)
@@ -355,18 +324,13 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
     } else {
         operation_command
     };
-    // ArgumentConflict is intentional for invalid relationships between valid
-    // values, matching existing CLI validation and preserving exit code 2.
+    // Preserve exit code 2 via `ArgumentConflict` for invalid flag combinations.
     Err(owner.error(ErrorKind::ArgumentConflict, message))
 }
 
-/// Run a successfully parsed invocation to completion and report the exit
-/// code for `main`'s single exit, whether it came from a child process, and
-/// whether a structured error requires deferring the first-run telemetry notice.
-/// The hidden `telemetry send` child is the one deliberate early exit after
-/// parsing (shell completion exits earlier, in `main`): it does exactly one
-/// POST — no update-cache refresh, no dispatch, and no telemetry hook of its
-/// own, so a send can never trigger another send.
+/// Execute a parsed command and return outcome metadata for `main`'s exit tail.
+/// The hidden `telemetry send` child exits early here so sending an event never
+/// refreshes the update cache or triggers another telemetry event.
 async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
     #[cfg(feature = "telemetry")]
     if matches!(
@@ -380,19 +344,14 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
         std::process::exit(0);
     }
 
-    // Spawn a background task to refresh the update cache for non-update
-    // commands. The refresh is gated to one completed network call per 24h
-    // (a failed one is retried after an hour) and is off entirely under
-    // CLICKHOUSECTL_NO_UPDATE_CHECK; the notice below is driven off whatever
-    // the cache currently holds.
+    // Refresh the update cache in the background (rate-limited inside `update`);
+    // the notice below reads whatever is cached when the command finishes.
     let cache_refresh = if !skips_update_check(&cli.command) && !read_only_telemetry_status {
         Some(tokio::spawn(update::refresh_update_cache()))
     } else {
         None
     };
 
-    // Decide whether to surface the update notice before `run` consumes the
-    // command. Shown on every command that does not emit machine-readable JSON.
     let show_notice = should_show_update_notice(&cli.command);
     #[cfg(feature = "debug-log")]
     debug_log::set_json_output(debug_log_json_flag(&cli.command).map(json_output));
@@ -419,9 +378,7 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
         Ok(()) => (0, false, false, None),
         Err(e) => {
             let is_child_exit = matches!(&e, Error::ChildExit(_));
-            // All Cloud runtime failures share one envelope, including auth
-            // and cancellation. Usage failures keep clap formatting; child
-            // output and exit statuses pass through intact.
+            // Usage errors keep clap formatting; child exits pass through intact.
             let is_usage_error = matches!(&e, Error::Usage(_));
             let structured_cloud_error =
                 (cloud_json || management_json) && !is_child_exit && !is_usage_error;
@@ -430,16 +387,13 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
                 match &e {
                     Error::Usage(error) => stdout::record(error.print()),
                     _ if local_json => printed_local_code = Some(local::output::print_error(&e)),
-                    // `update` and `skills` share the Cloud envelope's generic
-                    // codes (`transport`, `timeout`, `io`, `other`) (#1233).
+                    // Management commands (`update`, `skills`, `search`) share Cloud's generic error envelope.
                     _ if cloud_json || management_json => cloud::output::print_error(&e),
                     _ => eprintln!("Error: {e}"),
                 }
             }
-            // Recorded for exactly the failures that have a local error
-            // object, whatever the output mode: usage errors keep clap's
-            // rendering and child exits have no object at all (#1063). A
-            // printed object's code is reused rather than classified again.
+            // Record the local error code for non-usage, non-child local failures,
+            // reusing the code already printed in `--json` mode.
             let local_failure = printed_local_code.or_else(|| {
                 (is_local && !is_child_exit && !is_usage_error)
                     .then(|| local::output::error_code(&e))
@@ -453,8 +407,7 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
         }
     };
 
-    // Always print the notice at the very end, after the command's own output
-    // (stdout) and any error message.
+    // Print after command output and errors so notices never interleave.
     if show_notice {
         update::print_cached_update_notice();
     }
@@ -467,19 +420,15 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
     }
 }
 
-/// How a parsed invocation ended, as the telemetry tail needs it.
 struct RunOutcome {
     exit_code: i32,
     is_child_exit: bool,
     defer_telemetry_notice: bool,
-    /// The code of a local runtime failure, as its `--json` error carries it.
     local_failure: Option<local::output::LocalErrorCode>,
 }
 
-/// `telemetry status` reports persisted consent without changing any global
-/// state itself: it neither records a telemetry event nor refreshes the update
-/// cache. Keep this check on the parsed enum so aliases or argument text can
-/// never accidentally select the exemption.
+/// `telemetry status` is strictly read-only (no telemetry event or update-cache
+/// write); match on the parsed enum so argument text cannot trigger this exemption.
 #[cfg(feature = "telemetry")]
 fn is_read_only_telemetry_status(command: &Commands) -> bool {
     matches!(
@@ -496,17 +445,13 @@ fn is_read_only_telemetry_status(_command: &Commands) -> bool {
     false
 }
 
-/// Commands that never refresh the update cache: `update` checks for itself,
-/// and `completions` runs from shell startup, where a network call would slow
-/// every new shell.
+/// `update` checks explicitly; `completions` runs during shell startup.
 fn skips_update_check(cmd: &Commands) -> bool {
     matches!(cmd, Commands::Update(_) | Commands::Completions(_))
 }
 
-/// The explicit `--json` flag for a command, or `None` for commands that never
-/// surface the update notice: `update` itself, and `completions`, whose output
-/// is evaluated by the shell on every startup. Kept separate from
-/// agent detection so the mapping is deterministic and unit-testable.
+/// Explicit `--json` flag, or `None` for commands that never print update
+/// notices (`update` and shell-evaluated `completions`).
 fn command_json_flag(cmd: &Commands) -> Option<bool> {
     match cmd {
         Commands::Update(_) | Commands::Completions(_) => None,
@@ -521,10 +466,8 @@ fn command_json_flag(cmd: &Commands) -> Option<bool> {
     }
 }
 
-/// The `--json` flag the debug log resolves into its `json_output` field.
-/// Unlike [`command_json_flag`], which hides `update` to keep the notice off
-/// it, this reports `update`'s real flag, since `update` emits JSON too. Only
-/// `completions`, which has no JSON mode, stays `None`.
+/// Unlike [`command_json_flag`], reports `update`'s real `--json` flag;
+/// only `completions` (which has no JSON mode) returns `None`.
 #[cfg(feature = "debug-log")]
 fn debug_log_json_flag(cmd: &Commands) -> Option<bool> {
     match cmd {
@@ -533,15 +476,13 @@ fn debug_log_json_flag(cmd: &Commands) -> Option<bool> {
     }
 }
 
-/// Whether a runtime failure of this management command is reported as a JSON
-/// error object. `telemetry` and `feedback` keep their text diagnostics.
+/// Management commands that share the Cloud JSON error envelope; `local` and
+/// `cloud` print their own, while `telemetry` and `feedback` keep text errors.
 fn management_error_json(cmd: &Commands) -> bool {
     match cmd {
         Commands::Update(args) => json_output(args.json),
         Commands::Skills(args) => json_output(args.json),
         Commands::Search(args) => json_output(args.json),
-        // Local and Cloud print their own envelopes; `telemetry` and
-        // `feedback` keep their text diagnostics deliberately.
         Commands::Local(_) | Commands::Cloud(_) | Commands::Completions(_) => false,
         #[cfg(feature = "telemetry")]
         Commands::Telemetry(_) => false,
@@ -550,9 +491,6 @@ fn management_error_json(cmd: &Commands) -> bool {
     }
 }
 
-/// Whether to surface the cached update notice for this invocation. Shown for
-/// every command that does not emit machine-readable JSON (`--json` or a
-/// detected coding agent both suppress it), except the `update` command itself.
 fn should_show_update_notice(cmd: &Commands) -> bool {
     match command_json_flag(cmd) {
         None => false,
@@ -563,21 +501,15 @@ fn should_show_update_notice(cmd: &Commands) -> bool {
 /// Turns agent-detected JSON off when set to `0`, `false`, `no` or `off`.
 const AUTO_JSON_ENV: &str = "CLICKHOUSECTL_AUTO_JSON";
 
-/// Resolve whether to emit machine-readable JSON. True when `--json` was passed
-/// or we're running under a known coding agent (same detection as the outbound
-/// User-Agent in `user_agent.rs`), unless [`AUTO_JSON_ENV`] opts out of the
-/// latter. Pipes/redirects stay human-readable unless `--json` is passed,
-/// matching `gh`/`kubectl` norms. Every output-format decision goes through
-/// here; the User-Agent and telemetry keep reading agent detection directly.
+/// Emit JSON when `--json` is set or a coding agent is detected (unless opted
+/// out via [`AUTO_JSON_ENV`]). Pipes stay human-readable unless `--json` is
+/// passed, matching `gh`/`kubectl`; `User-Agent` and telemetry read agent
+/// detection directly.
 fn json_output(flag: bool) -> bool {
     let auto_json = std::env::var_os(AUTO_JSON_ENV).map(|v| v.to_string_lossy().into_owned());
     resolve_json(flag, auto_json.as_deref(), is_ai_agent::detect().is_some())
 }
 
-/// The pure output-mode rule: an explicit `--json` always wins; otherwise a
-/// detected agent selects JSON unless `auto_json_env` is an off value
-/// (case-insensitive `0`, `false`, `no`, `off`). Unset or any other value keeps
-/// detection.
 fn resolve_json(flag: bool, auto_json_env: Option<&str>, agent_detected: bool) -> bool {
     let opted_out = auto_json_env.is_some_and(|value| {
         ["0", "false", "no", "off"]
@@ -847,7 +779,6 @@ mod tests {
             "--table-mapping",
             "public.events:events",
         ];
-        // Each conflict names both flags and the value the other one needs.
         let cases = [
             (
                 ["--iam-role", "arn:aws:iam::123456789012:role/clickpipe"].as_slice(),
@@ -887,9 +818,6 @@ mod tests {
         }
     }
 
-    /// Kinesis credential conflicts are usage errors for both create and
-    /// schema discovery, whichever order the flags come in, and the rendered
-    /// error never echoes a credential value.
     #[test]
     fn kinesis_auth_conflicts_are_secret_free_usage_errors() {
         let secrets = [
@@ -997,8 +925,6 @@ mod tests {
         }
     }
 
-    /// Each reverse private endpoint type's flag relationships are checked
-    /// after parsing and reported as usage errors against the create command.
     #[test]
     fn reverse_private_endpoint_create_relationship_errors_are_clap_usage_errors() {
         let base = [
@@ -1136,7 +1062,6 @@ mod tests {
 
     #[test]
     fn command_json_flag_tracks_each_command() {
-        // Human-readable commands report an explicit `false` flag.
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "cloud", "clickhouse", "list"])),
             Some(false)
@@ -1145,7 +1070,6 @@ mod tests {
             command_json_flag(&parse(&["clickhousectl", "local", "list"])),
             Some(false)
         );
-        // --json is picked up on both cloud and local (global flag).
         assert_eq!(
             command_json_flag(&parse(&[
                 "clickhousectl",
@@ -1160,7 +1084,6 @@ mod tests {
             command_json_flag(&parse(&["clickhousectl", "local", "--json", "list"])),
             Some(true)
         );
-        // Management commands expose their explicit JSON flag.
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "skills"])),
             Some(false)
@@ -1177,17 +1100,14 @@ mod tests {
             command_json_flag(&parse(&["clickhousectl", "search", "ip", "--json"])),
             Some(true)
         );
-        // The update command never surfaces the notice.
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "update"])),
             None
         );
-        // Nor does `completions`, which shell startup evaluates.
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "completions", "zsh"])),
             None
         );
-        // Neither refreshes the update cache; every other command may.
         assert!(skips_update_check(&parse(&["clickhousectl", "update"])));
         assert!(skips_update_check(&parse(&[
             "clickhousectl",
@@ -1199,7 +1119,6 @@ mod tests {
             "local",
             "list"
         ])));
-        // Telemetry inherits --json on its subcommands.
         #[cfg(feature = "telemetry")]
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "telemetry", "status"])),
@@ -1224,17 +1143,14 @@ mod tests {
 
     #[test]
     fn resolve_json_flag_wins_and_env_only_disables_detection() {
-        // An explicit --json always wins, whatever the env and detection say.
         for env in [None, Some("0"), Some("off"), Some("1")] {
             for detected in [false, true] {
                 assert!(resolve_json(true, env, detected), "{env:?} {detected}");
             }
         }
-        // Each off value, in any case, turns agent-detected JSON off.
         for off in ["0", "false", "FALSE", "no", "No", "off", "OFF"] {
             assert!(!resolve_json(false, Some(off), true), "{off}");
         }
-        // Unset or any other value keeps detection.
         for env in [
             None,
             Some(""),
@@ -1250,8 +1166,6 @@ mod tests {
 
     #[test]
     fn update_notice_suppressed_for_json_and_update() {
-        // --json suppresses the notice so machine output stays clean,
-        // regardless of agent detection.
         assert!(!should_show_update_notice(&parse(&[
             "clickhousectl",
             "cloud",
@@ -1265,7 +1179,6 @@ mod tests {
             "--json",
             "list"
         ])));
-        // The update command never nags about itself.
         assert!(!should_show_update_notice(&parse(&[
             "clickhousectl",
             "update"

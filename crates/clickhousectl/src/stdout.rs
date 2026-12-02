@@ -1,11 +1,9 @@
-//! CLI-owned stdout treats a reader closing its pipe as successful delivery.
-//! Keep running the command so a later API/child failure still wins. Other I/O
-//! errors remain errors; infallible print macros defer them to the command tail.
+//! Stdout treats `BrokenPipe` as successful delivery while continuing the
+//! command so later API/child failures still win; other I/O errors are deferred
+//! to [`finish`].
 //!
-//! Stderr carries diagnostics, progress and notices, never a result, so its
-//! macros discard every write failure: a closed stderr must not turn a command
-//! into a panic and exit 101 (#598, #1302), and a stderr failure has nowhere
-//! to be reported. The exit code still reports the outcome.
+//! Stderr carries diagnostics and notices only, so its macros discard all write
+//! failures rather than panicking when stderr is closed.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -151,20 +149,16 @@ pub(crate) fn print(args: fmt::Arguments<'_>) {
     record(stdout().write_fmt(args));
 }
 
-/// Write to stderr, discarding any failure (see the module docs).
 pub(crate) fn eprint(args: fmt::Arguments<'_>) {
     let _ = io::stderr().write_fmt(args);
 }
 
-/// The `{"error": {…}}` object every `--json` runtime failure prints, local
-/// and Cloud alike. Each surface owns its error body; this owns the wrapper.
+/// Shared `{"error": ...}` wrapper for `--json` runtime failures.
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct ErrorEnvelope<'a, T: serde::Serialize> {
     pub(crate) error: &'a T,
 }
 
-/// Write exactly one [`ErrorEnvelope`] to stderr. A serialization or write
-/// failure is discarded like any other stderr write (see the module docs).
 pub(crate) fn eprint_error_envelope<T: serde::Serialize>(error: &T) {
     let stderr = io::stderr();
     let mut stderr = stderr.lock();

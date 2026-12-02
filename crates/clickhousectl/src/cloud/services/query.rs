@@ -21,7 +21,6 @@ const QUERY_ENDPOINT_READINESS: QueryEndpointReadiness = QueryEndpointReadiness 
     max_backoff: Duration::from_secs(5),
 };
 
-/// [`QUERY_ENDPOINT_READINESS`], with the hidden test override of its timeout.
 fn query_endpoint_readiness() -> QueryEndpointReadiness {
     QueryEndpointReadiness {
         timeout: crate::timing::duration_override(
@@ -32,8 +31,6 @@ fn query_endpoint_readiness() -> QueryEndpointReadiness {
     }
 }
 
-/// Resolve a service by name or ID within the given org.
-/// Exactly one of `name` or `id` must be provided.
 pub(super) async fn resolve_service(
     client: &CloudClient,
     org_id: &str,
@@ -65,7 +62,6 @@ pub(super) async fn resolve_service(
         (Some(_), Some(_)) => Err(CloudError::usage(
             "supply either a positional service ID or --name",
         )),
-        // Clap rejects this state; retain the check for any future non-CLI caller.
         (None, None) => Err(CloudError::usage(
             "supply a positional service ID or --name to identify the service",
         )),
@@ -154,17 +150,11 @@ where
     }
 }
 
-/// Why the readiness wait ended without the endpoint accepting a probe.
-///
-/// The deadline is the CLI's own: no HTTP response stands behind it, so it is
-/// a variant of its own rather than a synthesized `Error::Api { status: 408 }`
-/// — telemetry reports `http_status` as the exact status the server sent, and
-/// a made-up one would be a lie there (#450).
+/// Kept separate from `Error::Api` so CLI-side readiness timeouts never
+/// fabricate an `http_status` for telemetry.
 #[derive(Debug)]
 enum QueryReadinessError {
-    /// The endpoint was still rejecting probes when the deadline elapsed.
     TimedOut(Duration),
-    /// A probe failed for a reason other than "not ready yet".
     Api(clickhouse_cloud_api::Error),
 }
 
@@ -209,8 +199,6 @@ where
             eprintln!("Waiting for the Query API endpoint to become ready...");
             waiting = true;
         }
-        // One more probe is about to be sent: the retry bucket is how a
-        // dashboard sees "this run waited on propagation" (#450).
         failure::note_retry();
         tokio::time::sleep(backoff.min(remaining)).await;
         backoff = backoff.saturating_mul(2).min(readiness.max_backoff);
@@ -242,9 +230,6 @@ async fn run_just_provisioned_service_query(
     .await
 }
 
-/// [`run_just_provisioned_service_query`], reporting an exhausted readiness
-/// window with `on_timeout` (given the window) instead of the generic
-/// timeout error. Every other failure converts as usual.
 #[allow(clippy::too_many_arguments)]
 async fn run_just_provisioned_service_query_or(
     client: &CloudClient,
@@ -289,13 +274,8 @@ async fn run_just_provisioned_service_query_or(
     .map_err(|error| error.into_cloud_error(client, target))
 }
 
-/// Whether an error means "the Query API endpoint is not (yet) usable by this
-/// credential" rather than "the query itself failed".
-///
-/// The test is structural: a SQL-level rejection arrives as
-/// `Error::Sql`, which proves the service ran the request, so the endpoint is
-/// demonstrably usable. It used to be told apart by sniffing the formatted
-/// message for a `SQL error ` prefix (#450).
+/// True when the Query API rejected the endpoint/credential (`401`/`403`/`404`),
+/// not the SQL itself (`Error::Sql` proves the endpoint is already usable).
 fn query_endpoint_readiness_error(error: &clickhouse_cloud_api::Error) -> bool {
     matches!(
         error,
@@ -306,16 +286,10 @@ fn query_endpoint_readiness_error(error: &clickhouse_cloud_api::Error) -> bool {
     )
 }
 
-/// Whether `error`, the management key's rejection of a statement, refused
-/// the statement rather than the key (#1240): a role missing a grant, say.
-///
-/// The Query API sends both refusals as the same `403`, so the endpoint is
-/// asked directly with a harmless `SELECT 1` under the same credential. If it
-/// answers, the key is bound and accepted, so binding cannot fix the refusal
-/// and re-running the statement cannot change it. Only a `403` is probed: a
-/// `401` refuses the credential and a `404` means there is no endpoint. A
-/// probe that fails for any reason proves nothing, and the caller binds as
-/// before.
+/// Distinguish a 403 caused by an unbound key from one caused by missing SQL
+/// privileges by probing with `SELECT 1`. If the probe succeeds, the endpoint
+/// already accepts this key and rebinding cannot help; any probe failure falls
+/// back to the normal bind path.
 async fn statement_refused_by_usable_endpoint(
     client: &CloudClient,
     service_id: &str,
@@ -338,11 +312,6 @@ async fn statement_refused_by_usable_endpoint(
             .is_ok()
 }
 
-/// The `--no-auto-enable` refusal: the Query API rejected the management key
-/// (401/403/404) and binding that key to the endpoint would have fixed that,
-/// but the caller forbade it. The message is the CLI's; the classification stays the API's actual
-/// rejection, carried across from the variant rather than reset to `other`
-/// (#450).
 fn refused_query_provisioning_error(
     service_id: &str,
     rejection: &clickhouse_cloud_api::Error,
@@ -358,9 +327,7 @@ pub(super) async fn service_query(
     client: &CloudClient,
     options: ServiceQueryOptions,
 ) -> CloudResult<()> {
-    // Anchor the duration bucket of any failure classification (#450) at the
-    // start of the run rather than at process start, so it measures the query
-    // and not the CLI's own startup.
+    // Measure query failure duration from here rather than process start.
     failure::start_span();
 
     let sql = read_query_sql(options.query.as_deref(), options.queries_file.as_deref())
@@ -384,27 +351,18 @@ pub(super) async fn service_query(
         })?,
     };
     let service_name = or_absent(service.name.as_deref());
-    // Resolved once, from the `GET service` response the query already needed:
-    // the gateway-timeout hint spells out a `clickhouse client` command, and
-    // it must use the service's real native endpoint when the API returned
-    // one (#644).
     let native = native_secure_endpoint(service.endpoints.as_deref());
     let target = QueryTarget {
         service_name: &service_name,
         service_id: &service_id,
         org_id: &org_id,
         native: native.as_ref(),
-        // Use the service lookup already required for this query. This is
-        // evidence of a possible wake delay, not proof the SQL never ran.
         may_be_waking: matches!(
             service.state,
             Some(ServiceState::Idle | ServiceState::Awaking)
         ),
     };
 
-    // A Query API key stored for this service by an earlier version is no
-    // longer used: drop its record and say which key is left in the
-    // organization (#1325). Never blocks the query.
     crate::cloud::services::query_key::retire_legacy_query_key_record(&service_id, &org_id);
 
     let format = options.format.unwrap_or_else(|| {
@@ -415,15 +373,10 @@ pub(super) async fn service_query(
         }
     });
 
-    // The `query_request` classifications below are a *fallback*: recording
-    // is first-write-wins, so an inner boundary that knows the exact stage
-    // (`whoami`, `endpoint_get`, ...) keeps its record and only failures
-    // no boundary claimed -- an unusable local credential store, say -- land
-    // on the coarse `query_request` stage rather than going unclassified
-    // (#450).
+    // `at_stage` is first-write-wins, so `QueryRequest` acts as a fallback for
+    // failures not already attributed to a narrower stage (e.g. `Whoami`, `EndpointGet`).
     let response = if client.is_bearer_auth() {
-        // OAuth carries no write access, so no key or endpoint provisioning is
-        // possible on this path at all.
+        // OAuth tokens are read-only, so endpoint auto-binding is skipped.
         failure::set_provisioning_state(ProvisioningState::Bearer);
         let run = |wake: bool| {
             client.run_service_query_bearer(
@@ -483,9 +436,6 @@ pub(super) async fn service_query(
                          service '{}'...",
                         service_name
                     );
-                    // No key is created: the caller's own key is bound to the
-                    // endpoint and the query re-runs with it (#1043). The bind
-                    // records `BoundCallerKey` itself once it succeeds.
                     failure::set_provisioning_state(ProvisioningState::Provisioning);
                     let binding = crate::cloud::services::query_key::bind_caller_query_key(
                         client,
@@ -508,11 +458,8 @@ pub(super) async fn service_query(
                             )
                             .await
                         }
-                        // Nothing was written. A concurrent run may have just
-                        // bound the key and its change may not have reached
-                        // the Query API yet, so wait for the endpoint as the
-                        // binder does; only a key still rejected for the whole
-                        // window means rebinding cannot help.
+                        // No write was made, but a concurrent run may have just bound the key;
+                        // still wait out the readiness window before reporting it as rejected.
                         CallerKeyBinding::AlreadyBound { caller_uuid } => {
                             failure::set_provisioning_state(ProvisioningState::ManagementKey);
                             run_just_provisioned_service_query_or(
@@ -550,9 +497,6 @@ pub(super) async fn service_query(
     let mut handle = crate::stdout::stdout();
     let mut byte_count = 0;
     let mut last_byte = None;
-    // Both failure modes of the stream are classified here, at the boundary
-    // that knows which one happened (#450): a truncated body is a transport
-    // failure, a refused write is local I/O.
     let stream_failure = |error: CloudError| error.at_stage(FailureStage::ResponseStream);
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|error| {
@@ -615,40 +559,24 @@ fn eprint_waking_service(service_name: &str) {
     eprintln!("Service '{service_name}' is idle; waking it (this may take a minute)...");
 }
 
-/// A service's native-protocol (`nativesecure`) endpoint.
-///
-/// Both halves are required. A hint that named the real host but guessed the
-/// port would hand the user a command that does not connect, which is worse
-/// than a command that visibly needs filling in.
+/// Complete `nativesecure` endpoint (both host and port present in the API response).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NativeEndpoint {
     pub(super) host: String,
     pub(super) port: i64,
 }
 
-/// What the query path knows about its target service when it has to render
-/// an error: enough to name the service, to point at `clickhouse start`, and to
-/// spell out the native-protocol command that routes around the Query API
-/// gateway timeout (#644).
 #[derive(Debug, Clone, Copy)]
 struct QueryTarget<'a> {
     service_name: &'a str,
     service_id: &'a str,
     org_id: &'a str,
-    /// The service's `nativesecure` endpoint, when the `GET service`
-    /// response carried a complete one.
     native: Option<&'a NativeEndpoint>,
     /// An idle/awaking service lookup, or an explicit pre-execution idle
     /// response followed by a wake request. Neither proves the SQL did not run.
     may_be_waking: bool,
 }
 
-/// The service's `nativesecure` endpoint, when the API returned a complete
-/// one.
-///
-/// Every field of a response model is optional, so a partial endpoint (a host
-/// with no port, or the reverse) counts as absent here rather than being
-/// half-rendered into a command.
 pub(super) fn native_secure_endpoint(
     endpoints: Option<&[ServiceEndpoint]>,
 ) -> Option<NativeEndpoint> {
@@ -663,11 +591,7 @@ pub(super) fn native_secure_endpoint(
     })
 }
 
-/// The `cloud clickhouse client` command that reruns the statement over the
-/// native protocol, signed in as the user's Cloud identity: no password.
-///
-/// The SQL is always a literal placeholder: the user's statement is never
-/// echoed back into an error message.
+/// Keep `--query` a literal placeholder so user SQL is never echoed into errors.
 fn native_client_command(target: QueryTarget<'_>) -> String {
     format!(
         "clickhousectl cloud clickhouse client {} --org-id {} --query '<your SQL>'",
@@ -675,9 +599,6 @@ fn native_client_command(target: QueryTarget<'_>) -> String {
     )
 }
 
-/// Diagnose a typed gateway timeout using the state observed before the
-/// request (#826). A possible wake delay does not prove the statement was
-/// never executed, so neither diagnosis permits an automatic retry.
 fn query_timeout_error(target: QueryTarget<'_>) -> CloudError {
     let details = if target.may_be_waking {
         let command = format!(
@@ -718,7 +639,6 @@ fn query_timeout_error(target: QueryTarget<'_>) -> CloudError {
     };
 
     CloudError::new(details.message.clone())
-        // Both diagnoses retain the typed timeout classification (#450).
         .with_failure(failure::classify_api_error(
             &clickhouse_cloud_api::Error::QueryTimeout,
         ))
@@ -735,8 +655,6 @@ fn convert_query_error(
             "service '{}' is stopped; start it with `clickhousectl cloud clickhouse start {} --org-id {}` and retry",
             target.service_name, target.service_id, target.org_id
         ))
-        // Rewriting the message must not lose the classification the variant
-        // already established (#450).
         .with_failure(ApiFailure::new(FailureKind::ServiceStopped)),
         clickhouse_cloud_api::Error::QueryTimeout => query_timeout_error(target),
         clickhouse_cloud_api::Error::Sql { ref code, .. }
@@ -758,10 +676,8 @@ fn is_readonly_sql_error(code: &str) -> bool {
     matches!(code.trim(), "164" | "READONLY")
 }
 
-/// Appended to a read-only SQL error on the OAuth login. `searched` is
-/// [`no_key_search_dir`](crate::cloud::credentials::no_key_search_dir): the
-/// directory no key was found in or above. `None` (a project was found or
-/// named, so a key above may exist) keeps the hint that names no directory.
+/// Hint for read-only OAuth SQL failures. `searched` is `None` when a project
+/// was found or named, in which case the cwd search-path claim is omitted.
 fn oauth_readonly_sql_hint(searched: Option<&str>) -> String {
     match searched {
         Some(dir) => format!(
@@ -778,61 +694,29 @@ fn oauth_readonly_sql_hint(searched: Option<&str>) -> String {
     }
 }
 
-/// What stdin holds when `--query` is validated (#641). Derived from the file
-/// descriptor only, never from anything the user typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StdinInput {
-    /// An interactive terminal: nothing was piped or redirected in, and stdin
-    /// must not be read at all — a read would block on the human.
     Terminal,
-    /// Not a terminal, and no byte arrived within
-    /// [`STDIN_FIRST_BYTE_TIMEOUT_MS`]: `< /dev/null`, a closed pipe, or a CI
-    /// runner or coding agent that has no tty and piped nothing.
     Empty,
-    /// Not a terminal and at least one byte is available to read.
     Pending,
 }
 
-/// The message for `--query` plus data on stdin. The Query API takes a single
-/// request body, so a statement and a separate data stream can never both be
-/// sent; the message therefore leads with what does work.
 const INLINE_QUERY_WITH_STDIN_ERROR: &str = "--query cannot be combined with SQL or data on stdin. \
      The Query API sends one request body, so redirected data is never read. Pipe the statement \
      and its data together on stdin instead: \
      printf 'INSERT INTO t FORMAT CSV\\n' | cat - data.csv | clickhousectl cloud clickhouse query \
      <service-id>. Or read a whole statement from stdin with --queries-file -.";
 
-/// Whether `--query` conflicts with what is on stdin. Pure, so the decision is
-/// unit-tested without a real file descriptor. Only bytes that are actually
-/// waiting count: a non-terminal but empty stdin is the normal shape for CI
-/// and for coding agents, so it must stay a valid way to run `--query`.
 fn inline_query_conflicts_with_stdin(inline: Option<&str>, stdin: StdinInput) -> bool {
     inline.is_some() && matches!(stdin, StdinInput::Pending)
 }
 
-/// How long to wait for the first byte before deciding stdin carries nothing.
-///
-/// A zero timeout would reintroduce #641 as a race: in `cat data.csv |
-/// clickhousectl ... --query ...` the shell starts both processes at once, so
-/// the CLI can reach `poll` before `cat` has written anything and would go on
-/// to send the empty INSERT. A bounded wait closes that window. Nothing that
-/// already knows its answer pays it: a regular file, `/dev/null`, a closed
-/// pipe (`POLLHUP`) and a pipe that already holds data all make `poll` return
-/// at once. The only invocation that waits is `--query` whose stdin is an open
-/// pipe with nothing written yet — the harness case that must never hang — and
-/// it waits this long rather than forever.
+/// Bounded wait for a piped producer (e.g. `cat data.csv | ... --query ...`)
+/// to write its first byte without hanging harnesses that leave stdin open and
+/// empty (CI/agents). Files, `/dev/null`, closed pipes, and ready pipes return immediately.
 const STDIN_FIRST_BYTE_TIMEOUT_MS: libc::c_int = 250;
 
-/// Classify stdin without consuming it and without blocking indefinitely.
-///
-/// `poll` answers "would a read block?" without reading; only once it says a
-/// read is ready do we `fill_buf`, which performs one syscall and leaves the
-/// bytes in the shared stdin buffer, so the other SQL sources are unaffected.
-/// A hangup without readable data (`POLLHUP` alone) is an empty stdin, not
-/// input. The deliberate residual is now narrow: a producer that has not
-/// written its first byte within [`STDIN_FIRST_BYTE_TIMEOUT_MS`] still reads
-/// as no input, which is the price of never hanging on a pipe nobody is
-/// writing to.
+/// Peek stdin without consuming bytes (left buffered for later reads) or blocking on a TTY.
 fn stdin_input() -> StdinInput {
     use std::io::BufRead as _;
 
@@ -850,29 +734,20 @@ fn stdin_input() -> StdinInput {
     }
 }
 
-/// Whether a read on `fd` would find something within `timeout_ms`. A hangup
-/// with nothing readable (`POLLHUP` alone, a closed pipe) reports `false`, and
-/// so does a `poll` that is interrupted or errors: the CLI fails open to "no
-/// input" rather than refusing a run it cannot justify refusing. Split out
-/// from [`stdin_input`] so the timeout is testable against a real pipe without
-/// touching the process's own stdin.
+/// True if `fd` becomes readable within `timeout_ms`. Treats `POLLHUP` alone
+/// and `poll` errors/interrupts as empty (fail-open so valid runs are not blocked).
 fn fd_becomes_readable(fd: libc::c_int, timeout_ms: libc::c_int) -> bool {
     let mut poll_fd = libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: a single initialized `pollfd` is passed with a matching length,
-    // and the bounded timeout keeps the call from borrowing anything beyond
-    // its own return.
+    // SAFETY: `poll_fd` is a valid, initialized `pollfd` and `nfds` matches its length (1).
     let ready = unsafe { libc::poll(&mut poll_fd, 1, timeout_ms) };
     ready > 0 && poll_fd.revents & libc::POLLIN != 0
 }
 
-/// Decode SQL at the Query API boundary without replacing invalid bytes.
-///
-/// This happens before service lookup, so the native fallback deliberately
-/// uses a service-ID placeholder instead of guessing one.
+/// Runs before service lookup, so the native-client fallback uses a `<service-id>` placeholder.
 fn decode_query_sql(bytes: Vec<u8>, source: &str) -> CloudResult<String> {
     String::from_utf8(bytes).map_err(|_| {
         CloudError::new(format!(
@@ -1036,8 +911,6 @@ mod tests {
                 }
             ));
         }
-        // A SQL-level rejection proves the endpoint *is* usable, and it is
-        // recognized by its variant rather than by its message text.
         assert!(!query_endpoint_readiness_error(
             &clickhouse_cloud_api::Error::Sql {
                 status: 404,
@@ -1128,23 +1001,17 @@ mod tests {
             converted.kind,
             crate::cloud::client::CloudErrorKind::Generic
         );
-        // The message reports the bound that elapsed.
         assert!(
             converted.message.contains(&format!("{timeout:?}")),
             "{}",
             converted.message
         );
-        // The readiness deadline is reported as a timeout (#450), not as a
-        // generic 4xx: the CLI, not the API, gave up — so there is no HTTP
-        // status to report either.
         assert_eq!(
             converted.failure,
             Some(ApiFailure::new(FailureKind::Timeout))
         );
     }
 
-    /// A query target for the error-rendering tests. `native` decides whether
-    /// the timeout hint has a real endpoint to name.
     fn test_query_target(native: Option<&NativeEndpoint>) -> QueryTarget<'_> {
         QueryTarget {
             service_name: "demo",
@@ -1182,10 +1049,8 @@ mod tests {
 
     #[test]
     fn native_secure_endpoint_is_absent_when_the_response_is_incomplete() {
-        // No endpoints at all, and an empty list.
         assert_eq!(native_secure_endpoint(None), None);
         assert_eq!(native_secure_endpoint(Some(&[])), None);
-        // Only the HTTPS endpoint.
         assert_eq!(
             native_secure_endpoint(Some(&[ServiceEndpoint {
                 host: Some("demo.clickhouse.cloud".into()),
@@ -1195,8 +1060,6 @@ mod tests {
             }])),
             None
         );
-        // Every response field is optional, so a half-returned endpoint is
-        // absent rather than half-rendered into a command.
         for partial in [
             ServiceEndpoint {
                 host: Some("demo.clickhouse.cloud".into()),
@@ -1224,10 +1087,6 @@ mod tests {
         }
     }
 
-    /// The gateway timeout warns before a rerun and hands over a
-    /// `cloud clickhouse client` command for the same service and org (#644,
-    /// #1154): one that clap accepts, needs no password, and never carries
-    /// the statement.
     #[test]
     fn query_timeout_error_hints_cloud_service_client() {
         let native = NativeEndpoint {
@@ -1237,8 +1096,6 @@ mod tests {
         for native in [Some(&native), None] {
             let error = query_timeout_error(test_query_target(native));
 
-            // A timeout is exit code 1 (Generic), never an auth failure, and
-            // the classification is the variant's (#450).
             assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Generic);
             assert_eq!(
                 error.failure,
@@ -1248,7 +1105,6 @@ mod tests {
             let details = error.details.as_deref().expect("json details");
             assert_eq!(details.code, CloudErrorCode::QueryTimeout);
             assert_eq!(details.message, error.message);
-            // The endpoint fields are the API's, or omitted: never guessed.
             assert_eq!(details.host.as_deref(), native.map(|n| n.host.as_str()));
             assert_eq!(details.port, native.map(|n| n.port));
 
@@ -1312,8 +1168,6 @@ mod tests {
                 wake_requested: true,
             }
             .into_cloud_error(&client, test_query_target(None));
-            // Only a timeout is reworded for a waking service; anything else
-            // converts exactly as it would without the wake.
             let plain = client.convert_error(clickhouse_cloud_api::Error::Api {
                 status,
                 message: "unrelated failure".into(),
@@ -1325,8 +1179,6 @@ mod tests {
         }
     }
 
-    /// Every query-path error a boundary rewrites keeps a classification
-    /// derived from what actually failed, not from its message (#450).
     #[test]
     fn query_errors_carry_their_structural_classification() {
         let client = CloudClient::new(
@@ -1336,14 +1188,11 @@ mod tests {
         )
         .unwrap();
 
-        // A stopped service gets a rewritten, actionable message; the
-        // classification survives the rewrite.
         let stopped = convert_query_error(
             &client,
             clickhouse_cloud_api::Error::ServiceStopped,
             test_query_target(None),
         );
-        // Rewritten to name the service and the command that starts it.
         assert!(stopped.message.contains("'demo'"), "{stopped}");
         assert!(
             stopped
@@ -1370,8 +1219,6 @@ mod tests {
             Some(ApiFailure::with_status(FailureKind::SqlError, 400))
         );
 
-        // `--no-auto-enable` rewrites the message but the failure is still
-        // the Query API's own rejection: its class and status survive.
         for status in [401, 403, 404] {
             let refused = refused_query_provisioning_error(
                 "svc-1",
@@ -1400,13 +1247,10 @@ mod tests {
              If not, SQL writes need one: `clickhousectl cloud access request` (see \
              `cloud access --help`)."
         );
-        // An unreadable current directory is named in words.
         assert!(
             oauth_readonly_sql_hint(Some("this directory"))
                 .starts_with("\nRan on the read-only OAuth login: no API key in this directory or above.\nIf you already requested a key")
         );
-        // A found or named project: the claim would not hold, so the
-        // directory and the cd advice are left out.
         assert_eq!(
             oauth_readonly_sql_hint(None),
             "\nRan on the read-only OAuth login: no API key in this directory or above.\n\
@@ -1446,7 +1290,6 @@ mod tests {
         .unwrap();
         let plain = convert_query_error(&key, readonly(), test_query_target(None));
         assert_eq!(plain.message, original);
-        // Another SQL error on the OAuth login is unchanged.
         let other = convert_query_error(
             &bearer,
             clickhouse_cloud_api::Error::Sql {
@@ -1461,10 +1304,6 @@ mod tests {
 
     #[test]
     fn inline_query_only_conflicts_with_bytes_waiting_on_stdin() {
-        // The whole matrix of stdin states crossed with --query being present
-        // (#641). Only "not a terminal and data is already waiting" conflicts:
-        // a terminal must never be read, and a non-terminal empty stdin is the
-        // normal shape for CI and for coding agents.
         assert!(!inline_query_conflicts_with_stdin(
             Some("SELECT 1"),
             StdinInput::Terminal
@@ -1483,14 +1322,12 @@ mod tests {
             StdinInput::Terminal
         ));
         assert!(!inline_query_conflicts_with_stdin(None, StdinInput::Empty));
-        // Without --query, piped bytes are the SQL itself, not a conflict.
         assert!(!inline_query_conflicts_with_stdin(
             None,
             StdinInput::Pending
         ));
     }
 
-    /// A real unnamed pipe as `(read_fd, write_fd)`.
     fn test_pipe() -> (libc::c_int, libc::c_int) {
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: `fds` is a two-element array, which is what `pipe` writes.
@@ -1512,12 +1349,6 @@ mod tests {
 
     #[test]
     fn readiness_waits_for_a_producer_that_has_not_written_its_first_byte() {
-        // The #641 race: `cat data.csv | clickhousectl ... --query ...` starts
-        // both processes at once, so the CLI can look at stdin before the
-        // producer has written. A zero timeout calls that "no input" and sends
-        // the empty INSERT, which is the whole bug; the bounded wait sees the
-        // byte. This is asserted on a real pipe rather than through a
-        // subprocess so the interleaving is not left to process startup.
         let (read_fd, write_fd) = test_pipe();
         assert!(
             !fd_becomes_readable(read_fd, 0),
@@ -1543,8 +1374,6 @@ mod tests {
 
     #[test]
     fn readiness_gives_up_on_a_pipe_nobody_writes_to() {
-        // A harness that wired up stdin and produced nothing must not hang the
-        // command: the wait expires and the run continues.
         let (read_fd, write_fd) = test_pipe();
 
         let started = std::time::Instant::now();

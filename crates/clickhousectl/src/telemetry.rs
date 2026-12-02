@@ -1,70 +1,18 @@
-//! Anonymous usage telemetry (issue #283).
+//! Anonymous usage telemetry.
 //!
-//! Consent model follows Homebrew: nothing is ever sent before the first-run
-//! notice has been shown — unless the user explicitly runs
-//! `clickhousectl telemetry enable`, which is itself consent (stronger than
-//! passively seeing a notice) and skips the notice. State lives in
-//! `~/.clickhouse/telemetry.json`
-//! (`{"disabled": false}`), which doubles as the first-run marker — the notice
-//! is only printed after the file has been written successfully, so an
-//! unwritable config dir fails open to disabled (no send, no error, no
-//! repeated notice). `DO_NOT_TRACK` (donottrack.sh convention) overrides
-//! everything: no notice, no file write, no send.
-//!
-//! The payload carries the command path plus flag and positional *names* only
-//! — never any values. Every name in it is a [`DefName`], which can only be
-//! constructed from a `&clap::Command` or a `&clap::Arg`, so the type system —
-//! not care in [`capture`] and [`capture_lossy`] — keeps argv out: inserting a
-//! token or a value there does not compile. The remaining string fields are
-//! `&'static str`s from closed vocabularies ([`Outcome`], [`crate::failure`],
-//! the agent detector). Positional *presence* is
-//! recorded as the definition-owned id (#480), which is what makes
-//! `local clickhouse stop` and `local clickhouse stop <name>` distinguishable; see
-//! [`Payload::positionals`] for the exclusions.
-//!
-//! Every invocation of the binary goes through the same consent state machine
-//! (#320). Bare, `--help`, `--version`, and mistyped commands show the first-run
-//! notice. A structured local failure defers a still-pending notice so stderr
-//! remains one JSON value; a later human-readable invocation shows it. Failed
-//! invocations are exactly the signal that shows where the CLI confuses people
-//! and agents. A successful parse is captured exactly from `ArgMatches`; a
-//! failed parse has none, so [`capture_lossy`] re-walks argv against the
-//! clap definitions and records the longest *valid* prefix, the error kind,
-//! and clap's suggestion re-anchored to a definition string — the unmatched
-//! token itself never leaves the machine.
-//!
-//! Two commands hand the process over to another program via `exec()`
-//! (`local client`, host `psql`), replacing the process image so `main`'s
-//! tail never runs on success. Those call sites invoke
-//! [`finalize_before_exec`] immediately before `exec()`; it records the
-//! stashed invocation with outcome `"exec_attempt"` and shares an
-//! exactly-once guard with [`finalize`] so a *failed* `exec()` — where the
-//! error propagates back to `main` — never produces a second event.
-//!
-//! `"exec_attempt"` is a **censored** outcome (#471): it proves the handoff
-//! hook was reached, never that the process image was replaced and never
-//! anything about the handed-over program's status. The handoff call sites
-//! therefore validate what can be validated *before* the hook runs (the
-//! selected binary is a regular file with an execute bit; `psql` is on
-//! `PATH`), so the deterministic launch failures are ordinary
-//! `"error"`/exit-1 events. What is left — a binary unlinked or chmod-ed
-//! between validation and `exec()`, a bad executable format — is a race no
-//! pre-flight can close, and it lands on `"exec_attempt"` with the correct
-//! exit code and message still reaching the shell.
-//!
-//! A failed *runtime* invocation can also carry a bounded description of how
-//! it failed (#450): `failure_stage`, `failure_kind`, an allowlisted
-//! `http_status`, and retry/provisioning/duration buckets, all of them closed
-//! vocabularies owned by [`crate::failure`] and recorded only at code-owned
-//! error boundaries. The values are `&'static str`s from the definitions and
-//! an allowlisted number, so — like every other field here — they cannot
-//! carry a value the user typed or the API returned. See [`Payload`] for the
-//! omission rules.
-//!
-//! Transport is a detached child process (`clickhousectl telemetry send`,
-//! hidden): the parent spawns it with all stdio nulled and never waits, so
-//! command latency is unaffected even when the endpoint is unreachable. The
-//! child fires one POST with a short timeout and dies silently on any failure.
+//! - **Consent**: Homebrew-style first-run notice backed by `~/.clickhouse/telemetry.json`
+//!   (written before printing so an unwritable dir stays silent). `telemetry enable`
+//!   skips the notice; `DO_NOT_TRACK` overrides everything without writing or sending.
+//!   Structured JSON failures defer a pending notice so stderr stays a single JSON value.
+//! - **Privacy boundary**: Command paths, flags, positionals, and suggestions are
+//!   [`DefName`]s constructible only from clap definitions; all other strings come
+//!   from closed `&'static str` vocabularies ([`Outcome`], [`crate::failure`],
+//!   [`crate::local::output::LocalErrorCode`], `is_ai_agent`). Argument values never enter.
+//! - **Exec handoffs**: Native-client `exec()` paths (`clickhouse client`, host `psql`)
+//!   validate launchability first, then call [`finalize_before_exec`] to record a
+//!   censored `"exec_attempt"` sharing an exactly-once guard with [`finalize`].
+//! - **Transport**: Spawns a detached `clickhousectl telemetry send` child with nulled
+//!   stdio and never waits, so command latency is unaffected.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -76,56 +24,31 @@ use crate::error::{Error, Result};
 use crate::local::output::LocalErrorCode;
 use crate::paths;
 
-/// Public documentation for what is collected and how to opt out.
 const DOCS_URL: &str = "https://clickhouse.com/docs/concepts/features/interfaces/cli#telemetry";
-
-/// Production ingest endpoint (Cloudflare worker in front of ClickHouse Cloud).
 const DEFAULT_ENDPOINT: &str = "https://chctl.clickhouse.com/v1/telemetry";
-
-/// Overrides the ingest endpoint (integration tests, local worker dev).
+/// Overrides the ingest endpoint for integration tests and local worker dev.
 const URL_ENV: &str = "CHCTL_TELEMETRY_URL";
-/// Carries the serialized payload from the parent to the hidden send child.
 const PAYLOAD_ENV: &str = "CHCTL_TELEMETRY_PAYLOAD";
-/// When truthy: print the exact payload to stderr and send nothing.
+/// When truthy, print the payload JSON to stderr instead of sending.
 const DEBUG_ENV: &str = "CHCTL_TELEMETRY_DEBUG";
-/// donottrack.sh convention: when truthy, telemetry is fully silent.
 const DNT_ENV: &str = "DO_NOT_TRACK";
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The executable path, snapshotted at process startup by [`init`].
-///
-/// Resolved eagerly rather than inside `spawn_send_child` because a successful
-/// `clickhousectl update` atomically replaces the binary on disk before the
-/// send child is spawned. On Linux, `/proc/self/exe` then resolves to
-/// `.../clickhousectl (deleted)`, the spawn fails, and the event for the
-/// update itself is silently dropped. At startup the path is always clean;
-/// after an update it names the new binary, which is valid to spawn (the
-/// hidden `telemetry send` interface is stable across versions — see the pin
-/// on `TelemetryCommands::Send` in `cli.rs`).
+/// Executable path snapshotted at startup by [`init`]. Resolved eagerly because
+/// `update` replaces the binary on disk, causing lazy `/proc/self/exe` lookups
+/// on Linux to resolve to `(deleted)` and drop the update's own telemetry event.
 static EXE_PATH: OnceLock<PathBuf> = OnceLock::new();
 
-/// Snapshot process-wide facts needed at finalize time. Called once at the
-/// top of `main`, same eager pattern as `dotenv::init`. If `current_exe()`
-/// fails the lock stays empty and the send is skipped — the same failure mode
-/// as resolving lazily.
 pub fn init() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = EXE_PATH.set(exe);
     }
 }
 
-/// The ingest worker caps `flags` at 64 entries; truncate client-side too.
+/// Matches the ingest worker's 64-entry cap on `flags`.
 const MAX_FLAGS: usize = 64;
-
-/// Positional ids are a deduplicated subset of the clap definitions, so the
-/// real bound is a handful per command; the cap is belt-and-braces so a future
-/// definition change can never widen the field.
 const MAX_POSITIONALS: usize = 16;
-
-// ---------------------------------------------------------------------------
-// Consent state
-// ---------------------------------------------------------------------------
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StateFile {
@@ -134,20 +57,18 @@ struct StateFile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    /// No `telemetry.json` yet: the first-run notice has not been shown.
+    /// No `telemetry.json` yet; first-run notice not yet shown.
     Missing,
     Enabled,
     Disabled,
 }
 
-/// `~/.clickhouse/telemetry.json`. `None` when the home directory cannot be
-/// determined, in which case telemetry is silently off.
 fn state_path() -> Option<PathBuf> {
     paths::base_dir().ok().map(|dir| dir.join("telemetry.json"))
 }
 
-/// A corrupt or unreadable state file counts as `Disabled`, not `Missing`:
-/// the notice was shown once already, and when in doubt we don't send.
+/// Corrupt or unreadable state counts as `Disabled`, not `Missing`, so we neither
+/// repeat the first-run notice nor send when consent is uncertain.
 fn load_state_from(path: &Path) -> State {
     match std::fs::read_to_string(path) {
         Ok(contents) => match serde_json::from_str::<StateFile>(&contents) {
@@ -168,52 +89,29 @@ fn save_state_to(path: &Path, disabled: bool) -> std::io::Result<()> {
     std::fs::write(path, json)
 }
 
-// ---------------------------------------------------------------------------
-// Environment
-// ---------------------------------------------------------------------------
-
-/// Lookup function for reading process environment variables. Production
-/// callers pass a wrapper around `std::env::var`; tests pass a closure over a
-/// synthetic map (edition 2024 makes `set_var` unsafe, so tests never mutate
-/// the real environment).
-///
-/// [`real_env_lookup`] and [`env_truthy`] live in [`crate::client_facts`],
-/// shared with the feedback payload.
 type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-// ---------------------------------------------------------------------------
-// Payload
-// ---------------------------------------------------------------------------
-
 mod def_name {
-    /// A name cloned from a clap definition compiled into the binary: a
-    /// subcommand name, an arg's long name, or an arg's id. The privacy
-    /// boundary of the payload: the field is private to this module and every
-    /// constructor takes a `&clap::Command` or `&clap::Arg`, so no argv slice,
-    /// value or other runtime string can become a `DefName`. Serializes as the
-    /// bare string.
+    /// Definition-owned command or arg name. The inner `String` is private to
+    /// this module and production constructors accept only `&clap::Command` or
+    /// `&clap::Arg`, preventing argv values from entering payloads.
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
     #[serde(transparent)]
     pub(super) struct DefName(String);
 
     impl DefName {
-        /// The subcommand's canonical name (never the alias the user typed).
         pub(super) fn command(cmd: &clap::Command) -> Self {
             Self(cmd.get_name().to_string())
         }
 
-        /// The arg's definition id.
         pub(super) fn id(arg: &clap::Arg) -> Self {
             Self(arg.get_id().as_str().to_string())
         }
 
-        /// The arg's canonical long name, if it has one.
         pub(super) fn long(arg: &clap::Arg) -> Option<Self> {
             arg.get_long().map(|long| Self(long.to_string()))
         }
 
-        /// The arg's canonical long name, falling back to its id for
-        /// short-only args.
         pub(super) fn long_or_id(arg: &clap::Arg) -> Self {
             Self::long(arg).unwrap_or_else(|| Self::id(arg))
         }
@@ -223,8 +121,7 @@ mod def_name {
         }
     }
 
-    /// The subcommand path, one [`DefName`] per level below the root.
-    /// Serializes space-joined (`"local clickhouse start"`; `""` at the root).
+    /// Space-joined subcommand path (`""` at root).
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub(super) struct CommandPath(Vec<DefName>);
 
@@ -252,7 +149,6 @@ mod def_name {
         }
     }
 
-    // Test fixtures build invocations by hand; production code cannot.
     #[cfg(test)]
     impl From<&str> for DefName {
         fn from(name: &str) -> Self {
@@ -285,8 +181,6 @@ mod def_name {
 
 use def_name::{CommandPath, DefName};
 
-/// How an invocation ended — the closed vocabulary of [`Payload::outcome`].
-/// Serialized as [`Outcome::as_str`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Ok,
@@ -333,113 +227,45 @@ impl serde::Serialize for Outcome {
     }
 }
 
-/// The wire payload. Field names match the ingest worker's contract exactly
-/// (the worker renames `ci`→`is_ci` server-side).
-///
-/// What keeps user data out is the field types: names are [`DefName`]s and
-/// [`CommandPath`]s (constructible only from clap definitions), and every
-/// other string is a `&'static str` from a closed vocabulary.
-///
-/// The agent, CI, version and platform facts come from [`ClientFacts`],
-/// flattened in place after `suggestion`, so the wire keys and their order are
-/// the same as when they were declared here.
+/// Wire payload matching the ingest worker contract (the worker renames
+/// `ci` -> `is_ci` server-side). [`ClientFacts`] is flattened in place after
+/// `suggestion` to preserve wire key order.
 #[derive(Debug, serde::Serialize)]
 struct Payload {
     command: CommandPath,
     flags: Vec<DefName>,
-    /// Definition-owned ids of the positional slots the user filled on the
-    /// command line (e.g. `["name"]` for `local clickhouse stop dev`) — presence
-    /// only, never the value (#480). The privacy boundary:
-    ///
-    /// * every entry is a [`DefName`] cloned from an `Arg` definition compiled
-    ///   into the binary, so the field's vocabulary is closed and cannot carry
-    ///   argv;
-    /// * only `ValueSource::CommandLine` slots count, so clap defaults,
-    ///   environment-fed values, and names a handler generates at runtime are
-    ///   absent — which is exactly what makes "the user named it" and "we
-    ///   picked one" distinguishable;
-    /// * passthrough slots are excluded ([`is_passthrough_positional`]): the
-    ///   argv they forward to another program is not part of this CLI's shape.
+    /// Definition ids of `ValueSource::CommandLine` positional slots (presence
+    /// only, excluding passthrough slots).
     positionals: Vec<DefName>,
-    /// Exit code: `Error::exit_code()` for dispatched commands — 0 success,
-    /// 1 error, 3 cancelled, 4 auth required, or a child process's passthrough
-    /// code — and clap's own code for parse outcomes (0 help/version, 2 usage
-    /// error).
     exit_code: i32,
-    /// How the invocation ended, from a closed vocabulary. Dispatched
-    /// invocations carry `"ok"`, `"error"` (including non-zero child exits),
-    /// `"cancelled"`, or `"auth_required"`. Child exits are explicitly marked
-    /// as `"error"`; the remaining dispatched outcomes are derived from the
-    /// exit code by [`dispatched_outcome`]. `"exec_attempt"` means the
-    /// invocation reached the `exec()` handoff — nothing more. It is a
-    /// *censored* observation: the process image may or may not have been
-    /// replaced, and the handed-over program's exit status is unknowable
-    /// either way, so `exit_code` is a fixed 0 and carries no information.
-    /// Consumers must never count it as a native-client success or read its
-    /// exit code as a status. Failed
-    /// parses carry a direct mapping of clap's `ErrorKind` (`"help"`,
-    /// `"version"`, `"invalid_subcommand"`, …).
-    /// An [`Outcome`] — this field can never carry user data.
+    /// Closed outcome vocabulary. `"exec_attempt"` is censored (reached `exec()`,
+    /// handed-over exit status unknown, `exit_code` fixed at 0).
     outcome: Outcome,
-    /// Clap's "did you mean" for failed parses, anchored locally: recorded
-    /// only when it equality-matches a subcommand name or arg long name in
-    /// the clap definitions, and the recorded string is cloned from the
-    /// definition itself (a [`DefName`]) — the "never the user's input"
-    /// guarantee is enforced here, not inherited from clap internals. Always the bare
-    /// canonical name (no `--`), for flags and subcommands alike. `null`
-    /// when clap made no suggestion or the suggestion matched no definition.
+    /// Bare canonical definition name matching clap's "did you mean" suggestion,
+    /// re-anchored to the command tree (no `--` prefix).
     suggestion: Option<DefName>,
-    /// `is_agent`, `agent`, `ci`, `version`, `os`, `arch`.
     #[serde(flatten)]
     client: ClientFacts,
-    // -- failure classification (#450) --------------------------------------
-    //
-    // Six fields describing *how* a failure failed, from the closed
-    // vocabularies in [`crate::failure`]. Every one is a `&'static str` from
-    // an enum's `as_str` or an allowlisted `u16`, so — exactly like
-    // `outcome` — no user data can reach them: SQL, identifiers, response
-    // bodies and credentials are structurally unrepresentable rather than
-    // filtered out. They are present only on events that *are* failures and
-    // only when a code-owned boundary classified one (see
-    // [`admits_failure_detail`]); `skip_serializing_if` keeps them off the
-    // wire otherwise, so an absent category is an absent key rather than a
-    // `null` a consumer has to interpret.
-    /// Which stage of the run failed (`"query_request"`, `"key_create"`, …).
+    /// Cloud failure stage from [`crate::failure::FailureStage`] (`"query_request"`, `"endpoint_upsert"`, …).
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_stage: Option<&'static str>,
-    /// What kind of failure it was. Cloud failures use the
-    /// [`crate::failure::FailureKind`] vocabulary (`"sql_error"`,
-    /// `"rate_limited"`, …); local failures carry the code of their `--json`
-    /// error object (`"server_not_found"`, `"udf_rejected"`, …), with no
-    /// stage. Split the two by `command`.
+    /// Cloud failures use [`crate::failure::FailureKind`]; local failures use
+    /// [`LocalErrorCode`] (with no `failure_stage`). Split by `command`.
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_kind: Option<&'static str>,
-    /// The exact HTTP status, when it is one of the allowlisted statuses.
-    /// Absent for non-HTTP failures *and* for a status outside the allowlist,
-    /// whose class is still readable from `failure_kind`.
     #[serde(skip_serializing_if = "Option::is_none")]
     http_status: Option<u16>,
-    /// Retry attempts as a bucket (`"0"`, `"1"`, `"3_5"`, …), never a count.
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_bucket: Option<&'static str>,
-    /// How far Query API credential provisioning had got (`"stored_key"`,
-    /// `"provisioning"`, …) — the axis that separates a failed query from a
-    /// failed provisioning burst.
+    /// Query API credential provisioning progress from [`crate::failure::ProvisioningState`].
     #[serde(skip_serializing_if = "Option::is_none")]
     provisioning_state: Option<&'static str>,
-    /// Time from the start of the classified operation to the failure, as a
-    /// bucket (`"lt_250ms"`, `"lt_30s"`, …).
     #[serde(skip_serializing_if = "Option::is_none")]
     duration_bucket: Option<&'static str>,
 }
 
-/// Derive the dispatched outcome from the process exit code. [`capture`]
-/// leaves a successful parse's outcome unset (`None`) before the command has
-/// run; by finalize time the exit code says how dispatch actually ended, so
-/// only an unset outcome is derived — the parse kinds from [`capture_lossy`],
-/// a marked child exit, and `ExecAttempt` from [`finalize_before_exec`] pass
-/// through untouched. The mapping mirrors `Error::exit_code()`, with arbitrary
-/// child exit codes classified as errors.
+/// Derive a dispatched outcome from `exit_code` when `outcome` was left `None`
+/// by [`capture`]; parse errors, marked child exits, and `ExecAttempt` pass through.
 fn dispatched_outcome(outcome: Option<Outcome>, exit_code: i32) -> Outcome {
     if let Some(outcome) = outcome {
         return outcome;
@@ -452,12 +278,7 @@ fn dispatched_outcome(outcome: Option<Outcome>, exit_code: i32) -> Outcome {
     }
 }
 
-/// Whether failure detail belongs on an event with this outcome. A recorded
-/// classification is dropped for a successful run, for the censored
-/// `ExecAttempt` handoff (which says nothing about the handed-over
-/// program), and for help/version — which are not failures at all — so the
-/// dashboard denominators for parse, auth, completed and censored outcomes
-/// keep counting exactly what they counted before.
+/// Drop recorded failure detail on non-failure and censored `ExecAttempt` outcomes.
 fn admits_failure_detail(outcome: Outcome) -> bool {
     !matches!(
         outcome,
@@ -499,52 +320,29 @@ fn build_payload(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Invocation capture
-// ---------------------------------------------------------------------------
-
-/// What the user invoked: the subcommand path (e.g. `"local start"`), the long
-/// names of the flags they passed, and the ids of the positional slots they
-/// filled. Names only — never a value.
+/// Captured invocation shape (definition-owned names only, never values).
 #[derive(Clone)]
 pub struct Invocation {
     command: CommandPath,
     flags: Vec<DefName>,
-    /// See [`Payload::positionals`]: definition-owned ids, presence only.
     positionals: Vec<DefName>,
-    /// See [`Payload::outcome`]: `None` from [`capture`] means *parsed* —
-    /// the dispatched outcome is not knowable until the exit code exists, so
-    /// [`dispatched_outcome`] derives it at finalize time. From
-    /// [`capture_lossy`] this is the error-kind mapping, never rewritten.
     outcome: Option<Outcome>,
-    /// See [`Payload::suggestion`]: always `None` from [`capture`]; from
-    /// [`capture_lossy`] it is a clone of a definition-owned string, never
-    /// of clap's error context.
     suggestion: Option<DefName>,
-    /// See [`Payload::failure_kind`]: the code of a dispatched local failure,
-    /// set by [`Invocation::mark_local_failure`]. Always `None` from
-    /// [`capture`] and [`capture_lossy`].
     local_failure: Option<LocalErrorCode>,
 }
 
 impl Invocation {
-    /// Keep a child's raw status while preventing reserved CLI exit codes from
-    /// changing its telemetry classification.
+    /// Prevent a child process's exit code (e.g. 3 or 4) from being mapped to
+    /// CLI-reserved outcomes like `Cancelled` or `AuthRequired`.
     pub fn mark_child_exit(&mut self) {
         self.outcome = Some(Outcome::Error);
     }
 
-    /// Record the code of a local runtime failure — the one its `--json` error
-    /// object carries (#1063). Typed as the closed [`LocalErrorCode`] so only
-    /// a definition-owned literal can reach the payload.
     pub fn mark_local_failure(&mut self, code: LocalErrorCode) {
         self.local_failure = Some(code);
     }
 }
 
-/// Map clap's parse-error kind to the closed [`Outcome`] vocabulary; the
-/// wildcard covers the remaining (and future — `ErrorKind` is non-exhaustive)
-/// kinds.
 fn outcome_for_error(kind: clap::error::ErrorKind) -> Outcome {
     use clap::error::ErrorKind as K;
     match kind {
@@ -552,9 +350,8 @@ fn outcome_for_error(kind: clap::error::ErrorKind) -> Outcome {
         K::DisplayVersion => Outcome::Version,
         K::InvalidSubcommand => Outcome::InvalidSubcommand,
         K::UnknownArgument => Outcome::UnknownArgument,
-        // Derive commands with a required subcommand report a bare
-        // invocation as the "display help" flavor; for telemetry both kinds
-        // are the same fact — no subcommand was given.
+        // Bare invocations on commands with a required subcommand yield the
+        // `DisplayHelpOnMissingArgumentOrSubcommand` variant.
         K::MissingSubcommand | K::DisplayHelpOnMissingArgumentOrSubcommand => {
             Outcome::MissingSubcommand
         }
@@ -564,13 +361,8 @@ fn outcome_for_error(kind: clap::error::ErrorKind) -> Outcome {
     }
 }
 
-/// Clap's "did you mean" for a failed parse, when present. Candidates come
-/// out of clap's error context, but the recorded value does not: each one is
-/// re-anchored to the built definitions by [`resolve_suggestion`], so the
-/// privacy invariant holds locally rather than resting on clap internals.
-/// Clap sorts multi-candidate lists by *ascending* similarity (clap_builder
-/// `did_you_mean` contract), so the best candidate is the last one that
-/// resolves.
+/// Re-anchor clap's "did you mean" to a definition in `root`. Clap sorts
+/// multi-candidate lists by ascending similarity, so `.rev()` picks the best match.
 fn suggestion_for_error(root: &clap::Command, error: &clap::Error) -> Option<DefName> {
     use clap::error::{ContextKind, ContextValue};
     [ContextKind::SuggestedSubcommand, ContextKind::SuggestedArg]
@@ -584,22 +376,12 @@ fn suggestion_for_error(root: &clap::Command, error: &clap::Error) -> Option<Def
         })
 }
 
-/// Anchor a clap-suggested name to the definition that owns it: strip the
-/// `--` prefix clap puts on flag suggestions, then require an equality match
-/// against some subcommand name or arg long name in the tree. The returned
-/// [`DefName`] is cloned from the *definition*, never from clap's error
-/// context, so a recorded suggestion is structurally definition-owned; anything
-/// unmatched is dropped. Flags and subcommands are both recorded as the bare
-/// canonical name.
 fn resolve_suggestion(root: &clap::Command, suggested: &str) -> Option<DefName> {
     find_defined_name(root, suggested.trim_start_matches('-'))
 }
 
-/// Depth-first search of the whole command tree for a definition string
-/// equal to `name`: arg long names first, then subcommand names or aliases,
-/// recursing into every subcommand. Clap's did-you-mean also offers hidden
-/// aliases (`servce` suggests `service`); an alias resolves to its command's
-/// canonical name (`clickhouse`), as a typed alias does.
+/// Search `cmd` for an arg long name or subcommand name/alias; aliases resolve
+/// to their canonical command name so clap suggestions like `service` record `clickhouse`.
 fn find_defined_name(cmd: &clap::Command, name: &str) -> Option<DefName> {
     cmd.get_arguments()
         .find(|a| a.get_long() == Some(name))
@@ -615,18 +397,9 @@ fn find_defined_name(cmd: &clap::Command, name: &str) -> Option<DefName> {
         })
 }
 
-/// Whether a positional slot exists to forward raw argv to another program
-/// rather than to describe this CLI's own shape (`local client [ARGS]…`,
-/// `local postgres client [ARGS]…`, `local clickhouse start -- [CLICKHOUSE_ARG]…`).
-///
-/// The test is structural, not a hand-maintained list of ids: these slots are
-/// exactly the ones marked `last`, `trailing_var_arg`, or
-/// `allow_hyphen_values`, because forwarding argv verbatim is what those
-/// markers are for. Recording their presence would classify another program's
-/// argument list — including everything after a `--` — as a clickhousectl
-/// positional, so they are skipped ([`Payload::positionals`]). New passthrough
-/// slots inherit the exclusion automatically; a new *ordinary* positional is
-/// recorded without a config change.
+/// Structurally excludes argv-forwarding / free-text slots (`last`,
+/// `trailing_var_arg`, `allow_hyphen_values`) from [`Payload::positionals`]
+/// so forwarded program args or free text are not recorded as CLI positionals.
 fn is_passthrough_positional(arg: &clap::Arg) -> bool {
     arg.is_last_set() || arg.is_trailing_var_arg_set() || arg.is_allow_hyphen_values_set()
 }
@@ -665,10 +438,6 @@ impl PositionalCursor {
                 .is_some_and(clap::Arg::is_allow_hyphen_values_set)
     }
 
-    /// Consume a definition-backed positional slot without retaining its
-    /// value, recording the slot's *id* in `seen` when it is one of this CLI's
-    /// own positionals. The id is cloned from the `Arg` definition, so the
-    /// token itself still never enters the result.
     fn consume(
         &mut self,
         cmd: &clap::Command,
@@ -733,40 +502,28 @@ fn short_cluster_is_defined(stack: &[&clap::Command], cluster: &str) -> bool {
     true
 }
 
-/// Derive the command path, passed-flag names, and filled positional ids from
-/// the parsed matches.
-///
-/// Only ids and `Arg` metadata are consulted — never `get_one`/`get_raw`/
-/// `get_many` — so argument *values* are structurally unreachable here. A
-/// positional contributes its definition id and nothing else (#480; see
-/// [`Payload::positionals`]), passthrough slots contribute nothing at all,
-/// default-valued and env-fed args are excluded by the
-/// `ValueSource::CommandLine` filter, and clap's propagation of global flags
-/// into subcommand matches is deduplicated by the sets.
+/// Capture definition-owned command path, `ValueSource::CommandLine` flag names,
+/// and non-passthrough positional ids from `matches` without reading any values.
 pub fn capture(root: &clap::Command, matches: &clap::ArgMatches) -> Invocation {
     use clap::parser::ValueSource;
 
     let mut path = CommandPath::default();
-    // Ancestor commands, innermost last: global args propagate into
-    // subcommand matches but their `Arg` definition lives on an ancestor.
+    // Ancestors innermost-last so propagated global args resolve to their defining command.
     let mut stack: Vec<&clap::Command> = vec![root];
     let mut flags = std::collections::BTreeSet::new();
     let mut positionals = std::collections::BTreeSet::new();
     let mut current = matches;
     loop {
         for id in current.ids() {
-            // Global args are propagated upward into ancestor matches whose
-            // command doesn't define them; `value_source` would panic on such
-            // an id, so skip it here — it is captured again at the level that
-            // does define it (globals are propagated downward at build time).
+            // `value_source` panics on global ids propagated upward into an ancestor
+            // that doesn't define them; skip here and capture at the defining level.
             if !matches!(current.try_contains_id(id.as_str()), Ok(true)) {
                 continue;
             }
             if current.value_source(id.as_str()) != Some(ValueSource::CommandLine) {
                 continue;
             }
-            // Resolve the id to its definition; unresolvable ids (groups) are
-            // skipped rather than reported.
+            // Skip arg-group ids that have no `Arg` definition.
             let Some(arg) = stack
                 .iter()
                 .rev()
@@ -776,8 +533,6 @@ pub fn capture(root: &clap::Command, matches: &clap::ArgMatches) -> Invocation {
             };
             if arg.is_positional() {
                 if !is_passthrough_positional(arg) {
-                    // The definition's id, cloned from the definition — a
-                    // positional has no long name to fall back on.
                     positionals.insert(DefName::id(arg));
                 }
                 continue;
@@ -808,36 +563,18 @@ pub fn capture(root: &clap::Command, matches: &clap::ArgMatches) -> Invocation {
     }
 }
 
-/// Derive a lossy invocation from raw argv when parsing failed and no
-/// `ArgMatches` exists (help, version, and every usage error).
-///
-/// Walks the argv tokens against the clap `Command` tree and records only
-/// strings owned by the definitions, matched by equality — argv slices never
-/// enter the result: like [`capture`], it can only record [`DefName`]s, which
-/// are built from definitions, never from a token. The walk stops at the
-/// first token that matches nothing. Defined positional slots are consumed without retaining their
-/// values, recording the slot id like [`capture`] does and allowing later
-/// flags to be captured; an unmatched token for which no slot exists still
-/// stops the walk. The token itself is never recorded (a typo is
-/// indistinguishable from a secret pasted into the wrong window — see #320).
-///
-/// Slot assignment here is the walk's own index arithmetic rather than clap's
-/// parse, so on a failed parse a recorded id says "a token reached this slot",
-/// which is the fact the shape analysis needs; it is definition-owned either
-/// way. The walk breaks at `--`, so nothing beyond it is ever attributed to a
-/// positional.
+/// Best-effort capture from raw `argv` when clap parsing failed (help, version,
+/// or usage error). Walks tokens against `root`, recording only [`DefName`]s
+/// from matched definitions and stopping at `--` or the first unmatched token
+/// (typos may be accidentally pasted secrets).
 pub fn capture_lossy(
     root: &mut clap::Command,
     argv: &[std::ffi::OsString],
     error: &clap::Error,
 ) -> Invocation {
-    // Idempotent; materializes the implicit help/version args so `--help`
-    // and `-h` resolve to real definitions below.
+    // Materialize implicit `--help`/`-h` and `--version`/`-V` definitions.
     root.build();
 
-    // Ancestor commands, innermost last, like `capture`: flags are resolved
-    // against the current command first, then outward (global flags are
-    // defined on an ancestor but valid at deeper levels).
     let mut stack: Vec<&clap::Command> = vec![root];
     let mut path = CommandPath::default();
     let mut flags = std::collections::BTreeSet::new();
@@ -845,17 +582,14 @@ pub fn capture_lossy(
     let mut tokens = argv.iter().skip(1);
     let mut positional = PositionalCursor::new();
     'walk: while let Some(token) = tokens.next() {
-        // A non-UTF-8 token cannot match any definition.
         let Some(token) = token.to_str() else { break };
-        // Everything after `--` is positional by definition.
         if token == "--" {
             break;
         }
         let hyphenated = token.starts_with('-') && token != "-";
         let current = stack.last().expect("stack starts non-empty and only grows");
-        // A multi-value positional that is currently being filled owns plain
-        // values (including subcommand-like strings). With hyphen values or a
-        // trailing var arg it also owns flag-like strings.
+        // An active multi-value positional owns subsequent values (including
+        // flag-like tokens when `allow_hyphen_values` or `trailing_var_arg` is set).
         if positional.active_accepts(current, hyphenated) {
             positional.consume(current, token, &mut positionals);
             continue;
@@ -879,12 +613,8 @@ pub fn capture_lossy(
                 break;
             };
             positional.interrupt();
-            // Recorded name is the canonical long, even when the token
-            // matched a hidden alias (e.g. `--fg` records `foreground`).
             flags.extend(DefName::long(arg));
-            // The definition says this flag consumes the next token as its
-            // value: skip it, so a value that happens to equal a sibling
-            // subcommand name is never misrecorded as command path.
+            // Skip the flag's value token so it cannot match a sibling subcommand.
             if !has_inline_value
                 && arg.get_action().takes_values()
                 && tokens.next().is_some_and(|value| value == "--")
@@ -892,12 +622,7 @@ pub fn capture_lossy(
                 break;
             }
         } else if let Some(cluster) = token.strip_prefix('-').filter(|rest| !rest.is_empty()) {
-            // A short cluster (`-F`, `-Fv`, `-p9000`): resolve each char the
-            // way clap does, innermost-outward like the long path. This also
-            // covers the implicit `-h`/`-V`, which `root.build()` above
-            // materialized as real definitions. A bare `-` never gets here
-            // (empty cluster) and falls through to the subcommand branch,
-            // where it breaks the walk like any unknown token.
+            // Short clusters (`-F`, `-Fv`, `-p9000`); bare `-` falls through as non-flag.
             if positional.inactive_accepts_hyphen(current)
                 && !short_cluster_is_defined(&stack, cluster)
             {
@@ -907,18 +632,11 @@ pub fn capture_lossy(
             positional.interrupt();
             for (i, ch) in cluster.char_indices() {
                 let Some(arg) = find_short_arg(&stack, ch) else {
-                    // An unresolvable char stops the whole walk; flags already
-                    // recorded stay — they are definition strings.
                     break 'walk;
                 };
-                // Canonical long name, falling back to the definition's id
-                // for short-only args — the same fallback `capture` uses.
                 flags.insert(DefName::long_or_id(arg));
                 if arg.get_action().takes_values() {
-                    // The rest of the token (optionally after `=`) is this
-                    // flag's attached value: discard it. When the cluster
-                    // ends with no attached value, the next argv token is
-                    // the value: skip it, as in the long path.
+                    // Discard attached value suffix, or skip the next token if unattached.
                     if cluster[i + ch.len_utf8()..].is_empty()
                         && tokens.next().is_some_and(|value| value == "--")
                     {
@@ -932,8 +650,6 @@ pub fn capture_lossy(
             .expect("stack starts non-empty and only grows")
             .find_subcommand(token)
         {
-            // Recorded name is the definition's, even when the token
-            // matched an alias.
             path.push(sub);
             stack.push(sub);
             positional = PositionalCursor::new();
@@ -953,21 +669,11 @@ pub fn capture_lossy(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Finalize (the per-invocation hook)
-// ---------------------------------------------------------------------------
-
-/// What `finalize` should do for this invocation. Split from the side effects
-/// so the state machine is unit-testable with injected env and paths.
 #[derive(Debug, PartialEq, Eq)]
 enum Action {
-    /// DO_NOT_TRACK, disabled, unwritable config dir: do nothing at all.
     Silent,
-    /// First run, marker written successfully: show the notice, send nothing.
     Notice,
-    /// Enabled: hand the serialized payload to the detached send child.
     Send(String),
-    /// Enabled + debug: print the payload to stderr, send nothing.
     Debug(String),
 }
 
@@ -983,9 +689,8 @@ fn decide(
     }
     match load_state_from(path) {
         State::Missing => {
-            // Write first, notice only on success: if the dir is unwritable
-            // we stay silent forever rather than nagging or erroring, and we
-            // never send without having recorded that the notice was shown.
+            // Write marker before showing the notice so an unwritable dir stays
+            // silent rather than repeating the notice or sending unannounced.
             if save_state_to(path, false).is_ok() {
                 Action::Notice
             } else {
@@ -1005,33 +710,22 @@ fn decide(
     }
 }
 
-/// The successfully-parsed invocation, stashed by `main` before dispatch so
-/// [`finalize_before_exec`] can build an event from deep inside a handler
-/// without threading the capture through every signature. Never set on the
-/// parse-failure path — `exec()` is only reachable after a successful parse.
+/// Stashed by `main` before dispatch so [`finalize_before_exec`] can record
+/// the invocation without threading it through handler signatures.
 static STASHED_INVOCATION: OnceLock<Invocation> = OnceLock::new();
 
 pub fn stash_invocation(invocation: Invocation) {
     let _ = STASHED_INVOCATION.set(invocation);
 }
 
-/// Exactly-once guard shared by [`finalize`] and [`finalize_before_exec`]:
-/// whichever runs first claims it, the other is a no-op. When `exec()` fails
-/// the pre-exec hook has already recorded the invocation as `"exec_attempt"`,
-/// and the error propagating back to `main`'s tail is not recorded a second
-/// time — which is why `"exec_attempt"` is defined as censored rather than as
-/// a successful handoff (#471). Launch failures that *can* be detected before
-/// the hook runs never reach it, so they are recorded as ordinary errors.
+/// Exactly-once guard shared by [`finalize`] and [`finalize_before_exec`] so a
+/// failed `exec()` that returns to `main`'s tail does not emit a second event.
 static FINALIZED: AtomicBool = AtomicBool::new(false);
 
-/// `true` for exactly one caller per guard: swap semantics, first wins.
 fn claim(guard: &AtomicBool) -> bool {
     !guard.swap(true, Ordering::SeqCst)
 }
 
-/// The event recorded when the process image is about to be replaced: the
-/// stashed parse result with its outcome rewritten to
-/// [`Outcome::ExecAttempt`] (see [`Payload::outcome`]).
 fn exec_attempt_invocation(stashed: &Invocation) -> Invocation {
     Invocation {
         outcome: Some(Outcome::ExecAttempt),
@@ -1039,11 +733,8 @@ fn exec_attempt_invocation(stashed: &Invocation) -> Invocation {
     }
 }
 
-/// The telemetry hook, called once at the very end of `main` (after the
-/// command has run, so `telemetry disable` silences its own event), with the
-/// exit code the process is about to exit with. Never errors, never
-/// blocks beyond spawning a detached child. A deferred first-run notice leaves
-/// the state missing so the next human-readable invocation can show it.
+/// End-of-`main` telemetry hook (never errors or waits on network). When
+/// `defer_first_run_notice` is set, leaves `Missing` untouched for a later human run.
 pub fn finalize(invocation: Invocation, exit_code: i32, defer_first_run_notice: bool) {
     if !claim(&FINALIZED) {
         return;
@@ -1051,17 +742,9 @@ pub fn finalize(invocation: Invocation, exit_code: i32, defer_first_run_notice: 
     finalize_inner(&invocation, exit_code, defer_first_run_notice);
 }
 
-/// The pre-exec hook, called by the `exec()` handoffs (`local client`, host
-/// `psql`) immediately before the process image is replaced and `main`'s tail
-/// becomes unreachable. Records the censored `"exec_attempt"` outcome, exactly
-/// once per invocation. On a first run this prints the notice to stderr just
-/// before the handed-over program starts — acceptable and intended. The
-/// detached send child survives the `exec()` because it is a separate
-/// process.
-///
-/// Call it as late as possible: everything a handler can check about the
-/// launch belongs *before* this hook, so that failure is a real
-/// `"error"`/exit-1 event instead of a censored attempt (#471).
+/// Pre-`exec()` hook for native-client handoffs (`clickhouse client`, host
+/// `psql`). Records censored `"exec_attempt"` once; call only after all
+/// pre-flight launch checks so detectable failures remain normal error events.
 pub fn finalize_before_exec() {
     let Some(stashed) = STASHED_INVOCATION.get() else {
         return;
@@ -1106,16 +789,8 @@ fn print_first_run_notice() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Transport
-// ---------------------------------------------------------------------------
-
-/// Re-invoke this binary as `clickhousectl telemetry send` with the payload
-/// in the child's environment, all stdio nulled, and never wait: the parent
-/// exits immediately and the child dies silently on any failure. The path
-/// comes from the startup snapshot, so after a self-update this spawns the
-/// *new* binary — which may be a newer version than the parent that built
-/// the payload.
+/// Spawn a detached `telemetry send` child using the startup [`EXE_PATH`]
+/// snapshot (after `update`, this invokes the newly installed binary).
 fn spawn_send_child(payload_json: &str) {
     use std::process::{Command, Stdio};
 
@@ -1131,22 +806,14 @@ fn spawn_send_child(payload_json: &str) {
         .spawn();
 }
 
-/// The hidden send child's entire job: one POST, short timeout, ignore every
-/// failure. Short-circuited in `main` before the update-cache refresh and the
-/// telemetry hook, so a send can never trigger another send.
+/// Hidden `telemetry send` child: fire one best-effort POST and exit.
 pub async fn run_child_send() {
     let Ok(payload) = std::env::var(PAYLOAD_ENV) else {
-        // Invoked without a payload (directly by a user): do nothing.
         return;
     };
     let url = std::env::var(URL_ENV).unwrap_or_else(|_| DEFAULT_ENDPOINT.to_string());
-    // The plain builder, never `crate::http::clickhouse_client_builder()`:
-    // the agent session/trace correlation headers (`agent-session-id`,
-    // `traceparent`) would let the backend correlate telemetry events with an
-    // agent session — telemetry is anonymous, and the agent facts it needs
-    // already travel in the payload (`is_agent`/`agent`) by design. Only the
-    // canonical User-Agent is kept (the ingest worker filters on its
-    // `clickhousectl/<version>` prefix).
+    // Plain `client_builder`, never `clickhouse_client_builder`: anonymous
+    // telemetry must not send agent session/trace correlation headers.
     let Ok(client) = crate::http::client_builder().timeout(SEND_TIMEOUT).build() else {
         return;
     };
@@ -1157,10 +824,6 @@ pub async fn run_child_send() {
         .send()
         .await;
 }
-
-// ---------------------------------------------------------------------------
-// `clickhousectl telemetry` subcommand
-// ---------------------------------------------------------------------------
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1242,9 +905,7 @@ pub fn run_command(cmd: crate::cli::TelemetryCommands, json: bool) -> Result<()>
                 return print_json_status("enable");
             }
             println!("Telemetry enabled.");
-            // The preference is recorded either way, but DNT overrides it
-            // (see `decide`): without this note the user would see success
-            // while telemetry stays fully silent.
+            // Preference is persisted, but DNT still overrides it at runtime.
             if env_truthy(real_env_lookup(DNT_ENV)) {
                 eprintln!(
                     "Note: the DO_NOT_TRACK environment variable is set; telemetry will remain silent while it is set."
@@ -1320,7 +981,6 @@ mod tests {
         assert!(value.get("config_path").is_none());
     }
 
-    /// Env lookup over a synthetic map; `set_var` is unsafe in edition 2024.
     fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: std::collections::HashMap<String, String> = pairs
             .iter()
@@ -1355,7 +1015,6 @@ mod tests {
     fn do_not_track_wins_over_everything() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.json");
-        // Even with an enabled state file present, DNT is fully silent.
         save_state_to(&path, false).unwrap();
         let env = env_of(&[("DO_NOT_TRACK", "1")]);
         assert_eq!(decide(&path, &invocation(), 0, &env, None), Action::Silent);
@@ -1382,14 +1041,12 @@ mod tests {
 
     #[test]
     fn unwritable_dir_fails_open_to_silent() {
-        // Parent path is a file, so create_dir_all fails.
         let dir = tempfile::tempdir().unwrap();
         let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, "").unwrap();
         let path = blocker.join("telemetry.json");
         let env = env_of(&[]);
         assert_eq!(decide(&path, &invocation(), 0, &env, None), Action::Silent);
-        // And again: still silent, never a notice, never a send.
         assert_eq!(decide(&path, &invocation(), 0, &env, None), Action::Silent);
     }
 
@@ -1426,7 +1083,6 @@ mod tests {
         assert_eq!(value["flags"], serde_json::json!(["json"]));
         assert_eq!(value["positionals"], serde_json::json!([]));
         assert_eq!(value["exit_code"], 4);
-        // The unset parse-time outcome is derived from the exit code.
         assert_eq!(value["outcome"], "auth_required");
         assert_eq!(value["suggestion"], serde_json::Value::Null);
         assert_eq!(value["ci"], true);
@@ -1442,15 +1098,11 @@ mod tests {
         assert_eq!(dispatched_outcome(None, 2), Outcome::Error);
         assert_eq!(dispatched_outcome(None, 3), Outcome::Cancelled);
         assert_eq!(dispatched_outcome(None, 4), Outcome::AuthRequired);
-        // Any exit code outside the documented vocabulary is still a failure.
         assert_eq!(dispatched_outcome(None, 5), Outcome::Error);
-        // The child-exit marker replaces the parse-time placeholder before
-        // this mapping, so colliding child statuses remain errors.
         let mut child = invocation();
         child.mark_child_exit();
         assert_eq!(dispatched_outcome(child.outcome, 3), Outcome::Error);
         assert_eq!(dispatched_outcome(child.outcome, 4), Outcome::Error);
-        // A recorded outcome is never rewritten, whatever the exit code.
         assert_eq!(
             dispatched_outcome(Some(Outcome::UnknownArgument), 2),
             Outcome::UnknownArgument
@@ -1461,8 +1113,6 @@ mod tests {
         );
     }
 
-    /// The `outcome` field of the payload `decide` builds for the given
-    /// invocation and exit code, with an enabled state file.
     fn decided_outcome(invocation: &Invocation, exit_code: i32) -> String {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("telemetry.json");
@@ -1534,17 +1184,12 @@ mod tests {
             ],
             "an unclassified event carries no failure keys at all — not even null"
         );
-        // The two agent fields are set from the same single detection and can
-        // never disagree.
         assert_eq!(
             value["is_agent"].as_bool().unwrap(),
             !value["agent"].is_null()
         );
     }
 
-    // -- failure classification (#450) ---------------------------------------
-
-    /// A fully-populated classification, as `crate::failure` would report it.
     fn failure_snapshot() -> crate::failure::Snapshot {
         crate::failure::Snapshot {
             failure_stage: "key_create",
@@ -1656,8 +1301,6 @@ mod tests {
 
     #[test]
     fn absent_classification_details_are_omitted_not_nulled() {
-        // A failure with no HTTP status, no provisioning state and no timing
-        // span reports only the two categories plus the retry bucket.
         let payload = build_payload(
             &invocation(),
             1,
@@ -1696,9 +1339,6 @@ mod tests {
         assert!(!admits_failure_detail(Outcome::Version));
     }
 
-    /// The classification is dropped for outcomes that are not failures, so
-    /// the "completed" and "censored/handoff" denominators keep their exact
-    /// meaning even if a boundary recorded something along the way.
     #[test]
     fn a_successful_or_censored_event_never_carries_failure_detail() {
         for (inv, exit_code) in [
@@ -1751,8 +1391,6 @@ mod tests {
         assert_eq!(payload.positionals.len(), MAX_POSITIONALS);
     }
 
-    // -- exec handoffs: pre-exec hook building blocks -------------------------
-
     #[test]
     fn exec_attempt_invocation_rewrites_only_the_outcome() {
         let stashed = Invocation {
@@ -1784,9 +1422,6 @@ mod tests {
             suggestion: None,
             local_failure: None,
         });
-        // The hook always passes 0: the handoff is censored, so neither the
-        // launch nor the handed-over program's exit status is observable and
-        // `outcome` marks the code as carrying no information.
         let Action::Send(json) = decide(&path, &inv, 0, &env_of(&[]), None) else {
             panic!("expected Send");
         };
@@ -1799,15 +1434,11 @@ mod tests {
 
     #[test]
     fn exec_attempt_is_never_rewritten_to_a_dispatched_outcome() {
-        // A censored attempt must not be laundered into "ok" (or "error") by
-        // the exit-code mapping, whatever code the tail would have seen.
         let inv = exec_attempt_invocation(&invocation());
         for exit_code in [0, 1, 3, 4, 23] {
             assert_eq!(decided_outcome(&inv, exit_code), "exec_attempt");
         }
     }
-
-    // -- capture: values are structurally unreachable ------------------------
 
     fn capture_from(args: &[&str]) -> Invocation {
         let mut cmd = crate::cli::Cli::command();
@@ -1918,14 +1549,12 @@ mod tests {
             let inv = capture_from(&args);
             assert_eq!(inv.command, "cloud clickhouse get");
             assert_eq!(inv.flags, ["json", "org-id"]);
-            // The positional's definition id is recorded; its value is not (#480).
             assert_eq!(inv.positionals, ["resource_id"]);
             let json = serde_json::to_string(&build_payload(&inv, 0, &env_of(&[]), None)).unwrap();
             assert!(!json.contains("SECRET"), "payload leaked a value: {json}");
         }
     }
 
-    /// The three lifecycle shapes issue #480 could not tell apart.
     #[test]
     fn capture_distinguishes_bare_named_and_flag_named_stop() {
         let bare = capture_from(&["clickhousectl", "local", "server", "stop"]);
@@ -1942,8 +1571,6 @@ mod tests {
         assert!(named.flags.is_empty());
         assert_eq!(named.positionals, ["name"]);
 
-        // The compatibility `--name` form is a flag, so the two ways of naming
-        // a server stay distinguishable without a separate source field.
         let flagged = capture_from(&[
             "clickhousectl",
             "local",
@@ -1962,9 +1589,6 @@ mod tests {
         }
     }
 
-    /// The other half of the #480 signal: a supplied version is visible on the
-    /// successful parse, so it is distinguishable from the missing-required
-    /// parse failure asserted in `lossy_missing_required_positional_is_absent`.
     #[test]
     fn capture_records_supplied_version_positional() {
         for command in [
@@ -1980,9 +1604,6 @@ mod tests {
         }
     }
 
-    /// Passthrough slots forward argv to another program (`clickhouse-client`,
-    /// `psql`, `clickhouse-server`). Their presence is not this CLI's shape and
-    /// is never recorded — including everything after a `--`.
     #[test]
     fn capture_excludes_passthrough_positionals() {
         let inv = capture_from(&[
@@ -2000,8 +1621,6 @@ mod tests {
             inv.positionals
         );
 
-        // `clickhouse start` puts its passthrough behind `last = true`: the named
-        // server is still recorded, the forwarded arguments are not.
         let inv = capture_from(&[
             "clickhousectl",
             "local",
@@ -2027,10 +1646,6 @@ mod tests {
         assert!(inv.positionals.is_empty());
     }
 
-    /// Every passthrough slot in the real command tree is recognized
-    /// structurally, and every recorded id is a source-level identifier — the
-    /// field's vocabulary is closed by the definitions, not by an allowlist
-    /// that can go stale.
     #[test]
     fn positional_ids_are_closed_definition_identifiers() {
         fn walk(cmd: &clap::Command, recorded: &mut Vec<String>, passthrough: &mut Vec<String>) {
@@ -2059,9 +1674,7 @@ mod tests {
                  definition-owned"
             );
         }
-        // The passthrough slots are the argv-forwarding ones, spelled `args`,
-        // and `feedback`'s free-text `message`, which takes every remaining
-        // word the same way; the exclusion is by marker, not by name.
+        // Forwarding `args` and `feedback`'s trailing free-text `message` share the passthrough markers.
         assert!(
             passthrough.iter().all(|id| id == "args" || id == "message"),
             "unexpected passthrough slots: {passthrough:?}"
@@ -2097,16 +1710,10 @@ mod tests {
             .unwrap();
         let inv = capture(&cmd, &matches);
         assert_eq!(inv.command, "sub");
-        // `level` has a default (ValueSource::DefaultValue), so it is not
-        // reported; `target` was passed on the command line, so its id is.
         assert_eq!(inv.flags, ["verbose"]);
         assert_eq!(inv.positionals, ["target"]);
     }
 
-    /// A positional that clap filled from a default (or, by the same
-    /// `ValueSource::CommandLine` comparison, from the environment) is not a
-    /// user-supplied positional and must stay absent — that is what makes an
-    /// omitted default distinguishable from an explicit value.
     #[test]
     fn capture_excludes_defaulted_positionals() {
         use clap::{Arg, Command};
@@ -2131,8 +1738,6 @@ mod tests {
         assert!(inv.flags.is_empty());
         assert!(inv.positionals.is_empty());
     }
-
-    // -- capture_lossy: failed parses, longest valid prefix only -------------
 
     fn capture_lossy_from(args: &[&str]) -> Invocation {
         capture_lossy_with(crate::cli::Cli::command(), args)
@@ -2187,12 +1792,10 @@ mod tests {
     #[test]
     fn lossy_typoed_subcommand_stops_and_carries_the_suggestion() {
         let inv = capture_lossy_from(&["clickhousectl", "cloud", "servce", "list"]);
-        // The typo'd token is never recorded; the path is the valid prefix.
         assert_eq!(inv.command, "cloud");
         assert!(inv.flags.is_empty());
         assert_eq!(inv.outcome, Some(Outcome::InvalidSubcommand));
-        // Clap's did-you-mean names the hidden `service` alias; the recorded
-        // suggestion is the canonical name it belongs to.
+        // Clap suggests the hidden `service` alias, which resolves to canonical `clickhouse`.
         assert_eq!(
             inv.suggestion.as_ref().map(DefName::as_str),
             Some("clickhouse")
@@ -2205,17 +1808,13 @@ mod tests {
     fn lossy_suggestion_picks_the_most_similar_candidate() {
         use clap::Command;
         use clap::error::{ContextKind, ContextValue};
-        // Jaro similarity to the typo "starz" is unambiguously ordered:
-        // "start" 0.87 > "stash" 0.73, both above clap's 0.7 threshold, so
-        // clap suggests both — ascending, most similar last. Taking the
-        // first would record the weakest candidate.
+        // Clap returns multiple suggestions sorted ascending by similarity
+        // ("stash" before "start" for "starz"); verify that ordering first.
         let mut cmd = Command::new("root")
             .subcommand(Command::new("stash"))
             .subcommand(Command::new("start"));
         let argv: Vec<std::ffi::OsString> = ["root", "starz"].iter().map(Into::into).collect();
         let error = cmd.try_get_matches_from_mut(&argv).unwrap_err();
-        // Guard against the premise going stale: both candidates must be
-        // present, ascending, or the assertion below proves nothing.
         assert_eq!(
             error.get(ContextKind::SuggestedSubcommand),
             Some(&ContextValue::Strings(vec!["stash".into(), "start".into()]))
@@ -2226,8 +1825,6 @@ mod tests {
 
     #[test]
     fn lossy_flag_suggestion_records_the_bare_definition_name() {
-        // Clap's SuggestedArg context carries `--json`; the recorded value is
-        // the bare canonical name, cloned from the definition.
         let inv = capture_lossy_from(&["clickhousectl", "cloud", "clickhouse", "list", "--jsn"]);
         assert_eq!(inv.outcome, Some(Outcome::UnknownArgument));
         assert_eq!(inv.suggestion.as_ref().map(DefName::as_str), Some("json"));
@@ -2238,8 +1835,6 @@ mod tests {
         use clap::error::{ContextKind, ContextValue, ErrorKind};
         let mut cmd = crate::cli::Cli::command();
         cmd.build();
-        // Fabricate a suggestion clap could never produce: anchoring must
-        // reject anything that is not a definition string.
         let mut error = clap::Error::new(ErrorKind::InvalidSubcommand);
         error.insert(
             ContextKind::SuggestedSubcommand,
@@ -2247,8 +1842,6 @@ mod tests {
         );
         assert_eq!(suggestion_for_error(&cmd, &error), None);
 
-        // A candidate list where only the weaker (earlier) entry resolves:
-        // the unresolvable one is skipped, not recorded.
         let mut error = clap::Error::new(ErrorKind::InvalidSubcommand);
         error.insert(
             ContextKind::SuggestedSubcommand,
@@ -2433,9 +2026,6 @@ mod tests {
 
     #[test]
     fn lossy_flag_value_equal_to_a_subcommand_name_is_skipped() {
-        // `get` is missing its required positional, so the parse fails; the
-        // `--org-id` *value* happens to be the name of a sibling subcommand
-        // and must not be misrecorded as command path.
         let inv = capture_lossy_from(&[
             "clickhousectl",
             "cloud",
@@ -2451,8 +2041,6 @@ mod tests {
 
     #[test]
     fn lossy_inline_flag_value_is_discarded() {
-        // `--org-id=SECRET` fails only because of the trailing junk token;
-        // the name part is matched, the inline value never recorded.
         let inv = capture_lossy_from(&[
             "clickhousectl",
             "cloud",
@@ -2467,9 +2055,6 @@ mod tests {
         assert!(!json.contains("SECRET"), "inline value leaked: {json}");
     }
 
-    /// `local clickhouse` has a shown alias (`ch`) and a hidden one (`server`),
-    /// and `local postgres` has `pg`; every spelling records the canonical
-    /// command path, on a successful parse and on a failed one (#1159).
     #[test]
     fn command_aliases_record_the_canonical_command_path() {
         for (spellings, rest, canonical) in [
@@ -2499,10 +2084,6 @@ mod tests {
         }
     }
 
-    /// `cloud clickhouse` has a shown alias (`ch`) and a hidden one
-    /// (`service`), and `cloud postgres` has `pg`; every spelling records the
-    /// canonical command path, on a successful parse and on a failed one
-    /// (#1499).
     #[test]
     fn cloud_command_aliases_record_the_canonical_command_path() {
         for (spellings, rest, canonical) in [
@@ -2534,9 +2115,6 @@ mod tests {
 
     #[test]
     fn lossy_long_aliases_record_the_canonical_names() {
-        // `--fg` and `--config-file` are hidden aliases (local/cli.rs); the
-        // recorded names are the definitions' canonical longs. The parse
-        // fails only on the `--http-port` value.
         let inv = capture_lossy_from(&[
             "clickhousectl",
             "local",
@@ -2557,10 +2135,6 @@ mod tests {
 
     #[test]
     fn lossy_short_flag_value_equal_to_a_subcommand_name_is_skipped() {
-        // Short spelling of lossy_flag_value_equal_to_a_subcommand_name_is_
-        // skipped: the `-q` *value* is a subcommand name elsewhere in the
-        // tree and must not be misrecorded as command path — and must not
-        // break the walk before `-p` (whose bad value fails the parse).
         let inv = capture_lossy_from(&[
             "clickhousectl",
             "local",
@@ -2588,13 +2162,9 @@ mod tests {
                         .short('v')
                         .action(ArgAction::SetTrue),
                 )
-                // Short-only: recorded under its id, like `capture`.
                 .arg(Arg::new("quiet").short('q').action(ArgAction::SetTrue))
-                // `-L` is a short alias; the canonical long is recorded.
                 .arg(Arg::new("level").long("level").short('l').short_alias('L')),
         );
-        // One cluster: two unit flags, then a value-taking flag whose
-        // attached value is the remainder of the token.
         let argv: Vec<std::ffi::OsString> = ["root", "sub", "-qvLSECRET-LEVEL", "junk-token"]
             .iter()
             .map(Into::into)
@@ -2609,8 +2179,6 @@ mod tests {
 
     #[test]
     fn lossy_unknown_short_stops_the_walk() {
-        // Nothing after the unresolvable char is recorded, not even a flag
-        // clap would have accepted.
         let inv = capture_lossy_from(&[
             "clickhousectl",
             "cloud",
@@ -2626,8 +2194,6 @@ mod tests {
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
         assert!(!json.contains("SECRET"), "post-break token leaked: {json}");
 
-        // Mid-cluster: chars resolved before the unknown one stay recorded —
-        // they are definition strings.
         use clap::{Arg, ArgAction, Command};
         let mut cmd = Command::new("root").subcommand(
             Command::new("sub").arg(
@@ -2668,8 +2234,6 @@ mod tests {
 
     #[test]
     fn lossy_hostile_argv_never_reaches_the_payload() {
-        // Mirrors capture_reports_names_only_never_values_or_positionals:
-        // positionals, flag values, and unmatched tokens must all be absent.
         let inv = capture_lossy_from(&[
             "clickhousectl",
             "cloud",
@@ -2688,10 +2252,6 @@ mod tests {
         assert!(!json.contains("SECRET"), "payload leaked a value: {json}");
     }
 
-    // -- capture_lossy: positional presence on failed parses -----------------
-
-    /// A required positional that was never supplied stays absent, so a bare
-    /// `local use` is distinguishable from `local use <version>` (#480).
     #[test]
     fn lossy_missing_required_positional_is_absent() {
         for args in [
@@ -2708,9 +2268,6 @@ mod tests {
         }
     }
 
-    /// A failed parse that *did* carry a positional records the slot id, so a
-    /// handler-side failure after a supplied version is distinguishable from
-    /// the missing-argument parse failure above.
     #[test]
     fn lossy_supplied_positional_records_the_slot_id() {
         let inv = capture_lossy_from(&[
@@ -2727,8 +2284,6 @@ mod tests {
         assert!(!json.contains("SECRET"), "positional value leaked: {json}");
     }
 
-    /// Nothing after `--` is a clickhousectl positional: the walk stops there,
-    /// so a forwarded argument list can never be attributed to a slot.
     #[test]
     fn lossy_tokens_after_double_dash_are_not_positionals() {
         let inv = capture_lossy_from(&["clickhousectl", "local", "--", "SECRET-ONE", "SECRET-TWO"]);
@@ -2738,8 +2293,6 @@ mod tests {
         assert!(!json.contains("SECRET"), "post-`--` token leaked: {json}");
     }
 
-    /// Passthrough slots are excluded on the lossy path too, including a
-    /// trailing var arg that swallows hostile flag-like tokens.
     #[test]
     fn lossy_passthrough_positionals_are_excluded() {
         use clap::{Arg, Command, value_parser};
@@ -2758,8 +2311,6 @@ mod tests {
                         .value_parser(value_parser!(u16)),
                 ),
         );
-        // The bad `--count` value is what fails the parse; the trailing var
-        // arg would otherwise swallow the hostile tokens successfully.
         let inv = capture_lossy_with(
             cmd,
             &[
@@ -2783,8 +2334,6 @@ mod tests {
         assert!(!json.contains("SECRET"), "forwarded argv leaked: {json}");
     }
 
-    /// A value terminator advances the cursor without filling a slot, so the
-    /// terminator token alone must not look like a supplied positional.
     #[test]
     fn lossy_value_terminator_records_no_positional() {
         use clap::{Arg, Command};
@@ -2800,8 +2349,6 @@ mod tests {
         assert!(!json.contains("SECRET"), "terminated value leaked: {json}");
     }
 
-    /// Hostile secret-shaped positionals across every capture path: the ids
-    /// recorded are definition strings, the values never appear.
     #[test]
     fn hostile_positional_fixtures_never_reach_the_payload() {
         const HOSTILE: &[&str] = &[
@@ -2813,14 +2360,11 @@ mod tests {
             "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
         ];
         for hostile in HOSTILE {
-            // Successful parse. A local server name is validated in clap, so
-            // these fixtures go through a free-form Cloud resource ID.
             let inv = capture_from(&["clickhousectl", "cloud", "clickhouse", "get", hostile]);
             assert_eq!(inv.positionals, ["resource_id"]);
             let json = serde_json::to_string(&build_payload(&inv, 0, &env_of(&[]), None)).unwrap();
             assert!(!json.contains(hostile), "leaked {hostile}: {json}");
 
-            // Failed parse (unknown flag after the positional).
             let inv = capture_lossy_from(&[
                 "clickhousectl",
                 "cloud",
@@ -2833,7 +2377,6 @@ mod tests {
             let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
             assert!(!json.contains(hostile), "leaked {hostile}: {json}");
 
-            // Passthrough (forwarded verbatim to clickhouse-client).
             let inv = capture_from(&["clickhousectl", "local", "client", "--", hostile]);
             assert!(inv.positionals.is_empty());
             let json = serde_json::to_string(&build_payload(&inv, 0, &env_of(&[]), None)).unwrap();

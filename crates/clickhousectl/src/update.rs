@@ -10,36 +10,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tar::Archive;
 
 const BUILDS_BASE_URL: &str = "https://builds.clickhouse.com/clickhousectl";
-/// Holds the latest release tag (`vX.Y.Z`). The release workflow's
-/// `publish-latest` job writes it after each release.
+/// Latest release tag (`vX.Y.Z`), written by `release.yml`'s `publish-latest` job.
 const LATEST_MANIFEST_URL: &str = "https://builds.clickhouse.com/clickhousectl/latest.txt";
-/// Fallback when `latest.txt` is unavailable: GitHub's web redirect to the
-/// latest release, which is not subject to the REST API's 60 requests/hour
-/// unauthenticated limit.
+/// Fallback using GitHub's web redirect rather than the rate-limited REST API.
 const LATEST_RELEASE_PAGE_URL: &str = "https://github.com/ClickHouse/clickhousectl/releases/latest";
-/// Where each release's `SHA256SUMS` is read: the GitHub release, not
-/// builds.clickhouse.com, so the server that serves an archive cannot also
-/// vouch for it (#1307).
+/// Read `SHA256SUMS` from GitHub rather than `builds.clickhouse.com` so the
+/// archive host cannot also vouch for its own checksums.
 const RELEASE_DOWNLOAD_BASE_URL: &str =
     "https://github.com/ClickHouse/clickhousectl/releases/download";
 const CHECKSUMS_FILE: &str = "SHA256SUMS";
-/// How long a completed update check holds before the next one.
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
-/// How long a failed update check waits before it is retried (#1306).
 const FAILED_RETRY_INTERVAL_SECS: u64 = 60 * 60;
 
-/// Set to `npm` by the npm package's launcher (`npm/bin/cli.js`) on the
-/// binary it spawns, so `update` knows npm owns this install (#1305).
+/// Set to `npm` by `npm/bin/cli.js` when spawning the platform binary.
 const INSTALL_CHANNEL_ENV: &str = "CLICKHOUSECTL_INSTALL_CHANNEL";
 
-/// How this binary was installed, which decides whether `update` may replace
-/// it. Only the tarball channels (install script, manual download,
-/// cargo-binstall, `cargo install`) are self-updatable.
+/// Only `Standalone` installs (install script, tarball, cargo) are self-updatable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InstallChannel {
     Standalone,
     Npm,
-    /// The PyPI wheel, installed by pip, uv or pipx.
     Pip(PipTool),
 }
 
@@ -51,10 +41,9 @@ enum PipTool {
 }
 
 impl InstallChannel {
-    /// The channel of the running binary: npm marks the environment of the
-    /// binary it spawns; pip, uv and pipx installs are detected from the
-    /// canonical executable's path and sibling `.dist-info/RECORD` metadata so
-    /// PyPI wheels ship the exact same binary as the release archives.
+    /// Detect install channel from `INSTALL_CHANNEL_ENV` (npm) or canonical
+    /// executable path + `.dist-info/RECORD` (pip/uv/pipx), so PyPI wheels ship
+    /// the identical binary as release archives.
     fn current() -> Self {
         let exe = std::env::current_exe()
             .ok()
@@ -76,7 +65,6 @@ impl InstallChannel {
         }
     }
 
-    /// The package manager that owns the install, if any.
     fn manager(self) -> Option<&'static str> {
         match self {
             Self::Standalone => None,
@@ -87,7 +75,6 @@ impl InstallChannel {
         }
     }
 
-    /// The command that upgrades this install.
     fn upgrade_command(self) -> &'static str {
         match self {
             Self::Standalone => "clickhousectl update",
@@ -98,8 +85,6 @@ impl InstallChannel {
         }
     }
 
-    /// `Ok` when `update` may replace the binary, else the refusal that names
-    /// the package manager's upgrade command.
     fn ensure_self_updatable(self) -> Result<()> {
         match self.manager() {
             None => Ok(()),
@@ -112,11 +97,8 @@ impl InstallChannel {
 }
 
 impl PipTool {
-    /// Detect a Python wheel install from the canonicalized executable path:
-    /// uv and pipx keep each tool in its own environment under a directory
-    /// that names them; plain pip installs sit in `<prefix>/bin/clickhousectl`
-    /// and are recorded with matching size and SHA-256 in a sibling
-    /// `<prefix>/lib[64]/python*/{site,dist}-packages/clickhousectl-<version>.dist-info/RECORD`.
+    /// Detect uv/pipx from tool env path components, or plain pip via a sibling
+    /// `.dist-info/RECORD` entry matching `exe`'s size and SHA-256.
     fn detect_from_exe(exe: &Path, version: &str) -> Option<Self> {
         let components: Vec<_> = exe
             .components()
@@ -139,14 +121,9 @@ impl PipTool {
     }
 }
 
-/// True when `exe` lives in `<prefix>/bin/` and `<prefix>` contains a
-/// `clickhousectl-<version>.dist-info/RECORD` under Python's site/dist-packages
-/// whose entry resolves to `exe` with a matching byte size and SHA-256 digest.
-///
-/// Checking the version and `RECORD` digest prevents a standalone binary
-/// installed into a shared prefix (such as `~/.local/bin` from `install.sh`,
-/// which overlaps with `pip install --user`) from being misdetected as
-/// pip-managed due to a leftover `.dist-info` directory.
+/// Checks version, size, and `RECORD` SHA-256 so a standalone binary in a
+/// shared prefix (e.g. `~/.local/bin`, overlapping with `pip install --user`)
+/// is not misdetected from a leftover `.dist-info` directory.
 fn has_matching_dist_info_record(exe: &Path, version: &str) -> bool {
     let Some(bin_dir) = exe.parent() else {
         return false;
@@ -203,8 +180,6 @@ fn has_matching_dist_info_record(exe: &Path, version: &str) -> bool {
     false
 }
 
-/// True when `record` (PEP 376 CSV) contains an entry that resolves from
-/// `pkg_dir` to `canonical_exe` with matching byte size and `sha256=` digest.
 fn record_owns_exe(
     record: &str,
     pkg_dir: &Path,
@@ -233,7 +208,6 @@ fn record_owns_exe(
     false
 }
 
-/// Parse a single PEP 376 `RECORD` CSV row (`path,hash,size`).
 fn parse_record_line(line: &str) -> Option<(String, &str, &str)> {
     let (rest, size_str) = line.rsplit_once(',')?;
     let (path_field, hash_str) = rest.rsplit_once(',')?;
@@ -251,10 +225,8 @@ fn parse_record_line(line: &str) -> Option<(String, &str, &str)> {
     Some((path, hash_str, size_str))
 }
 
-/// Check whether `recorded_path` (relative to `pkg_dir`, or absolute) resolves
-/// to `canonical_exe`. Normalizes `..` lexically first to match how `pip` /
-/// `installer` construct relative `RECORD` paths with `os.path.relpath`, then
-/// falls back to direct canonicalization.
+/// Normalize `..` lexically first to match how `pip` builds relative `RECORD`
+/// paths with `os.path.relpath`, falling back to direct canonicalization.
 fn record_path_matches_exe(pkg_dir: &Path, recorded_path: &str, canonical_exe: &Path) -> bool {
     let joined = pkg_dir.join(recorded_path);
     let lexical = normalize_lexical(&joined);
@@ -283,7 +255,6 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// Compute a file's PEP 376 `RECORD` digest (`sha256=<urlsafe-base64-no-pad>`).
 fn file_sha256_record(path: &Path) -> Option<String> {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
@@ -334,9 +305,7 @@ impl UpdateResult {
         }
     }
 
-    /// Inert result for experimental builds: never checks the network or
-    /// replaces the binary, and always reports the running experimental version
-    /// as up to date.
+    /// Experimental builds never check the network or self-update.
     fn experimental_inert() -> Self {
         Self {
             current_version: crate::build_info::VERSION.to_owned(),
@@ -375,7 +344,6 @@ impl UpdateResult {
     }
 }
 
-/// The platform target triple used in release artifact names.
 fn target_triple() -> Result<&'static str> {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
@@ -391,7 +359,6 @@ fn target_triple() -> Result<&'static str> {
     }
 }
 
-/// Parse a version tag like "v0.1.17" into a comparable tuple.
 fn parse_version(tag: &str) -> Option<(u32, u32, u32)> {
     let v = tag.strip_prefix('v').unwrap_or(tag);
     let parts: Vec<&str> = v.split('.').collect();
@@ -406,7 +373,6 @@ fn parse_version(tag: &str) -> Option<(u32, u32, u32)> {
     }
 }
 
-/// Returns true if `latest` is newer than `current`.
 fn is_newer(current: &str, latest: &str) -> bool {
     match (parse_version(current), parse_version(latest)) {
         (Some(c), Some(l)) => l > c,
@@ -414,14 +380,11 @@ fn is_newer(current: &str, latest: &str) -> bool {
     }
 }
 
-/// Parse a release tag such as `v0.5.0`, as written to `latest.txt`.
 fn parse_release_tag(text: &str) -> Option<String> {
     let tag = text.trim();
     (tag.starts_with('v') && parse_version(tag).is_some()).then(|| tag.to_owned())
 }
 
-/// Take the tag from the `Location` of GitHub's `releases/latest` redirect,
-/// e.g. `https://github.com/ClickHouse/clickhousectl/releases/tag/v0.5.0`.
 fn tag_from_release_location(location: &str) -> Option<String> {
     let (_, tag) = location
         .trim_end_matches('/')
@@ -429,8 +392,8 @@ fn tag_from_release_location(location: &str) -> Option<String> {
     parse_release_tag(tag)
 }
 
-/// Why one source of the latest release tag failed: the text for the human
-/// message, and its class for the `--json` code (#1312).
+/// Tag-lookup failure carrying a structured `FailureKind` classified from the
+/// HTTP error/status rather than parsed from `message`.
 #[derive(Debug)]
 struct TagSourceError {
     message: String,
@@ -438,7 +401,6 @@ struct TagSourceError {
 }
 
 impl TagSourceError {
-    /// A response that arrived but held no release tag.
     fn no_tag(message: String) -> Self {
         Self {
             message,
@@ -446,7 +408,6 @@ impl TagSourceError {
         }
     }
 
-    /// A response whose status says why it held no release tag.
     fn status(message: String, status: reqwest::StatusCode) -> Self {
         let failure = if status.is_client_error() || status.is_server_error() {
             crate::failure::status_kind(status.as_u16())
@@ -458,7 +419,6 @@ impl TagSourceError {
 }
 
 impl From<reqwest::Error> for TagSourceError {
-    /// Classified from the error's own kind, never its text.
     fn from(error: reqwest::Error) -> Self {
         let failure = if error.is_timeout() {
             FailureKind::Timeout
@@ -491,7 +451,6 @@ async fn fetch_manifest_tag(
         .ok_or_else(|| TagSourceError::no_tag(format!("{} did not contain a release tag", url)))
 }
 
-/// Read the tag from the `releases/latest` redirect without following it.
 async fn fetch_release_redirect_tag(
     client: &reqwest::Client,
     url: &str,
@@ -515,8 +474,6 @@ async fn fetch_release_redirect_tag(
         })
 }
 
-/// Resolve the latest release tag from `latest.txt`, falling back to the
-/// GitHub release redirect when the manifest is missing or invalid.
 async fn resolve_latest_tag(
     client: &reqwest::Client,
     manifest_url: &str,
@@ -533,8 +490,7 @@ async fn resolve_latest_tag(
                 "Could not determine the latest clickhousectl version: {}; {}",
                 manifest_err.message, redirect_err.message
             ),
-            // The fallback ran last; the manifest's class stands in only when
-            // the fallback's failure has none.
+            // Prefer the fallback's class unless it is unclassified (`Other`).
             failure: match redirect_err.failure {
                 FailureKind::Other => manifest_err.failure,
                 failure => failure,
@@ -542,8 +498,6 @@ async fn resolve_latest_tag(
         })
 }
 
-/// Fetch the latest release tag, bounding the whole lookup (manifest plus any
-/// fallback) by `timeout`.
 async fn fetch_latest_tag(timeout: std::time::Duration) -> Result<String> {
     let client = crate::http::client_builder()
         .timeout(timeout)
@@ -560,11 +514,8 @@ async fn fetch_latest_tag(timeout: std::time::Duration) -> Result<String> {
     })?
 }
 
-/// Extract the `clickhousectl` binary from a `.tar.gz` release archive.
-///
-/// The release workflow packages the binary at
-/// `clickhousectl-<target>-v<version>/clickhousectl` inside the tarball, so we
-/// match on the entry's file name rather than the full path.
+/// Match on entry file name (`clickhousectl`) since release tarballs nest it
+/// under `clickhousectl-<target>-v<version>/`.
 fn extract_binary_from_archive(archive_bytes: &[u8]) -> Result<Vec<u8>> {
     let decoder = GzDecoder::new(Cursor::new(archive_bytes));
     let mut archive = Archive::new(decoder);
@@ -595,19 +546,14 @@ fn extract_binary_from_archive(archive_bytes: &[u8]) -> Result<Vec<u8>> {
     ))
 }
 
-/// Timeout for explicit user-initiated commands (update, update --check).
 const EXPLICIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const BACKGROUND_TIMEOUT_MS: u64 = 400;
-/// Timeout for the implicit cache refresh (background and `--version`).
 const BACKGROUND_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(BACKGROUND_TIMEOUT_MS);
-/// How long `main` waits for the background refresh after the command ends: the
-/// request timeout plus headroom for the cache write.
+/// Background-task join budget in `main`: request timeout plus headroom to write the cache.
 pub const BACKGROUND_JOIN_TIMEOUT: std::time::Duration =
     std::time::Duration::from_millis(BACKGROUND_TIMEOUT_MS + 100);
 
-/// Check for updates and retain both versions even when no update is available.
-/// Uses the explicit (longer) timeout since this is called from user-initiated commands.
 pub async fn check_for_update() -> Result<UpdateResult> {
     if cfg!(feature = "experimental") {
         return Ok(UpdateResult::experimental_inert());
@@ -616,8 +562,7 @@ pub async fn check_for_update() -> Result<UpdateResult> {
     let latest = &fetch_latest_tag(EXPLICIT_TIMEOUT).await?;
     let display = latest.strip_prefix('v').unwrap_or(latest);
 
-    // An explicit check always refreshes the cache and resets the staleness
-    // timer, so subsequent commands reflect what we just learned.
+    // Reset the staleness cache so subsequent commands reflect this explicit check.
     let _ = save_update_check(display);
 
     let mut result = UpdateResult::checked(current, latest);
@@ -625,9 +570,8 @@ pub async fn check_for_update() -> Result<UpdateResult> {
     Ok(result)
 }
 
-/// Download the latest release and replace the current binary. A binary a
-/// package manager installed is refused before any network access, since
-/// replacing it would leave the manager's records wrong (#1305).
+/// Download the latest release and replace the running binary, refusing
+/// package-managed installs before any network access.
 pub async fn perform_update(json: bool) -> Result<UpdateResult> {
     if cfg!(feature = "experimental") {
         return Ok(UpdateResult::experimental_inert());
@@ -640,8 +584,7 @@ pub async fn perform_update(json: bool) -> Result<UpdateResult> {
 
     if matches!(result.action, UpdateAction::UpToDate) {
         let display = latest.strip_prefix('v').unwrap_or(latest);
-        // Refresh the cache with the network truth so a stale "update available"
-        // notice can't keep nagging after the user explicitly checked.
+        // Refresh the cache so a stale notice cannot keep nagging.
         let _ = save_update_check(display);
         return Ok(result);
     }
@@ -666,7 +609,6 @@ pub async fn perform_update(json: bool) -> Result<UpdateResult> {
         download_verified_archive(&client, &download_url, &sums_url, &archive_name).await?;
     let binary_bytes = extract_binary_from_archive(&archive_bytes)?;
 
-    // Get the path to the currently running binary
     let current_exe = std::env::current_exe().map_err(|e| {
         Error::Io(std::io::Error::new(
             e.kind(),
@@ -674,11 +616,9 @@ pub async fn perform_update(json: bool) -> Result<UpdateResult> {
         ))
     })?;
 
-    // Resolve symlinks to get the actual binary path
     let actual_path = fs::canonicalize(&current_exe).unwrap_or(current_exe);
     replace_binary(&actual_path, &binary_bytes, PROBE_TIMEOUT).await?;
 
-    // Clear the check cache so the update notice disappears immediately.
     let _ = clear_update_check();
     result.action = UpdateAction::Updated;
     Ok(result)
@@ -694,9 +634,8 @@ async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
     Ok(response.bytes().await?.to_vec())
 }
 
-/// Download the release archive and check it against the release's
-/// `SHA256SUMS`. Missing sums, a missing entry or a different digest is an
-/// error, so nothing unverified reaches the binary swap (#1307).
+/// Download the archive and verify its SHA-256 against the release's `SHA256SUMS`
+/// (fails closed on missing checksums, missing entry, or mismatch).
 async fn download_verified_archive(
     client: &reqwest::Client,
     archive_url: &str,
@@ -719,8 +658,7 @@ async fn download_verified_archive(
     Ok(archive)
 }
 
-/// The lowercase hex SHA-256 that `sums`, in `sha256sum` output form
-/// (`<digest>  <name>` or `<digest> *<name>` per line), lists for `file`.
+/// Parse `sha256sum` lines (`<digest>  <name>` or `<digest> *<name>`) for `file`.
 fn expected_sha256(sums: &str, file: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (digest, name) = line.trim_end_matches('\r').split_once(' ')?;
@@ -738,12 +676,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// How long the downloaded binary has to answer `--version`.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Replace `target` with `binary`: write it to a uniquely named file in the
-/// same directory, check that it runs, then rename it over `target`. A failure
-/// at any step leaves `target` untouched and removes the new file.
+/// Stage `binary` in `target`'s directory, verify it runs `--version`, then
+/// atomically rename it over `target` (leaving `target` untouched on failure).
 async fn replace_binary(
     target: &Path,
     binary: &[u8],
@@ -790,9 +726,7 @@ async fn replace_binary(
     Ok(())
 }
 
-/// Run `<binary> --version` and require it to succeed, so a download that
-/// cannot run on this machine never replaces a working binary. The probe makes
-/// no network request and sends no telemetry.
+/// Smoke-test `<binary> --version` offline (no network/telemetry) before swap.
 async fn probe_binary(binary: &Path, timeout: std::time::Duration) -> Result<()> {
     let failed = |reason: String| {
         Error::Download(format!(
@@ -836,15 +770,10 @@ fn spawn_retrying_busy(command: &mut tokio::process::Command) -> io::Result<toki
     }
 }
 
-// --- Background update check with caching ---
-
-/// Set to anything but empty, `0` or `false` to turn the implicit update check
-/// off: no background or `--version` request and no notice. The `update`
-/// command itself still goes to the network.
+/// Disables implicit update checks and notices (`DO_NOT_TRACK` truthiness);
+/// explicit `clickhousectl update` still checks.
 const NO_UPDATE_CHECK_ENV: &str = "CLICKHOUSECTL_NO_UPDATE_CHECK";
 
-/// Whether the implicit update check is turned off, given the value of
-/// [`NO_UPDATE_CHECK_ENV`]. Same truthiness as `DO_NOT_TRACK`.
 fn update_check_disabled(value: Option<&str>) -> bool {
     matches!(value, Some(v) if !v.is_empty() && v != "0" && v != "false")
 }
@@ -865,12 +794,8 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// The cached result of the last update check.
-///
-/// On disk: the check's Unix timestamp, then the latest known version, each on
-/// its own line, then an optional `failed` line when that check did not reach
-/// the release server. Binaries before #1306 read only the first two lines, so
-/// the file stays readable in both directions.
+/// Cached update check: `<unix_ts>\n<latest_version>[\nfailed]`.
+/// The optional third line keeps the format compatible with older two-line readers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UpdateCheck {
     checked_at: u64,
@@ -904,9 +829,6 @@ impl UpdateCheck {
         content
     }
 
-    /// Whether this entry warrants a new network check at `now`. A completed
-    /// check holds for [`CHECK_INTERVAL_SECS`]; a failed one is retried after
-    /// [`FAILED_RETRY_INTERVAL_SECS`].
     fn is_stale(&self, now: u64) -> bool {
         let interval = if self.failed {
             FAILED_RETRY_INTERVAL_SECS
@@ -926,7 +848,6 @@ fn write_update_check(check: &UpdateCheck) -> Result<()> {
     Ok(())
 }
 
-/// Record a completed check: `latest_version` is what the release server said.
 fn save_update_check(latest_version: &str) -> Result<()> {
     write_update_check(&UpdateCheck {
         checked_at: now_secs(),
@@ -935,14 +856,11 @@ fn save_update_check(latest_version: &str) -> Result<()> {
     })
 }
 
-/// Read the cached update check, if there is a valid one.
 fn read_update_check() -> Option<UpdateCheck> {
     let path = update_check_path().ok()?;
     UpdateCheck::parse(&fs::read_to_string(path).ok()?)
 }
 
-/// Remove the cached update check. Used after a successful self-update so the
-/// notice disappears immediately. Missing file is not an error.
 fn clear_update_check() -> Result<()> {
     let path = update_check_path()?;
     match fs::remove_file(&path) {
@@ -952,15 +870,11 @@ fn clear_update_check() -> Result<()> {
     }
 }
 
-/// Whether the cache is stale enough to warrant a network refresh. A missing
-/// cache is always stale.
 fn cache_is_stale(cache: Option<&UpdateCheck>, now: u64) -> bool {
     cache.is_none_or(|check| check.is_stale(now))
 }
 
-/// Print an update notice from cached data only. No network, no async. Called
-/// after the command's own output so the two never interleave. Silent when
-/// [`NO_UPDATE_CHECK_ENV`] turns the check off.
+/// Print an update notice from cache only (no network).
 pub fn print_cached_update_notice() {
     if cfg!(feature = "experimental") || update_check_disabled_by_env() {
         return;
@@ -976,10 +890,8 @@ pub fn print_cached_update_notice() {
     }
 }
 
-/// Hit the network and refresh the cache. Never prints. A failure is recorded
-/// as such, so it is retried after [`FAILED_RETRY_INTERVAL_SECS`] rather than a
-/// full day, and a previously-cached "update available" version is kept so a
-/// known update is not hidden.
+/// Refresh the cache silently; failed checks keep any previously cached newer
+/// version and retry after [`FAILED_RETRY_INTERVAL_SECS`].
 async fn do_refresh_update_cache(timeout: std::time::Duration) {
     let current = crate::build_info::VERSION;
     match fetch_latest_tag(timeout).await {
@@ -988,7 +900,6 @@ async fn do_refresh_update_cache(timeout: std::time::Duration) {
             let _ = save_update_check(display);
         }
         Err(_) => {
-            // Fall back to the current version when nothing is cached yet.
             let latest_version = read_update_check()
                 .map(|check| check.latest_version)
                 .unwrap_or_else(|| current.to_string());
@@ -1001,9 +912,7 @@ async fn do_refresh_update_cache(timeout: std::time::Duration) {
     }
 }
 
-/// Refresh the update cache if stale. Never prints. Skips the network entirely
-/// when the cache is still fresh or [`NO_UPDATE_CHECK_ENV`] turns the check off.
-/// Used in the background by every command and, awaited, by `--version`.
+/// Refresh the update cache if stale (used in the background and by `--version`).
 pub async fn refresh_update_cache() {
     if cfg!(feature = "experimental")
         || update_check_disabled_by_env()
@@ -1015,8 +924,7 @@ pub async fn refresh_update_cache() {
         crate::timing::UPDATE_CHECK_TIMEOUT_ENV,
         BACKGROUND_TIMEOUT,
     );
-    // No time allowed means no request: subprocess tests turn the background
-    // check off. The `update` command's explicit check is unaffected.
+    // `CHCTL_UPDATE_CHECK_TIMEOUT_MS=0` skips implicit checks (used by subprocess tests).
     if timeout.is_zero() {
         return;
     }
@@ -1125,7 +1033,6 @@ mod tests {
             detect(Some(OsStr::new("npm")), Some(&plain), VERSION),
             InstallChannel::Npm
         );
-        // Only the exact marker counts.
         for marker in ["", "NPM", "pip", "tarball"] {
             assert_eq!(
                 detect(Some(OsStr::new(marker)), Some(&plain), VERSION),
@@ -1133,7 +1040,6 @@ mod tests {
                 "{marker:?}"
             );
         }
-        // uv and pipx tool paths are detected directly from their path.
         for (exe, tool) in [
             (
                 "/home/u/.local/share/uv/tools/clickhousectl/bin/clickhousectl",
@@ -1151,8 +1057,6 @@ mod tests {
             );
         }
 
-        // Plain pip installs are detected by a matching clickhousectl-<version>.dist-info/RECORD
-        // across standard venv, macOS --user, Debian dist-packages, lib64, and PyPy layouts.
         let payload = b"fake clickhousectl binary bytes";
         for rel_pkg_dir in [
             "lib/python3.12/site-packages",
@@ -1177,7 +1081,6 @@ mod tests {
             );
         }
 
-        // CSV-quoted and absolute RECORD paths are also accepted.
         let quoted_parent = tempfile::tempdir().unwrap();
         let quoted_prefix = quoted_parent.path().join("with,comma");
         let quoted_exe = write_pip_layout(
@@ -1193,7 +1096,6 @@ mod tests {
             InstallChannel::Pip(PipTool::Pip)
         );
 
-        // Unrelated dist-info directories or non-bin parents do not trigger pip.
         let unrelated = tempfile::tempdir().unwrap();
         fs::create_dir_all(unrelated.path().join("bin")).unwrap();
         let unrelated_exe = unrelated.path().join("bin/clickhousectl");
@@ -1229,7 +1131,6 @@ mod tests {
         const VERSION: &str = "0.6.1";
         let standalone = b"standalone clickhousectl binary v0.6.1";
 
-        // Stale dist-info from an older pip install in the same prefix (e.g. ~/.local).
         let older_version = tempfile::tempdir().unwrap();
         let exe = write_pip_layout(
             older_version.path(),
@@ -1244,7 +1145,6 @@ mod tests {
             InstallChannel::Standalone
         );
 
-        // Same-version dist-info whose RECORD has a different byte size.
         let wrong_size = tempfile::tempdir().unwrap();
         let exe = write_pip_layout(
             wrong_size.path(),
@@ -1259,7 +1159,6 @@ mod tests {
             InstallChannel::Standalone
         );
 
-        // Same-version dist-info whose RECORD has the same byte size but a different digest.
         let mut altered = standalone.to_vec();
         altered[0] ^= 0xff;
         let wrong_hash = tempfile::tempdir().unwrap();
@@ -1276,7 +1175,6 @@ mod tests {
             InstallChannel::Standalone
         );
 
-        // Same-version dist-info with no RECORD file.
         let missing_record = tempfile::tempdir().unwrap();
         let exe = write_pip_layout(
             missing_record.path(),
@@ -1291,7 +1189,6 @@ mod tests {
             InstallChannel::Standalone
         );
 
-        // Same-version dist-info whose RECORD lists a different target file.
         let wrong_target = tempfile::tempdir().unwrap();
         let exe = write_pip_layout(
             wrong_target.path(),
@@ -1390,7 +1287,6 @@ mod tests {
     #[test]
     fn completed_checks_hold_for_a_day_and_failed_ones_for_an_hour() {
         let now = 1_000_000;
-        // Missing cache is always stale.
         assert!(cache_is_stale(None, now));
         for (failed, interval) in [
             (false, CHECK_INTERVAL_SECS),
@@ -1403,13 +1299,11 @@ mod tests {
             ));
             assert!(cache_is_stale(Some(&check(now - interval, failed)), now));
         }
-        // A clock that went backwards does not make the cache stale.
         assert!(!cache_is_stale(Some(&check(now + 10, true)), now));
     }
 
     #[test]
     fn cache_file_reads_old_two_line_entries_and_round_trips_failures() {
-        // Written by binaries before #1306: a completed check.
         assert_eq!(
             UpdateCheck::parse("1700000000\n0.5.1"),
             Some(check_v(false))
@@ -1421,7 +1315,6 @@ mod tests {
         for entry in [check_v(false), check_v(true)] {
             let rendered = entry.render();
             assert_eq!(UpdateCheck::parse(&rendered), Some(entry));
-            // Old binaries read the first two lines only.
             let mut lines = rendered.lines();
             assert_eq!(lines.next(), Some("1700000000"));
             assert_eq!(lines.next(), Some("0.5.1"));
@@ -1451,7 +1344,6 @@ mod tests {
 
     #[test]
     fn test_target_triple() {
-        // Should return something valid on macOS/Linux test hosts
         let target = target_triple().unwrap();
         assert!(target.contains('-'));
     }
@@ -1495,7 +1387,6 @@ mod tests {
         let empty = builder.into_inner().unwrap().finish().unwrap();
 
         let err = extract_binary_from_archive(&empty).unwrap_err();
-        // The not-found branch, which names the binary it looked for.
         assert!(matches!(&err, Error::Extract(_)), "got: {err:?}");
         assert!(err.to_string().contains("clickhousectl"), "got: {err}");
     }
@@ -1525,7 +1416,6 @@ mod tests {
             .as_deref(),
             Some("v0.5.0")
         );
-        // No release yet: GitHub redirects to the releases list.
         assert_eq!(
             tag_from_release_location("https://github.com/ClickHouse/clickhousectl/releases"),
             None
@@ -1544,7 +1434,6 @@ mod tests {
             target
         }
 
-        /// Every file in `dir`, so a leftover temporary file shows up.
         fn entries(dir: &Path) -> Vec<String> {
             let mut names: Vec<_> = fs::read_dir(dir)
                 .unwrap()
@@ -1613,15 +1502,12 @@ mod tests {
         assert_eq!(expected_sha256(&sums, "app.tar.gz"), Some(digest));
         assert_eq!(expected_sha256(&sums, "app.tar"), None);
         assert_eq!(expected_sha256("ab  app.tar.gz\n", "app.tar.gz"), None);
-        // `sha256sum` prints lowercase hex; this is the digest of no bytes.
         assert_eq!(
             sha256_hex(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
 
-    /// `update` checks the archive against the release's `SHA256SUMS` before
-    /// anything is extracted or swapped, and fails closed (#1307).
     mod verify {
         use super::super::*;
         use wiremock::matchers::{method, path};
@@ -1775,7 +1661,6 @@ mod tests {
                 .await;
 
             let err = resolve(&server).await.unwrap_err();
-            // The fallback's class wins: it is the last request made.
             assert!(
                 matches!(
                     &err,
@@ -1791,8 +1676,6 @@ mod tests {
             assert!(msg.contains("429"), "got: {}", msg);
         }
 
-        /// Each source's failure is classified from the request, so `update
-        /// --check --json` reports `transport`/`timeout` (#1312).
         #[tokio::test]
         async fn source_failures_keep_their_class() {
             let failure = |result: Result<String>| match result.unwrap_err() {
@@ -1800,7 +1683,6 @@ mod tests {
                 other => panic!("got: {other:?}"),
             };
 
-            // Answers without a tag fall back to the manifest's class.
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))

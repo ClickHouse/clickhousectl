@@ -35,9 +35,7 @@ fn build_query_endpoint_create_request(
     let mut seen = HashSet::new();
     open_api_keys.retain(|key| seen.insert(key.clone()));
 
-    // `allowedOrigins` is optional on both sides of the round trip, so an
-    // existing endpoint that reports none is written back without one rather
-    // than refused or given a default.
+    // Preserve an absent `allowedOrigins` on update rather than erroring or defaulting it.
     let allowed_origins = match (&options.allowed_origins, existing) {
         (Some(origins), _) => Some(origins.clone()),
         (None, Some(endpoint)) => endpoint.allowed_origins.clone(),
@@ -65,8 +63,7 @@ fn build_private_endpoint_create_request(
 ) -> ServicPrivateEndpointePostRequest {
     ServicPrivateEndpointePostRequest {
         id: endpoint_id.to_string(),
-        // The spec makes `description` optional; keep sending `""` when the
-        // flag is absent so the create request is unchanged.
+        // Send `""` rather than omitting `description` for wire compatibility.
         description: Some(description.map(String::from).unwrap_or_default()),
     }
 }
@@ -294,8 +291,6 @@ mod tests {
         };
         assert!(build_query_endpoint_create_request(&options, Some(&existing)).is_err());
         options.replace_open_api_keys = true;
-        // An existing endpoint that reports no `allowedOrigins` is written back
-        // without the field.
         let request = build_query_endpoint_create_request(&options, Some(&existing)).unwrap();
         assert_eq!(request.allowed_origins, None);
         assert!(
@@ -319,7 +314,6 @@ mod tests {
 
         assert_eq!(request.id, "vpce-0123456789abcdef0");
         assert_eq!(request.description.as_deref(), Some(""));
-        // The spec makes `description` optional; the wire request still sends `""`.
         assert_eq!(serde_json::to_value(&request).unwrap()["description"], "");
     }
 

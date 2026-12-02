@@ -1,7 +1,6 @@
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("udf list", &[&op::UDF_LIST]),
     Permission::api("udf get", &[&op::UDF_GET]),
@@ -63,7 +62,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tabled::{Table, Tabled, settings::Style};
 
-/// Longest `--wake` waits for an idle service to reach `running`.
 const SERVICE_WAKE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Args)]
@@ -298,8 +296,7 @@ fn parse_udf_name(value: &str) -> Result<String, String> {
 }
 
 pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult<()> {
-    // Parse, validate and package input before even auto-resolving the
-    // organization, so nothing reaches the API for a bad definition.
+    // Validate and package inputs before resolving the org so invalid inputs make no API calls.
     match args.command {
         UdfCommands::Create(input) => {
             let source = match &input.name {
@@ -506,7 +503,6 @@ fn output<T: Serialize>(data: &T, json: bool) -> CloudResult<()> {
     Ok(())
 }
 
-/// Same page layout as `cloud key list`: rows and optional outer metadata.
 #[derive(Serialize)]
 struct UdfPage<T> {
     result: Vec<T>,
@@ -594,15 +590,11 @@ fn print_pagination(limit: Option<i64>, total_count: Option<i64>, next_cursor: O
     }
 }
 
-// ── definitions and archives ────────────────────────────────────────────────
-
-/// `<--dir>/<NAME>/`, a real directory (no symlink), or a usage error.
 fn resolve_source(dir: &UdfDirArg, name: &str) -> CloudResult<PathBuf> {
     let parent = dir.parent()?;
     udf::resolve_source_dir(&parent, name).map_err(|error| CloudError::usage(error.to_string()))
 }
 
-/// The definition JSON: `--file` (only with `--artifact`), else `DIR/udf.json`.
 fn definition_source(config: Option<&str>, source: Option<&Path>) -> CloudResult<Value> {
     match (config, source) {
         (Some(config), _) => read_config_value(config),
@@ -611,10 +603,6 @@ fn definition_source(config: Option<&str>, source: Option<&Path>) -> CloudResult
     }
 }
 
-/// A UDF directory failure, with the code `local udf deploy` gives it: a
-/// missing `udf.json`, entrypoint or directory, or a symbolic link, is
-/// `udf_source_invalid`; a `udf.json` that is not JSON is
-/// `udf_definition_invalid`; any other read failure is local I/O.
 fn input_error(error: UdfInputError) -> CloudError {
     let code = match &error {
         UdfInputError::Read { path, source }
@@ -636,9 +624,6 @@ fn input_error(error: UdfInputError) -> CloudError {
     CloudError::new(message.clone()).with_details(CloudErrorDetail::new(code, message))
 }
 
-/// A definition that fails the shape check or the typed request schema is
-/// `udf_definition_invalid`, as in `local udf deploy`. Usage errors keep
-/// clap's rendering, and an already structured error keeps its code.
 fn definition_invalid(error: CloudError) -> CloudError {
     if error.kind != CloudErrorKind::Generic || error.details.is_some() {
         return error;
@@ -647,8 +632,6 @@ fn definition_invalid(error: CloudError) -> CloudError {
     error.with_details(detail)
 }
 
-/// The file a definition was read from (`--file`, else `udf.json` read from
-/// `NAME/`), as its errors name it.
 fn definition_origin(config: Option<&str>, source: Option<&Path>) -> String {
     match (config, source) {
         (Some("-"), _) => "<stdin>".to_owned(),
@@ -658,8 +641,6 @@ fn definition_origin(config: Option<&str>, source: Option<&Path>) -> String {
     }
 }
 
-/// A definition that carries `functionName` must name `NAME`; the error
-/// names the file it came from.
 fn check_definition_name(
     definition: &Value,
     config: Option<&str>,
@@ -672,12 +653,9 @@ fn check_definition_name(
     })
 }
 
-/// A definition key `local udf` still accepts but ClickHouse Cloud no longer
-/// accepts on UDF create or version create.
+/// Accepted by `local udf` but rejected by ClickHouse Cloud; stripped with a warning.
 const LOCAL_ONLY_SANDBOX_VERSION: &str = "sandboxVersion";
 
-/// Warn on stderr (never stdout, so `--json` output stays parseable) when a
-/// definition sets `sandboxVersion`, which the cloud builders omit.
 fn warn_local_only_fields(definition: &Value) {
     if definition.get(LOCAL_ONLY_SANDBOX_VERSION).is_some() {
         eprintln!(
@@ -687,9 +665,6 @@ fn warn_local_only_fields(definition: &Value) {
     }
 }
 
-/// Shape-check the definition (shared with `local udf`), drop the
-/// local-only `sandboxVersion`, then stamp the upload session ID the CLI
-/// owns into it.
 fn validate_udf_config(value: &mut Value, upload_id: &str, create: bool) -> CloudResult<String> {
     let kind = crate::udf::validate_definition(value, create).map_err(CloudError::new)?;
     if let Some(object) = value.as_object_mut() {
@@ -712,8 +687,6 @@ fn validate_udf_enums(
     Ok(())
 }
 
-/// `origin` is the file the definition came from (see [`definition_origin`]),
-/// which schema errors name.
 fn build_udf_create_request(
     mut value: Value,
     upload_id: &str,
@@ -778,8 +751,6 @@ fn version_request_runtime(request: &UdfVersionCreateRequest) -> CloudResult<Udf
     }
 }
 
-/// The archive to upload: a user-supplied ZIP, or one packaged from the UDF
-/// directory that lives until the upload completes.
 enum Artifact {
     File(PathBuf),
     Packaged(tempfile::NamedTempFile),
@@ -806,10 +777,8 @@ fn resolve_artifact(
     }
 }
 
-/// Package a UDF directory into a deterministic ZIP: the shared walk fixes
-/// the entry order and exclusions (for `native`, only `amd64/` and
-/// `arm64/`), timestamps are constant, and Unix permission bits are kept so
-/// a native entrypoint stays executable.
+/// Packages a UDF directory into a deterministic ZIP (fixed timestamps, preserved
+/// Unix mode bits so native entrypoints stay executable).
 fn package_source_dir(dir: &Path, runtime: UdfRuntimeKind) -> CloudResult<tempfile::NamedTempFile> {
     let entries = udf::collect_source_entries(dir, runtime).map_err(input_error)?;
     let mut archive = tempfile::Builder::new()
@@ -847,8 +816,6 @@ fn write_archive(file: &mut std::fs::File, entries: &[SourceEntry]) -> std::io::
     Ok(())
 }
 
-/// Open the archive to upload. A failure names `--artifact` and its path, or
-/// the packaged archive's path, and keeps the OS reason as an `Io` failure.
 async fn open_artifact(artifact: &Artifact) -> CloudResult<tokio::fs::File> {
     let read_error = |error: std::io::Error| match artifact {
         Artifact::File(path) => CloudError::file_read("--artifact", path, error),
@@ -928,11 +895,6 @@ async fn upload_artifact(
     Ok(id)
 }
 
-// ── waiting ─────────────────────────────────────────────────────────────────
-
-/// A UDF wait: in human mode, a header and the pending states' transitions
-/// on stderr; the caller prints the final object exactly once. `follow_up` is
-/// the command a timeout points at.
 async fn wait_with_progress<T, Fut, F, C>(
     what: String,
     timeout: Duration,
@@ -1021,8 +983,6 @@ async fn wait_for_service_running(
     .await
 }
 
-// ── deploy: build and deployment waits, private to this command ─────────────
-
 fn classify_build_status(udf: &Udf) -> CloudResult<Outcome> {
     match &udf.status {
         Some(UdfStatus::Ready) => Ok(Outcome::Done),
@@ -1062,8 +1022,6 @@ fn classify_attachment_status(attachment: &UdfAttachment) -> CloudResult<Outcome
     }
 }
 
-/// Identify the version a create or version-create response describes, so
-/// the wait follows exactly that build.
 fn build_identity(udf: &Udf) -> CloudResult<(String, i64)> {
     match (udf.function_name.as_deref(), udf.version) {
         (Some(name), Some(version)) => Ok((name.to_owned(), version)),
@@ -1073,8 +1031,7 @@ fn build_identity(udf: &Udf) -> CloudResult<(String, i64)> {
     }
 }
 
-/// `get` describes the latest version, which is normally the one just
-/// created; if another version appeared meanwhile, scan the version list.
+/// Fast-path via `udf_get` (latest version), falling back to version-list scan if another version raced ahead.
 async fn fetch_udf_version(
     client: &CloudClient,
     org: &str,
@@ -1144,8 +1101,6 @@ async fn wait_for_attachment(
     .await
 }
 
-/// `deploy` output: which publish happened, the built version, and its
-/// attachment.
 #[derive(Serialize)]
 struct UdfDeployResult {
     action: &'static str,
@@ -1153,10 +1108,8 @@ struct UdfDeployResult {
     attachment: UdfAttachment,
 }
 
-/// Create-or-version, wait for the build, attach exactly that version, wait
-/// for the deployment. The version is pinned on purpose: attaching without
-/// one would silently pick the previous ready version while the new build
-/// is still running.
+/// Pins the newly built version when attaching so a concurrent/previous ready
+/// version cannot be attached instead.
 async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudResult<()> {
     let verbose = !json;
     let name = args.name.as_str();
@@ -1253,10 +1206,8 @@ async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudR
     }
 }
 
-/// Fail before anything is uploaded when the attach could never succeed: an
-/// unknown service, one in a state a wake cannot fix, or an idle one under
-/// `--no-wake`. An idle service is not woken here; the build takes minutes
-/// and it could idle again, so the attach wakes it.
+/// Pre-flights the target service before uploading. Does not wake an idle service
+/// here because it could idle again during the multi-minute UDF build.
 async fn check_deploy_target(
     client: &CloudClient,
     org: &str,
@@ -1264,7 +1215,7 @@ async fn check_deploy_target(
     wake: bool,
 ) -> CloudResult<()> {
     let Some(state) = client.get_service(org, service).await?.state else {
-        // Without a state there is nothing to judge; the attach reports.
+        // Absent state cannot be pre-checked; defer to attach.
         return Ok(());
     };
     if !wake && state == ServiceState::Idle {
@@ -1300,7 +1251,6 @@ fn deploy_target_error(message: String, code: CloudErrorCode, command: String) -
     })
 }
 
-/// The human confirmation for a finished deploy.
 fn deploy_summary(action: &str, name: &str, version: i64, service: &str) -> String {
     if action == "created" {
         format!("Created UDF {name} version {version} and deployed it to service {service}")
@@ -1309,8 +1259,7 @@ fn deploy_summary(action: &str, name: &str, version: i64, service: &str) -> Stri
     }
 }
 
-/// The version a deploy published, so a failure after the publish can name
-/// the attach that finishes the job instead of a rerun that builds again.
+/// Formats resume-by-attach hints after a version is published so users avoid rebuilding.
 struct DeployResume<'a> {
     name: &'a str,
     service: &'a str,
@@ -1328,9 +1277,6 @@ impl DeployResume<'_> {
         format!("clickhousectl cloud udf attach {name} {service} --version {version}{wake}")
     }
 
-    /// A build wait that gave up while the build may still finish (timeout
-    /// or a transient fetch failure) points at the attach for once it is
-    /// ready; a build that reported an error has nothing to resume.
     fn after_build_wait(&self, error: CloudError) -> CloudError {
         let may_finish = matches!(
             error.failure.map(|failure| failure.kind),
@@ -1354,9 +1300,7 @@ impl DeployResume<'_> {
         )
     }
 
-    /// Attach and deployment failures name the attach that resumes the
-    /// deploy. An idle or not-running service needs `--wake`, which deploy
-    /// implies but attach does not; the JSON command is then that attach.
+    /// Adds `--wake` when resuming on an idle/starting service since `attach` does not wake by default.
     fn after_build(&self, error: CloudError) -> CloudError {
         let wake = matches!(
             error.details.as_deref().map(|details| details.code),
@@ -1375,8 +1319,6 @@ impl DeployResume<'_> {
     }
 }
 
-/// Append the resume hint to the message and to any JSON detail, which
-/// carries its own copy of the message.
 fn with_resume(error: CloudError, resume: &str) -> CloudError {
     let message = format!("{}\n{resume}", error.message);
     let details = error.details.map(|details| {
@@ -1392,16 +1334,10 @@ fn with_resume(error: CloudError, resume: &str) -> CloudError {
     }
 }
 
-// ── attaching and waking ────────────────────────────────────────────────────
-
-/// What the typed HTTP 424 payload allows the CLI to do about it.
 #[derive(Debug, PartialEq, Eq)]
 enum WakeAction {
-    /// The service is idle and may be woken.
     Wake,
-    /// The service is already coming up; just wait.
     WaitOnly,
-    /// Stopped, unknown, or not wakeable: report.
     GiveUp,
 }
 
@@ -1417,9 +1353,6 @@ fn wake_action(response: &UdfAttachResponse424) -> WakeAction {
     }
 }
 
-/// The JSON code for a typed HTTP 424 payload, so an agent can branch on
-/// the service's state without parsing prose. `None` for an absent or
-/// unrecognised code, which keeps the code derived from the failure.
 fn attach_unavailable_code(response: &UdfAttachResponse424) -> Option<CloudErrorCode> {
     match response.code.as_ref()? {
         UdfAttachErrorCode::ServiceIdle => Some(CloudErrorCode::ServiceIdle),
@@ -1429,19 +1362,13 @@ fn attach_unavailable_code(response: &UdfAttachResponse424) -> Option<CloudError
     }
 }
 
-/// Which command an attach failure is reported through, and so which flags
-/// its hint may name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AttachCaller {
-    /// `udf attach`: the hint may suggest rerunning with `--wake`.
     Attach,
-    /// `udf deploy`, which has no `--wake` and must not be rerun to resume:
-    /// its own resume hint replaces any rerun suggestion.
+    /// Suppresses rerun-with-`--wake` hints; `DeployResume` appends the resume command instead.
     Deploy,
 }
 
-/// Keep the API's message and classification, add the typed reason, and
-/// name the way out.
 fn attach_unavailable_error(
     error: CloudError,
     response: &UdfAttachResponse424,
@@ -1453,7 +1380,6 @@ fn attach_unavailable_error(
     if let Some(code) = &response.code {
         context.push(code.to_string());
     }
-    // The state only adds information when the code does not already say it.
     let state_is_redundant = matches!(
         (&response.code, &response.service_state),
         (
@@ -1514,20 +1440,14 @@ fn attach_unavailable_error(
     }
 }
 
-/// How an attach deals with a service that is not running.
 #[derive(Clone, Copy)]
 struct WakePolicy {
-    /// Wake an idle service (or wait for one that is starting) and retry.
     wake: bool,
-    /// Longest to wait for the service to reach `running`.
     timeout: Duration,
-    /// Which command reports a failure, and so which flags it may name.
     caller: AttachCaller,
 }
 
-/// Attach once; with `policy.wake`, an idle service is woken (or an awaking
-/// one waited for) and the attach retried once. Returns as soon as the API
-/// accepts the attachment; it does not wait for `deployed`.
+/// Retries attach once after waking/waiting if `policy.wake` is set; does not wait for `deployed`.
 async fn attach_with_wake(
     client: &CloudClient,
     org: &str,
@@ -1586,13 +1506,11 @@ async fn attach_with_wake(
     }
 }
 
-/// Result of an attach call that keeps the typed HTTP 424 payload.
 pub(crate) enum UdfAttachOutcome {
     Attached(UdfAttachment),
     Unavailable {
         response: Box<UdfAttachResponse424>,
-        /// The same failure converted the ordinary way, so classification
-        /// and the API's message are preserved when it is reported.
+        /// Original converted error, preserved when the caller reports the 424.
         error: CloudError,
     },
 }
@@ -1613,8 +1531,6 @@ impl CloudClient {
             })?;
         UdfPage::from_response(response)
     }
-    /// `None` when the UDF does not exist, so `deploy` can choose between
-    /// create and version create.
     async fn get_udf_if_exists(&self, org: &str, name: &str) -> CloudResult<Option<Udf>> {
         match self.api().udf_get(org, name).await {
             Ok(response) => Self::unwrap_response(response).map(Some),
@@ -1678,8 +1594,6 @@ impl CloudClient {
         };
         Self::unwrap_response(response)
     }
-    /// Attach, keeping the typed HTTP 424 payload instead of flattening it
-    /// into a message, so callers can decide whether to wake the service.
     async fn attach_udf_checked(
         &self,
         org: &str,
@@ -1728,9 +1642,8 @@ impl CloudClient {
             request_id: response.request_id,
         })
     }
-    /// A 404 from a request about the UDF `name`'s attachment to `service`
-    /// names whichever of the two is missing, read in that order (#1237).
-    /// When both exist, or a read fails, the original error is reported.
+    /// Disambiguates a 404 on an attachment by checking the UDF then the service;
+    /// falls back to the original error if both exist or a check fails.
     async fn convert_attachment_error(
         &self,
         error: clickhouse_cloud_api::Error,
@@ -1883,8 +1796,6 @@ mod tests {
             assert_eq!(error.kind, CloudErrorKind::Generic);
             messages.push(error.message);
         }
-        // An empty file and a directory fail the same shape check; a path
-        // that cannot be opened at all fails earlier, with its own error.
         assert_eq!(messages[1], messages[2]);
         assert_ne!(messages[0], messages[1]);
         let error = open_artifact(&Artifact::File(missing.clone()))
@@ -1896,8 +1807,6 @@ mod tests {
         assert!(open_artifact(&Artifact::File(archive)).await.is_ok());
     }
 
-    /// List pages keep zero and omit absent metadata, never fabricating a
-    /// result; a page without one is an error.
     #[test]
     fn udf_pages_preserve_zero_and_omit_absent_metadata() {
         for (wire, expected) in [
@@ -1985,7 +1894,7 @@ mod tests {
                         serde_json::to_value(request).unwrap()
                     };
                     input["uploadId"] = json!("upload-1");
-                    // Cloud no longer accepts sandboxVersion: the builder omits it.
+                    // Builder strips local-only sandboxVersion.
                     input.as_object_mut().unwrap().remove("sandboxVersion");
                     if kind == "executable" {
                         input.as_object_mut().unwrap().remove("poolSize");
@@ -2222,7 +2131,6 @@ mod tests {
         std::fs::write(dir.join("main.py"), "").unwrap();
         std::os::unix::fs::symlink(dir.join("lib/helper.py"), dir.join("link.py")).unwrap();
         let error = package_source_dir(&dir, UdfRuntimeKind::Python311).unwrap_err();
-        // The walk names the offending entry, not just the directory.
         assert!(error.message.contains("link.py"), "{error}");
         assert_eq!(
             error.details.unwrap().code,
@@ -2258,7 +2166,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(code(invalid), Some(CloudErrorCode::UdfDefinitionInvalid));
 
-        // Unreadable for a reason other than absence: local I/O, not a UDF code.
         let read = input_error(UdfInputError::Read {
             path: dir.join("udf.json"),
             source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
@@ -2266,7 +2173,6 @@ mod tests {
         assert!(read.details.is_none());
         assert_eq!(read.failure.unwrap().kind, FailureKind::Io);
 
-        // Usage errors and already-structured errors keep what they had.
         let usage = definition_invalid(CloudError::usage("bad"));
         assert!(usage.details.is_none());
         let structured =
@@ -2284,8 +2190,6 @@ mod tests {
             dir: Some(parent.clone()),
         };
         assert_eq!(resolve_source(&dir_arg, "my_udf").unwrap(), dir);
-        // Each rejection is a usage error naming the path it rejected; the
-        // shared resolver's variants are tested in `udf`.
         let missing = resolve_source(&dir_arg, "nope").unwrap_err();
         assert_eq!(missing.kind, CloudErrorKind::Usage);
         let nope = parent.join("nope").display().to_string();
@@ -2319,8 +2223,6 @@ mod tests {
         assert!(check_definition_name(&from_dir, None, Some(&dir), "my_udf").is_ok());
         let mismatch = check_definition_name(&from_dir, None, Some(&dir), "other").unwrap_err();
         assert_eq!(mismatch.kind, CloudErrorKind::Usage);
-        // Labelled by its source, naming the field, the definition's name
-        // and the command's target, in that order.
         let label = format!("{}: ", dir.join("udf.json").display());
         let detail = mismatch.message.strip_prefix(&label).expect("source label");
         let at = |needle: &str| detail.find(needle).expect(needle);
@@ -2415,8 +2317,6 @@ mod tests {
             )))),
             "pending:warming"
         );
-        // A stopped service fails the wait, naming its state and the start
-        // command; the code is pinned in `wake_wait_failures_carry_a_service_state_code`.
         let stopped = outcome(classify_wake_state(Some(&ServiceState::Stopped)));
         assert!(stopped.starts_with("failed:"), "{stopped}");
         assert!(stopped.contains("stopped"), "{stopped}");
@@ -2432,7 +2332,6 @@ mod tests {
             "awaking",
             &check_hint("clickhousectl cloud clickhouse get svc-1"),
         );
-        // What timed out, the bound, then the follow-up command.
         assert!(
             timeout.message.starts_with("the wake of service svc-1"),
             "{timeout}"
@@ -2469,7 +2368,6 @@ mod tests {
             "svc-1",
             AttachCaller::Attach,
         );
-        // The server text with its code, then a hint naming both remedies.
         let (first, hint) = error.message.split_once('\n').expect("a hint line");
         assert_eq!(first, "service is idle (SERVICE_IDLE)");
         assert!(hint.contains("--wake"), "{hint}");
@@ -2485,7 +2383,6 @@ mod tests {
             ))
         );
         assert_eq!(error.details.as_deref().unwrap().message, error.message);
-        // The JSON code is added; the failure classification is kept.
         assert_eq!(
             error.failure,
             Some(ApiFailure::with_status(FailureKind::Http4xx, 424))
@@ -2504,7 +2401,6 @@ mod tests {
             "svc-1",
             AttachCaller::Attach,
         );
-        // A non-redundant state joins the code; the hint can only wait.
         let (first, hint) = error.message.split_once('\n').expect("a hint line");
         assert!(first.starts_with("not running ("), "{first}");
         assert!(
@@ -2546,7 +2442,6 @@ mod tests {
             ))
         );
 
-        // A stopped service reported as SERVICE_NOT_RUNNING keeps its state.
         let not_running_stopped = UdfAttachResponse424 {
             code: Some(UdfAttachErrorCode::ServiceNotRunning),
             service_state: Some(ServiceState::Stopped),
@@ -2558,7 +2453,6 @@ mod tests {
             "svc-1",
             AttachCaller::Attach,
         );
-        // No hint: the service cannot be woken and was not reported stopped.
         assert_eq!(error.message.lines().count(), 1, "{error}");
         assert!(error.message.starts_with("not running ("), "{error}");
         assert!(
@@ -2607,7 +2501,6 @@ mod tests {
             ))
         };
 
-        // Idle or starting: no rerun flag, and the resume attach wakes it.
         for response in [
             UdfAttachResponse424 {
                 code: Some(UdfAttachErrorCode::ServiceIdle),
@@ -2622,7 +2515,6 @@ mod tests {
             },
         ] {
             let error = deploy_error(&response);
-            // No attach hint: just the server line and the resume line.
             assert_eq!(error.message.lines().count(), 2, "{error}");
             let (_, command) = detail(&error);
             assert_eq!(
@@ -2637,7 +2529,6 @@ mod tests {
             );
         }
 
-        // Stopped: start it first, then resume without --wake.
         let stopped = UdfAttachResponse424 {
             code: Some(UdfAttachErrorCode::ServiceStopped),
             service_state: Some(ServiceState::Stopped),
@@ -2663,8 +2554,6 @@ mod tests {
             "{error}"
         );
 
-        // Any other failure after the build resumes without --wake and
-        // gains no command.
         let error = resume.after_build(CloudError::new("boom"));
         assert!(error.details.is_none());
         let (first, resume_line) = error.message.split_once('\n').expect("a resume line");
@@ -2688,7 +2577,6 @@ mod tests {
             "building",
             &check_hint("clickhousectl cloud udf get my_udf"),
         ));
-        // The timeout keeps its own line and gains the attach to resume with.
         let (first, resume_line) = timeout.message.split_once('\n').expect("a resume line");
         assert!(
             first.starts_with("the build of UDF my_udf version 5"),
@@ -2706,8 +2594,6 @@ mod tests {
         );
         assert!(transient.message.contains("--version 5"));
 
-        // A build that reported an error, or a definite 4xx, has nothing to
-        // resume.
         let failed = CloudError::new("the build failed: boom").with_details(CloudErrorDetail::new(
             CloudErrorCode::Other,
             "the build failed: boom",
@@ -2731,7 +2617,6 @@ mod tests {
                 assert!(summary.contains(id), "{summary}");
             }
         }
-        // A new UDF and a new version of an existing one read differently.
         assert_ne!(created, added);
     }
 
@@ -2784,7 +2669,6 @@ mod tests {
             ))),
             "failed:pip failed"
         );
-        // A blank server message is replaced, never shown as blank.
         let blank = outcome(classify_build_status(&udf(
             Some(UdfStatus::Error),
             Some("  "),

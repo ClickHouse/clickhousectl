@@ -4,7 +4,6 @@ use clap_complete::ArgValueCandidates;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-// Tab completion reads local state only; see `crate::completions`.
 fn complete_clickhouse_servers() -> ArgValueCandidates {
     ArgValueCandidates::new(crate::completions::clickhouse_servers)
 }
@@ -23,9 +22,6 @@ fn parse_server_name_arg(name: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-/// A Postgres name also becomes part of the Docker container name
-/// `clickhousectl-pg-<project hash>-<name>-<major>`, so it may use only the characters Docker
-/// allows there. Checked at parse time so every invalid name is a usage error.
 fn parse_pg_server_name_arg(name: &str) -> Result<String, String> {
     let name = parse_server_name_arg(name)?;
     if name
@@ -59,11 +55,8 @@ fn parse_config_name_arg(name: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-/// A raw config path passed through to clickhouse-server would bypass the
-/// managed `--config` handling and could move the data directory out of
-/// `.clickhouse/servers/<name>/`, which list, stop, remove and dotenv rely on.
-/// Individual `--setting=value` flags are fine. `--config` also matches
-/// `--config-file` as a prefix.
+/// Reject raw config flags that could bypass managed `config.d/` staging or move
+/// the data directory; `--config` also matches `--config-file`.
 fn parse_server_passthrough_arg(arg: &str) -> Result<String, String> {
     if arg.starts_with("--config") || arg.starts_with("-C") {
         return Err(
@@ -77,9 +70,7 @@ fn parse_server_passthrough_arg(arg: &str) -> Result<String, String> {
     Ok(arg.to_string())
 }
 
-/// `local remove` matches an installed directory name, so a channel can never
-/// name one; reject it here rather than report it as not installed. A path-like
-/// value (`..`, `/abs`, `a/b`) would escape `~/.clickhouse/versions/` (#1291).
+/// Reject channels (usage error instead of "not installed") and path-traversal names.
 fn parse_installed_version_arg(version: &str) -> Result<String, String> {
     if ["latest", "stable", "lts"]
         .iter()
@@ -164,7 +155,7 @@ impl FromStr for InstallVersionArg {
     }
 }
 
-/// Kept distinct from `ServerVersionArg` so each command owns its accepted inputs and errors.
+/// Distinct newtype per command so parse errors name the specific command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseVersionArg(VersionSpec);
 
@@ -192,7 +183,6 @@ impl FromStr for UseVersionArg {
     }
 }
 
-/// Kept distinct from `UseVersionArg` so each command owns its accepted inputs and errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerVersionArg(VersionSpec);
 
@@ -1009,8 +999,6 @@ pub(crate) mod tests {
         local_args(args).command
     }
 
-    /// The rejection is a value-validation error carrying each of
-    /// `identifiers` (commands, flags, values, or the spec parser's own text).
     fn assert_version_rejected(args: &[&str], identifiers: &[&str]) {
         let mut argv = vec!["clickhousectl", "local"];
         argv.extend_from_slice(args);
@@ -1280,8 +1268,6 @@ pub(crate) mod tests {
             assert_eq!(tag, expected);
         }
 
-        // Each names the command that does take a Postgres selector and the
-        // one that refused it.
         assert_version_rejected(
             &["use", "  postgres@18  "],
             &["`local install`", "`local use`"],
@@ -1317,7 +1303,6 @@ pub(crate) mod tests {
             local_parse_error(&["install"]).kind(),
             clap::error::ErrorKind::MissingRequiredArgument
         );
-        // A Postgres selector is a version too, so it cannot join --binary.
         for version in ["latest", "postgres@18"] {
             assert_eq!(
                 local_parse_error(&["install", version, "--binary", "./clickhouse"]).kind(),
@@ -1355,7 +1340,6 @@ pub(crate) mod tests {
                 &["client", "--host", "remote", "--version", input],
                 &["`local client --version`", input],
             );
-            // Not the Postgres-selector rejection.
             let error =
                 local_parse_error(&["client", "--host", "remote", "--version", input]).to_string();
             assert!(!error.contains("`local install`"), "{error}");
@@ -2028,8 +2012,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Inputs that can never succeed are usage errors (exit 2) found while
-    /// parsing, before any install, lookup or container work (#1236).
     #[test]
     fn invalid_local_inputs_are_rejected_at_clap_time() {
         for (args, identifier) in [
@@ -2063,7 +2045,6 @@ pub(crate) mod tests {
         ] {
             assert_version_rejected(args, &[identifier]);
         }
-        // Passthrough settings and exact versions still parse.
         local_command(&["clickhouse", "start", "--", "--http_port=0"]);
         local_command(&["remove", "25.12.9.61"]);
         local_command(&["postgres", "stop", "--version", "17-alpine"]);
@@ -2073,8 +2054,6 @@ pub(crate) mod tests {
     fn postgres_start_rejects_invalid_name_tag_and_env_at_clap_time() {
         use crate::local::postgres::{parse_pg_env_arg, parse_pg_tag_arg};
 
-        // Each rejection carries its own parser's diagnostic and the
-        // identifiers that diagnostic must name.
         for (args, diagnostic, identifiers) in [
             (
                 vec!["--name", "../unsafe"],
@@ -2132,8 +2111,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Port 0 is a usage error at parse time for every managed-server port flag,
-    /// before any version download or Docker call (#1313).
     #[test]
     fn port_flags_reject_zero_and_accept_the_full_range() {
         for (command, flag) in [
@@ -2255,8 +2232,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A name that can never be a server is a usage error on every command
-    /// that takes one, in both name forms (#1236).
     #[test]
     fn all_instance_commands_reject_invalid_names_at_clap_time() {
         for command in instance_commands() {
@@ -2277,9 +2252,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// A Postgres name becomes part of a Docker container name, so characters
-    /// Docker rejects are a usage error on every Postgres command, in both
-    /// name forms, like path characters are (#1072, #1236).
     #[test]
     fn postgres_commands_reject_names_docker_cannot_use_at_clap_time() {
         let postgres_commands = instance_commands()
@@ -2312,8 +2284,6 @@ pub(crate) mod tests {
                 assert_eq!(instance_names(local_command(&args)), expected, "{args:?}");
             }
         }
-        // ClickHouse servers are not Docker containers; their names keep the
-        // path-only rule.
         assert_eq!(
             instance_names(local_command(&["clickhouse", "stop", "bad name!"])),
             (Some("bad name!".to_owned()), None)
@@ -2359,7 +2329,6 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(compatibility.get_long(), Some("name"), "{path:?}");
             assert!(compatibility.is_hide_set(), "{path:?}");
-            // The generated usage must include the positional, including for ClickHouse client.
             assert!(
                 command
                     .clone()
@@ -2476,8 +2445,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Every spelling of `local clickhouse`: the name, the visible alias and
-    /// the hidden compatibility alias.
     const CLICKHOUSE_SPELLINGS: [&str; 3] = ["clickhouse", "ch", "server"];
 
     #[test]
@@ -2572,8 +2539,7 @@ pub(crate) mod tests {
         assert!(local_args(&["--json", "status"]).json);
     }
 
-    /// Names listed in the `Commands:` section of a rendered help screen,
-    /// including the aliases clap shows beside each command.
+    /// Command names and visible aliases listed under `Commands:` in rendered clap help.
     pub(crate) fn listed_command_names(help: &str) -> Vec<String> {
         let mut names = Vec::new();
         let mut in_commands = false;
@@ -2592,7 +2558,6 @@ pub(crate) mod tests {
             if let Some(name) = entry.split_whitespace().next() {
                 names.push(name.trim_end_matches(',').to_string());
             }
-            // clap renders shown aliases as `[alias: a]` or `[aliases: a, b]`.
             if let Some((_, aliases)) = entry
                 .rsplit_once("[alias: ")
                 .or_else(|| entry.rsplit_once("[aliases: "))

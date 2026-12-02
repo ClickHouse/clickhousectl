@@ -8,7 +8,6 @@ mod roles;
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("org list", &[&op::ORGANIZATION_GET_LIST]).unscoped(),
     Permission::api("org get", &[&op::ORGANIZATION_GET]),

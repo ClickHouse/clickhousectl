@@ -55,12 +55,9 @@ pub struct KafkaSchemaDiscoverArgs {
     pub source: KafkaSourceFields,
 }
 
-/// Glue-only schema registry flags; each conflicts with the Confluent flags.
 const KAFKA_GLUE_SCHEMA_REGISTRY_ARGS: [&str; 3] =
     ["glue_region", "glue_registry_name", "glue_role_arn"];
 
-/// What OAuth client credentials for a schema registry conflict with: Glue and
-/// the PLAIN username and password.
 const KAFKA_SCHEMA_REGISTRY_CLIENT_ID_CONFLICTS: [&str; 5] = [
     "glue_region",
     "glue_registry_name",
@@ -334,10 +331,6 @@ pub struct KafkaCreateArgs {
     pub destination: StreamingDestinationArgs,
 }
 
-/// Infer the Kafka authentication mechanism from the credential flags that were
-/// passed when `--auth` is omitted. Returning `None` means no complete
-/// credential set was given; the caller rejects that, since the API requires
-/// authentication. Never default to a mechanism the user did not ask for.
 fn infer_kafka_authentication(
     args: &KafkaSourceFields,
 ) -> Option<clickhouse_cloud_api::models::ClickPipePostKafkaSourceAuthentication> {
@@ -357,14 +350,8 @@ fn infer_kafka_authentication(
     }
 }
 
-/// Build the Kafka `credentials` JSON body, whose shape is a `oneOf` determined
-/// by the auth mode (see the `ClickPipePostKafkaSource.credentials` schema).
-/// IAM_ROLE sends a null body — the role ARN flows through the separate
-/// top-level `iamRole` field on the source, not through credentials.
-///
-/// `mtls_contents` is the pre-read (certificate, privateKey) PEM bundle used
-/// only for MUTUAL_TLS; the caller reads these from disk so this function
-/// stays pure and testable.
+/// Build the untyped `credentials` `oneOf` payload for `authentication`.
+/// `IAM_ROLE` (role ARN goes in top-level `iamRole`) and workload identity send `null`.
 fn build_kafka_credentials(
     authentication: &clickhouse_cloud_api::models::ClickPipePostKafkaSourceAuthentication,
     args: &KafkaSourceFields,
@@ -569,7 +556,6 @@ fn has_confluent_registry_flags(args: &KafkaSourceFields) -> bool {
         || has_schema_registry_oauth_options(args)
 }
 
-/// The OAuth flags that only mean something with `--schema-registry-client-id`.
 fn has_schema_registry_oauth_options(args: &KafkaSourceFields) -> bool {
     args.schema_registry_client_secret.is_some()
         || args.schema_registry_token_url.is_some()
@@ -581,8 +567,6 @@ fn has_glue_registry_flags(args: &KafkaSourceFields) -> bool {
     args.glue_region.is_some() || args.glue_registry_name.is_some() || args.glue_role_arn.is_some()
 }
 
-/// Check the schema-registry flag combination clap cannot express on its own.
-/// Runs before credentials or network access, and again in the builder.
 fn validate_kafka_schema_registry_args(args: &KafkaSourceFields) -> CloudResult<()> {
     match args.schema_registry_type.as_deref() {
         Some("glue") => {
@@ -625,7 +609,6 @@ fn validate_kafka_schema_registry_args(args: &KafkaSourceFields) -> CloudResult<
     Ok(())
 }
 
-/// Check the OAuth client-credentials flags for a Confluent registry.
 fn validate_kafka_schema_registry_oauth_args(args: &KafkaSourceFields) -> CloudResult<()> {
     if args.schema_registry_client_id.is_none() {
         if has_schema_registry_oauth_options(args) {
@@ -655,8 +638,6 @@ fn validate_kafka_schema_registry_oauth_args(args: &KafkaSourceFields) -> CloudR
     Ok(())
 }
 
-/// Build the Kafka source's schema registry from validated flags; `None` when
-/// no registry was requested.
 fn build_kafka_schema_registry(
     args: &KafkaSourceFields,
 ) -> CloudResult<Option<clickhouse_cloud_api::models::ClickPipeMutateKafkaSchemaRegistry>> {
@@ -725,8 +706,7 @@ fn build_kafka_schema_registry(
                     username: username.to_string(),
                     password: password.to_string(),
                 },
-                // The API requires the credentials object; empty strings are what an
-                // unauthenticated registry has always been sent.
+                // The API requires a credentials object even for unauthenticated Confluent registries.
                 _ => ClickPipeKafkaSchemaRegistryCredentials {
                     username: String::new(),
                     password: String::new(),
@@ -761,11 +741,6 @@ fn build_kafka_schema_registry(
     ))
 }
 
-/// Build a `ClickPipePostKafkaSource` from the CLI args, performing all
-/// authentication/credential/schema-registry/CA validation up front so bad
-/// invocations fail fast before any network call. Shared by the
-/// `clickpipe create kafka` and `clickpipe schema-discover kafka <SERVICE_ID>`
-/// handlers.
 fn build_kafka_source_with_exactly_once(
     args: &KafkaSourceFields,
     exactly_once: Option<bool>,
@@ -776,9 +751,6 @@ fn build_kafka_source_with_exactly_once(
 
     validate_kafka_source_args(args)?;
 
-    // An explicit `--auth` wins; otherwise infer the mechanism from the
-    // credential flags. The API requires authentication, and clap requires
-    // `--auth` or a credential flag, so there is no unauthenticated source.
     let authentication: ClickPipePostKafkaSourceAuthentication = match args.auth.as_deref() {
         Some(authentication) => parse_kafka_authentication(authentication)?,
         None => infer_kafka_authentication(args).ok_or_else(|| {
@@ -863,8 +835,6 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_kafka(
 ) -> CloudResult<()> {
     use clickhouse_cloud_api::models::{ClickPipePostRequest, ClickPipePostSource};
 
-    // Validate args and build the source before any network call so bad
-    // invocations fail fast.
     let request_args = build_create_request_args(&args.request, ClickPipeSourceKind::Kafka)?;
     let parsed_columns = args.destination.parsed_columns()?;
     let source = build_kafka_source_with_exactly_once(&args.source, args.exactly_once)?;
@@ -1165,8 +1135,6 @@ mod tests {
 
     #[test]
     fn kafka_requires_authentication_on_both_surfaces() {
-        // The API requires authentication on every Kafka source (issue #841),
-        // so --auth or a mechanism-selecting credential flag is required.
         let bases: [fn() -> Vec<&'static str>; 2] = [
             kafka_create_cli_args_without_auth,
             kafka_discover_cli_args_without_auth,
@@ -1204,10 +1172,6 @@ mod tests {
 
     #[test]
     fn kafka_credential_flags_must_be_given_in_pairs() {
-        // Every Kafka credential pair is joined with clap `requires`. Half a
-        // pair must be a usage error: the mechanism is inferred only from a
-        // *complete* pair, so an unpaired flag would otherwise infer nothing
-        // (issue #606).
         let bases: [fn() -> Vec<&'static str>; 2] = [
             kafka_create_cli_args_without_auth,
             kafka_discover_cli_args_without_auth,
@@ -1251,11 +1215,6 @@ mod tests {
         }
     }
 
-    // `build_kafka_credentials` tests — lock the wire shape for each auth mode.
-    // Authoritative source: `ClickPipePostKafkaSource.credentials` in
-    // `crates/clickhouse-cloud-api/clickhouse_cloud_openapi.json`.
-
-    /// Wire value of the built source's authentication.
     fn kafka_auth(source: &clickhouse_cloud_api::models::ClickPipePostKafkaSource) -> String {
         source.authentication.to_string()
     }
@@ -1321,8 +1280,6 @@ mod tests {
 
     #[test]
     fn build_kafka_source_errors_when_explicit_mechanism_lacks_credentials() {
-        // An explicitly selected mechanism still fails fast, and the message
-        // names the mechanism the user actually asked for.
         for auth in ["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"] {
             let mut args = kafka_args().source;
             args.auth = Some(auth.into());
@@ -1343,8 +1300,6 @@ mod tests {
 
     #[test]
     fn infer_kafka_authentication_prefers_sasl_over_certificates() {
-        // Both SASL and client-certificate flags present: SASL wins, matching
-        // the credential body that gets built.
         let mut args = kafka_args().source;
         args.username = Some("user".into());
         args.password = Some("password".into());
@@ -1358,12 +1313,6 @@ mod tests {
 
     #[test]
     fn infer_kafka_authentication_ignores_half_specified_credentials() {
-        // Half a credential pair is not enough to infer a mechanism. Every
-        // pair is also paired with clap `requires`, so a half-specified
-        // invocation never reaches this function (see
-        // `kafka_credential_flags_must_be_given_in_pairs`); these assertions
-        // pin the defensive behaviour of the inference itself, so a future
-        // caller cannot turn half a pair into an unintended mechanism.
         let mut args = kafka_args().source;
         args.username = Some("user".into());
         assert_eq!(infer_kafka_authentication(&args), None);
@@ -1441,7 +1390,6 @@ mod tests {
             &["--protobuf-schema-file", "--format Protobuf"],
         );
 
-        // Already Protobuf, so this rejects the registry flags instead.
         args.format = "Protobuf".into();
         args.schema_registry_url = Some("https://registry.example".into());
         let registry = build_kafka_source(&args).unwrap_err();
@@ -1670,9 +1618,6 @@ mod tests {
 
     #[test]
     fn build_kafka_source_sends_plain_registry_auth_and_empty_credentials_without_flags() {
-        // The API requires `authentication` and `credentials` on a Confluent
-        // registry; without credential flags the CLI sends PLAIN and empty
-        // strings, the body it has always sent for an unauthenticated registry.
         let mut args = kafka_source_with_plain_auth();
         args.schema_registry_url = Some("https://registry.example".into());
 
@@ -1698,7 +1643,6 @@ mod tests {
         };
         let mut cases = Vec::new();
 
-        // No role: neither --glue-role-arn nor a source --iam-role.
         cases.push(glue());
         let mut confluent_flag = glue();
         confluent_flag.glue_role_arn = Some("arn:role".into());
@@ -1860,7 +1804,6 @@ mod tests {
         }
     }
 
-    /// A complete OAuth client-credentials registry, as CLI flags.
     const KAFKA_REGISTRY_OAUTH: [&str; 12] = [
         "--schema-registry-url",
         "https://registry.example",
@@ -1932,7 +1875,6 @@ mod tests {
             "arn:role",
         ];
         let cases: Vec<(Vec<&str>, ErrorKind, &[&str])> = vec![
-            // The client ID needs its secret, token URL and registry URL.
             (
                 [&url[..], &client_id].concat(),
                 ErrorKind::MissingRequiredArgument,
@@ -1951,7 +1893,6 @@ mod tests {
                 ErrorKind::MissingRequiredArgument,
                 &["--schema-registry-url"],
             ),
-            // Every other OAuth flag needs the client ID.
             (
                 [&url[..], &secret].concat(),
                 ErrorKind::MissingRequiredArgument,
@@ -1972,7 +1913,6 @@ mod tests {
                 ErrorKind::MissingRequiredArgument,
                 &["--schema-registry-client-id"],
             ),
-            // OAuth replaces the PLAIN username and password.
             (
                 [&complete[..], &["--schema-registry-username", "user"]].concat(),
                 ErrorKind::ArgumentConflict,
@@ -1993,7 +1933,6 @@ mod tests {
             assert_names(&error.to_string(), names);
         }
 
-        // Each OAuth flag is Confluent-only, like the username and password.
         for flag in [
             ["--schema-registry-client-id", "client"],
             ["--schema-registry-client-secret", "secret"],
@@ -2009,7 +1948,6 @@ mod tests {
             assert_names(&error.to_string(), &[flag[0]]);
         }
 
-        // Protobuf schema files replace any registry.
         let mut protobuf = kafka_create_cli_args();
         protobuf.extend(["--protobuf-schema-file", "/tmp/events.proto"]);
         protobuf.extend(&complete);
@@ -2150,7 +2088,6 @@ mod tests {
         args.source.access_key_id = Some("AKIA".into());
         args.source.secret_key = Some("secret".into());
         let credentials = build_kafka_credentials(&Auth::IAM_USER, &args.source, None).unwrap();
-        // MskIamUser wire shape is {accessKeyId, secretKey} — NOT snake_case.
         assert_eq!(credentials["accessKeyId"], "AKIA");
         assert_eq!(credentials["secretKey"], "secret");
         assert!(credentials.get("access_key_id").is_none());
@@ -2162,8 +2099,6 @@ mod tests {
         let mut args = kafka_args();
         args.source.auth = Some("IAM_ROLE".into());
         args.source.iam_role = Some("arn:aws:iam::123:role/Foo".into());
-        // IAM_ROLE sends credentials=null; the role ARN flows through the
-        // top-level `iamRole` field on the Kafka source, not credentials.
         let credentials = build_kafka_credentials(&Auth::IAM_ROLE, &args.source, None).unwrap();
         assert!(credentials.is_null());
     }

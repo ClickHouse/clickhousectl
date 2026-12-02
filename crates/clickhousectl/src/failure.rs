@@ -1,73 +1,32 @@
-//! Privacy-safe runtime failure classification (#450).
+//! Privacy-safe runtime failure classification for telemetry.
 //!
-//! Anonymous telemetry used to describe every non-auth runtime failure of
-//! `cloud service query` as `outcome=error, exit_code=1`, which made 6,444
-//! exit-1 events indistinguishable: a syntax error, a stopped service, a
-//! rate-limited provisioning burst and a broken pipe all looked the same.
-//! This module adds the missing axes as **closed, definition-owned
-//! categories**:
+//! Every serialized field is a closed `&'static str` from an enum here or an
+//! allowlisted HTTP status (`u16`), never an owned `String`, so user input and
+//! API bodies are structurally excluded. Classification happens only at typed
+//! error boundaries (never by parsing error text), and [`State::record`] is
+//! first-write-wins so inner boundaries take precedence over outer fallbacks.
 //!
-//! * [`FailureStage`] — which stage of the run failed;
-//! * [`FailureKind`] — what kind of failure it was;
-//! * a bounded HTTP status ([`bounded_status`]);
-//! * a retry-count bucket, the query-credential [`ProvisioningState`], and a
-//!   duration bucket.
-//!
-//! # The privacy boundary
-//!
-//! Every category is a Rust enum defined here; every serialized value is a
-//! `&'static str` returned by an `as_str` method or a `u16` that survived the
-//! [`REPORTABLE_STATUSES`] allowlist. Nothing in the recorded state can hold
-//! an owned `String`, so SQL text, identifiers, file paths, response bodies
-//! and credentials are *structurally* unable to reach the payload — the same
-//! guarantee `telemetry::capture` gives for flag names, enforced by the types
-//! rather than by scrubbing.
-//!
-//! Categories are set **only at code-owned error boundaries**: a
-//! [`FailureKind`] comes from matching the library's typed error variant
-//! ([`classify_api_error`]) or from the CLI operation that failed, never from
-//! parsing an error message, and a [`FailureStage`] is supplied by the call
-//! site that owns the stage. [`State::record`] is first-write-wins so the
-//! innermost boundary — the one that actually knows what happened — survives
-//! a coarser fallback recorded by an outer wrapper.
-//!
-//! The recorders are compiled unconditionally so call sites in the cloud
-//! command modules need no `cfg` noise; without the `telemetry` feature
-//! nothing reads the state back.
+//! Compiled unconditionally so call sites need no `cfg` gates; without the
+//! `telemetry` feature nothing reads the recorded state.
 #![cfg_attr(not(feature = "telemetry"), allow(dead_code))]
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Which stage of a run failed. Closed vocabulary: a stage exists only if
-/// some boundary in the CLI owns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureStage {
-    /// Reading/validating the SQL the user supplied (`--query`,
-    /// `--queries-file`, stdin) — before any network access.
     SqlInput,
-    /// Resolving the organization to operate in.
     OrgResolution,
-    /// Resolving the target service by name or id.
     ServiceResolution,
-    /// Sending a statement to the Query API (including waiting for a
-    /// just-provisioned endpoint to accept it).
     QueryRequest,
-    /// Identifying the caller's own API key (`whoami`) before binding it to
-    /// the query endpoint, including rejecting a caller that is not an API
-    /// key of the resolved organization (#1043).
+    /// Identifying the caller's API key via `whoami` before binding it to a query endpoint.
     Whoami,
-    /// Reading the service's existing query-endpoint configuration.
     EndpointGet,
-    /// Writing (upserting) the query-endpoint configuration.
     EndpointUpsert,
-    /// Streaming a statement's response body to stdout.
     ResponseStream,
 }
 
 impl FailureStage {
-    /// The wire value. Literal strings only, so this field can never carry
-    /// user data.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SqlInput => "sql_input",
@@ -81,7 +40,6 @@ impl FailureStage {
         }
     }
 
-    /// Every stage, for closed-vocabulary tests.
     #[cfg(test)]
     const ALL: &'static [Self] = &[
         Self::SqlInput,
@@ -95,35 +53,21 @@ impl FailureStage {
     ];
 }
 
-/// What kind of failure it was, derived from a typed error variant or from
-/// the failing operation — never from message text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
-    /// Local I/O: reading a queries file, writing to stdout, the credentials
-    /// file.
     Io,
-    /// The request never got an HTTP response (DNS, TLS, connect, reset).
+    /// No HTTP response received (DNS, TLS, connect, reset).
     Transport,
-    /// An HTTP 4xx that is not more specifically classified below.
     Http4xx,
-    /// An HTTP 5xx.
     Http5xx,
-    /// The service ran the request and rejected the SQL itself.
     SqlError,
-    /// The service is stopped, so it cannot answer queries at all.
     ServiceStopped,
-    /// A client- or server-side timeout, including waiting for a query
-    /// endpoint to become usable.
     Timeout,
-    /// HTTP 429.
     RateLimited,
-    /// Anything the code-owned boundaries cannot place — including a missing
-    /// required response field or an unusable local state.
     Other,
 }
 
 impl FailureKind {
-    /// The wire value. Literal strings only.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Io => "io",
@@ -152,29 +96,20 @@ impl FailureKind {
     ];
 }
 
-/// How far Query API credential provisioning had got when the run failed.
-/// This is the axis that separates "a query failed" from "a provisioning
-/// burst failed", which is what the concurrency reproduction in #450 could
-/// not tell apart.
+/// Query API credential provisioning progress at the time of failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProvisioningState {
-    /// The caller's own OAuth bearer token was used; no key provisioning is
-    /// possible on this path.
     Bearer,
-    /// The authenticated management API key was used directly.
     ManagementKey,
-    /// Provisioning was in flight: the caller's own API key was being bound
-    /// to the query endpoint.
+    /// Binding the caller's API key to the query endpoint was in flight.
     Provisioning,
-    /// The caller's own API key was bound to the query endpoint during this
-    /// run, and the query used it; no key was created (#1043).
+    /// Caller's existing API key was bound to the query endpoint during this run.
     BoundCallerKey,
-    /// Provisioning was required but `--no-auto-enable` forbade it.
+    /// Provisioning was needed but `--no-auto-enable` forbade it.
     Refused,
 }
 
 impl ProvisioningState {
-    /// The wire value. Literal strings only.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Bearer => "bearer",
@@ -195,22 +130,16 @@ impl ProvisioningState {
     ];
 }
 
-/// HTTP statuses that may be reported exactly. A status outside the list is
-/// dropped rather than sent: the list is the whole vocabulary of the field,
-/// so a proxy or gateway inventing a status can never widen it. The class is
-/// still readable from [`FailureKind`] (`http_4xx`/`http_5xx`/`rate_limited`/
-/// `timeout`), so dropping the exact value loses only precision.
+/// Allowlist of exact HTTP statuses sent in telemetry; anything else is
+/// dropped (its class remains in [`FailureKind`]).
 const REPORTABLE_STATUSES: &[u16] = &[
     206, 400, 401, 403, 404, 405, 408, 409, 413, 422, 429, 500, 501, 502, 503, 504,
 ];
 
-/// The status, if it is one this field is allowed to carry.
 pub fn bounded_status(status: u16) -> Option<u16> {
     REPORTABLE_STATUSES.contains(&status).then_some(status)
 }
 
-/// A failure kind plus its bounded HTTP status, as resolved at the boundary
-/// that converted a typed library error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiFailure {
     pub kind: FailureKind,
@@ -233,11 +162,8 @@ impl ApiFailure {
     }
 }
 
-/// Classify a library error from its **variant**, not its message.
-///
-/// This is the single place a `clickhouse_cloud_api::Error` becomes a
-/// category, so every cloud command inherits the same mapping by converting
-/// its errors through `CloudClient::convert_error`.
+/// Classify `clickhouse_cloud_api::Error` strictly by variant (never message
+/// text). Shared across Cloud commands via `CloudClient::convert_error`.
 pub fn classify_api_error(error: &clickhouse_cloud_api::Error) -> ApiFailure {
     use clickhouse_cloud_api::Error as E;
     match error {
@@ -251,23 +177,16 @@ pub fn classify_api_error(error: &clickhouse_cloud_api::Error) -> ApiFailure {
             FailureKind::Transport
         }),
         E::ServiceStopped => ApiFailure::new(FailureKind::ServiceStopped),
-        // The Query API gateway stopped waiting (#644). It is a timeout even
-        // though the transport succeeded, and the status is not invented: the
-        // variant is produced from an HTTP 500 and nothing else.
+        // Gateway query timeout arrives only as HTTP 500; classify as Timeout.
         E::QueryTimeout => ApiFailure::with_status(FailureKind::Timeout, 500),
-        // An idle service is normally handled by re-sending with the wake
-        // confirmation; if the error escapes anyway it is a state problem,
-        // not a transport or SQL one.
+        // Escaped idle errors (normally retried with wake confirmation) are state errors.
         E::ServiceIdle => ApiFailure::new(FailureKind::Other),
         E::Json(_) | E::AuthMismatch(_) => ApiFailure::new(FailureKind::Other),
-        // The library error is `#[non_exhaustive]`: a variant this build does
-        // not know is unclassified, never inspected through its message.
+        // `#[non_exhaustive]`: leave unknown variants unclassified rather than inspecting text.
         _ => ApiFailure::new(FailureKind::Other),
     }
 }
 
-/// Kind for a plain HTTP status. `408`/`504` are timeouts and `429` is rate
-/// limiting; everything else collapses to its class.
 pub(crate) fn status_kind(status: u16) -> FailureKind {
     match status {
         429 => FailureKind::RateLimited,
@@ -278,7 +197,6 @@ pub(crate) fn status_kind(status: u16) -> FailureKind {
     }
 }
 
-/// The first classified failure of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Record {
     stage: FailureStage,
@@ -286,9 +204,8 @@ struct Record {
     http_status: Option<u16>,
 }
 
-/// Everything the recorders accumulate for one process. Held behind a mutex
-/// in [`STATE`]; the methods are pure so they can be unit-tested on a local
-/// value with injected time, without touching the global.
+/// Per-process accumulated failure state; pure methods allow unit testing
+/// with injected time without touching [`STATE`].
 #[derive(Debug, Default)]
 struct State {
     record: Option<Record>,
@@ -298,8 +215,7 @@ struct State {
 }
 
 impl State {
-    /// First write wins: an inner boundary that knows the exact stage keeps
-    /// its classification even when an outer wrapper records a fallback.
+    /// First write wins so inner boundaries are not overwritten by outer fallbacks.
     fn record(&mut self, stage: FailureStage, failure: ApiFailure) {
         if self.record.is_none() {
             self.record = Some(Record {
@@ -310,8 +226,7 @@ impl State {
         }
     }
 
-    /// Latest wins: provisioning is a progression, so the state the run
-    /// reached is the interesting one.
+    /// Latest write wins as provisioning progresses.
     fn set_provisioning(&mut self, state: ProvisioningState) {
         self.provisioning = Some(state);
     }
@@ -324,8 +239,6 @@ impl State {
         self.span_start = Some(now);
     }
 
-    /// The wire view, or `None` when no failure was classified. Buckets are
-    /// computed here so the state never holds a formatted value.
     fn snapshot(&self, now: Instant) -> Option<Snapshot> {
         let record = self.record?;
         Some(Snapshot {
@@ -341,8 +254,6 @@ impl State {
     }
 }
 
-/// The classified failure as it goes on the wire: `&'static str` categories
-/// and a bounded status, nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Snapshot {
     pub failure_stage: &'static str,
@@ -353,8 +264,7 @@ pub struct Snapshot {
     pub duration_bucket: Option<&'static str>,
 }
 
-/// Retry attempts as a bucket, never an exact count: an exact count of a
-/// long-running loop is a fingerprint of one run, a bucket is a shape.
+/// Bucketed rather than exact to avoid fingerprinting individual runs.
 fn retry_bucket(retries: u32) -> &'static str {
     match retries {
         0 => "0",
@@ -366,9 +276,7 @@ fn retry_bucket(retries: u32) -> &'static str {
     }
 }
 
-/// How long the run took before it failed, bucketed. Distinguishes a fast
-/// rejection from a slow provisioning wait without timing any individual
-/// request.
+/// Bucketed to avoid exposing exact request timing.
 fn duration_bucket(elapsed: Duration) -> &'static str {
     match elapsed.as_millis() {
         0..250 => "lt_250ms",
@@ -380,9 +288,6 @@ fn duration_bucket(elapsed: Duration) -> &'static str {
     }
 }
 
-/// Process-wide recorded state. A `Mutex` rather than atomics so the record
-/// and its buckets stay one consistent value; the critical sections are a
-/// handful of field writes on an error path.
 static STATE: Mutex<State> = Mutex::new(State {
     record: None,
     provisioning: None,
@@ -390,9 +295,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     span_start: None,
 });
 
-/// Run `f` against the global state. A poisoned mutex is recovered from
-/// rather than propagated: telemetry classification must never turn a command
-/// failure into a panic.
+/// Recovers from a poisoned mutex so telemetry never turns a command error into a panic.
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut guard = STATE
         .lock()
@@ -400,29 +303,25 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(&mut guard)
 }
 
-/// Start the timing span the duration bucket is measured against. Called at
-/// the top of the operation being classified; before it is called, no
-/// duration is reported at all.
+/// Start the timing span for `duration_bucket` (omitted if never called).
 pub fn start_span() {
     with_state(|state| state.start_span(Instant::now()));
 }
 
-/// Record a classified failure at its owning boundary. First write wins.
+/// Record a classified failure at its owning boundary (first write wins).
 pub fn record(stage: FailureStage, failure: ApiFailure) {
     with_state(|state| state.record(stage, failure));
 }
 
-/// Note that the run reached a new provisioning state. Latest wins.
+/// Update the provisioning state (latest write wins).
 pub fn set_provisioning_state(state: ProvisioningState) {
     with_state(|current| current.set_provisioning(state));
 }
 
-/// Note one retry attempt (a wake re-send, a readiness probe).
 pub fn note_retry() {
     with_state(State::note_retry);
 }
 
-/// The classified failure for this process, if any was recorded.
 #[cfg(feature = "telemetry")]
 pub fn snapshot() -> Option<Snapshot> {
     let now = Instant::now();
@@ -433,8 +332,6 @@ pub fn snapshot() -> Option<Snapshot> {
 mod tests {
     use super::*;
 
-    /// Wire vocabularies are closed sets of literals, and each variant maps
-    /// to a distinct one — a dashboard can enumerate them.
     #[test]
     fn category_vocabularies_are_closed_and_distinct() {
         let stages: Vec<&str> = FailureStage::ALL.iter().map(|s| s.as_str()).collect();
@@ -533,8 +430,6 @@ mod tests {
                 FailureKind::Http5xx,
                 Some(503),
             ),
-            // A message that looks like a SQL error but arrives in the plain
-            // API variant is classified by the variant, not by the text.
             (
                 E::Api {
                     status: 404,
@@ -563,12 +458,8 @@ mod tests {
                 bounded_status(424),
             ),
             (E::ServiceIdle, FailureKind::Other, None),
-            // The gateway timeout is a timeout, classified from the variant
-            // and not from the 500 status it arrives with (#644).
             (E::QueryTimeout, FailureKind::Timeout, Some(500)),
             (E::AuthMismatch("nope".into()), FailureKind::Other, None),
-            // A status outside the allowlist keeps its class and drops the
-            // exact value.
             (
                 E::Api {
                     status: 418,
@@ -689,7 +580,6 @@ mod tests {
             FailureStage::EndpointUpsert,
             ApiFailure::with_status(FailureKind::Http5xx, 503),
         );
-        // An outer wrapper records a coarse fallback for the same failure.
         state.record(
             FailureStage::QueryRequest,
             ApiFailure::new(FailureKind::Other),
@@ -748,12 +638,8 @@ mod tests {
         }
     }
 
-    /// The global recorders are thin wrappers over the same state; prove the
-    /// wiring reaches a snapshot whose values stay inside the closed
-    /// vocabularies. Exact values are asserted on a local `State` above (the
-    /// semantics) and end-to-end in `telemetry_test.rs` (the wire), because
-    /// the global is process-wide and any other test in this binary may have
-    /// recorded first.
+    /// Asserts vocabulary membership rather than exact values because `STATE`
+    /// is process-wide and other tests in this binary may have recorded first.
     #[test]
     #[cfg(feature = "telemetry")]
     fn the_global_recorders_reach_the_snapshot() {

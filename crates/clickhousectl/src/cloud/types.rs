@@ -1,10 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Delete service success payload returned directly by the API without a result wrapper.
-///
-/// Fields the API omitted stay `None` and are omitted from `--json` output,
-/// matching the library-wide all-`Option` response policy — never fabricate a
-/// `0` status or empty request ID the server did not send.
+/// Delete confirmation payload carrying optional API status and request ID.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteResponse {

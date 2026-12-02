@@ -118,8 +118,7 @@ fn parse_org_private_endpoint_remove(value: &str) -> CloudResult<OrganizationPat
     })
 }
 
-/// Validate endpoint removals during clap parsing so incomplete endpoint
-/// identities fail as usage errors before credentials or networking are used.
+/// Clap `value_parser` to reject malformed removals before auth or network calls.
 pub(super) fn parse_org_private_endpoint_remove_arg(value: &str) -> Result<String, String> {
     parse_org_private_endpoint_remove(value)
         .map(|_| value.to_string())
@@ -247,7 +246,6 @@ pub(super) async fn quota_get(
     Ok(())
 }
 
-/// One page of a cursor-paginated list, printed as-is with `--json`.
 #[derive(serde::Serialize)]
 pub(super) struct CursorPage<T> {
     pub(super) result: Vec<T>,
@@ -277,7 +275,6 @@ pub(super) async fn org_notifications(
     Ok(())
 }
 
-/// Print the cursor of the next page, if there is one, for human output.
 pub(super) fn print_next_cursor(cursor: Option<&str>) -> CloudResult<()> {
     if let Some(cursor) = cursor {
         // JSON escaping keeps opaque tokens visible without suggesting shell execution.
@@ -578,13 +575,9 @@ pub(super) async fn org_usage(
     Ok(())
 }
 
-/// The longest inference usage report the API accepts, in days, both ends
-/// included.
+/// Maximum inclusive day span accepted by the inference usage API.
 const INFERENCE_USAGE_MAX_DAYS: i64 = 31;
 
-/// Check the inference usage window before any request: `--from-date` must not
-/// be after `--to-date`, and the inclusive range may span at most 31 days.
-/// Clap has already checked that both are calendar dates.
 pub(super) fn validate_inference_usage_window(from_date: &str, to_date: &str) -> CloudResult<()> {
     let parse = |flag: &str, value: &str| {
         jiff::civil::Date::strptime("%Y-%m-%d", value).map_err(|_| {
@@ -656,7 +649,6 @@ fn inference_usage_table(costs: &[InferenceUsageCostRecord]) -> String {
         .map(|cost| Row {
             date: or_absent(cost.date.as_deref()),
             provider: or_absent(cost.provider.as_deref()),
-            // Prefer the display name; the raw model ID is in --json.
             model: or_absent(
                 cost.model_name
                     .as_deref()
@@ -682,7 +674,6 @@ fn usage_entity_label(name: Option<&str>, id: Option<uuid::Uuid>) -> String {
 pub(super) mod tests {
     use super::*;
 
-    /// The endpoint keys a removal error names outside its quoted input.
     pub(in crate::cloud::organizations) fn missing_endpoint_keys(
         message: &str,
         value: &str,
@@ -756,7 +747,6 @@ pub(super) mod tests {
         for (from, to) in [
             ("2026-01-01", "2026-01-01"),
             ("2026-01-01", "2026-01-31"),
-            // Across a leap day and a year boundary.
             ("2024-02-01", "2024-03-02"),
             ("2025-12-15", "2026-01-14"),
         ] {
@@ -779,7 +769,6 @@ pub(super) mod tests {
                 crate::cloud::client::CloudErrorKind::Usage,
                 "{from} .. {to}"
             );
-            // The message names both flags and both values.
             for part in ["--from-date", "--to-date", from, to] {
                 assert!(error.message.contains(part), "{part}: {error}");
             }

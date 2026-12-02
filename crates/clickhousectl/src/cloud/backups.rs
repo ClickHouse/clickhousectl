@@ -1,7 +1,6 @@
 use super::permissions::{CONFIRM_SERVICE, Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("backup list", &[&op::BACKUP_GET_LIST])
         .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
@@ -526,9 +525,7 @@ fn build_backup_config_update_request(
         ));
     }
 
-    // Clearing is the one way out of the 24/48 hour period restriction, so it
-    // travels as an explicit `null` and is deliberately compatible with any
-    // period in the same call: the API applies the clear first.
+    // Send explicit `null` (`Some(None)`) when clearing; the API clears start time before validating the period.
     let backup_start_time = match (&options.backup_start_time, options.clear_backup_start_time) {
         (Some(time), _) => Some(Some(time.clone())),
         (None, true) => Some(None),
@@ -542,11 +539,8 @@ fn build_backup_config_update_request(
     })
 }
 
-/// A start time sent without a period is validated by the API against the
-/// *stored* period, which it keeps rather than defaulting. If that period is
-/// not 24 or 48 the PATCH fails with an opaque `BAD_REQUEST`, so check it
-/// first and name the flag that fixes it. An absent stored period is not a
-/// guess we get to make: proceed and let the API decide.
+/// Pre-check the stored period when setting `--backup-start-time` without `--backup-period-hours`:
+/// the API validates against the stored period and returns an opaque `BAD_REQUEST` if it isn't 24 or 48.
 fn check_stored_period_allows_start_time(stored_period_hours: Option<f64>) -> CloudResult<()> {
     match stored_period_hours {
         Some(period) if period != 24.0 && period != 48.0 => Err(CloudError::new(format!(
@@ -755,9 +749,7 @@ async fn backup_config_update(
     let request = build_backup_config_update_request(&options)?;
     let org_id = resolve_org_id(client).await?;
 
-    // Only a start time being *set* is measured against the stored period.
-    // Clearing one is exactly how a service escapes an incompatible period, so
-    // it must never be blocked by that check.
+    // Only check the stored period when setting a start time, not when clearing it.
     if matches!(request.backup_start_time, Some(Some(_)))
         && request.backup_period_in_hours.is_none()
     {
@@ -810,7 +802,6 @@ fn format_backup_created(value: Option<jiff::Timestamp>) -> String {
 }
 
 impl CloudClient {
-    /// Every snapshot of the service, read across all pages.
     pub async fn list_snapshots(
         &self,
         org_id: &str,
@@ -1231,7 +1222,6 @@ mod tests {
 
     #[test]
     fn rejects_non_hourly_or_out_of_range_backup_start_times() {
-        // The rejected value and the format to use instead.
         for value in ["2:00", "02:30", "24:00", "25:00", "02:000", "aa:00"] {
             let error = parse_backup_start_time(value).unwrap_err();
             assert!(error.contains(&format!("'{value}'")), "{value}: {error}");
@@ -1452,7 +1442,6 @@ mod tests {
             "test input",
         )
         .unwrap_err();
-        // The rejected provider, the field and every accepted provider.
         for identifier in ["\"S3\"", "bucketProvider", "AWS", "GCP", "AZURE"] {
             assert!(
                 unknown_provider.message.contains(identifier),
@@ -1473,11 +1462,6 @@ mod tests {
         assert!(contradictory_field.message.contains("bucketPath"));
     }
 
-    /// The exact PATCH body or error for each combination of period,
-    /// retention, start time and clear: an untouched start time is omitted,
-    /// a clear is an explicit `null` compatible with any period, and a start
-    /// time restricts an explicit period to 24 or 48. Each error names
-    /// exactly the conflicting flags.
     #[test]
     fn build_backup_config_update_request_sends_exact_bodies_or_names_the_conflict() {
         let options =
@@ -1568,7 +1552,6 @@ mod tests {
         for stored in [Some(24.0), Some(48.0), None] {
             check_stored_period_allows_start_time(stored).unwrap();
         }
-        // The stored period as stored, and both fixes as flags to pass.
         for (stored, shown) in [(12.0, " 12 "), (12.5, " 12.5 ")] {
             let error = check_stored_period_allows_start_time(Some(stored)).unwrap_err();
             for identifier in [

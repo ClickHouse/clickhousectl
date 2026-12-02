@@ -32,7 +32,6 @@ impl fmt::Display for Arch {
     }
 }
 
-/// Detected platform (OS + architecture)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Platform {
     pub os: Os,
@@ -40,7 +39,6 @@ pub struct Platform {
 }
 
 impl Platform {
-    /// Detects the current platform
     pub fn detect() -> Result<Self> {
         let os = match std::env::consts::OS {
             "macos" => Os::MacOS,
@@ -67,7 +65,6 @@ impl Platform {
         Ok(Platform { os, arch })
     }
 
-    /// builds.clickhouse.com platform path segment (e.g., "amd64", "macos-aarch64")
     pub fn builds_path(&self) -> &'static str {
         match (self.os, self.arch) {
             (Os::Linux, Arch::X86_64) => "amd64",
@@ -77,8 +74,7 @@ impl Platform {
         }
     }
 
-    /// packages.clickhouse.com arch string (e.g., "amd64", "arm64")
-    /// Only valid for Linux — macOS packages are not available
+    /// Linux-only (`packages.clickhouse.com` publishes no macOS packages).
     pub fn packages_arch(&self) -> Option<&'static str> {
         match (self.os, self.arch) {
             (Os::Linux, Arch::X86_64) => Some("amd64"),
@@ -87,8 +83,7 @@ impl Platform {
         }
     }
 
-    /// GitHub releases asset segment: the Linux tarball arch, or the macOS binary name after
-    /// `clickhouse-` (Intel macOS is the bare `clickhouse-macos`)
+    /// GitHub release asset suffix (Intel macOS uses bare `clickhouse-macos`).
     pub fn github_suffix(&self) -> &'static str {
         match (self.os, self.arch) {
             (Os::Linux, Arch::X86_64) => "amd64",
@@ -99,22 +94,14 @@ impl Platform {
     }
 }
 
-/// Where to download a ClickHouse binary from
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadSource {
-    /// builds.clickhouse.com — single binary, no extraction needed on any platform
-    Builds {
-        /// Version path segment: "master", "25.12", etc.
-        version_path: String,
-    },
-    /// packages.clickhouse.com — tgz tarball (Linux only)
+    Builds { version_path: String },
     Packages { channel: Channel, version: String },
-    /// GitHub releases — tgz (Linux) or bare binary (macOS)
     GitHub { version: String, channel: Channel },
 }
 
 impl DownloadSource {
-    /// Construct the full download URL for the given platform
     pub fn url(&self, platform: &Platform) -> String {
         match self {
             DownloadSource::Builds { version_path } => {
@@ -155,17 +142,15 @@ impl DownloadSource {
         }
     }
 
-    /// Whether this source downloads a tarball that needs extraction
     pub fn is_tarball(&self, platform: &Platform) -> bool {
         match self {
-            DownloadSource::Builds { .. } => false, // Always a single binary
-            DownloadSource::Packages { .. } => true, // Always a tgz
-            DownloadSource::GitHub { .. } => platform.os == Os::Linux, // tgz on Linux, binary on macOS
+            DownloadSource::Builds { .. } => false,
+            DownloadSource::Packages { .. } => true,
+            DownloadSource::GitHub { .. } => platform.os == Os::Linux,
         }
     }
 }
 
-/// Construct the HEAD-check URL for probing builds.clickhouse.com availability
 pub fn builds_probe_url(version_path: &str, platform: &Platform) -> String {
     format!(
         "https://builds.clickhouse.com/{}/{}/clickhouse",
@@ -178,12 +163,8 @@ pub fn builds_probe_url(version_path: &str, platform: &Platform) -> String {
 mod tests {
     use super::*;
 
-    // -- Platform detection --
-
     #[test]
     fn test_detect_platform() {
-        // Each variant displays as the `std::env::consts` name it is detected
-        // from, so this fails if detection maps a host to the wrong variant.
         let p = Platform::detect().unwrap();
         assert_eq!(p.os.to_string(), std::env::consts::OS);
         assert_eq!(p.arch.to_string(), std::env::consts::ARCH);
@@ -211,7 +192,6 @@ mod tests {
         for (platform, builds, packages, github) in [
             (LINUX_AMD64, "amd64", Some("amd64"), "amd64"),
             (LINUX_ARM64, "aarch64", Some("arm64"), "arm64"),
-            // macOS packages are not published.
             (MACOS_X86, "macos", None, "macos"),
             (MACOS_ARM64, "macos-aarch64", None, "macos-aarch64"),
         ] {
@@ -271,7 +251,6 @@ mod tests {
                 "https://packages.clickhouse.com/tgz/lts/clickhouse-common-static-24.8.6.70-arm64.tgz",
                 true,
             ),
-            // GitHub ships a tarball on Linux and a bare binary on macOS.
             (
                 github("25.12.5.44", Channel::Stable),
                 LINUX_AMD64,
@@ -297,7 +276,6 @@ mod tests {
                 tarball,
                 "{source:?} {platform:?}"
             );
-            // The availability probe checks exactly the URL a builds download fetches.
             if let DownloadSource::Builds { version_path } = &source {
                 assert_eq!(builds_probe_url(version_path, &platform), url);
             }

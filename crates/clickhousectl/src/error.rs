@@ -159,32 +159,22 @@ impl fmt::Display for StartupKind {
     }
 }
 
-/// Why a selected native binary cannot be launched, decided *before* the
-/// `exec()` handoff so the failure is an ordinary error rather than a censored
-/// telemetry handoff attempt (#471).
+/// Pre-`exec()` native-binary launch failure.
 ///
-/// A closed vocabulary, deliberately: the resulting message is this CLI's own
-/// text end to end (path plus one of these phrases plus remediation), which is
-/// what lets it render at parity in structured output instead of being redacted
-/// like [`Error::Exec`]'s foreign subprocess text.
+/// Kept as a closed vocabulary so structured output can render the CLI's own
+/// message verbatim (unlike [`Error::Exec`]'s foreign OS text) and telemetry
+/// records a real error instead of a censored `exec_attempt`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryLaunchProblem {
-    /// Nothing at the path (a build removed after version resolution).
     Missing,
-    /// A directory, device or socket where the binary should be.
     NotAFile,
-    /// A regular file with no execute bit for anyone.
     NotExecutable,
-    /// The path could not be inspected at all (permissions on a parent, …).
     Unreadable,
 }
 
 impl BinaryLaunchProblem {
-    /// The shell command that repairs the build, which depends on what is at
-    /// the path. `local install --force` renames a fresh binary over whatever
-    /// is there, which works for a missing or non-executable *file* but fails
-    /// with EISDIR when the path is a directory — that case has to go through
-    /// `local remove` first.
+    /// `local install --force` renames over a file but fails with `EISDIR` on a
+    /// directory, so [`Self::NotAFile`] must run `local remove` first.
     pub fn repair_command(&self, version: &str) -> String {
         match self {
             Self::NotAFile => {
@@ -391,7 +381,6 @@ impl fmt::Display for ProjectServerStateMissing {
 
 impl std::error::Error for ProjectServerStateMissing {}
 
-/// Why an unmarked project root is the current directory.
 pub(crate) const NO_PROJECT_FOUND: &str = "No `.clickhouse` project directory was found here or in a parent directory (`~/.clickhouse` is global, not a project); `clickhousectl local init` creates one.";
 
 #[derive(Error, Debug)]
@@ -399,9 +388,7 @@ pub enum Error {
     #[error("IO error: {0}")]
     Io(std::io::Error),
 
-    /// `CLICKHOUSECTL_PROJECT_DIR` was set to a directory that cannot be the
-    /// project root (#250). Raised inside `init::project_root`'s
-    /// `io::Result` and split out of [`Error::Io`] by `From`.
+    /// Split out of [`Error::Io`] by `From<std::io::Error>` when `CLICKHOUSECTL_PROJECT_DIR` is invalid.
     #[error(transparent)]
     InvalidProjectDir(crate::init::ProjectDirOverrideError),
 
@@ -445,8 +432,6 @@ pub enum Error {
         minimum: &'static str,
     },
 
-    /// `cloud clickhouse client` signs in with the native client's `--login`,
-    /// which older builds do not have.
     #[error(
         "ClickHouse client version '{version}' cannot sign in to ClickHouse Cloud with --login. Install ClickHouse {minimum} or newer with `clickhousectl local install latest`, then pass `--version <version>` or run `clickhousectl local use latest`."
     )]
@@ -463,33 +448,21 @@ pub enum Error {
     #[error("Version {0} is already installed")]
     VersionAlreadyInstalled(String),
 
-    /// `local install --binary` was given a file that is not a runnable
-    /// ClickHouse build (#129); nothing was installed. `reason` can carry the
-    /// file's own `--version` output, so JSON puts it in `details`.
+    /// `reason` may include the file's `--version` output, so JSON puts it in `details`.
     #[error("{path} is not a usable ClickHouse binary ({reason}); nothing was installed")]
     NotAClickHouseBinary { path: String, reason: String },
 
-    /// `local remove` was asked to delete a version that a running server was
-    /// started from. The blocking servers are named with their project root
-    /// because the check spans every project, not just the current directory:
-    /// deleting the binary breaks a server started elsewhere just as badly.
     #[error(
         "Version {version} is in use by running server(s), in this project or another: {servers}. \
          Stop them first (`clickhousectl local clickhouse stop --global <name>`), or pass --force to stop them and remove the version."
     )]
     VersionInUse { version: String, servers: String },
 
-    /// The process table could not be read, so which ClickHouse servers are
-    /// running is unknown. Kept apart from an empty result, which would be
-    /// mistaken for "nothing is running" (issue #1301).
+    /// Kept separate from an empty process list so scan failures are never
+    /// mistaken for "nothing is running".
     #[error("Could not scan running processes for ClickHouse servers: {0}")]
     ProcessScan(#[source] std::io::Error),
 
-    /// `local remove` was asked to delete the version named by the
-    /// `~/.clickhouse/default` marker. Removing it clears that marker and the
-    /// global `~/.local/bin/clickhouse` symlink, and the deleted build is not
-    /// always re-downloadable (builds.clickhouse.com does not serve every exact
-    /// build), so the default is protected unless `--force` is passed.
     #[error(
         "Version {version} is the current default (~/.clickhouse/default) and is linked as ~/.local/bin/clickhouse; removing it would clear both, and the exact build may not be re-downloadable.\n\
          Switch the default first with `{recovery_command}`, or pass --force to remove it and clear the default marker and the global symlink."
@@ -512,17 +485,13 @@ pub enum Error {
     #[error("Download failed: {0}")]
     Download(String),
 
-    /// `update` could not determine the latest release. Not a download
-    /// failure: `update --check` downloads nothing. `failure` is classified
-    /// from the request that failed, never from `message` (#1312).
+    /// `failure` is classified from the failed request, not parsed from `message`.
     #[error("{message}")]
     UpdateCheck {
         message: String,
         failure: crate::failure::FailureKind,
     },
 
-    /// `update` refused to replace a binary that a package manager installed
-    /// and tracks; `command` is that manager's upgrade command (#1305).
     #[error(
         "clickhousectl was installed with {manager}, which manages its files, so `update` will not replace it.\nUpgrade with `{command}`."
     )]
@@ -531,8 +500,6 @@ pub enum Error {
         command: &'static str,
     },
 
-    /// `update` downloaded a release archive that its release's `SHA256SUMS`
-    /// does not vouch for, and replaced nothing (#1307).
     #[error("Release archive verification failed: {0}")]
     ArchiveVerification(String),
 
@@ -566,12 +533,7 @@ pub enum Error {
     #[error("Failed to execute ClickHouse: {0}")]
     Exec(String),
 
-    /// The selected native binary cannot be launched, detected before the
-    /// `exec()` handoff (#471). Also self-composed — see
-    /// [`BinaryLaunchProblem`] — so it renders in full, unlike
-    /// [`Error::Exec`], which reports what the OS said when a launch that
-    /// looked viable still failed. The repair is reason-specific — see
-    /// [`BinaryLaunchProblem::repair_command`].
+    /// Pre-`exec()` launch failure; see [`BinaryLaunchProblem`].
     #[error(
         "ClickHouse build {version} cannot be launched: {problem} ({path})\nReinstall it with `{}`",
         problem.repair_command(version)
@@ -588,15 +550,11 @@ pub enum Error {
     #[error("Could not find a free {0} port")]
     PortUnavailable(PortKind),
 
-    /// A stopped Postgres container keeps the host port it was created with,
-    /// so a resume cannot move to another port (#1227).
     #[error(
         "Postgres port {port} stored for server '{name}' is already in use; a resume keeps its stored port, so free port {port} and start the server again"
     )]
     PostgresResumePortInUse { name: String, port: u16 },
 
-    /// Docker started the container without publishing its host port, so the
-    /// stored port would point at whatever else holds it (#1227).
     #[error(
         "Docker started Postgres server '{name}' without publishing port {port}, so it was stopped; free port {port} and start the server again"
     )]
@@ -617,8 +575,7 @@ pub enum Error {
         details: String,
     },
 
-    /// Postgres failure text clickhousectl does not control (currently the OS
-    /// error from a failed `psql` exec). Summarized in structured output.
+    /// Foreign Postgres/OS failure text (summarized in JSON; see [`Error::PostgresUsage`]).
     #[error("Postgres error: {0}")]
     Postgres(String),
 
@@ -633,9 +590,7 @@ pub enum Error {
     #[error("could not read SQL input: {0}")]
     SqlInputRead(#[source] std::io::Error),
 
-    /// A Postgres validation or state error whose text clickhousectl composes
-    /// itself, including its recovery guidance. Kept separate from
-    /// [`Error::Postgres`] so structured output can render it verbatim.
+    /// Self-composed Postgres error rendered verbatim in JSON (unlike [`Error::Postgres`]).
     #[error("Postgres error: {0}")]
     PostgresUsage(String),
 
@@ -674,9 +629,6 @@ pub enum Error {
     #[error("{0}")]
     ManagedClient(ManagedClientError),
 
-    /// A name was omitted and this project has several servers of the engine,
-    /// none named `default` (#1064). `usage` is the command with a `<name>`
-    /// placeholder.
     #[error(
         "No server name was provided and none of this project's {} servers is named `default` (available: {}). Pass a name with `{usage}`.",
         engine.label(),
@@ -688,10 +640,7 @@ pub enum Error {
         usage: &'static str,
     },
 
-    /// `clickhouse stop --global <name>` matched running servers in more than one
-    /// project, so `--project` is needed to pick one. Self-composed guidance
-    /// (the project roots come from process discovery, not foreign output), so
-    /// structured output renders it verbatim.
+    /// Self-composed guidance from process discovery; rendered verbatim in JSON.
     #[error(
         "Server '{name}' exists in multiple projects: {projects}. Use --project to specify which one."
     )]
@@ -764,14 +713,11 @@ pub enum Error {
         source: std::io::Error,
     },
 
-    /// A Cloud runtime failure with its machine-readable detail (#644).
-    ///
-    /// Human mode prints the detail's own message, so the two modes never
-    /// disagree; `--json` emits the detail instead of the prose.
+    /// Cloud runtime failure carrying structured JSON detail; human mode prints
+    /// `.0.message` so both output modes stay aligned.
     #[error("{}", .0.message)]
     CloudDetailed(Box<crate::cloud::output::CloudErrorDetail>),
 
-    /// A clap usage failure found while reading command inputs.
     #[error(transparent)]
     Usage(Box<clap::Error>),
 
@@ -784,8 +730,6 @@ pub enum Error {
     #[error("{0}")]
     Skills(String),
 
-    /// `feedback` could not deliver the message (network, timeout, or a
-    /// rejection by the feedback service).
     #[cfg(feature = "feedback")]
     #[error("{0}")]
     Feedback(String),
@@ -801,8 +745,7 @@ pub enum Error {
     )]
     InvalidConfigName(String),
 
-    /// `udf.json` is not JSON at all. Structured output keeps the path and
-    /// position in its own message and carries serde's text in `details`.
+    /// JSON keeps the path and line/column in `message` and puts serde's text in `details`.
     #[error("UDF definition '{}' is not valid JSON: {source}", path.display())]
     UdfDefinitionParse {
         path: PathBuf,
@@ -810,18 +753,13 @@ pub enum Error {
         source: serde_json::Error,
     },
 
-    /// `udf.json` parsed but fails the shared shape check or the local typed
-    /// schema. Self-composed guidance, rendered verbatim.
+    /// Self-composed validation guidance, rendered verbatim in JSON.
     #[error("UDF definition '{}' is invalid: {reason}", path.display())]
     UdfDefinitionInvalid { path: PathBuf, reason: String },
 
-    /// The UDF source directory cannot be deployed: missing, missing its
-    /// definition or entrypoint, or containing a symbolic link.
     #[error("UDF source directory '{}' {reason}", path.display())]
     UdfSourceInvalid { path: PathBuf, reason: String },
 
-    /// A path the server's `sh -c` command must carry contains a single
-    /// quote or is not UTF-8. `role` names which path it is.
     #[error(
         "{} '{}' contains a single quote or invalid UTF-8, which the server's shell command \
          cannot carry; {}",
@@ -837,15 +775,11 @@ pub enum Error {
     #[error("{0}")]
     UdfInterpreterNotFound(String),
 
-    /// The local server answered a UDF query with an error. The details are
-    /// ClickHouse's response text, which structured output keeps out of
-    /// `message` and carries in `details`.
+    /// `details` is ClickHouse's response text, placed in JSON `details` rather than `message`.
     #[error("ClickHouse server '{server}' rejected the query: {details}")]
     UdfQueryFailed { server: String, details: String },
 
-    /// The local server's HTTP port did not answer a UDF statement. The
-    /// details are the HTTP client's text, which structured output carries in
-    /// `details` rather than `message`.
+    /// `details` is the HTTP client error, placed in JSON `details` rather than `message`.
     #[error("Could not reach server '{server}' on port {port}: {details}")]
     UdfServerUnreachable {
         server: String,
@@ -853,8 +787,6 @@ pub enum Error {
         details: String,
     },
 
-    /// `deploy` found no `<parent>/<name>/`. `scaffold_here` is true when
-    /// `parent` is where `local udf init` scaffolds, so init creates it.
     #[error("UDF source directory '{}' {}", path.display(), udf_source_missing_reason(name, *scaffold_here))]
     UdfSourceMissing {
         path: PathBuf,
@@ -862,12 +794,8 @@ pub enum Error {
         scaffold_here: bool,
     },
 
-    /// The named server has neither metadata nor a data directory in the
-    /// project. `local udf` never creates servers. `project_has_state` is true
-    /// when `project_dir` is a project (a `.clickhouse/` marker was found) or
-    /// holds the `clickhouse/` scaffold, so starting the server there is the
-    /// remedy; otherwise no project was found from the current directory, and
-    /// `clickhouse start` would begin a new one there.
+    /// `project_has_state` is true when `project_dir` is a project or holds
+    /// `clickhouse/`, controlling whether remediation suggests starting the server there.
     #[error("{}", udf_server_not_found_message(name, project_dir, *project_has_state))]
     UdfServerNotFound {
         name: String,
@@ -875,20 +803,15 @@ pub enum Error {
         project_has_state: bool,
     },
 
-    /// `local udf reload` needs a running server. Unlike
-    /// [`Error::ServerNotRunning`], the name is always a ClickHouse server, so
-    /// the remedy names `local clickhouse start`.
+    /// Separate from [`Error::ServerNotRunning`] because the target is always a ClickHouse server.
     #[error(
         "Server '{0}' is not running; start it with `clickhousectl local clickhouse start {0}`"
     )]
     UdfServerNotRunning(String),
 
-    /// Native UDFs are Linux amd64/arm64 binaries; this host cannot run them.
     #[error("{0}")]
     UdfRuntimeUnsupported(String),
 
-    /// A running server accepted the files but never listed the function.
-    /// Names the log file, never its contents.
     #[error(
         "UDF {name} was deployed to server {server} but ClickHouse did not load it; the reason is in {}",
         log_path.display()
@@ -897,27 +820,16 @@ pub enum Error {
         name: String,
         server: String,
         log_path: PathBuf,
-        /// The `local udf deploy` command that reruns this deployment.
         deploy_command: String,
     },
 
-    /// The running server rejected a function reload after a deployment, and
-    /// `name` is broken or could not be confirmed to run its new definition.
-    /// The files stay deployed. ClickHouse loads each function file on its
-    /// own, so other functions still load, but every later reload on the
-    /// server fails until the broken function is fixed or removed. `blocking`
-    /// names the deployed functions found broken, which need not include
-    /// `name`; empty when it could not tell. `details` is ClickHouse's response text, which
-    /// structured output carries in `details` rather than `message`.
+    /// Post-deploy reload failure; deployed files remain on disk and `details`
+    /// carries ClickHouse's response text for JSON output.
     #[error("{}\nClickHouse error: {}", udf_rejected_message(.0), .0.details)]
     UdfRejected(Box<UdfRejection>),
 
-    /// A function reload was rejected because a deployed function is broken:
-    /// the one after `remove` deleted `removed`'s files, or a `reload` with no
-    /// target (`removed` is `None`). `blocking` names the broken functions
-    /// when ClickHouse identified them. `details` is ClickHouse's response
-    /// text, which structured output carries in `details` rather than
-    /// `message`.
+    /// Reload failure after `remove` (`removed = Some(_)`) or bare `reload`
+    /// (`removed = None`); `details` carries ClickHouse's response text for JSON output.
     #[error(
         "{}\nClickHouse error: {details}",
         udf_reload_blocked_message(.removed.as_deref(), .server, .blocking)
@@ -936,9 +848,7 @@ pub enum Error {
     #[allow(clippy::enum_variant_names)]
     DockerError(String),
 
-    /// A container name held by a container clickhousectl does not manage.
-    /// Kept separate from [`Error::DockerError`], whose payload is daemon text,
-    /// so structured output can render this self-composed guidance verbatim.
+    /// Kept separate from [`Error::DockerError`] so JSON renders this self-composed guidance verbatim.
     #[error(
         "Docker error: container '{0}' already exists but is not managed by clickhousectl. \
          Remove it manually or pick a different name."
@@ -987,8 +897,7 @@ fn udf_server_not_found_message(name: &str, project_dir: &Path, project_has_stat
     }
 }
 
-/// The self-composed JSON message of [`Error::UdfDefinitionParse`]: the file
-/// and, when serde knows it, the position. Serde's own text goes to `details`.
+/// Self-composed JSON `message` for [`Error::UdfDefinitionParse`] (serde's text goes to `details`).
 pub(crate) fn udf_definition_parse_message(path: &Path, source: &serde_json::Error) -> String {
     let path = path.display();
     match source.line() {
@@ -1000,13 +909,9 @@ pub(crate) fn udf_definition_parse_message(path: &Path, source: &serde_json::Err
     }
 }
 
-/// Which path of a `python3.11` UDF's shell command [`Error::UdfPathUnquotable`]
-/// is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UdfCommandPath {
-    /// The Python interpreter, from `--python` or `PATH`.
     Interpreter,
-    /// `main.py` as copied under the server's `.clickhouse/` data directory.
     StagedScript,
 }
 
@@ -1026,17 +931,14 @@ impl UdfCommandPath {
     }
 }
 
-/// The payload of [`Error::UdfRejected`], boxed to keep [`Error`] small.
+/// The payload of [`Error::UdfRejected`], boxed to keep [`enum@Error`] small.
 #[derive(Debug)]
 pub struct UdfRejection {
     pub name: String,
     pub server: String,
     pub source_dir: PathBuf,
-    /// The `local udf deploy` command that reruns this deployment.
     pub deploy_command: String,
-    /// Deployed functions ClickHouse reported as broken; empty when unknown.
     pub blocking: Vec<String>,
-    /// ClickHouse's response text.
     pub details: String,
 }
 
@@ -1072,8 +974,6 @@ pub(crate) fn udf_rejected_message(rejection: &UdfRejection) -> String {
         );
     }
     match blocking.first() {
-        // Only a server without per-function load status leaves `name`
-        // loaded but unconfirmed.
         Some(culprit) => format!(
             "ClickHouse rejected the function reload on server {server} because {} broken. \
              UDF {name} is deployed and loaded, but this server (ClickHouse before 26.2) does \
@@ -1125,7 +1025,6 @@ pub(crate) fn udf_reload_blocked_message(
     }
 }
 
-/// "UDF a" or "UDFs a, b".
 fn udf_names(names: &[String]) -> String {
     match names {
         [one] => format!("UDF {one}"),
@@ -1133,7 +1032,6 @@ fn udf_names(names: &[String]) -> String {
     }
 }
 
-/// "UDF a is" or "UDFs a, b are".
 fn udf_names_verb(names: &[String]) -> String {
     match names {
         [_] => format!("{} is", udf_names(names)),
@@ -1247,7 +1145,6 @@ mod tests {
             available: "26.2.20.4".into(),
         };
 
-        // The message names the missing build, the nearest one and the retry.
         let message = error.to_string();
         for required in [
             "26.2.8.7",
@@ -1281,7 +1178,6 @@ mod tests {
             ),
         };
 
-        // The path, then the io error's own text.
         let message = error.to_string();
         assert!(
             message.contains("'/read-only/clickhouse/versions'"),

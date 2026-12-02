@@ -150,10 +150,8 @@ impl ClickPipeLifecycleCommand {
         }
     }
 
-    /// `next` for the accepted state change: poll `clickpipe get` for `state`
-    /// (#1162). A stopped CDC pipe reports `Paused`; a one-off load that
-    /// finishes after the request reports `Completed`. A start answered with
-    /// `Completed` never gets here: `not_applied_in` rejects it.
+    /// Poll target for an accepted state change: CDC pipes settle in `Paused`,
+    /// and one-off loads may transition directly to `Completed`.
     fn next(self, org_id: &str, service_id: &str, clickpipe_id: &str) -> NextStep {
         use clickhouse_cloud_api::models::ClickPipeState::*;
         let poll = NextStep::poll(
@@ -168,15 +166,10 @@ impl ClickPipeLifecycleCommand {
         }
     }
 
-    /// Whether `state`, returned by an accepted request, shows the request
-    /// was not applied (#1228). A start that reaches a CDC pipe still
-    /// `Pausing`, or one that has only just reached `Paused`, is answered with
-    /// that state and then dropped; an applied start answers `Running`. Only
-    /// start: a resync answered with `Paused` is applied. `Stopped` and
-    /// `Stopping` are not included: streaming and object-storage pipes halt in
-    /// `Stopped`, and no start answered with either has been seen dropped.
-    /// A start on a `Completed` pipe is accepted and has no effect (#926): it
-    /// does not re-run the pipe, which stays `Completed`.
+    /// Detect accepted `start` responses that the API silently ignores: a CDC pipe
+    /// still `Pausing` or just `Paused` drops the start (an applied start returns
+    /// `Running`), and a `Completed` pipe stays `Completed`. `resync` and
+    /// `Stopped`/`Stopping` pipes do not exhibit this behavior.
     fn not_applied_in(self, state: Option<&clickhouse_cloud_api::models::ClickPipeState>) -> bool {
         use clickhouse_cloud_api::models::ClickPipeState::{Completed, Paused, Pausing};
         matches!(self, Self::Start) && matches!(state, Some(Pausing | Paused | Completed))
@@ -294,17 +287,16 @@ pub(super) async fn clickpipe_scale(
     Ok(())
 }
 
-/// The API sets CPU and memory together: an omitted field reads as 0 and
-/// fails the fixed ratio check (#1242), so both flags are required.
+/// The API treats an omitted CPU or memory field as 0 and fails its ratio
+/// check, so both values are always required together.
 #[derive(Debug, PartialEq)]
 pub(super) struct CdcScalingValues {
     pub(super) cpu_millicores: u32,
     pub(super) memory_gb: f64,
 }
 
-/// `next` for an accepted CDC scaling change, which applies in the background
-/// while the PATCH response still shows the old allocation (#1162). CPU and
-/// memory change together, so the requested CPU confirms both.
+/// CDC scaling applies asynchronously (PATCH returns the old allocation).
+/// CPU and memory update together, so polling `replicaCpuMillicores` confirms both.
 fn cdc_scaling_next(org_id: &str, service_id: &str, values: &CdcScalingValues) -> NextStep {
     let args = ["clickpipe", "cdc-scaling", "get", service_id];
     NextStep::poll(&args, org_id, "replicaCpuMillicores")
@@ -390,7 +382,6 @@ mod tests {
         assert_names, assert_rejected, clickpipe_parse_error, names_word, parse_clickpipe,
     };
 
-    /// Start and the CPU field are the subprocess tests.
     #[test]
     fn clickpipe_stop_and_resync_next_name_their_end_states() {
         let stop = ClickPipeLifecycleCommand::Stop.next("org", "svc", "pipe");
@@ -405,8 +396,6 @@ mod tests {
         );
     }
 
-    /// A start answered with `Completed` has no effect (#926); a resync that
-    /// finishes as `Completed` is still applied.
     #[test]
     fn only_a_start_answered_with_completed_is_not_applied() {
         use clickhouse_cloud_api::models::ClickPipeState::Completed;
@@ -581,7 +570,6 @@ mod tests {
 
     #[test]
     fn cdc_scaling_update_requires_both_values_and_enforces_schema_ranges() {
-        // The API reads an omitted value as 0, so one flag alone is a usage error (#1242).
         assert_rejected(&["cdc-scaling", "update", "svc-1"]);
         assert_rejected(&["cdc-scaling", "update", "svc-1", "--cpu-millicores", "1000"]);
         assert_rejected(&["cdc-scaling", "update", "svc-1", "--memory-gb", "4"]);
@@ -607,7 +595,6 @@ mod tests {
                 value,
             ]);
         }
-        // Both ends of each range are accepted.
         for (cpu, memory) in [(1000, 4.0), (32000, 128.0)] {
             let ClickPipeCommands::CdcScaling {
                 command:
@@ -652,7 +639,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
         assert_names(&error.message, &["--memory-gb", "--cpu-millicores"]);
-        // The user's CPU value and the memory it requires.
         assert!(names_word(&error.message, "2000"), "{}", error.message);
         assert!(names_word(&error.message, "8"), "{}", error.message);
     }
