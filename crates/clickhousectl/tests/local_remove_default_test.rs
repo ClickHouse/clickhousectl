@@ -6,6 +6,8 @@
 //! refused (exit 1, nothing deleted) unless `--force` is passed, and that both
 //! human and `--json` output carry the same facts.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};

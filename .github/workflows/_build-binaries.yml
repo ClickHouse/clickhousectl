@@ -18,7 +18,7 @@ on:
         type: string
         default: ""
       linux_only:
-        description: "Build only Linux archives; macOS is built by the signing workflow's producer"
+        description: "Skip macOS archives (macOS is built by the signing workflow's producer); builds Linux and Windows"
         required: false
         type: boolean
         default: false
@@ -32,7 +32,14 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.target }}
-    runs-on: ${{ endsWith(matrix.target, '-linux-musl') && 'ubuntu-latest' || 'macos-latest' }}
+    runs-on: >-
+      ${{ endsWith(matrix.target, '-linux-musl') && 'ubuntu-latest'
+      || matrix.target == 'x86_64-pc-windows-msvc' && 'windows-latest'
+      || matrix.target == 'aarch64-pc-windows-msvc' && 'windows-11-arm'
+      || 'macos-latest' }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -41,9 +48,16 @@ jobs:
           - aarch64-unknown-linux-musl
           - x86_64-apple-darwin
           - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
         exclude:
           - target: ${{ inputs.linux_only && 'x86_64-apple-darwin' || '' }}
           - target: ${{ inputs.linux_only && 'aarch64-apple-darwin' || '' }}
+    env:
+      TARGET: ${{ matrix.target }}
+      USE_CROSS: ${{ endsWith(matrix.target, '-linux-musl') }}
+      ARCHIVE_EXT: ${{ endsWith(matrix.target, '-windows-msvc') && 'zip' || 'tar.gz' }}
+      BIN_EXT: ${{ endsWith(matrix.target, '-windows-msvc') && '.exe' || '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,8 +77,6 @@ jobs:
         env:
           EXPERIMENTAL: ${{ inputs.experimental }}
           CLICKHOUSECTL_EXPERIMENTAL_VERSION: ${{ inputs.experimental_version }}
-          TARGET: ${{ matrix.target }}
-          USE_CROSS: ${{ endsWith(matrix.target, '-linux-musl') }}
         run: |
           if [ "$EXPERIMENTAL" = "true" ]; then
             if [ -z "$CLICKHOUSECTL_EXPERIMENTAL_VERSION" ] || ! printf '%s' "$CLICKHOUSECTL_EXPERIMENTAL_VERSION" | grep -q "experimental"; then
@@ -104,33 +116,62 @@ jobs:
         env:
           EXPERIMENTAL: ${{ inputs.experimental }}
           EXPERIMENTAL_VERSION: ${{ inputs.experimental_version }}
-          TARGET: ${{ matrix.target }}
         run: |
-          binary="target/${TARGET}/release/clickhousectl"
-          if grep -q CLICKHOUSECTL_DEBUG_LOG "$binary"; then
+          binary="target/${TARGET}/release/clickhousectl${BIN_EXT}"
+          if grep -aq CLICKHOUSECTL_DEBUG_LOG "$binary"; then
             echo "::error::Release binary contains the debug-log feature" >&2
             exit 1
           fi
           if [ "$EXPERIMENTAL" = "true" ]; then
-            if ! grep -q CLICKHOUSECTL_EXPERIMENTAL_BUILD "$binary"; then
+            if ! grep -aq CLICKHOUSECTL_EXPERIMENTAL_BUILD "$binary"; then
               echo "::error::Experimental binary is missing CLICKHOUSECTL_EXPERIMENTAL_BUILD marker" >&2
               exit 1
             fi
-            if ! grep -qF "$EXPERIMENTAL_VERSION" "$binary"; then
+            if ! grep -aqF "$EXPERIMENTAL_VERSION" "$binary"; then
               echo "::error::Experimental binary does not embed version '${EXPERIMENTAL_VERSION}'" >&2
               exit 1
             fi
           else
-            if grep -q CLICKHOUSECTL_EXPERIMENTAL_BUILD "$binary"; then
+            if grep -aq CLICKHOUSECTL_EXPERIMENTAL_BUILD "$binary"; then
               echo "::error::Standard release binary contains the experimental feature" >&2
               exit 1
             fi
           fi
 
-      - name: Package archive
+      - name: Smoke test Windows binary
+        if: endsWith(matrix.target, '-windows-msvc')
+        env:
+          EXPERIMENTAL: ${{ inputs.experimental }}
+          EXPERIMENTAL_VERSION: ${{ inputs.experimental_version }}
+        run: |
+          binary="target/${TARGET}/release/clickhousectl.exe"
+          version_out=$("$binary" --version)
+          echo "$version_out"
+          if [ "$EXPERIMENTAL" = "true" ]; then
+            printf '%s\n' "$version_out" | grep -qF "$EXPERIMENTAL_VERSION"               || { echo "::error::expected --version to contain ${EXPERIMENTAL_VERSION}, got: ${version_out}"; exit 1; }
+          else
+            if printf '%s\n' "$version_out" | grep -qi "experimental"; then
+              echo "::error::standard release --version unexpectedly mentions experimental: ${version_out}" >&2
+              exit 1
+            fi
+          fi
+          help_out=$("$binary" --help)
+          if printf '%s\n' "$help_out" | grep -Eq '^[[:space:]]+local[[:space:]]'; then
+            echo "::error::Windows --help must not list local subcommand" >&2
+            exit 1
+          fi
+          set +e
+          local_out=$("$binary" local status 2>&1)
+          status=$?
+          set -e
+          echo "$local_out"
+          [ "$status" -ne 0 ] || { echo "::error::expected local status to fail on Windows"; exit 1; }
+          printf '%s\n' "$local_out" | grep -q "WSL"             || { echo "::error::expected WSL guidance in local status output, got: ${local_out}"; exit 1; }
+
+      - name: Package archive (Unix)
+        if: ${{ !endsWith(matrix.target, '-windows-msvc') }}
         env:
           ARCHIVE_TAG: ${{ inputs.archive_tag }}
-          TARGET: ${{ matrix.target }}
         run: |
           DIR="clickhousectl-${TARGET}-${ARCHIVE_TAG}"
           mkdir "$DIR"
@@ -141,11 +182,34 @@ jobs:
           cp LICENSE "$DIR/"
           tar -czf "${DIR}.tar.gz" "$DIR"
 
+      - name: Package archive (Windows)
+        if: endsWith(matrix.target, '-windows-msvc')
+        shell: pwsh
+        env:
+          ARCHIVE_TAG: ${{ inputs.archive_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "clickhousectl-$env:TARGET-$env:ARCHIVE_TAG"
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item "target/$env:TARGET/release/clickhousectl.exe" "$dir/clickhousectl.exe"
+          Copy-Item "LICENSE" "$dir/LICENSE"
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Join-Path (Get-Location) "$dir.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath }
+          $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+          try {
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "$dir/clickhousectl.exe"), "$dir/clickhousectl.exe", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "$dir/LICENSE"), "$dir/LICENSE", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+          } finally {
+            $zip.Dispose()
+          }
+
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: clickhousectl-${{ matrix.target }}-${{ inputs.archive_tag }}
-          path: clickhousectl-${{ matrix.target }}-${{ inputs.archive_tag }}.tar.gz
+          path: clickhousectl-${{ matrix.target }}-${{ inputs.archive_tag }}.${{ env.ARCHIVE_EXT }}
 
   smoke-test:
     name: Smoke test (${{ matrix.distro }})
@@ -183,26 +247,15 @@ jobs:
 
       - name: Run smoke test in ${{ matrix.distro }}
         run: |
-          version_out=$(docker run --rm \
-            -e DO_NOT_TRACK=1 \
-            -v "${BIN_PATH}:/usr/local/bin/clickhousectl:ro" \
-            ${{ matrix.distro }} \
-            sh -c 'clickhousectl --version && clickhousectl --help >/dev/null')
+          version_out=$(docker run --rm             -e DO_NOT_TRACK=1             -v "${BIN_PATH}:/usr/local/bin/clickhousectl:ro"             ${{ matrix.distro }}             sh -c 'clickhousectl --version && clickhousectl --help >/dev/null')
           echo "$version_out"
           if [ "$EXPERIMENTAL" = "true" ]; then
-            printf '%s\n' "$version_out" | grep -qF "$EXPERIMENTAL_VERSION" \
-              || { echo "::error::expected --version to contain ${EXPERIMENTAL_VERSION}, got: ${version_out}"; exit 1; }
+            printf '%s\n' "$version_out" | grep -qF "$EXPERIMENTAL_VERSION"               || { echo "::error::expected --version to contain ${EXPERIMENTAL_VERSION}, got: ${version_out}"; exit 1; }
             # Prove `update --check` is inert offline in experimental builds.
-            update_out=$(docker run --rm --network=none \
-              -e DO_NOT_TRACK=1 \
-              -v "${BIN_PATH}:/usr/local/bin/clickhousectl:ro" \
-              ${{ matrix.distro }} \
-              clickhousectl update --check --json)
+            update_out=$(docker run --rm --network=none               -e DO_NOT_TRACK=1               -v "${BIN_PATH}:/usr/local/bin/clickhousectl:ro"               ${{ matrix.distro }}               clickhousectl update --check --json)
             echo "$update_out"
-            printf '%s\n' "$update_out" | grep -q '"action": "up_to_date"' \
-              || { echo "::error::expected inert up_to_date response, got: ${update_out}"; exit 1; }
-            printf '%s\n' "$update_out" | grep -qF "$EXPERIMENTAL_VERSION" \
-              || { echo "::error::expected experimental version in update output, got: ${update_out}"; exit 1; }
+            printf '%s\n' "$update_out" | grep -q '"action": "up_to_date"'               || { echo "::error::expected inert up_to_date response, got: ${update_out}"; exit 1; }
+            printf '%s\n' "$update_out" | grep -qF "$EXPERIMENTAL_VERSION"               || { echo "::error::expected experimental version in update output, got: ${update_out}"; exit 1; }
           else
             if printf '%s\n' "$version_out" | grep -qi "experimental"; then
               echo "::error::standard release --version unexpectedly mentions experimental: ${version_out}" >&2

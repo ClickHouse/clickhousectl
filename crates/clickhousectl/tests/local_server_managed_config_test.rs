@@ -13,6 +13,8 @@
 //! --test local_server_managed_config_test -- --ignored` uses
 //! `~/.clickhouse/versions/<version>/clickhouse`.
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

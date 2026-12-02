@@ -27,7 +27,7 @@ fn udf_test_command(
     }
     let mut cmd = Command::new(clickhousectl_binary());
     cmd.isolated_env();
-    cmd.env("HOME", home)
+    cmd.isolated_home(home)
         .env("DO_NOT_TRACK", "1")
         // Waits poll the service; skip the shipped 5 s gap between polls.
         .env("CHCTL_UDF_POLL_INTERVAL_MS", "100")
@@ -823,8 +823,14 @@ async fn udf_version_create_name_archives_native_layout_and_drops_the_name() {
 async fn udf_directory_problems_report_local_udf_codes() {
     let server = MockServer::start().await;
     let project = tempfile::tempdir().unwrap();
-    let symlinked = project_udf(project.path(), "symlinked", "python3.11");
-    std::os::unix::fs::symlink(symlinked.join("lib/helper.py"), symlinked.join("link.py")).unwrap();
+    let mut cases = Vec::new();
+    #[cfg(unix)]
+    {
+        let symlinked = project_udf(project.path(), "symlinked", "python3.11");
+        std::os::unix::fs::symlink(symlinked.join("lib/helper.py"), symlinked.join("link.py"))
+            .unwrap();
+        cases.push((vec!["create", "symlinked"], "udf_source_invalid"));
+    }
     let not_json = project_udf(project.path(), "not_json", "python3.11");
     std::fs::write(not_json.join("udf.json"), "{ not json").unwrap();
     let no_binary = project_udf(project.path(), "no_binary", "native");
@@ -832,8 +838,7 @@ async fn udf_directory_problems_report_local_udf_codes() {
 
     // Which problem gets which code is `udf_json_failures_carry_the_local_udf_codes`
     // and `package_source_dir_rejects_*`; one run per command reaches JSON.
-    for (args, code) in [
-        (vec!["create", "symlinked"], "udf_source_invalid"),
+    cases.extend([
         (
             vec!["version", "create", "not_json"],
             "udf_definition_invalid",
@@ -842,7 +847,8 @@ async fn udf_directory_problems_report_local_udf_codes() {
             vec!["deploy", "no_binary", "--service", "svc-1"],
             "udf_source_invalid",
         ),
-    ] {
+    ]);
+    for (args, code) in cases {
         let output = udf_test_command(&server, project.path(), false, true, &args)
             .output()
             .unwrap();
@@ -1669,7 +1675,7 @@ async fn udf_deploy_rejects_an_unknown_service_before_publishing() {
     let mut cmd = Command::new(clickhousectl_binary());
     cmd.isolated_env();
     let output = cmd
-        .env("HOME", home)
+        .isolated_home(home)
         .env("DO_NOT_TRACK", "1")
         .current_dir(project.path())
         .args(["cloud", "--url", &server.uri()])

@@ -1,5 +1,7 @@
 //! Regression coverage for ClickHouse startup readiness (issue #330).
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;

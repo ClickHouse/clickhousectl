@@ -4,6 +4,8 @@
 //! config into it. A stopped Postgres instance is seeded on disk; no Docker
 //! or ClickHouse binary is needed because the refusal comes first.
 
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

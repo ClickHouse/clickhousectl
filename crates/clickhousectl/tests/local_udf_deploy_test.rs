@@ -3,6 +3,8 @@
 //! structured error contract. Running-server behaviour is covered by
 //! `local_udf_reload_test.rs`.
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

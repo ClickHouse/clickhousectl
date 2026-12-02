@@ -11,6 +11,8 @@
 //! other tests here running in parallel, so each fixture's running version is
 //! its own: no test can find, or `--force`-stop, another test's server.
 
+#![cfg(unix)]
+
 #[path = "support/fake_clickhouse.rs"]
 mod fake_clickhouse;
 

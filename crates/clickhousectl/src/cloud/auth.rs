@@ -2107,7 +2107,7 @@ mod tests {
             "expected path to end with .clickhouse/tokens.json, got {}",
             path.display()
         );
-        let home = dirs::home_dir().expect("home dir should be resolvable");
+        let home = std::env::home_dir().expect("home dir should be resolvable");
         assert!(
             path.starts_with(home.join(".clickhouse")),
             "expected path under {}/.clickhouse, got {}",

@@ -11,12 +11,17 @@ fn command(home: &Path, log: &Path, args: &[&str]) -> Command {
     command
         .env_clear()
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env("DO_NOT_TRACK", "1")
         .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
         .env("CLICKHOUSECTL_AUTO_JSON", "0")
         .env("CLICKHOUSECTL_DEBUG_LOG", log)
         .current_dir(home)
         .args(args);
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", system_root);
+    }
     command
 }
 
@@ -25,9 +30,12 @@ fn command(home: &Path, log: &Path, args: &[&str]) -> Command {
 fn debug_log_default_build_ignores_the_env() {
     let home = tempfile::tempdir().unwrap();
     let log = home.path().join("debug.jsonl");
-    let output = command(home.path(), &log, &["local", "list"])
-        .output()
-        .unwrap();
+    let args: &[&str] = if cfg!(unix) {
+        &["local", "list"]
+    } else {
+        &["cloud", "use"]
+    };
+    let output = command(home.path(), &log, args).output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(!log.exists());
 }
@@ -37,8 +45,13 @@ fn debug_log_default_build_ignores_the_env() {
 fn debug_log_appends_one_line_per_invocation() {
     let home = tempfile::tempdir().unwrap();
     let log = home.path().join("debug.jsonl");
+    let json_args: &[&str] = if cfg!(unix) {
+        &["local", "list", "--json"]
+    } else {
+        &["cloud", "use", "--json"]
+    };
     let runs: [(&[&str], i32); 3] = [
-        (&["local", "list", "--json"], 0),
+        (json_args, 0),
         (&["--version"], 0),
         (&["no-such-command", "--secret=v"], 2),
     ];
@@ -65,6 +78,7 @@ fn debug_log_appends_one_line_per_invocation() {
         assert_eq!(line["outcome"], "exit");
         assert_eq!(line["env"]["CLICKHOUSECTL_AUTO_JSON"], "0");
         assert!(line["env"].get("HOME").is_none());
+        assert!(line["env"].get("USERPROFILE").is_none());
         assert!(line["duration_ms"].is_u64());
     }
     assert_eq!(lines[0]["json_output"], true);

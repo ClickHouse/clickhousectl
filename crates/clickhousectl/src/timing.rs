@@ -7,12 +7,14 @@
 use std::time::Duration;
 
 /// Bounds how long `local udf deploy` keeps asking a server to reload.
+#[cfg(unix)]
 pub const UDF_LOAD_TIMEOUT_ENV: &str = "CHCTL_UDF_LOAD_TIMEOUT_MS";
 /// Gap between polls while `cloud clickhouse delete --force` waits for a stop.
 pub const SERVICE_STOP_POLL_INTERVAL_ENV: &str = "CHCTL_SERVICE_STOP_POLL_INTERVAL_MS";
 /// Bounds how long `cloud clickhouse delete --force` waits for a stop.
 pub const SERVICE_STOP_TIMEOUT_ENV: &str = "CHCTL_SERVICE_STOP_TIMEOUT_MS";
 /// How long a SIGTERMed local server is given before SIGKILL.
+#[cfg(unix)]
 pub const TERM_TIMEOUT_ENV: &str = "CHCTL_TERM_TIMEOUT_MS";
 /// Gap between polls while `cloud udf` waits on a service.
 pub const UDF_POLL_INTERVAL_ENV: &str = "CHCTL_UDF_POLL_INTERVAL_MS";
@@ -23,6 +25,7 @@ pub const KEY_PROPAGATION_TIMEOUT_ENV: &str = "CHCTL_KEY_PROPAGATION_TIMEOUT_MS"
 /// Bounds the background and `--version` update checks; `0` skips them.
 pub const UPDATE_CHECK_TIMEOUT_ENV: &str = "CHCTL_UPDATE_CHECK_TIMEOUT_MS";
 /// Bounds how long `local install --binary` waits for the file's `--version`.
+#[cfg(unix)]
 pub const BINARY_VERSION_TIMEOUT_ENV: &str = "CHCTL_BINARY_VERSION_TIMEOUT_MS";
 /// Bounds the `skills` archive download.
 pub const SKILLS_DOWNLOAD_TIMEOUT_ENV: &str = "CHCTL_SKILLS_DOWNLOAD_TIMEOUT_MS";

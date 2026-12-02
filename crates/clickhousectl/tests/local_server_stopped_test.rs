@@ -1,6 +1,8 @@
 //! Regression coverage for stopped ClickHouse server metadata (issue #324),
 //! and for restarting a stopped server on the version it last ran (#1230).
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -93,3 +93,40 @@ jobs:
             echo "unexpected files in package (listed above)"
             exit 1
           fi
+
+  test-windows:
+    name: Test clickhousectl (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable @ 2026-10-16
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: cargo build -p clickhousectl
+
+      - name: Clippy
+        run: cargo clippy -p clickhousectl --all-targets -- -D warnings
+
+      # Telemetry must compile out entirely for distro packagers.
+      - name: Check without default features (telemetry compiled out)
+        run: cargo check -p clickhousectl --no-default-features
+
+      - name: Clippy without default features
+        run: cargo clippy -p clickhousectl --all-targets --no-default-features -- -D warnings
+
+      - name: Test
+        run: cargo test -p clickhousectl
+
+      # Experimental builds compile in-development features and make `update` inert.
+      - name: Clippy with experimental
+        run: cargo clippy -p clickhousectl --all-targets --features experimental -- -D warnings
+
+      - name: Test with experimental
+        run: cargo test -p clickhousectl --features experimental

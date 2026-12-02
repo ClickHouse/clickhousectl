@@ -78,6 +78,7 @@ pub fn finish(exit_code: i32) {
 /// Append the entry before an `exec()` handoff replaces the process image,
 /// which makes `main`'s exit unreachable. The exit code is the handed-over
 /// program's, so it is not known here.
+#[cfg(unix)]
 pub fn finish_before_exec() {
     write_once("exec", None);
 }

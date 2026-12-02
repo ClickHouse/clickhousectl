@@ -69,7 +69,7 @@ fn invoke_saved_query(
     let mut command = Command::new(clickhousectl_binary());
     command.isolated_env();
     command
-        .env("HOME", home)
+        .isolated_home(home)
         .env("DO_NOT_TRACK", "1")
         .current_dir(project)
         .args(["cloud", "--url", &server.uri()]);

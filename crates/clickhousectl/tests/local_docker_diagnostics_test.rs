@@ -1,5 +1,7 @@
 //! Subprocess coverage for local Postgres and Docker diagnostics.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;

@@ -59,9 +59,10 @@ case "$1 $2" in
         fi ;;
     's3 cp') cp "$OBJECTS/${3##*/}" "$4" ;;
     's3api put-object')
+        [[ "${9}" == '--content-type' ]]
         [[ "${11} ${12}" == '--if-none-match *' ]]
         test ! -e "$OBJECTS/${6##*/}"
-        printf '%s\n' "$6" >> "$PUTS"
+        printf '%s %s\n' "$6" "${10}" >> "$PUTS"
         cp "$8" "$OBJECTS/${6##*/}" ;;
     *) exit 3 ;;
 esac
@@ -72,6 +73,7 @@ esac
                     "S3_PREFIX": "clickhousectl", "GITHUB_REF_NAME": "v1.2.3"}
         (self.assets / "a.tar.gz").write_bytes(b"new archive")
         (self.assets / "b.tar.gz").write_bytes(b"authorized archive")
+        (self.assets / "win-x64.zip").write_bytes(b"windows zip archive")
         (self.assets / "SHA256SUMS").write_bytes(b"approved checksums\n")
 
     def publish(self):
@@ -83,15 +85,30 @@ esac
         result = self.publish()
         self.assertEqual(result.returncode, 1)
         self.assertFalse(self.log.exists())
+        self.assertFalse((self.remote / "win-x64.zip").exists())
         self.assertEqual((self.assets / "b.tar.gz").read_bytes(), b"authorized archive")
 
-    def test_same_bytes_remain_and_missing_objects_are_written(self):
+    def test_zip_mismatch_stops_before_any_upload(self):
+        (self.remote / "win-x64.zip").write_bytes(b"different windows archive")
+        result = self.publish()
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(self.log.exists())
+        self.assertFalse((self.remote / "a.tar.gz").exists())
+        self.assertFalse((self.remote / "clickhousectl-v1.2.3-SHA256SUMS").exists())
+
+    def test_same_bytes_remain_and_missing_objects_are_written_with_content_types(self):
         (self.remote / "b.tar.gz").write_bytes(b"authorized archive")
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(set(self.log.read_text().splitlines()), {"clickhousectl/a.tar.gz",
-                         "clickhousectl/clickhousectl-v1.2.3-SHA256SUMS"})
+        lines = self.log.read_text().splitlines()
+        self.assertEqual(set(lines), {
+            "clickhousectl/a.tar.gz application/gzip",
+            "clickhousectl/win-x64.zip application/zip",
+            "clickhousectl/clickhousectl-v1.2.3-SHA256SUMS text/plain",
+        })
+        self.assertEqual(lines[-1], "clickhousectl/clickhousectl-v1.2.3-SHA256SUMS text/plain")
         self.assertEqual((self.remote / "a.tar.gz").read_bytes(), b"new archive")
+        self.assertEqual((self.remote / "win-x64.zip").read_bytes(), b"windows zip archive")
 
 
 if __name__ == "__main__":

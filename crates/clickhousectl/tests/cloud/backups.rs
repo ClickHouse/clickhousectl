@@ -89,7 +89,7 @@ async fn backup_bucket_get_uses_oauth_and_preserves_sparse_output() {
     command.isolated_env();
     let output = command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",

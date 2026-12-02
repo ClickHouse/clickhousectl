@@ -59,7 +59,7 @@ async fn permission_help_covers_force_delete_calls() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", project.path())
+        .isolated_home(project.path())
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())

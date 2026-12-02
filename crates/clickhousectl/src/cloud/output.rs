@@ -107,21 +107,30 @@ pub enum CloudErrorCode {
     DeletionProtected,
     /// `cloud clickhouse client` was pointed at a ClickHouse build whose version
     /// is malformed; the same code `local client` reports (#1443).
+    #[cfg(unix)]
     InvalidVersion,
     /// `cloud clickhouse client` found no installed local build to run, or not
     /// the requested one; `command` lists or installs one. The same code
     /// `local client` reports (#1443).
+    #[cfg(unix)]
     VersionNotInstalled,
     /// `cloud clickhouse client` found several installed builds and no default;
     /// pass `--version` or set a default. The same code `local client`
     /// reports (#1443).
+    #[cfg(unix)]
     VersionSelectionRequired,
     /// The selected local build is installed but cannot be launched;
     /// `command` reinstalls it. The same code `local client` reports (#1443).
+    #[cfg(unix)]
     BinaryNotLaunchable,
     /// The selected local build's client predates `--login`, which
     /// `cloud clickhouse client` needs; `command` installs a newer one (#1443).
+    #[cfg(unix)]
     UnsupportedClientVersion,
+    /// The command or target is not supported on the current operating system
+    /// or architecture (for example `local` or `cloud clickhouse client` on
+    /// Windows).
+    UnsupportedPlatform,
 }
 
 impl CloudErrorCode {
@@ -142,6 +151,7 @@ impl CloudErrorCode {
 
     /// The Cloud code for a local client pre-flight failure that
     /// `cloud clickhouse client` shares with `local client` (#1443).
+    #[cfg(unix)]
     fn from_local(code: crate::local::output::LocalErrorCode) -> Self {
         use crate::local::output::LocalErrorCode;
         match code {
@@ -182,11 +192,17 @@ impl CloudErrorCode {
         Self::PackageManaged,
         Self::VerificationFailed,
         Self::DeletionProtected,
+        #[cfg(unix)]
         Self::InvalidVersion,
+        #[cfg(unix)]
         Self::VersionNotInstalled,
+        #[cfg(unix)]
         Self::VersionSelectionRequired,
+        #[cfg(unix)]
         Self::BinaryNotLaunchable,
+        #[cfg(unix)]
         Self::UnsupportedClientVersion,
+        Self::UnsupportedPlatform,
     ];
 }
 
@@ -249,6 +265,10 @@ impl CloudErrorDetail {
                 return std::borrow::Cow::Owned(detail);
             }
             Error::ArchiveVerification(_) => CloudErrorCode::VerificationFailed,
+            #[cfg(not(unix))]
+            Error::LocalUnsupportedOnWindows => CloudErrorCode::UnsupportedPlatform,
+            Error::UnsupportedPlatform { .. } => CloudErrorCode::UnsupportedPlatform,
+            #[cfg(unix)]
             _ => match crate::local::output::installed_client_error(error) {
                 Some((code, command)) => {
                     let mut detail = Self::new(CloudErrorCode::from_local(code), error.to_string());
@@ -257,6 +277,8 @@ impl CloudErrorDetail {
                 }
                 None => CloudErrorCode::Other,
             },
+            #[cfg(not(unix))]
+            _ => CloudErrorCode::Other,
         };
         std::borrow::Cow::Owned(Self::new(code, error.to_string()))
     }
@@ -940,11 +962,17 @@ mod tests {
                 "package_managed",
                 "verification_failed",
                 "deletion_protected",
+                #[cfg(unix)]
                 "invalid_version",
+                #[cfg(unix)]
                 "version_not_installed",
+                #[cfg(unix)]
                 "version_selection_required",
+                #[cfg(unix)]
                 "binary_not_launchable",
+                #[cfg(unix)]
                 "unsupported_client_version",
+                "unsupported_platform",
             ]
         );
     }
@@ -1001,6 +1029,16 @@ mod tests {
                 "verification_failed",
                 1,
             ),
+            (
+                Error::UnsupportedPlatform {
+                    os: "windows".into(),
+                    arch: "x86_64".into(),
+                },
+                "unsupported_platform",
+                1,
+            ),
+            #[cfg(not(unix))]
+            (Error::LocalUnsupportedOnWindows, "unsupported_platform", 1),
         ] {
             let detail = CloudErrorDetail::from_error(&error);
             let value = serde_json::to_value(CloudErrorOutput { error: &detail }).unwrap();
@@ -1015,6 +1053,7 @@ mod tests {
     /// `cloud clickhouse client` runs the local client pre-flight, so a missing,
     /// ambiguous, broken or too-old build gets the same typed code and
     /// runnable repair `local client` reports, not `other` (#1443).
+    #[cfg(unix)]
     #[test]
     fn local_client_preflight_errors_carry_a_typed_code_and_runnable_command() {
         use crate::error::{BinaryLaunchProblem, Error};

@@ -338,6 +338,9 @@ fn decorate_tree(
     path: &str,
     declarations: &mut BTreeMap<&str, &Declaration>,
 ) -> Result<(), String> {
+    if command.is_hide_set() {
+        return Ok(());
+    }
     // clap's Subcommand derive marks pure grouping commands as requiring a
     // subcommand. Optional-subcommand commands can execute their own handler.
     let executable = !path.is_empty() && !command.is_subcommand_required_set();

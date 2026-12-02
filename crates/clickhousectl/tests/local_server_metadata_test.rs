@@ -1,5 +1,7 @@
 //! Regression coverage for atomic, concurrency-safe server metadata (issue #472).
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::fs::OpenOptions;
 use std::os::unix::fs::PermissionsExt;

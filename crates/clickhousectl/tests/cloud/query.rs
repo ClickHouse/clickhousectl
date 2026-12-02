@@ -78,7 +78,7 @@ async fn invoke_oauth_service_query_response(
         .env("DO_NOT_TRACK", "1")
         .args(args)
         .current_dir(dir.path())
-        .env("HOME", &home_dir)
+        .isolated_home(&home_dir)
         .env_remove("CLICKHOUSE_CLOUD_API_KEY")
         .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
@@ -163,7 +163,7 @@ async fn invoke_oauth_service_query_with_stdin(
         .env("DO_NOT_TRACK", "1")
         .args(args)
         .current_dir(dir.path())
-        .env("HOME", &home_dir)
+        .isolated_home(&home_dir)
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
         .stdin(stdin)
         .stdout(Stdio::piped())
@@ -302,6 +302,7 @@ fn assert_invalid_utf8_query_input(output: &std::process::Output) {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    #[cfg(unix)]
     // The native-client way out, by its commands.
     for expected in [
         "clickhousectl local use latest",
@@ -312,6 +313,11 @@ fn assert_invalid_utf8_query_input(output: &std::process::Output) {
             "missing {expected:?} in {stderr}"
         );
     }
+    #[cfg(not(unix))]
+    assert!(
+        stderr.contains("native protocol from Linux, macOS, or WSL"),
+        "missing WSL guidance in {stderr}"
+    );
 }
 
 #[tokio::test]
@@ -468,7 +474,7 @@ async fn service_query_runs_with_each_selector_form() {
         command.isolated_env();
         let output = command
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", &home_dir)
+            .isolated_home(&home_dir)
             .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
             .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
             .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
@@ -499,7 +505,7 @@ async fn service_query_accepts_independent_sql_sources_and_stdin_fallback() {
         command.isolated_env();
         command
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path())
+            .isolated_home(dir.path())
             .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
             .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
             .env("CLICKHOUSE_CLOUD_QUERY_HOST", &query_host_url)
@@ -607,7 +613,7 @@ async fn readonly_sql_error_on_oauth_names_the_directory_searched() {
                 "INSERT INTO t VALUES (1)",
             ])
             .current_dir(dir.path())
-            .env("HOME", &home_dir)
+            .isolated_home(&home_dir)
             .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
             .stdin(Stdio::null())
             .output()
@@ -683,7 +689,7 @@ async fn service_query_with_oauth_sends_bearer_and_never_provisions() {
             "SELECT 1",
         ])
         .current_dir(dir.path())
-        .env("HOME", &home_dir)
+        .isolated_home(&home_dir)
         .env_remove("CLICKHOUSE_CLOUD_API_KEY")
         .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
@@ -741,7 +747,7 @@ async fn service_query_uses_an_already_authorized_api_key_without_provisioning()
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path())
+        .isolated_home(dir.path())
         .args([
             "cloud",
             "--url",
@@ -1775,7 +1781,7 @@ async fn first_use_query_from_a_read_only_directory_writes_nothing_locally() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", &home)
+        .isolated_home(&home)
         .env_remove("CLICKHOUSE_CLOUD_API_KEY")
         .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
@@ -2163,7 +2169,7 @@ async fn invoke_oauth_service_query_error(body: &str) -> std::process::Output {
             "SELECT broken FROM",
         ])
         .current_dir(dir.path())
-        .env("HOME", &home_dir)
+        .isolated_home(&home_dir)
         .env_remove("CLICKHOUSE_CLOUD_API_KEY")
         .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
@@ -2260,7 +2266,7 @@ async fn service_query_resends_with_wake_header_when_service_is_idle() {
             "SELECT 1",
         ])
         .current_dir(dir.path())
-        .env("HOME", &home_dir)
+        .isolated_home(&home_dir)
         .env_remove("CLICKHOUSE_CLOUD_API_KEY")
         .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
@@ -2324,7 +2330,7 @@ async fn service_query_fails_with_start_hint_when_service_is_stopped() {
             "SELECT 1",
         ])
         .current_dir(dir.path())
-        .env("HOME", home_dir)
+        .isolated_home(home_dir)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
@@ -2435,16 +2441,24 @@ async fn query_gateway_timeout_hints_the_native_client_without_retrying() {
         stderr.contains("SELECT query_id, elapsed FROM system.processes"),
         "{stderr}"
     );
+    #[cfg(unix)]
+    {
+        assert!(
+            stderr.contains("clickhousectl local use latest"),
+            "{stderr}"
+        );
+        // The rerun names the same service and org; it needs no password.
+        assert!(
+            stderr.contains(&format!(
+                "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org-id org-1 \
+                 --query '<your SQL>'"
+            )),
+            "{stderr}"
+        );
+    }
+    #[cfg(not(unix))]
     assert!(
-        stderr.contains("clickhousectl local use latest"),
-        "{stderr}"
-    );
-    // The rerun names the same service and org; it needs no password.
-    assert!(
-        stderr.contains(&format!(
-            "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org-id org-1 \
-             --query '<your SQL>'"
-        )),
+        stderr.contains("native protocol from Linux, macOS, or WSL"),
         "{stderr}"
     );
     // The user's SQL is never echoed back, and no credential appears.
@@ -2485,6 +2499,7 @@ async fn query_gateway_timeout_json_emits_a_structured_error() {
     assert_eq!(error["error"]["code"], "query_timeout");
     assert_eq!(error["error"]["host"], QUERY_TEST_NATIVE_HOST);
     assert_eq!(error["error"]["port"], 9440);
+    #[cfg(unix)]
     assert_eq!(
         error["error"]["command"],
         format!(
@@ -2492,6 +2507,8 @@ async fn query_gateway_timeout_json_emits_a_structured_error() {
              --query '<your SQL>'"
         )
     );
+    #[cfg(not(unix))]
+    assert!(error["error"].get("command").is_none(), "{error}");
     let message = error["error"]["message"]
         .as_str()
         .expect("message is a string");
@@ -2508,6 +2525,7 @@ async fn query_gateway_timeout_json_emits_a_structured_error() {
 /// host and port, `--secure --login`, the queries, and the passthrough last.
 /// The fake client prints its argv, so the handoff is observed exactly; no
 /// credential reaches it on the command line.
+#[cfg(unix)]
 #[tokio::test]
 async fn service_client_execs_the_installed_client_against_the_native_endpoint() {
     let control = start_mock_control_plane_with_native_endpoint().await;
@@ -2521,7 +2539,7 @@ async fn service_client_execs_the_installed_client_against_the_native_endpoint()
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", &home)
+        .isolated_home(&home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())
@@ -2565,6 +2583,7 @@ async fn service_client_execs_the_installed_client_against_the_native_endpoint()
 
 /// #1443: a local build too old for `--login` fails before any API call with
 /// the typed code and the install command in the Cloud JSON envelope.
+#[cfg(unix)]
 #[tokio::test]
 async fn service_client_too_old_build_reports_a_typed_json_error() {
     let control = MockServer::start().await;
@@ -2578,7 +2597,7 @@ async fn service_client_too_old_build_reports_a_typed_json_error() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", &home)
+        .isolated_home(&home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())

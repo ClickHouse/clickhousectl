@@ -3,10 +3,15 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 import types
 import unittest
+import warnings
+import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "check-release-assets.py"
 spec = importlib.util.spec_from_file_location("check_release_assets", SCRIPT)
@@ -61,10 +66,45 @@ class ReleaseAssetsTest(unittest.TestCase):
                 tar.addfile(member, io.BytesIO(data))
         return path
 
+    def zip_archive(self, target, binary=b"windows binary", license_data=b"license",
+                    extra=None, include_dir=False, dir_entries=None):
+        root = f"clickhousectl-{target}-v1.2.3"
+        path = self.archives / f"{root}.zip"
+        with warnings.catch_warnings(), zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            warnings.filterwarnings("ignore", "Duplicate name:", UserWarning)
+            if include_dir:
+                zf.writestr(root + "/", b"")
+            for dir_entry in (dir_entries or []):
+                zf.writestr(dir_entry, b"")
+            entries = []
+            if binary is not None:
+                entries.append((f"{root}/clickhousectl.exe", binary, 0))
+            if license_data is not None:
+                entries.append((f"{root}/LICENSE", license_data, 0))
+            for item in (extra or []):
+                if len(item) == 2:
+                    name, data = item
+                    ext_attr = 0
+                else:
+                    name, data, ext_attr = item
+                entries.append((name, data, ext_attr))
+            for name, data, ext_attr in entries:
+                info = zipfile.ZipInfo(name)
+                if ext_attr:
+                    info.external_attr = ext_attr
+                zf.writestr(info, data)
+        return path
+
     def all_archives(self):
-        for target in gate.TARGETS:
+        for target in gate.UNIX_TARGETS:
             self.archive(target)
+        for target in gate.WINDOWS_TARGETS:
+            self.zip_archive(target)
         return types.SimpleNamespace(directory=self.archives, ref=self.ref, manifest=self.bundle / "manifest.json")
+
+    def write_checksums(self):
+        entries = sorted(p for p in self.archives.iterdir() if p.name != "SHA256SUMS")
+        (self.archives / "SHA256SUMS").write_text("".join(f"{sha(p.read_bytes())}  {p.name}\n" for p in entries))
 
     def test_valid_bundle(self):
         gate.verify_macos(self.args)
@@ -112,9 +152,9 @@ class ReleaseAssetsTest(unittest.TestCase):
 
     def test_valid_archives_and_checksums(self):
         args = self.all_archives()
+        self.assertEqual(len(list(self.archives.iterdir())), 6)
         gate.verify_archives(args)
-        entries = sorted(self.archives.iterdir())
-        (self.archives / "SHA256SUMS").write_text("".join(f"{sha(p.read_bytes())}  {p.name}\n" for p in entries))
+        self.write_checksums()
         gate.verify_archives(args)
         (self.archives / "SHA256SUMS").write_text("0" * 64 + "  invalid\n")
         with self.assertRaises(gate.Rejected):
@@ -140,6 +180,102 @@ class ReleaseAssetsTest(unittest.TestCase):
             gate.verify_archives(args)
         self.all_archives()
         (self.archives / "extra").write_bytes(b"x")
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_missing(self):
+        args = self.all_archives()
+        (self.archives / "clickhousectl-x86_64-pc-windows-msvc-v1.2.3.zip").unlink()
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_root_dir_entry(self):
+        args = self.all_archives()
+        target = "x86_64-pc-windows-msvc"
+        root = f"clickhousectl-{target}-v1.2.3"
+        self.zip_archive(target, include_dir=True)
+        gate.verify_archives(args)
+
+        self.zip_archive(target, dir_entries=[f"{root}/", f"{root}/"])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+        self.zip_archive(target, dir_entries=[f"{root}/sub/"])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_unexpected_and_missing_members(self):
+        args = self.all_archives()
+        target = "aarch64-pc-windows-msvc"
+        root = f"clickhousectl-{target}-v1.2.3"
+
+        self.zip_archive(target, extra=[(f"{root}/../evil", b"x")])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+        self.zip_archive(target, extra=[(f"{root}/extra.txt", b"x")])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+        self.zip_archive(target, license_data=None)
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+        self.zip_archive(target, binary=b"")
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_duplicate_member(self):
+        args = self.all_archives()
+        target = "x86_64-pc-windows-msvc"
+        root = f"clickhousectl-{target}-v1.2.3"
+        self.zip_archive(target, extra=[(f"{root}/clickhousectl.exe", b"duplicate")])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_symlink_rejected(self):
+        args = self.all_archives()
+        target = "x86_64-pc-windows-msvc"
+        root = f"clickhousectl-{target}-v1.2.3"
+        symlink_attr = (stat.S_IFLNK | 0o777) << 16
+
+        self.zip_archive(target, binary=None, extra=[(f"{root}/clickhousectl.exe", b"/etc/passwd", symlink_attr)])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+        self.zip_archive(target, extra=[(f"{root}/", b"target", symlink_attr)])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_corrupt_rejected_cleanly(self):
+        args = self.all_archives()
+        bad_zip = self.archives / "clickhousectl-x86_64-pc-windows-msvc-v1.2.3.zip"
+        bad_zip.write_bytes(b"not a zip file")
+        with self.assertRaises(zipfile.BadZipFile):
+            gate.verify_archives(args)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "verify-archives",
+             "--directory", str(self.archives),
+             "--ref", self.ref,
+             "--manifest", str(self.bundle / "manifest.json")],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("release assets rejected:", result.stderr)
+
+    def test_windows_zip_checksum_mismatch(self):
+        args = self.all_archives()
+        self.write_checksums()
+        gate.verify_archives(args)
+        sums_path = self.archives / "SHA256SUMS"
+        lines = sums_path.read_text().splitlines()
+        tampered = []
+        for line in lines:
+            if line.endswith("clickhousectl-x86_64-pc-windows-msvc-v1.2.3.zip"):
+                tampered.append("0" * 64 + "  clickhousectl-x86_64-pc-windows-msvc-v1.2.3.zip")
+            else:
+                tampered.append(line)
+        sums_path.write_text("\n".join(tampered) + "\n")
         with self.assertRaises(gate.Rejected):
             gate.verify_archives(args)
 

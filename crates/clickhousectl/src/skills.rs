@@ -672,7 +672,7 @@ fn supported_agent_list() -> String {
 }
 
 fn home_dir() -> Result<PathBuf> {
-    dirs::home_dir().ok_or_else(|| {
+    std::env::home_dir().ok_or_else(|| {
         Error::Skills("Could not determine the current user's home directory.".into())
     })
 }

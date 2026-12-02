@@ -1,5 +1,7 @@
+#[cfg(unix)]
 use crate::error::Result;
 use std::fs::Metadata;
+#[cfg(unix)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -72,6 +74,7 @@ impl ProjectRoot {
     /// [`PROJECT_DIR_ENV`] override. False only when the current directory
     /// stands in because nothing was found, the one case where changing
     /// directory can select a project.
+    #[cfg(unix)]
     pub fn is_marked(&self) -> bool {
         self.kind != ProjectRootKind::Unmarked
     }
@@ -128,10 +131,18 @@ pub fn discover_project_root(
 }
 
 /// Owned by the effective user, the only owner whose marker is trusted.
+#[cfg(unix)]
 fn owned_by_current_user(_path: &Path, metadata: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid has no preconditions and cannot fail.
     metadata.uid() == unsafe { libc::geteuid() }
+}
+
+/// Windows user directories use per-user ACLs, and project root discovery
+/// already stops at the home directory and ignores symbolic links.
+#[cfg(not(unix))]
+fn owned_by_current_user(_path: &Path, _metadata: &Metadata) -> bool {
+    true
 }
 
 /// The root [`PROJECT_DIR_ENV`] names, or `None` when it is unset or empty.
@@ -211,7 +222,7 @@ pub fn project_root() -> std::io::Result<&'static ProjectRoot> {
 /// The home directory, canonical as discovery compares it, or `None` when it
 /// is unknown or cannot be resolved.
 fn canonical_home() -> Option<PathBuf> {
-    dirs::home_dir().and_then(|home| home.canonicalize().ok())
+    std::env::home_dir().and_then(|home| home.canonicalize().ok())
 }
 
 /// Whether this invocation's project root is the home directory, whose
@@ -234,6 +245,7 @@ pub fn local_dir() -> std::io::Result<PathBuf> {
 /// create a nested one here: the current directory has no `.clickhouse/` and an
 /// ancestor project was found. Never with [`PROJECT_DIR_ENV`] set, since `init`
 /// then initializes the named root.
+#[cfg(unix)]
 pub fn enclosing_project() -> Result<Option<PathBuf>> {
     let root = project_root()?;
     let cwd = std::env::current_dir()?.canonicalize()?;
@@ -243,6 +255,7 @@ pub fn enclosing_project() -> Result<Option<PathBuf>> {
 /// The directory `local init` initializes: the [`PROJECT_DIR_ENV`] root when
 /// set, so later commands find what it created, else the exact current
 /// directory.
+#[cfg(unix)]
 pub fn init_dir() -> Result<PathBuf> {
     let root = project_root()?;
     if root.kind == ProjectRootKind::Override {
@@ -254,6 +267,7 @@ pub fn init_dir() -> Result<PathBuf> {
 /// Which project-local paths `init()` created during this invocation. The
 /// caller renders this in both the human-readable and `--json` output, so
 /// `init()` itself prints nothing.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InitResult {
     pub clickhouse_dir_created: bool,
@@ -262,6 +276,7 @@ pub struct InitResult {
     pub postgres_scaffold_created: bool,
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RuntimeIgnoreResult {
     pub directory_created: bool,
@@ -271,10 +286,12 @@ pub struct RuntimeIgnoreResult {
 /// Ensure project-local runtime state is ignored without replacing a custom
 /// ignore file. The create-new write also preserves a file created by a
 /// concurrent process, and every other I/O failure reaches the caller.
+#[cfg(unix)]
 pub fn ensure_runtime_gitignore() -> Result<RuntimeIgnoreResult> {
     ensure_runtime_gitignore_in(&local_dir()?)
 }
 
+#[cfg(unix)]
 fn ensure_runtime_gitignore_in(dir: &Path) -> Result<RuntimeIgnoreResult> {
     let directory_created = !dir.exists();
     std::fs::create_dir_all(dir)?;
@@ -303,6 +320,7 @@ fn ensure_runtime_gitignore_in(dir: &Path) -> Result<RuntimeIgnoreResult> {
 
 /// Subdirectories `local init` creates under `clickhouse/`. `config.d` is the
 /// project's always-applied server config layer.
+#[cfg(unix)]
 pub const CLICKHOUSE_SCAFFOLD: [&str; 6] = [
     "tables",
     "materialized_views",
@@ -314,6 +332,7 @@ pub const CLICKHOUSE_SCAFFOLD: [&str; 6] = [
 
 /// Initialize [`init_dir`], like `git init`: inside another project this
 /// creates a nested one, which then wins for this directory.
+#[cfg(unix)]
 pub fn init() -> Result<InitResult> {
     let dir = init_dir()?;
     let runtime_ignore = ensure_runtime_gitignore_in(&dir.join(PROJECT_STATE_DIR))?;
@@ -333,6 +352,7 @@ pub fn init() -> Result<InitResult> {
     })
 }
 
+#[cfg(unix)]
 fn create_project_scaffold(dir: PathBuf, subdirs: &[&str]) -> Result<bool> {
     let mut created = false;
     for subdir in subdirs {
@@ -516,6 +536,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_ancestor_marker_is_ignored() {
         let tree = Tree::new();
@@ -607,6 +628,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn scaffold_creates_subdirs_with_gitkeep() {
         let tmp = tempfile::tempdir().unwrap();
@@ -627,6 +649,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn scaffold_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
@@ -641,6 +664,7 @@ mod tests {
         assert!(dir.join("tables").join(".gitkeep").is_file());
     }
 
+    #[cfg(unix)]
     #[test]
     fn scaffold_repair_of_any_one_subdir_is_reported() {
         let tmp = tempfile::tempdir().unwrap();

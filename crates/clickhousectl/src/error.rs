@@ -1,8 +1,13 @@
+#[cfg(unix)]
 use crate::init::ProjectRoot;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::{fmt, str::FromStr};
 use thiserror::Error;
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkStage {
     BuildProbe,
@@ -13,6 +18,7 @@ pub enum NetworkStage {
     Download,
 }
 
+#[cfg(unix)]
 impl fmt::Display for NetworkStage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let stage = match self {
@@ -27,6 +33,7 @@ impl fmt::Display for NetworkStage {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetworkCategory {
     Timeout,
@@ -41,6 +48,7 @@ pub enum NetworkCategory {
     UnexpectedStatus,
 }
 
+#[cfg(unix)]
 impl NetworkCategory {
     pub(crate) const fn priority(self) -> u8 {
         match self {
@@ -56,6 +64,7 @@ impl NetworkCategory {
     }
 }
 
+#[cfg(unix)]
 impl fmt::Display for NetworkCategory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let category = match self {
@@ -74,6 +83,7 @@ impl fmt::Display for NetworkCategory {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetworkFailure {
     pub stage: NetworkStage,
@@ -82,6 +92,7 @@ pub struct NetworkFailure {
     pub attempts: Option<usize>,
 }
 
+#[cfg(unix)]
 impl NetworkFailure {
     pub(crate) fn new(stage: NetworkStage, url: &str, category: NetworkCategory) -> Self {
         let host = url::Url::from_str(url)
@@ -102,6 +113,7 @@ impl NetworkFailure {
     }
 }
 
+#[cfg(unix)]
 impl fmt::Display for NetworkFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -116,8 +128,10 @@ impl fmt::Display for NetworkFailure {
     }
 }
 
+#[cfg(unix)]
 impl std::error::Error for NetworkFailure {}
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortKind {
     Http,
@@ -125,6 +139,7 @@ pub enum PortKind {
     Postgres,
 }
 
+#[cfg(unix)]
 impl PortKind {
     fn human_guidance(self) -> &'static str {
         match self {
@@ -134,6 +149,7 @@ impl PortKind {
     }
 }
 
+#[cfg(unix)]
 impl fmt::Display for PortKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -144,12 +160,14 @@ impl fmt::Display for PortKind {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupKind {
     ClickHouse,
     Postgres,
 }
 
+#[cfg(unix)]
 impl fmt::Display for StartupKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -167,6 +185,7 @@ impl fmt::Display for StartupKind {
 /// text end to end (path plus one of these phrases plus remediation), which is
 /// what lets it render at parity in structured output instead of being redacted
 /// like [`Error::Exec`]'s foreign subprocess text.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinaryLaunchProblem {
     /// Nothing at the path (a build removed after version resolution).
@@ -179,6 +198,7 @@ pub enum BinaryLaunchProblem {
     Unreadable,
 }
 
+#[cfg(unix)]
 impl BinaryLaunchProblem {
     /// The shell command that repairs the build, which depends on what is at
     /// the path. `local install --force` renames a fresh binary over whatever
@@ -199,6 +219,7 @@ impl BinaryLaunchProblem {
     }
 }
 
+#[cfg(unix)]
 impl fmt::Display for BinaryLaunchProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -210,6 +231,7 @@ impl fmt::Display for BinaryLaunchProblem {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub enum ManagedClientErrorKind {
     ServerNotFound,
@@ -218,12 +240,14 @@ pub enum ManagedClientErrorKind {
     ProjectStateUnavailable(Box<Error>),
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedClientSelection {
     Default,
     Named,
 }
 
+#[cfg(unix)]
 impl ManagedClientSelection {
     fn start_command(self) -> &'static str {
         match self {
@@ -233,6 +257,7 @@ impl ManagedClientSelection {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct ManagedClientError {
     pub kind: ManagedClientErrorKind,
@@ -242,6 +267,7 @@ pub struct ManagedClientError {
     pub binary_version: Option<String>,
 }
 
+#[cfg(unix)]
 impl fmt::Display for ManagedClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
@@ -304,6 +330,7 @@ impl fmt::Display for ManagedClientError {
     }
 }
 
+#[cfg(unix)]
 impl std::error::Error for ManagedClientError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.kind {
@@ -313,12 +340,14 @@ impl std::error::Error for ManagedClientError {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectServerCommand {
     Stop,
     Remove,
 }
 
+#[cfg(unix)]
 impl fmt::Display for ProjectServerCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -328,6 +357,7 @@ impl fmt::Display for ProjectServerCommand {
     }
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectServerNotFound {
     pub command: ProjectServerCommand,
@@ -335,6 +365,7 @@ pub struct ProjectServerNotFound {
     pub server_name: String,
 }
 
+#[cfg(unix)]
 impl fmt::Display for ProjectServerNotFound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
@@ -365,14 +396,17 @@ impl fmt::Display for ProjectServerNotFound {
     }
 }
 
+#[cfg(unix)]
 impl std::error::Error for ProjectServerNotFound {}
 
+#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectServerStateMissing {
     pub command: ProjectServerCommand,
     pub project_dir: PathBuf,
 }
 
+#[cfg(unix)]
 impl fmt::Display for ProjectServerStateMissing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
@@ -389,9 +423,11 @@ impl fmt::Display for ProjectServerStateMissing {
     }
 }
 
+#[cfg(unix)]
 impl std::error::Error for ProjectServerStateMissing {}
 
 /// Why an unmarked project root is the current directory.
+#[cfg(unix)]
 pub(crate) const NO_PROJECT_FOUND: &str = "No `.clickhouse` project directory was found here or in a parent directory (`~/.clickhouse` is global, not a project); `clickhousectl local init` creates one.";
 
 #[derive(Error, Debug)]
@@ -411,32 +447,45 @@ pub enum Error {
     #[error("JSON parsing failed: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[cfg(not(unix))]
+    #[error(
+        "clickhousectl local is not supported on Windows. Please use the Unix build in WSL instead for local commands."
+    )]
+    LocalUnsupportedOnWindows,
+
+    #[cfg(unix)]
     #[error("Version {0} not found")]
     VersionNotFound(String),
 
+    #[cfg(unix)]
     #[error("No default version set. Run: clickhousectl local use <version>")]
     NoDefaultVersion,
 
+    #[cfg(unix)]
     #[error(
         "No ClickHouse client versions are installed. Run `clickhousectl local install <version>` before making a direct connection."
     )]
     NoClientVersionInstalled,
 
+    #[cfg(unix)]
     #[error(
         "Multiple ClickHouse client versions are installed, but no default is set. Pass `--version <version>` (see `clickhousectl local list`) or run `clickhousectl local use <version>`."
     )]
     AmbiguousClientVersion,
 
+    #[cfg(unix)]
     #[error(
         "Default ClickHouse version '{0}' is not installed. Repair it with `clickhousectl local use <version>`, or bypass it for this direct connection with `--version <installed-version>`."
     )]
     StaleDefaultVersion(String),
 
+    #[cfg(unix)]
     #[error(
         "ClickHouse client version '{0}' is not installed. Run `clickhousectl local install {0}`, or choose an installed version with `clickhousectl local list`."
     )]
     ClientVersionNotInstalled(String),
 
+    #[cfg(unix)]
     #[error(
         "ClickHouse client version '{version}' does not support repeated --query values. Use ClickHouse {minimum} or newer, or send one --query value."
     )]
@@ -447,6 +496,7 @@ pub enum Error {
 
     /// `cloud clickhouse client` signs in with the native client's `--login`,
     /// which older builds do not have.
+    #[cfg(unix)]
     #[error(
         "ClickHouse client version '{version}' cannot sign in to ClickHouse Cloud with --login. Install ClickHouse {minimum} or newer with `clickhousectl local install latest`, then pass `--version <version>` or run `clickhousectl local use latest`."
     )]
@@ -455,17 +505,20 @@ pub enum Error {
         minimum: &'static str,
     },
 
+    #[cfg(unix)]
     #[error(
         "Server '{name}' last ran ClickHouse {version}, which is not installed. Reinstall it with `clickhousectl local install {version}`, or pass `--version <version>` to run this server's data on another version."
     )]
     ServerVersionNotInstalled { name: String, version: String },
 
+    #[cfg(unix)]
     #[error("Version {0} is already installed")]
     VersionAlreadyInstalled(String),
 
     /// `local install --binary` was given a file that is not a runnable
     /// ClickHouse build (#129); nothing was installed. `reason` can carry the
     /// file's own `--version` output, so JSON puts it in `details`.
+    #[cfg(unix)]
     #[error("{path} is not a usable ClickHouse binary ({reason}); nothing was installed")]
     NotAClickHouseBinary { path: String, reason: String },
 
@@ -473,6 +526,7 @@ pub enum Error {
     /// started from. The blocking servers are named with their project root
     /// because the check spans every project, not just the current directory:
     /// deleting the binary breaks a server started elsewhere just as badly.
+    #[cfg(unix)]
     #[error(
         "Version {version} is in use by running server(s), in this project or another: {servers}. \
          Stop them first (`clickhousectl local clickhouse stop --global <name>`), or pass --force to stop them and remove the version."
@@ -482,6 +536,7 @@ pub enum Error {
     /// The process table could not be read, so which ClickHouse servers are
     /// running is unknown. Kept apart from an empty result, which would be
     /// mistaken for "nothing is running" (issue #1301).
+    #[cfg(unix)]
     #[error("Could not scan running processes for ClickHouse servers: {0}")]
     ProcessScan(#[source] std::io::Error),
 
@@ -490,6 +545,7 @@ pub enum Error {
     /// global `~/.local/bin/clickhouse` symlink, and the deleted build is not
     /// always re-downloadable (builds.clickhouse.com does not serve every exact
     /// build), so the default is protected unless `--force` is passed.
+    #[cfg(unix)]
     #[error(
         "Version {version} is the current default (~/.clickhouse/default) and is linked as ~/.local/bin/clickhouse; removing it would clear both, and the exact build may not be re-downloadable.\n\
          Switch the default first with `{recovery_command}`, or pass --force to remove it and clear the default marker and the global symlink."
@@ -502,6 +558,7 @@ pub enum Error {
     #[error("Unsupported platform: {os}/{arch}")]
     UnsupportedPlatform { os: String, arch: String },
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     #[error("Failed to create directory '{}': {source}", path.display())]
     CreateDir {
         path: PathBuf,
@@ -536,18 +593,22 @@ pub enum Error {
     #[error("Release archive verification failed: {0}")]
     ArchiveVerification(String),
 
+    #[cfg(unix)]
     #[error("{0}")]
     Network(#[from] NetworkFailure),
 
+    #[cfg(unix)]
     #[error("{probe}; fallback also failed: {fallback}")]
     VersionResolutionFallback {
         probe: NetworkFailure,
         fallback: Box<Error>,
     },
 
+    #[cfg(unix)]
     #[error("No matching version found for: {0}")]
     NoMatchingVersion(String),
 
+    #[cfg(unix)]
     #[error(
         "build {version} is no longer available for download.\nNearest available in the {series} series: {available} (try `clickhousectl local install {series}`)"
     )]
@@ -557,12 +618,15 @@ pub enum Error {
         available: String,
     },
 
+    #[cfg(unix)]
     #[error("build {0} exists, but its release channel could not be determined")]
     UnknownVersionChannel(String),
 
+    #[cfg(unix)]
     #[error("{0}")]
     InvalidVersion(String),
 
+    #[cfg(unix)]
     #[error("Failed to execute ClickHouse: {0}")]
     Exec(String),
 
@@ -572,6 +636,7 @@ pub enum Error {
     /// [`Error::Exec`], which reports what the OS said when a launch that
     /// looked viable still failed. The repair is reason-specific — see
     /// [`BinaryLaunchProblem::repair_command`].
+    #[cfg(unix)]
     #[error(
         "ClickHouse build {version} cannot be launched: {problem} ({path})\nReinstall it with `{}`",
         problem.repair_command(version)
@@ -582,14 +647,17 @@ pub enum Error {
         path: String,
     },
 
+    #[cfg(unix)]
     #[error("{kind} port {port} is already in use{}", kind.human_guidance())]
     PortInUse { kind: PortKind, port: u16 },
 
+    #[cfg(unix)]
     #[error("Could not find a free {0} port")]
     PortUnavailable(PortKind),
 
     /// A stopped Postgres container keeps the host port it was created with,
     /// so a resume cannot move to another port (#1227).
+    #[cfg(unix)]
     #[error(
         "Postgres port {port} stored for server '{name}' is already in use; a resume keeps its stored port, so free port {port} and start the server again"
     )]
@@ -597,11 +665,13 @@ pub enum Error {
 
     /// Docker started the container without publishing its host port, so the
     /// stored port would point at whatever else holds it (#1227).
+    #[cfg(unix)]
     #[error(
         "Docker started Postgres server '{name}' without publishing port {port}, so it was stopped; free port {port} and start the server again"
     )]
     PostgresPortNotPublished { name: String, port: u16 },
 
+    #[cfg(unix)]
     #[error("{details}")]
     StartupExit {
         kind: StartupKind,
@@ -609,6 +679,7 @@ pub enum Error {
         details: String,
     },
 
+    #[cfg(unix)]
     #[error("{details}")]
     StartupTimeout {
         kind: StartupKind,
@@ -619,10 +690,12 @@ pub enum Error {
 
     /// Postgres failure text clickhousectl does not control (currently the OS
     /// error from a failed `psql` exec). Summarized in structured output.
+    #[cfg(unix)]
     #[error("Postgres error: {0}")]
     Postgres(String),
 
     /// SQL file paths and OS errors stay in human diagnostics only.
+    #[cfg_attr(not(unix), allow(dead_code))]
     #[error("could not open SQL file {path:?}: {source}")]
     SqlInputOpen {
         path: PathBuf,
@@ -630,23 +703,27 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     #[error("could not read SQL input: {0}")]
     SqlInputRead(#[source] std::io::Error),
 
     /// A Postgres validation or state error whose text clickhousectl composes
     /// itself, including its recovery guidance. Kept separate from
     /// [`Error::Postgres`] so structured output can render it verbatim.
+    #[cfg(unix)]
     #[error("Postgres error: {0}")]
     PostgresUsage(String),
 
     /// A child process whose status must be returned unchanged. This is
     /// intentionally not printed as a clickhousectl error by `run_parsed`.
+    #[cfg_attr(not(unix), allow(dead_code))]
     #[error("child process exited with code {0}")]
     ChildExit(i32),
 
     #[error("Extraction failed: {0}")]
     Extract(String),
 
+    #[cfg(unix)]
     #[error(
         "Failed to extract archive '{}' to '{}': {source}",
         archive.display(),
@@ -659,24 +736,30 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[cfg(unix)]
     #[error("Server '{0}' is not running")]
     ServerNotRunning(String),
 
+    #[cfg(unix)]
     #[error("Server '{0}' not found")]
     ServerNotFound(String),
 
+    #[cfg(unix)]
     #[error("{0}")]
     ProjectServerNotFound(ProjectServerNotFound),
 
+    #[cfg(unix)]
     #[error("{0}")]
     ProjectServerStateMissing(ProjectServerStateMissing),
 
+    #[cfg(unix)]
     #[error("{0}")]
     ManagedClient(ManagedClientError),
 
     /// A name was omitted and this project has several servers of the engine,
     /// none named `default` (#1064). `usage` is the command with a `<name>`
     /// placeholder.
+    #[cfg(unix)]
     #[error(
         "No server name was provided and none of this project's {} servers is named `default` (available: {}). Pass a name with `{usage}`.",
         engine.label(),
@@ -692,22 +775,27 @@ pub enum Error {
     /// project, so `--project` is needed to pick one. Self-composed guidance
     /// (the project roots come from process discovery, not foreign output), so
     /// structured output renders it verbatim.
+    #[cfg(unix)]
     #[error(
         "Server '{name}' exists in multiple projects: {projects}. Use --project to specify which one."
     )]
     ServerInMultipleProjects { name: String, projects: String },
 
+    #[cfg(unix)]
     #[error(
         "No server name was provided and the default ClickHouse server does not exist (custom ClickHouse servers available: {available}); no server was removed. Inspect them with `clickhousectl local clickhouse list`; to remove one, pass its name with `clickhousectl local clickhouse remove <name>`."
     )]
     ServerRemoveSelectionRequired { available: usize },
 
+    #[cfg(unix)]
     #[error("Server '{0}' is already running")]
     ServerAlreadyRunning(String),
 
+    #[cfg(unix)]
     #[error("Server '{name}' is running; stop it first with `{command}`")]
     ServerRunningCannotRemove { name: String, command: String },
 
+    #[cfg(unix)]
     #[error(
         "Permission denied reading server metadata '{}': {source}. Check ownership and file permissions, then retry.",
         path.display()
@@ -718,6 +806,7 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[cfg(unix)]
     #[error(
         "Failed to read server metadata '{}': {source}. Check that the file is readable, then retry.",
         path.display()
@@ -728,6 +817,7 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[cfg(unix)]
     #[error(
         "Server metadata '{}' is not valid UTF-8: {source}. Repair or remove the metadata file, then retry.",
         path.display()
@@ -738,6 +828,7 @@ pub enum Error {
         source: std::string::FromUtf8Error,
     },
 
+    #[cfg(unix)]
     #[error(
         "Server metadata '{}' is not valid JSON: {source}. Repair the metadata file, then retry.",
         path.display()
@@ -748,6 +839,7 @@ pub enum Error {
         source: serde_json::Error,
     },
 
+    #[cfg(unix)]
     #[error("Failed to durably update server metadata '{}': {source}", path.display())]
     ServerMetadataWrite {
         path: PathBuf,
@@ -755,6 +847,7 @@ pub enum Error {
         source: std::io::Error,
     },
 
+    #[cfg(unix)]
     #[error("Could not {operation} at '{}': {source}. {remediation}", path.display())]
     ServerLock {
         operation: &'static str,
@@ -790,12 +883,15 @@ pub enum Error {
     #[error("{0}")]
     Feedback(String),
 
+    #[cfg(unix)]
     #[error("Invalid server name '{0}': must not contain path separators or '..'")]
     InvalidServerName(String),
 
+    #[cfg(unix)]
     #[error("{0}")]
     ConfigNotFound(String),
 
+    #[cfg(unix)]
     #[error(
         "Invalid config name '{0}': must be a file in the configs dir, not a path (no '/', '\\', or '..')"
     )]
@@ -803,6 +899,7 @@ pub enum Error {
 
     /// `udf.json` is not JSON at all. Structured output keeps the path and
     /// position in its own message and carries serde's text in `details`.
+    #[cfg(unix)]
     #[error("UDF definition '{}' is not valid JSON: {source}", path.display())]
     UdfDefinitionParse {
         path: PathBuf,
@@ -812,16 +909,19 @@ pub enum Error {
 
     /// `udf.json` parsed but fails the shared shape check or the local typed
     /// schema. Self-composed guidance, rendered verbatim.
+    #[cfg(unix)]
     #[error("UDF definition '{}' is invalid: {reason}", path.display())]
     UdfDefinitionInvalid { path: PathBuf, reason: String },
 
     /// The UDF source directory cannot be deployed: missing, missing its
     /// definition or entrypoint, or containing a symbolic link.
+    #[cfg(unix)]
     #[error("UDF source directory '{}' {reason}", path.display())]
     UdfSourceInvalid { path: PathBuf, reason: String },
 
     /// A path the server's `sh -c` command must carry contains a single
     /// quote or is not UTF-8. `role` names which path it is.
+    #[cfg(unix)]
     #[error(
         "{} '{}' contains a single quote or invalid UTF-8, which the server's shell command \
          cannot carry; {}",
@@ -831,21 +931,25 @@ pub enum Error {
     )]
     UdfPathUnquotable { role: UdfCommandPath, path: PathBuf },
 
+    #[cfg(unix)]
     #[error("UDF '{name}' is not deployed to server '{server}'")]
     UdfNotFound { name: String, server: String },
 
+    #[cfg(unix)]
     #[error("{0}")]
     UdfInterpreterNotFound(String),
 
     /// The local server answered a UDF query with an error. The details are
     /// ClickHouse's response text, which structured output keeps out of
     /// `message` and carries in `details`.
+    #[cfg(unix)]
     #[error("ClickHouse server '{server}' rejected the query: {details}")]
     UdfQueryFailed { server: String, details: String },
 
     /// The local server's HTTP port did not answer a UDF statement. The
     /// details are the HTTP client's text, which structured output carries in
     /// `details` rather than `message`.
+    #[cfg(unix)]
     #[error("Could not reach server '{server}' on port {port}: {details}")]
     UdfServerUnreachable {
         server: String,
@@ -855,6 +959,7 @@ pub enum Error {
 
     /// `deploy` found no `<parent>/<name>/`. `scaffold_here` is true when
     /// `parent` is where `local udf init` scaffolds, so init creates it.
+    #[cfg(unix)]
     #[error("UDF source directory '{}' {}", path.display(), udf_source_missing_reason(name, *scaffold_here))]
     UdfSourceMissing {
         path: PathBuf,
@@ -868,6 +973,7 @@ pub enum Error {
     /// holds the `clickhouse/` scaffold, so starting the server there is the
     /// remedy; otherwise no project was found from the current directory, and
     /// `clickhouse start` would begin a new one there.
+    #[cfg(unix)]
     #[error("{}", udf_server_not_found_message(name, project_dir, *project_has_state))]
     UdfServerNotFound {
         name: String,
@@ -878,17 +984,20 @@ pub enum Error {
     /// `local udf reload` needs a running server. Unlike
     /// [`Error::ServerNotRunning`], the name is always a ClickHouse server, so
     /// the remedy names `local clickhouse start`.
+    #[cfg(unix)]
     #[error(
         "Server '{0}' is not running; start it with `clickhousectl local clickhouse start {0}`"
     )]
     UdfServerNotRunning(String),
 
     /// Native UDFs are Linux amd64/arm64 binaries; this host cannot run them.
+    #[cfg(unix)]
     #[error("{0}")]
     UdfRuntimeUnsupported(String),
 
     /// A running server accepted the files but never listed the function.
     /// Names the log file, never its contents.
+    #[cfg(unix)]
     #[error(
         "UDF {name} was deployed to server {server} but ClickHouse did not load it; the reason is in {}",
         log_path.display()
@@ -909,6 +1018,7 @@ pub enum Error {
     /// names the deployed functions found broken, which need not include
     /// `name`; empty when it could not tell. `details` is ClickHouse's response text, which
     /// structured output carries in `details` rather than `message`.
+    #[cfg(unix)]
     #[error("{}\nClickHouse error: {}", udf_rejected_message(.0), .0.details)]
     UdfRejected(Box<UdfRejection>),
 
@@ -918,6 +1028,7 @@ pub enum Error {
     /// when ClickHouse identified them. `details` is ClickHouse's response
     /// text, which structured output carries in `details` rather than
     /// `message`.
+    #[cfg(unix)]
     #[error(
         "{}\nClickHouse error: {details}",
         udf_reload_blocked_message(.removed.as_deref(), .server, .blocking)
@@ -929,9 +1040,11 @@ pub enum Error {
         details: String,
     },
 
+    #[cfg(unix)]
     #[error("Docker is not available: {0}")]
     DockerNotAvailable(String),
 
+    #[cfg(unix)]
     #[error("Docker error: {0}")]
     #[allow(clippy::enum_variant_names)]
     DockerError(String),
@@ -939,12 +1052,14 @@ pub enum Error {
     /// A container name held by a container clickhousectl does not manage.
     /// Kept separate from [`Error::DockerError`], whose payload is daemon text,
     /// so structured output can render this self-composed guidance verbatim.
+    #[cfg(unix)]
     #[error(
         "Docker error: container '{0}' already exists but is not managed by clickhousectl. \
          Remove it manually or pick a different name."
     )]
     ContainerNameConflict(String),
 
+    #[cfg(unix)]
     #[error("{primary}\nPostgres startup rollback incomplete: {cleanup}")]
     PostgresStartupRollback {
         #[source]
@@ -955,6 +1070,7 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(unix)]
 fn udf_source_missing_reason(name: &str, scaffold_here: bool) -> String {
     if scaffold_here {
         format!(
@@ -970,6 +1086,7 @@ fn udf_source_missing_reason(name: &str, scaffold_here: bool) -> String {
     }
 }
 
+#[cfg(unix)]
 fn udf_server_not_found_message(name: &str, project_dir: &Path, project_has_state: bool) -> String {
     if project_has_state {
         format!(
@@ -989,6 +1106,7 @@ fn udf_server_not_found_message(name: &str, project_dir: &Path, project_has_stat
 
 /// The self-composed JSON message of [`Error::UdfDefinitionParse`]: the file
 /// and, when serde knows it, the position. Serde's own text goes to `details`.
+#[cfg(unix)]
 pub(crate) fn udf_definition_parse_message(path: &Path, source: &serde_json::Error) -> String {
     let path = path.display();
     match source.line() {
@@ -1002,6 +1120,7 @@ pub(crate) fn udf_definition_parse_message(path: &Path, source: &serde_json::Err
 
 /// Which path of a `python3.11` UDF's shell command [`Error::UdfPathUnquotable`]
 /// is about.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UdfCommandPath {
     /// The Python interpreter, from `--python` or `PATH`.
@@ -1010,6 +1129,7 @@ pub enum UdfCommandPath {
     StagedScript,
 }
 
+#[cfg(unix)]
 impl UdfCommandPath {
     fn label(self) -> &'static str {
         match self {
@@ -1027,6 +1147,7 @@ impl UdfCommandPath {
 }
 
 /// The payload of [`Error::UdfRejected`], boxed to keep [`Error`] small.
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct UdfRejection {
     pub name: String,
@@ -1042,6 +1163,7 @@ pub struct UdfRejection {
 
 /// The self-composed part of [`Error::UdfRejected`], shared by human and
 /// structured output. Blames `name` only when ClickHouse reported it broken.
+#[cfg(unix)]
 pub(crate) fn udf_rejected_message(rejection: &UdfRejection) -> String {
     let UdfRejection {
         name,
@@ -1095,6 +1217,7 @@ pub(crate) fn udf_rejected_message(rejection: &UdfRejection) -> String {
 
 /// The self-composed part of [`Error::UdfReloadBlocked`], shared by human and
 /// structured output. Never blames a function ClickHouse did not report.
+#[cfg(unix)]
 pub(crate) fn udf_reload_blocked_message(
     removed: Option<&str>,
     server: &str,
@@ -1126,6 +1249,7 @@ pub(crate) fn udf_reload_blocked_message(
 }
 
 /// "UDF a" or "UDFs a, b".
+#[cfg(unix)]
 fn udf_names(names: &[String]) -> String {
     match names {
         [one] => format!("UDF {one}"),
@@ -1134,6 +1258,7 @@ fn udf_names(names: &[String]) -> String {
 }
 
 /// "UDF a is" or "UDFs a, b are".
+#[cfg(unix)]
 fn udf_names_verb(names: &[String]) -> String {
     match names {
         [_] => format!("{} is", udf_names(names)),
@@ -1198,25 +1323,31 @@ mod tests {
     #[test]
     fn generic_errors_map_to_1() {
         assert_eq!(Error::Skills("boom".into()).exit_code(), 1);
-        assert_eq!(Error::VersionNotFound("25.12".into()).exit_code(), 1);
-        assert_eq!(
-            Error::VersionInUse {
-                version: "25.12".into(),
-                servers: "default".into(),
-            }
-            .exit_code(),
-            1
-        );
-        assert_eq!(
-            Error::VersionIsDefault {
-                version: "25.12".into(),
-                recovery_command: "clickhousectl local use latest".into(),
-            }
-            .exit_code(),
-            1
-        );
+        #[cfg(not(unix))]
+        assert_eq!(Error::LocalUnsupportedOnWindows.exit_code(), 1);
+        #[cfg(unix)]
+        {
+            assert_eq!(Error::VersionNotFound("25.12".into()).exit_code(), 1);
+            assert_eq!(
+                Error::VersionInUse {
+                    version: "25.12".into(),
+                    servers: "default".into(),
+                }
+                .exit_code(),
+                1
+            );
+            assert_eq!(
+                Error::VersionIsDefault {
+                    version: "25.12".into(),
+                    recovery_command: "clickhousectl local use latest".into(),
+                }
+                .exit_code(),
+                1
+            );
+        }
     }
 
+    #[cfg(unix)]
     #[test]
     fn version_is_default_error_names_the_marker_the_symlink_and_both_ways_forward() {
         let message = Error::VersionIsDefault {
@@ -1239,6 +1370,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn exact_version_unavailable_error_has_an_actionable_retry() {
         let error = Error::ExactVersionUnavailable {
@@ -1291,5 +1423,15 @@ mod tests {
             message.ends_with(": permission denied by test"),
             "{message}"
         );
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn local_unsupported_on_windows_points_to_wsl_and_exits_1() {
+        let error = Error::LocalUnsupportedOnWindows;
+        let message = error.to_string();
+        assert!(message.contains("Windows"), "{message}");
+        assert!(message.contains("WSL"), "{message}");
+        assert_eq!(error.exit_code(), 1);
     }
 }

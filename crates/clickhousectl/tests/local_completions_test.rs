@@ -5,6 +5,8 @@
 //!
 //!     cargo test -p clickhousectl --test local_completions_test
 
+#![cfg(unix)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;

@@ -30,7 +30,7 @@ fn invoke_clickstack_cli(
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(directory.path())

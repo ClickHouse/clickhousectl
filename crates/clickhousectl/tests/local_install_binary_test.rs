@@ -5,6 +5,8 @@
 //! The build is the compiled stand-in from `support/fake_clickhouse.rs`, a
 //! real executable (not a script) whose `--version` output the test chooses.
 
+#![cfg(unix)]
+
 #[path = "support/fake_clickhouse.rs"]
 #[allow(dead_code)] // Only `install` is used here.
 mod fake_clickhouse;

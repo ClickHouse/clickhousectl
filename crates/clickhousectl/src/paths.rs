@@ -1,18 +1,23 @@
 use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};
 
-/// Returns the base directory for ClickHouse CLI (~/.clickhouse/)
-pub fn base_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| {
+/// Returns the current user's home directory (`HOME` on Unix, `USERPROFILE` on Windows).
+pub fn home_dir() -> Result<PathBuf> {
+    std::env::home_dir().ok_or_else(|| {
         Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "Could not determine home directory",
         ))
-    })?;
-    Ok(home.join(".clickhouse"))
+    })
+}
+
+/// Returns the base directory for ClickHouse CLI (~/.clickhouse/)
+pub fn base_dir() -> Result<PathBuf> {
+    Ok(home_dir()?.join(".clickhouse"))
 }
 
 /// Returns the versions directory (~/.clickhouse/versions/)
+#[cfg(unix)]
 pub fn versions_dir() -> Result<PathBuf> {
     Ok(base_dir()?.join("versions"))
 }
@@ -20,6 +25,7 @@ pub fn versions_dir() -> Result<PathBuf> {
 /// Rejects a version that is not a single installed-version directory name, so
 /// joining it onto `versions_dir()` can never escape that directory (`..`, an
 /// absolute path, a separator) or name a hidden staging directory (`.`-prefixed).
+#[cfg(unix)]
 pub fn validate_installed_version(version: &str) -> Result<()> {
     let reason = if version.is_empty() {
         Some("is empty")
@@ -39,43 +45,52 @@ pub fn validate_installed_version(version: &str) -> Result<()> {
 }
 
 /// Returns the directory for a specific version (~/.clickhouse/versions/<version>/)
+#[cfg(unix)]
 pub fn version_dir(version: &str) -> Result<PathBuf> {
     Ok(versions_dir()?.join(version))
 }
 
 /// Returns the path to the ClickHouse binary for a specific version
+#[cfg(unix)]
 pub fn binary_path(version: &str) -> Result<PathBuf> {
     Ok(version_dir(version)?.join("clickhouse"))
 }
 
 /// Returns the path to the default version file (~/.clickhouse/default)
+#[cfg(unix)]
 pub fn default_file() -> Result<PathBuf> {
     Ok(base_dir()?.join("default"))
 }
 
 /// Returns the custom server configs directory (~/.clickhouse/configs/)
+#[cfg(unix)]
 pub fn configs_dir() -> Result<PathBuf> {
     Ok(base_dir()?.join("configs"))
 }
 
 /// Returns the global always-applied server config directory
 /// (~/.clickhouse/config.d/)
+#[cfg(unix)]
 pub fn global_config_d_dir() -> Result<PathBuf> {
     Ok(base_dir()?.join(GLOBAL_CONFIG_D))
 }
 
 /// The directories every `~/.clickhouse/` holds, relative to it.
+#[cfg(unix)]
 const BASE_LAYOUT: [&str; 3] = ["versions", "configs", GLOBAL_CONFIG_D];
 
+#[cfg(unix)]
 const GLOBAL_CONFIG_D: &str = "config.d";
 
 /// Creates the base layout of `~/.clickhouse/`: `versions/`, `configs/` and
 /// `config.d/`. The one place that owns that layout, so every caller that
 /// creates the directory leaves it complete.
+#[cfg(unix)]
 pub fn ensure_dirs() -> Result<()> {
     ensure_base_layout_in(&base_dir()?)
 }
 
+#[cfg(unix)]
 fn ensure_base_layout_in(base: &Path) -> Result<()> {
     for dir in BASE_LAYOUT {
         ensure_dir(&base.join(dir))?;
@@ -83,6 +98,7 @@ fn ensure_base_layout_in(base: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path).map_err(|source| Error::CreateDir {
         path: path.to_path_buf(),
@@ -159,17 +175,13 @@ fn sync_directory(_dir: &Path) -> std::io::Result<()> {
 }
 
 /// Returns the user-local PATH-style bin directory (~/.local/bin/)
+#[cfg(unix)]
 pub fn global_bin_dir() -> Result<PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| {
-        Error::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "Could not determine home directory",
-        ))
-    })?;
-    Ok(home.join(".local").join("bin"))
+    Ok(home_dir()?.join(".local").join("bin"))
 }
 
 /// Returns the path to the global `clickhouse` symlink (~/.local/bin/clickhouse)
+#[cfg(unix)]
 pub fn global_clickhouse_symlink() -> Result<PathBuf> {
     Ok(global_bin_dir()?.join("clickhouse"))
 }
@@ -178,6 +190,7 @@ pub fn global_clickhouse_symlink() -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn validate_installed_version_accepts_only_a_single_visible_component() {
         for version in ["25.12.9.61", "25.8.1.1-lts", "head"] {
@@ -199,6 +212,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn base_layout_creates_every_global_directory_and_is_idempotent() {
         let temp = tempfile::tempdir().unwrap();
@@ -217,6 +231,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_dir_includes_path_and_not_a_directory_cause() {
         let temp = tempfile::tempdir().unwrap();

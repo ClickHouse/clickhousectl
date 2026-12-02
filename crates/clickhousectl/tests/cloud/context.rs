@@ -82,7 +82,7 @@ async fn pinning_from_the_home_directory_is_refused() {
     std::fs::create_dir_all(&state).unwrap();
     let run = |args: &[&str]| {
         cloud_runtime_error_command(home.path(), &mock.uri(), "human")
-            .env("HOME", home.path())
+            .isolated_home(home.path())
             .current_dir(home.path())
             .args(args)
             .output()

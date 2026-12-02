@@ -6,6 +6,8 @@
 //! The server is this test binary re-executed as a fake ClickHouse that
 //! answers the readiness probes and logs every statement.
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;

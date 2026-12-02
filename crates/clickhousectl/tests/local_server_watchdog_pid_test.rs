@@ -16,6 +16,8 @@
 //! sees the other tests' fixtures running in parallel, so global listings are
 //! filtered by this fixture's project.
 
+#![cfg(unix)]
+
 #[path = "support/fake_clickhouse.rs"]
 mod fake_clickhouse;
 

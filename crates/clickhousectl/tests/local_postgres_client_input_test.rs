@@ -1,5 +1,7 @@
 //! SQL input and exit-status coverage for the managed Docker psql fallback.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};

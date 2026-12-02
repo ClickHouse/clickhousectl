@@ -279,6 +279,7 @@ impl Cli {
         Ok(Command::new(&self.binary)
             .current_dir(&self.workdir)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("DO_NOT_TRACK", "1")
             .env("CLICKHOUSECTL_NO_UPDATE_CHECK", "1")
             // Output follows the flags, not a coding agent running the tests,

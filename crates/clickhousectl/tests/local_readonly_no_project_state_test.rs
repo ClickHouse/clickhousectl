@@ -6,6 +6,8 @@
 //! a running instance, though, so one this project still owns is recovered
 //! exactly as when the state is present.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -3,6 +3,8 @@
 //! file is created, preserved or reported as an error on disk. The human
 //! wording is unit-tested beside `InitOutput` and `init_output`.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

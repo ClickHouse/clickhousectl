@@ -1,5 +1,7 @@
 //! Subprocess coverage for local Postgres readiness through a fake Docker API.
 
+#![cfg(unix)]
+
 use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};

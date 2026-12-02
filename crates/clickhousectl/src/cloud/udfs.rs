@@ -822,15 +822,36 @@ fn package_source_dir(dir: &Path, runtime: UdfRuntimeKind) -> CloudResult<tempfi
     Ok(archive)
 }
 
+/// Format a relative UDF path as a forward-slash ZIP entry name so archives
+/// built on Windows never contain backslash separators (e.g. `amd64\main`).
+fn zip_entry_name(relative: &Path) -> std::io::Result<String> {
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(segment) => {
+                let text = segment.to_str().ok_or_else(|| {
+                    std::io::Error::other(format!("path {} is not valid UTF-8", relative.display()))
+                })?;
+                parts.push(text);
+            }
+            _ => {
+                return Err(std::io::Error::other(format!(
+                    "path {} is not a clean relative path",
+                    relative.display()
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(std::io::Error::other("empty archive entry path"));
+    }
+    Ok(parts.join("/"))
+}
+
 fn write_archive(file: &mut std::fs::File, entries: &[SourceEntry]) -> std::io::Result<()> {
     let mut writer = zip::ZipWriter::new(file);
     for entry in entries {
-        let name = entry.relative.to_str().ok_or_else(|| {
-            std::io::Error::other(format!(
-                "path {} is not valid UTF-8",
-                entry.relative.display()
-            ))
-        })?;
+        let name = zip_entry_name(&entry.relative)?;
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .last_modified_time(zip::DateTime::default())
@@ -1859,6 +1880,7 @@ mod tests {
     use crate::cloud::shared::wait_timeout_error;
     use clap::Parser;
     use serde_json::json;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn definition(kind: &str, create: bool) -> Value {
@@ -2066,6 +2088,7 @@ mod tests {
         assert!(build_udf_create_request(nullable, "fresh", DEFINITION_FILE).is_ok());
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_udf_scaffold_definition_builds_a_cloud_create_request() {
         use crate::local::cli::{UdfRuntimeArg, UdfTypeArg};
@@ -2110,6 +2133,7 @@ mod tests {
         std::fs::write(dir.join("lib/__pycache__/helper.pyc"), "").unwrap();
         std::fs::write(dir.join(".env"), "SECRET=1\n").unwrap();
         std::fs::write(dir.join("bin/tool"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(dir.join("bin/tool"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
     }
@@ -2126,6 +2150,7 @@ mod tests {
         for arch in ["amd64", "arm64"] {
             std::fs::create_dir_all(dir.join(arch)).unwrap();
             std::fs::write(dir.join(arch).join("main"), "binary\n").unwrap();
+            #[cfg(unix)]
             std::fs::set_permissions(
                 dir.join(arch).join("main"),
                 std::fs::Permissions::from_mode(0o755),
@@ -2145,6 +2170,21 @@ mod tests {
     }
 
     #[test]
+    fn zip_entry_name_always_uses_forward_slashes() {
+        assert_eq!(zip_entry_name(Path::new("main.py")).unwrap(), "main.py");
+        assert_eq!(
+            zip_entry_name(&Path::new("amd64").join("main")).unwrap(),
+            "amd64/main"
+        );
+        assert_eq!(
+            zip_entry_name(&Path::new("lib").join("nested").join("helper.py")).unwrap(),
+            "lib/nested/helper.py"
+        );
+        assert!(zip_entry_name(Path::new("")).is_err());
+        assert!(zip_entry_name(&Path::new("..").join("escape")).is_err());
+    }
+
+    #[test]
     fn package_source_dir_is_deterministic_and_applies_the_shared_walk() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("my_udf");
@@ -2161,9 +2201,11 @@ mod tests {
             ["bin/", "bin/tool", "lib/", "lib/helper.py", "main.py"]
         );
         let mut archive = zip::ZipArchive::new(std::fs::File::open(first.path()).unwrap()).unwrap();
-        let tool = archive.by_name("bin/tool").unwrap();
-        assert_eq!(tool.unix_mode().unwrap() & 0o111, 0o111);
-        drop(tool);
+        #[cfg(unix)]
+        {
+            let tool = archive.by_name("bin/tool").unwrap();
+            assert_eq!(tool.unix_mode().unwrap() & 0o111, 0o111);
+        }
         let mut main = archive.by_name("main.py").unwrap();
         let mut contents = String::new();
         std::io::Read::read_to_string(&mut main, &mut contents).unwrap();
@@ -2202,6 +2244,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn package_source_dir_rejects_symlinks_and_missing_entrypoints_without_an_archive() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2290,15 +2333,18 @@ mod tests {
         assert_eq!(missing.kind, CloudErrorKind::Usage);
         let nope = parent.join("nope").display().to_string();
         assert!(missing.message.starts_with(&nope), "{missing}");
-        std::os::unix::fs::symlink(&dir, parent.join("linked")).unwrap();
-        let linked = resolve_source(&dir_arg, "linked").unwrap_err();
-        assert_eq!(linked.kind, CloudErrorKind::Usage);
-        let linked_path = parent.join("linked").display().to_string();
-        assert!(linked.message.starts_with(&linked_path), "{linked}");
-        assert_ne!(
-            missing.message.strip_prefix(&nope),
-            linked.message.strip_prefix(&linked_path)
-        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, parent.join("linked")).unwrap();
+            let linked = resolve_source(&dir_arg, "linked").unwrap_err();
+            assert_eq!(linked.kind, CloudErrorKind::Usage);
+            let linked_path = parent.join("linked").display().to_string();
+            assert!(linked.message.starts_with(&linked_path), "{linked}");
+            assert_ne!(
+                missing.message.strip_prefix(&nope),
+                linked.message.strip_prefix(&linked_path)
+            );
+        }
 
         let override_path = tmp.path().join("override.json");
         std::fs::write(

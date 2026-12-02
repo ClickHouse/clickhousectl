@@ -15,9 +15,9 @@ use crate::support::*;
 fn access_roles_command(dir: &Path, json: bool) -> Command {
     let mut command = Command::new(clickhousectl_binary());
     command
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.join("home"))
+        .isolated_home(dir.join("home"))
         .current_dir(dir)
         .args(["cloud", "access", "roles", "--policies"]);
     if json {
@@ -132,9 +132,9 @@ async fn access_roles_defaults_to_the_compact_summary() {
     let dir = tempfile::tempdir().unwrap();
     write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
     let output = Command::new(clickhousectl_binary())
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .current_dir(dir.path())
         .args(["cloud", "access", "roles", "--json", "--org", "org"])
         .output()
@@ -400,9 +400,9 @@ fn access_roles_selector_conflicts_exit_usage_before_oauth() {
         let dir = tempfile::tempdir().unwrap();
         access_credentials(dir.path());
         let output = Command::new(clickhousectl_binary())
-            .env_clear()
+            .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .args(args)
             .output()
@@ -569,7 +569,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 }
 
                 let mut command = Command::new(clickhousectl_binary());
-                command.env_clear().env("DO_NOT_TRACK", "1").env("HOME", dir.path().join("home"))
+                command.isolated_env().env("DO_NOT_TRACK", "1").isolated_home(dir.path().join("home"))
                     .env("PATH", dir.path().join("empty-path")).current_dir(dir.path())
                     .args(["cloud", "access", "request", "--org", "org", "--debug", "--purpose", "test purpose"])
                     .stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -786,9 +786,9 @@ fn access_command(dir: &Path) -> Command {
 fn access_command_without_purpose(dir: &Path) -> Command {
     let mut command = Command::new(clickhousectl_binary());
     command
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.join("home"))
+        .isolated_home(dir.join("home"))
         .current_dir(dir)
         .args(["cloud", "access", "request", "--json", "--debug"]);
     command
@@ -879,9 +879,9 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
         let before = std::fs::read(&credentials_path).unwrap();
         let mut command = Command::new(clickhousectl_binary());
         command
-            .env_clear()
+            .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .args([
                 "cloud",
@@ -1009,9 +1009,9 @@ async fn access_request_perms_usage_validation_precedes_oauth_and_network() {
         assert_access_output_has_no_credentials(&output);
     }
     let output = Command::new(clickhousectl_binary())
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .current_dir(dir.path())
         .args([
             "cloud",
@@ -1518,9 +1518,9 @@ fn access_organization_conflicts_fail_usage_before_authentication() {
         ],
     ] {
         let output = Command::new(clickhousectl_binary())
-            .env_clear()
+            .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path())
+            .isolated_home(dir.path())
             .current_dir(dir.path())
             .args(args)
             .output()
@@ -1577,9 +1577,9 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     .unwrap();
     let run = |args: &[&str]| {
         Command::new(clickhousectl_binary())
-            .env_clear()
+            .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .args(["cloud", "--org-id", "org"])
             .args(args)
@@ -1663,7 +1663,7 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
             command
                 .isolated_env()
                 .env("DO_NOT_TRACK", "1")
-                .env("HOME", dir.path().join("home"))
+                .isolated_home(dir.path().join("home"))
                 .current_dir(dir.path())
                 .args(["cloud", "org", "list"]);
             if json {
@@ -1723,7 +1723,7 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
             let output = Command::new(clickhousectl_binary())
                 .isolated_env()
                 .env("DO_NOT_TRACK", "1")
-                .env("HOME", dir.path().join("home"))
+                .isolated_home(dir.path().join("home"))
                 .current_dir(dir.path())
                 .args(["cloud", "access", "roles", "--json", "--org", "org"])
                 .output()
@@ -1769,7 +1769,7 @@ async fn an_expired_saved_grant_refreshes_a_lapsed_oauth_login_before_refusing()
         let output = Command::new(clickhousectl_binary())
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .args(["cloud", "org", "list", "--json"])
             .stdin(Stdio::null())

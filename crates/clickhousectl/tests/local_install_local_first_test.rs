@@ -13,6 +13,8 @@
 //! Issue #1302: the same no-op, with stderr a pipe whose reader has gone, must
 //! still exit 0 rather than panic (exit 101) on its stderr notice.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};

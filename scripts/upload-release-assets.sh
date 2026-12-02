@@ -7,7 +7,9 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 missing=()
-files=(./*.tar.gz SHA256SUMS)
+shopt -s failglob
+files=(./*.tar.gz ./*.zip SHA256SUMS)
+shopt -u failglob
 object_key() {
     if [[ "$1" == SHA256SUMS ]]; then
         printf '%s/clickhousectl-%s-SHA256SUMS\n' "$S3_PREFIX" "$GITHUB_REF_NAME"
@@ -19,6 +21,10 @@ object_key() {
 # Inspect the entire release before writing anything. Existing objects are
 # accepted only when identical to the authorized local bytes.
 for file in "${files[@]}"; do
+    if [[ ! -f "$file" ]]; then
+        printf 'Missing release asset: %s\n' "$file" >&2
+        exit 1
+    fi
     key=$(object_key "$file")
     if error=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$key" 2>&1 >/dev/null); then
         aws s3 cp "s3://${S3_BUCKET}/${key}" "$work/existing" --only-show-errors
@@ -36,8 +42,15 @@ for file in "${files[@]}"; do
 done
 
 for file in "${missing[@]}"; do
-    type=application/gzip
-    [[ "$file" != SHA256SUMS ]] || type=text/plain
+    case "$file" in
+        *.tar.gz) type=application/gzip ;;
+        *.zip) type=application/zip ;;
+        SHA256SUMS) type=text/plain ;;
+        *)
+            printf 'Unexpected release asset: %s\n' "$file" >&2
+            exit 1
+            ;;
+    esac
     key=$(object_key "$file")
     aws s3api put-object --bucket "$S3_BUCKET" --key "$key" \
         --body "$file" --content-type "$type" --if-none-match '*' >/dev/null

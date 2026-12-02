@@ -1,5 +1,7 @@
 //! Engine commands cover one engine; `local status` covers both (#1159).
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::{Command, Output};

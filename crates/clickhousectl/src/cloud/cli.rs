@@ -51,6 +51,26 @@ pub struct CloudArgs {
 }
 
 impl CloudArgs {
+    /// Whether `--json` was explicitly requested for this Cloud invocation.
+    /// On Windows, also inspects trailing arguments captured by the
+    /// unsupported `cloud clickhouse client` stub before `--`.
+    pub fn wants_json(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.json
+        }
+        #[cfg(not(unix))]
+        {
+            self.json
+                || matches!(
+                    &self.command,
+                    CloudCommands::Service {
+                        command: ServiceCommands::Client(args),
+                    } if args.wants_json()
+                )
+        }
+    }
+
     /// Reparse only access invocations without selector propagation so clap
     /// cannot erase conflicting values supplied at different command depths.
     #[cfg(feature = "experimental-access-negotiation")]
@@ -1015,6 +1035,42 @@ pub(crate) mod tests {
         }
     }
 
+    /// Names listed in the `Commands:` section of a rendered help screen,
+    /// including the aliases clap shows beside each command.
+    fn listed_command_names(help: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut in_commands = false;
+        for line in help.lines() {
+            if line == "Commands:" {
+                in_commands = true;
+                continue;
+            }
+            if !in_commands {
+                continue;
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+            let entry = line.trim_start();
+            if let Some(name) = entry.split_whitespace().next() {
+                names.push(name.trim_end_matches(',').to_string());
+            }
+            // clap renders shown aliases as `[alias: a]` or `[aliases: a, b]`.
+            if let Some((_, aliases)) = entry
+                .rsplit_once("[alias: ")
+                .or_else(|| entry.rsplit_once("[aliases: "))
+            {
+                names.extend(
+                    aliases
+                        .trim_end_matches(']')
+                        .split(", ")
+                        .map(str::to_string),
+                );
+            }
+        }
+        names
+    }
+
     #[test]
     fn cloud_help_shows_clickhouse_ch_and_pg_but_hides_service() {
         let cli = Cli::command();
@@ -1031,7 +1087,7 @@ pub(crate) mod tests {
             .err()
             .expect("--help should stop parsing")
             .to_string();
-        let names = crate::local::cli::tests::listed_command_names(&help);
+        let names = listed_command_names(&help);
         for shown in ["clickhouse", "ch", "postgres", "pg"] {
             assert!(names.iter().any(|name| name == shown), "{shown}: {names:?}");
         }

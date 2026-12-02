@@ -1,5 +1,7 @@
 //! Regression coverage for server start argument parsing (issue #357).
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

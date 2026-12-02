@@ -29,7 +29,7 @@ async fn saved_key_is_sent_only_to_its_saved_api() {
         Command::new(clickhousectl_binary())
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
             .env("CLICKHOUSE_CLOUD_API_SECRET", "env-secret")
             .current_dir(dir.path())
@@ -81,7 +81,7 @@ async fn saved_key_is_found_from_a_project_subdirectory() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .current_dir(&sub)
         .args(["cloud", "--json", "org", "list"])
         .output()
@@ -224,7 +224,7 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
             command
                 .isolated_env()
                 .env("DO_NOT_TRACK", "1")
-                .env("HOME", dir.path().join("home"))
+                .isolated_home(dir.path().join("home"))
                 .current_dir(dir.path())
                 .arg("cloud")
                 .args(args);
@@ -310,7 +310,7 @@ async fn credentials_file_reports_that_environment_credentials_are_ignored() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "env-secret")
         .current_dir(dir.path())
@@ -370,7 +370,7 @@ async fn cloud_command_survives_closed_stderr_with_credential_notice_and_debug()
     command.isolated_env();
     let mut child = command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "env-secret")
         .current_dir(dir.path())
@@ -447,7 +447,7 @@ async fn dotenv_creds_produce_basic_auth_request() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home.path())
+        .isolated_home(home.path())
         .args(["cloud", "--url", &url, "--json", "org", "list"])
         .current_dir(dir.path())
         .output()
@@ -508,7 +508,7 @@ async fn agent_session_and_trace_headers_are_forwarded() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", cwd.path())
+        .isolated_home(cwd.path())
         .current_dir(cwd.path())
         .args(["cloud", "--url", &url, "--json", "org", "list"])
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
@@ -1560,7 +1560,7 @@ async fn closed_stdout_large_cloud_list_succeeds_in_human_and_json_modes() {
         let mut command = Command::new(clickhousectl_binary());
         command
             .isolated_env()
-            .env("HOME", home.path())
+            .isolated_home(home.path())
             .env("DO_NOT_TRACK", "1")
             .current_dir(project.path())
             .args([
@@ -1602,7 +1602,7 @@ async fn closed_stdout_keeps_a_genuine_cloud_failure_and_error_envelope() {
         let mut command = Command::new(clickhousectl_binary());
         command
             .isolated_env()
-            .env("HOME", home.path())
+            .isolated_home(home.path())
             .env("DO_NOT_TRACK", "1")
             .current_dir(home.path())
             .args([
@@ -1698,7 +1698,7 @@ async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
         Command::new(clickhousectl_binary())
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .arg("cloud")
             .args(args)
@@ -1736,4 +1736,98 @@ async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
         "{message}"
     );
     assert_eq!(saved_access_token(&token_path), "refreshed-access");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(clickhousectl_binary())
+            .isolated_env()
+            .env("DO_NOT_TRACK", "1")
+            .isolated_home(&home)
+            .current_dir(dir.path())
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("failed to spawn clickhousectl")
+    };
+
+    // `--help` must not list the `local` subcommand on Windows.
+    let help = run(&["--help"]);
+    assert_success(&help);
+    let help_stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        !help_stdout
+            .lines()
+            .any(|line| line.trim_start().starts_with("local")),
+        "top-level --help must not list `local` on Windows:\n{help_stdout}"
+    );
+
+    // `local` commands exit 1 with guidance mentioning Windows and WSL.
+    for args in [
+        &["local", "status"][..],
+        &["local", "clickhouse", "start", "--version", "25.12"][..],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Windows") && stderr.contains("WSL"),
+            "{args:?}: expected Windows + WSL guidance, got:\n{stderr}"
+        );
+    }
+
+    // `local status --json` exits 1 and writes an `unsupported_platform` JSON error envelope to stderr.
+    let local_json = run(&["local", "status", "--json"]);
+    assert_eq!(local_json.status.code(), Some(1), "{local_json:?}");
+    assert!(local_json.stdout.is_empty(), "{local_json:?}");
+    let local_err: Value = serde_json::from_slice(&local_json.stderr).unwrap_or_else(|e| {
+        panic!(
+            "stderr is not one JSON object ({e}): {}",
+            String::from_utf8_lossy(&local_json.stderr)
+        )
+    });
+    assert_eq!(local_err["error"]["code"], "unsupported_platform");
+
+    // `cloud clickhouse client` exits 1 with guidance mentioning Windows and `cloud clickhouse query` / WSL.
+    let client_human = run(&["cloud", "clickhouse", "client", "svc-1"]);
+    assert_eq!(client_human.status.code(), Some(1), "{client_human:?}");
+    assert!(client_human.stdout.is_empty(), "{client_human:?}");
+    let client_stderr = String::from_utf8_lossy(&client_human.stderr);
+    assert!(
+        client_stderr.contains("Windows")
+            && client_stderr.contains("cloud clickhouse query")
+            && client_stderr.contains("WSL"),
+        "expected Windows + cloud clickhouse query + WSL guidance, got:\n{client_stderr}"
+    );
+
+    // `cloud clickhouse client` with `--json` (before or trailing) exits 1 with `unsupported_platform` JSON error envelope on stderr.
+    for args in [
+        &["cloud", "--json", "clickhouse", "client", "svc-1"][..],
+        &["cloud", "clickhouse", "client", "svc-1", "--json"][..],
+    ] {
+        let client_json = run(args);
+        assert_eq!(
+            client_json.status.code(),
+            Some(1),
+            "{args:?}: {client_json:?}"
+        );
+        assert!(client_json.stdout.is_empty(), "{args:?}: {client_json:?}");
+        let client_err: Value = serde_json::from_slice(&client_json.stderr).unwrap_or_else(|e| {
+            panic!(
+                "{args:?}: stderr is not one JSON object ({e}): {}",
+                String::from_utf8_lossy(&client_json.stderr)
+            )
+        });
+        assert_eq!(
+            client_err["error"]["code"], "unsupported_platform",
+            "{args:?}"
+        );
+    }
 }

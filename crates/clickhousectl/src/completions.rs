@@ -10,11 +10,13 @@
 use std::io::Write;
 
 use clap::CommandFactory;
+#[cfg(unix)]
 use clap_complete::CompletionCandidate;
 use clap_complete::env::{Bash, EnvCompleter, Fish, Zsh};
 
 use crate::cli::{Cli, CompletionShell, CompletionsArgs};
 use crate::error::Result;
+#[cfg(unix)]
 use crate::local::server::Engine;
 
 /// Set by the hook on each Tab press to the shell asking for candidates.
@@ -55,6 +57,7 @@ fn write_hook(shell: CompletionShell, out: &mut dyn Write) -> std::io::Result<()
 }
 
 /// Installed ClickHouse versions, for `local use` and `local remove`.
+#[cfg(unix)]
 pub fn installed_versions() -> Vec<CompletionCandidate> {
     crate::version_manager::list_installed_versions()
         .unwrap_or_default()
@@ -64,15 +67,18 @@ pub fn installed_versions() -> Vec<CompletionCandidate> {
 }
 
 /// This project's local ClickHouse servers.
+#[cfg(unix)]
 pub fn clickhouse_servers() -> Vec<CompletionCandidate> {
     server_candidates(Engine::Clickhouse)
 }
 
 /// This project's local Postgres instances.
+#[cfg(unix)]
 pub fn postgres_servers() -> Vec<CompletionCandidate> {
     server_candidates(Engine::Postgres)
 }
 
+#[cfg(unix)]
 fn server_candidates(engine: Engine) -> Vec<CompletionCandidate> {
     crate::local::server::completion_server_names(engine)
         .into_iter()

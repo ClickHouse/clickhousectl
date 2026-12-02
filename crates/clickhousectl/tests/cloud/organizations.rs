@@ -108,7 +108,7 @@ async fn org_balance_preserves_json_and_supports_oauth() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args(["cloud", "--url", &mock.uri(), "--json", "org", "balance"])
         .output()
@@ -435,7 +435,7 @@ async fn org_quota_list_preserves_sparse_json_and_supports_oauth() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -484,7 +484,7 @@ async fn org_quota_get_uses_lookup_key_and_human_detail_output() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())
@@ -529,7 +529,7 @@ async fn org_quota_list_human_output_handles_missing_fields() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())
@@ -603,7 +603,7 @@ async fn org_prometheus_discovery_preserves_groups_and_supports_oauth() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -651,7 +651,7 @@ async fn org_prometheus_discovery_renders_sparse_human_output() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())
@@ -759,7 +759,7 @@ fn invoke_org_usage(mock: &MockServer, json: bool) -> std::process::Output {
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(dir.path())
@@ -1203,7 +1203,7 @@ fn invoke_org_with_oauth(mock: &MockServer, cli_args: &[&str]) -> std::process::
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args(args)
         .output()
@@ -1414,7 +1414,7 @@ async fn org_get_and_update_select_explicit_or_detected_organization() {
             let mut cmd = Command::new(clickhousectl_binary());
             cmd.isolated_env();
             cmd.current_dir(home.path())
-                .env("HOME", home.path())
+                .isolated_home(home.path())
                 .env("DO_NOT_TRACK", "1")
                 .args([
                     "cloud",
@@ -1493,7 +1493,7 @@ async fn org_get_and_update_require_one_organization_for_autodetection() {
         cmd.isolated_env();
         let output = cmd
             .current_dir(home.path())
-            .env("HOME", home.path())
+            .isolated_home(home.path())
             .env("DO_NOT_TRACK", "1")
             .args([
                 "cloud",
