@@ -75,7 +75,7 @@ fn no_key_search_dir_for(root: std::io::Result<&init::ProjectRoot>) -> Option<St
 }
 
 pub(crate) fn ensure_dir(dir: &Path) -> CloudResult<()> {
-    std::fs::create_dir_all(dir)?;
+    crate::paths::create_dir_all_managed(dir)?;
     let gitignore = dir.join(".gitignore");
     if !gitignore.exists() {
         std::fs::write(gitignore, "*\n")?;
