@@ -132,6 +132,15 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         "clickstack dashboard validate",
         &[&op::CLICK_STACK_VALIDATE_DASHBOARD],
     ),
+    Permission::api("clickstack app list", &[&op::CLICK_STACK_LIST_APPS]),
+    Permission::api("clickstack app get", &[&op::CLICK_STACK_GET_APP])
+        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_APPS])]),
+    Permission::api("clickstack app create", &[&op::CLICK_STACK_CREATE_APP]),
+    Permission::api("clickstack app update", &[&op::CLICK_STACK_UPDATE_APP])
+        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_APPS])]),
+    Permission::api("clickstack app delete", &[&op::CLICK_STACK_DELETE_APP])
+        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_APPS])]),
+    Permission::api("clickstack app validate", &[&op::CLICK_STACK_VALIDATE_APP]),
 ];
 
 use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
@@ -141,13 +150,14 @@ use crate::cloud::shared::{NameSelector, parse_rfc3339, resolve_org_id, select_n
 use clap::Subcommand;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clickhouse_cloud_api::models::{
-    ClickStackAlertResponse, ClickStackCreateAlertRequest, ClickStackCreateDashboardRequest,
-    ClickStackCreateRoleRequest, ClickStackDashboardResponse, ClickStackListAlertsSource,
-    ClickStackListAlertsState, ClickStackRole, ClickStackSavedSearch, ClickStackSavedSearchInput,
-    ClickStackSilenceAlertRequest, ClickStackSource, ClickStackSourceResponse,
-    ClickStackUpdateAlertRequest, ClickStackUpdateDashboardRequest, ClickStackUpdateRoleRequest,
-    ClickStackValidateDashboardResponse, ClickStackValidateWebhookResponse, ClickStackWebhook,
-    ClickStackWebhookInput,
+    ClickStackAlertResponse, ClickStackApp, ClickStackAppInput, ClickStackAppListItem,
+    ClickStackAppUpdateInput, ClickStackAppValidateResponse, ClickStackCreateAlertRequest,
+    ClickStackCreateDashboardRequest, ClickStackCreateRoleRequest, ClickStackDashboardResponse,
+    ClickStackListAlertsSource, ClickStackListAlertsState, ClickStackRole, ClickStackSavedSearch,
+    ClickStackSavedSearchInput, ClickStackSilenceAlertRequest, ClickStackSource,
+    ClickStackSourceResponse, ClickStackUpdateAlertRequest, ClickStackUpdateDashboardRequest,
+    ClickStackUpdateRoleRequest, ClickStackValidateDashboardResponse,
+    ClickStackValidateWebhookResponse, ClickStackWebhook, ClickStackWebhookInput,
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -211,6 +221,11 @@ CONTEXT FOR AGENTS:
         #[command(subcommand)]
         command: SavedSearchCommands,
     },
+    /// Manage ClickStack apps (Beta)
+    App {
+        #[command(subcommand)]
+        command: AppCommands,
+    },
 }
 
 impl ClickStackCommands {
@@ -222,6 +237,7 @@ impl ClickStackCommands {
             Self::Alert { command } => command.is_write(),
             Self::Webhook { command } => command.is_write(),
             Self::SavedSearch { command } => command.is_write(),
+            Self::App { command } => command.is_write(),
         }
     }
 }
@@ -908,6 +924,100 @@ fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
     value.as_object()?.get(name)
 }
 
+#[derive(Subcommand)]
+pub enum AppCommands {
+    /// List ClickStack apps (Beta)
+    List {
+        /// Service ID (from `cloud clickhouse list`)
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        service_id: String,
+    },
+    /// Get ClickStack app details (Beta)
+    Get {
+        /// Service ID (from `cloud clickhouse list`)
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        service_id: String,
+        #[command(flatten)]
+        target: NameSelector,
+    },
+    /// Create a ClickStack app (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Requires name and code (TSX source); optional isShared (default true) and purpose.
+  Check a body first with `clickstack app validate`.")]
+    Create {
+        /// Service ID (from `cloud clickhouse list`)
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        service_id: String,
+        /// App JSON body path, or `-` for stdin
+        #[arg(
+            long = "file",
+            alias = "config-file",
+            value_name = "PATH",
+            required = true
+        )]
+        config_file: String,
+    },
+    /// Replace a ClickStack app (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Requires name, isShared, and code (TSX source); omitting purpose resets it to empty.
+  Only the creator can change isShared; concurrent app-builder builds can overwrite.")]
+    Update {
+        /// Service ID (from `cloud clickhouse list`)
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        service_id: String,
+        #[command(flatten)]
+        target: NameSelector,
+        /// Complete app update JSON body path, or `-` for stdin
+        #[arg(
+            long = "file",
+            alias = "config-file",
+            value_name = "PATH",
+            required = true
+        )]
+        config_file: String,
+    },
+    /// Delete a ClickStack app (Beta)
+    Delete {
+        /// Service ID (from `cloud clickhouse list`)
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        service_id: String,
+        #[command(flatten)]
+        target: NameSelector,
+    },
+    /// Validate an app create body without saving it (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Accepts the create schema only; validates fields and compiles TSX code without saving.
+  Uses API key authentication under the CLI's write-command policy.")]
+    Validate {
+        /// Service ID (from `cloud clickhouse list`)
+        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        service_id: String,
+        /// App create JSON body path, or `-` for stdin
+        #[arg(
+            long = "file",
+            alias = "config-file",
+            value_name = "PATH",
+            required = true
+        )]
+        config_file: String,
+    },
+}
+
+impl AppCommands {
+    pub fn is_write(&self) -> bool {
+        match self {
+            Self::List { .. } | Self::Get { .. } => false,
+            Self::Create { .. }
+            | Self::Update { .. }
+            | Self::Delete { .. }
+            | Self::Validate { .. } => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ClickStackResource {
     Source,
@@ -916,6 +1026,7 @@ enum ClickStackResource {
     Alert,
     Webhook,
     SavedSearch,
+    App,
 }
 
 impl ClickStackResource {
@@ -927,6 +1038,7 @@ impl ClickStackResource {
             Self::Alert => ResourceKind::ClickStackAlert,
             Self::Webhook => ResourceKind::ClickStackWebhook,
             Self::SavedSearch => ResourceKind::ClickStackSavedSearch,
+            Self::App => ResourceKind::ClickStackApp,
         }
     }
 
@@ -1111,6 +1223,22 @@ async fn resolve_clickstack_target(
             })
             .await?
         }
+        ClickStackResource::App => {
+            collect_name_pages(kind, |offset| async move {
+                Ok(client
+                    .click_stack_list_apps_page(
+                        org_id,
+                        service_id,
+                        Some(NAME_LOOKUP_PAGE_SIZE),
+                        Some(offset),
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|app| (app.name, app.id))
+                    .collect())
+            })
+            .await?
+        }
     };
     select_named_id(
         resource.resource_kind(),
@@ -1131,6 +1259,90 @@ pub async fn run(client: &CloudClient, command: ClickStackCommands, json: bool) 
         ClickStackCommands::Webhook { command } => run_webhook(client, command, json).await,
         ClickStackCommands::SavedSearch { command } => {
             run_saved_search(client, command, json).await
+        }
+        ClickStackCommands::App { command } => run_app(client, command, json).await,
+    }
+}
+
+async fn run_app(client: &CloudClient, command: AppCommands, json: bool) -> CloudResult<()> {
+    match command {
+        AppCommands::List { service_id } => {
+            let org_id = resolve_org_id(client).await?;
+            let apps = client.click_stack_list_apps(&org_id, &service_id).await?;
+            print_app_list(&apps, json)
+        }
+        AppCommands::Get { service_id, target } => {
+            let org_id = resolve_org_id(client).await?;
+            let app_id = resolve_clickstack_target(
+                client,
+                &org_id,
+                &service_id,
+                target,
+                ClickStackResource::App,
+            )
+            .await?;
+            let app = client
+                .click_stack_get_app(&org_id, &service_id, &app_id)
+                .await?;
+            print_detail(&app, json)
+        }
+        AppCommands::Create {
+            service_id,
+            config_file,
+        } => {
+            let request: ClickStackAppInput = read_lossless_config(&config_file)?;
+            let org_id = resolve_org_id(client).await?;
+            let app = client
+                .click_stack_create_app(&org_id, &service_id, &request)
+                .await?;
+            print_detail(&app, json)
+        }
+        AppCommands::Update {
+            service_id,
+            target,
+            config_file,
+        } => {
+            let request: ClickStackAppUpdateInput = read_lossless_config(&config_file)?;
+            let org_id = resolve_org_id(client).await?;
+            let app_id = resolve_clickstack_target(
+                client,
+                &org_id,
+                &service_id,
+                target,
+                ClickStackResource::App,
+            )
+            .await?;
+            let app = client
+                .click_stack_update_app(&org_id, &service_id, &app_id, &request)
+                .await?;
+            print_detail(&app, json)
+        }
+        AppCommands::Delete { service_id, target } => {
+            let org_id = resolve_org_id(client).await?;
+            let app_id = resolve_clickstack_target(
+                client,
+                &org_id,
+                &service_id,
+                target,
+                ClickStackResource::App,
+            )
+            .await?;
+            client
+                .click_stack_delete_app(&org_id, &service_id, &app_id)
+                .await?;
+            print_deleted("ClickStack app", &app_id, json);
+            Ok(())
+        }
+        AppCommands::Validate {
+            service_id,
+            config_file,
+        } => {
+            let request: ClickStackAppInput = read_lossless_config(&config_file)?;
+            let org_id = resolve_org_id(client).await?;
+            let validation = client
+                .click_stack_validate_app(&org_id, &service_id, &request)
+                .await?;
+            print_detail(&validation, json)
         }
     }
 }
@@ -1757,6 +1969,38 @@ fn print_role_list(roles: &[ClickStackRole], json: bool) -> CloudResult<()> {
     Ok(())
 }
 
+fn print_app_list(apps: &[ClickStackAppListItem], json: bool) -> CloudResult<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(apps)?);
+        return Ok(());
+    }
+    #[derive(Tabled)]
+    struct Row {
+        #[tabled(rename = "Name")]
+        name: String,
+        #[tabled(rename = "ID")]
+        id: String,
+        #[tabled(rename = "Shared")]
+        shared: String,
+        #[tabled(rename = "Version ID")]
+        version_id: String,
+    }
+    let rows = apps
+        .iter()
+        .map(|app| Row {
+            name: or_absent(app.name.as_deref()),
+            id: or_absent(app.id.as_deref()),
+            shared: app
+                .is_shared
+                .map(|shared| if shared { "yes" } else { "no" }.to_string())
+                .unwrap_or_else(|| "-".into()),
+            version_id: or_absent(app.version_id.as_deref()),
+        })
+        .collect::<Vec<_>>();
+    println!("{}", Table::new(rows).with(Style::rounded()));
+    Ok(())
+}
+
 fn print_dashboard_list(dashboards: &[ClickStackDashboardResponse], json: bool) -> CloudResult<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(dashboards)?);
@@ -2211,6 +2455,101 @@ impl CloudClient {
         let response = self
             .api()
             .click_stack_validate_dashboard(org_id, service_id, request)
+            .await
+            .map_err(|error| self.convert_error_for_organization(error, org_id))?;
+        Self::unwrap_response(response)
+    }
+
+    async fn click_stack_list_apps(
+        &self,
+        org_id: &str,
+        service_id: &str,
+    ) -> CloudResult<Vec<ClickStackAppListItem>> {
+        self.click_stack_list_apps_page(org_id, service_id, None, None)
+            .await
+    }
+
+    async fn click_stack_list_apps_page(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> CloudResult<Vec<ClickStackAppListItem>> {
+        let response = self
+            .api()
+            .click_stack_list_apps(org_id, service_id, limit, offset)
+            .await
+            .map_err(|error| self.convert_error_for_organization(error, org_id))?;
+        Self::unwrap_response(response)
+    }
+
+    async fn click_stack_create_app(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        request: &ClickStackAppInput,
+    ) -> CloudResult<ClickStackApp> {
+        let response = self
+            .api()
+            .click_stack_create_app(org_id, service_id, request)
+            .await
+            .map_err(|error| self.convert_error_for_organization(error, org_id))?;
+        Self::unwrap_response(response)
+    }
+
+    async fn click_stack_get_app(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        app_id: &str,
+    ) -> CloudResult<ClickStackApp> {
+        let response = self
+            .api()
+            .click_stack_get_app(org_id, service_id, app_id)
+            .await
+            .map_err(|error| self.convert_error_for_organization(error, org_id))?;
+        Self::unwrap_response(response)
+    }
+
+    async fn click_stack_update_app(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        app_id: &str,
+        request: &ClickStackAppUpdateInput,
+    ) -> CloudResult<ClickStackApp> {
+        let response = self
+            .api()
+            .click_stack_update_app(org_id, service_id, app_id, request)
+            .await
+            .map_err(|error| self.convert_error_for_organization(error, org_id))?;
+        Self::unwrap_response(response)
+    }
+
+    async fn click_stack_delete_app(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        app_id: &str,
+    ) -> CloudResult<()> {
+        let _ = self
+            .api()
+            .click_stack_delete_app(org_id, service_id, app_id)
+            .await
+            .map_err(|error| self.convert_error_for_organization(error, org_id))?;
+        Ok(())
+    }
+
+    async fn click_stack_validate_app(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        request: &ClickStackAppInput,
+    ) -> CloudResult<ClickStackAppValidateResponse> {
+        let response = self
+            .api()
+            .click_stack_validate_app(org_id, service_id, request)
             .await
             .map_err(|error| self.convert_error_for_organization(error, org_id))?;
         Self::unwrap_response(response)
@@ -4359,6 +4698,116 @@ mod tests {
                 other => panic!("unexpected source variant {other:?}"),
             }
             assert_eq!(serde_json::to_value(&source).unwrap(), body);
+        }
+    }
+
+    #[test]
+    fn clickstack_app_commands_parse_and_classify_read_write() {
+        use crate::cli::{Cli, Commands};
+        use crate::cloud::cli::CloudCommands;
+        use clap::Parser;
+
+        for (args, expected_write) in [
+            (
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickstack",
+                    "app",
+                    "list",
+                    "svc-1",
+                ][..],
+                false,
+            ),
+            (
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickstack",
+                    "app",
+                    "get",
+                    "svc-1",
+                    "app-1",
+                ][..],
+                false,
+            ),
+            (
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickstack",
+                    "app",
+                    "get",
+                    "svc-1",
+                    "--name",
+                    "Checkout",
+                ][..],
+                false,
+            ),
+            (
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickstack",
+                    "app",
+                    "create",
+                    "svc-1",
+                    "--file",
+                    "-",
+                ][..],
+                true,
+            ),
+            (
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickstack",
+                    "app",
+                    "validate",
+                    "svc-1",
+                    "--file",
+                    "-",
+                ][..],
+                true,
+            ),
+            (
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickstack",
+                    "app",
+                    "update",
+                    "svc-1",
+                    "app-1",
+                    "--file",
+                    "-",
+                ][..],
+                true,
+            ),
+            (
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickstack",
+                    "app",
+                    "delete",
+                    "svc-1",
+                    "app-1",
+                ][..],
+                true,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Commands::Cloud(cloud) = cli.command else {
+                panic!("expected cloud command");
+            };
+            assert_eq!(cloud.command.is_write_command(), expected_write, "{args:?}");
+            assert!(matches!(
+                cloud.command,
+                CloudCommands::ClickStack {
+                    command: ClickStackCommands::App { .. }
+                }
+            ));
         }
     }
 }

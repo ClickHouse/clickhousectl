@@ -398,6 +398,7 @@ pub enum ResourceKind {
     ClickStackAlert,
     ClickStackWebhook,
     ClickStackSavedSearch,
+    ClickStackApp,
 }
 
 impl ResourceKind {
@@ -428,6 +429,7 @@ impl ResourceKind {
             Self::ClickStackAlert => "ClickStack alert",
             Self::ClickStackWebhook => "ClickStack webhook",
             Self::ClickStackSavedSearch => "ClickStack saved search",
+            Self::ClickStackApp => "ClickStack app",
         }
     }
 
@@ -461,6 +463,7 @@ impl ResourceKind {
             Self::ClickStackAlert => "clickhousectl cloud clickstack alert list",
             Self::ClickStackWebhook => "clickhousectl cloud clickstack webhook list",
             Self::ClickStackSavedSearch => "clickhousectl cloud clickstack saved-search list",
+            Self::ClickStackApp => "clickhousectl cloud clickstack app list",
         }
     }
 
@@ -2154,7 +2157,7 @@ mod tests {
         );
     }
 
-    const ALL_KINDS: [ResourceKind; 25] = [
+    const ALL_KINDS: [ResourceKind; 26] = [
         ResourceKind::Service,
         ResourceKind::PostgresService,
         ResourceKind::Organization,
@@ -2180,6 +2183,7 @@ mod tests {
         ResourceKind::ClickStackAlert,
         ResourceKind::ClickStackWebhook,
         ResourceKind::ClickStackSavedSearch,
+        ResourceKind::ClickStackApp,
     ];
 
     fn call_site_scope(kind: ResourceKind) -> Scope<'static> {
@@ -2203,7 +2207,8 @@ mod tests {
             | ClickStackDashboard
             | ClickStackAlert
             | ClickStackWebhook
-            | ClickStackSavedSearch => service,
+            | ClickStackSavedSearch
+            | ClickStackApp => service,
             Service | PostgresService | Udf | Member | Invitation | ApiKey | OrganizationRole
             | OrganizationPreview | Byoc | Activity => Scope::Organization(ORG_UUID),
         }

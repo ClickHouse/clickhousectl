@@ -460,6 +460,8 @@ mod tests {
             ("cloud clickstack webhook update", "name service url"),
             ("cloud clickstack dashboard create", "name tiles"),
             ("cloud clickstack dashboard update", "name tiles"),
+            ("cloud clickstack app create", "name code"),
+            ("cloud clickstack app update", "name isShared code"),
         ] {
             let command = path
                 .split(' ')
