@@ -45,7 +45,7 @@ A saved key the API refuses (any HTTP 401, such as `UNAUTHORIZED: Key is not act
 
 A saved API key works only against the API it was saved for. When `auth login --api-key` verifies a key against a non-production API (`--url`), that API is saved with the key as `api_url`; a key with no `api_url` is for production. Later commands without `--url` use the saved API, print a note naming it to stderr, and derive the Query API host for `cloud clickhouse query` from it unless `CLICKHOUSE_CLOUD_QUERY_HOST` is set. A `--url` naming any other API exits 4 without sending the key or falling back to environment or OAuth credentials: pass the saved URL, or save a key for that API. `auth status` shows the API each saved source uses. Flag and environment keys carry no URL; they use `--url` or production.
 
-`cloud access roles --debug` and `cloud access request --debug` report their OAuth credential source and resolved API URL on stderr, including with `--json`. These experimental commands use OAuth even when higher-priority API keys are configured; the diagnostics describe the identity actually used for access negotiation.
+`cloud access roles --debug` and `cloud access request --debug` report their OAuth credential source and resolved API URL on stderr, including with `--json`. These commands use OAuth even when higher-priority API keys are configured; the diagnostics describe the identity actually used for access negotiation.
 
 `cloud postgres query` accepts **OAuth only**, unlike `cloud clickhouse query`. Remove higher-priority API key sources before using that route. Clearing a saved key file alone is insufficient if exported variables or `.env` still supply a key.
 
@@ -102,15 +102,7 @@ Replace the example IP. **Omitting `--ip-allow` on key creation denies all netwo
 
 Save the generated authentication key ID and secret securely; the secret is returned only at creation. The management resource `id` used by `get`, `update`, `delete`, and endpoint bindings differs from the authentication `keyId`/`keySecret`. Pre-hashed key creation does not return a secret.
 
-## Experimental: negotiate a scoped API key
-
-> **Experimental.** `cloud access` is compiled only into builds with the `experimental-access-negotiation` feature. Published binaries (install script, npm, `cargo install clickhousectl`) do not include it and report `unrecognized subcommand 'access'`. Build it from a checkout:
->
-> ```bash
-> cargo install --path crates/clickhousectl --features experimental-access-negotiation
-> ```
->
-> The command surface and behavior may change without notice.
+## Negotiate a scoped API key
 
 ### Discover assignable roles
 

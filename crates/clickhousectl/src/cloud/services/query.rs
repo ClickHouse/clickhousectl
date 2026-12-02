@@ -739,7 +739,6 @@ fn convert_query_error(
         // already established (#450).
         .with_failure(ApiFailure::new(FailureKind::ServiceStopped)),
         clickhouse_cloud_api::Error::QueryTimeout => query_timeout_error(target),
-        #[cfg(feature = "experimental-access-negotiation")]
         clickhouse_cloud_api::Error::Sql { ref code, .. }
             if client.is_bearer_auth() && is_readonly_sql_error(code) =>
         {
@@ -755,7 +754,6 @@ fn convert_query_error(
 }
 
 /// ClickHouse error 164 (`READONLY`): the statement needs write access.
-#[cfg(feature = "experimental-access-negotiation")]
 fn is_readonly_sql_error(code: &str) -> bool {
     matches!(code.trim(), "164" | "READONLY")
 }
@@ -764,7 +762,6 @@ fn is_readonly_sql_error(code: &str) -> bool {
 /// [`no_key_search_dir`](crate::cloud::credentials::no_key_search_dir): the
 /// directory no key was found in or above. `None` (a project was found or
 /// named, so a key above may exist) keeps the hint that names no directory.
-#[cfg(feature = "experimental-access-negotiation")]
 fn oauth_readonly_sql_hint(searched: Option<&str>) -> String {
     match searched {
         Some(dir) => format!(
@@ -1393,7 +1390,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn readonly_sql_hint_names_the_directory_searched_and_points_back_to_the_project() {
         assert_eq!(
@@ -1419,7 +1415,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn readonly_sql_error_hints_at_access_only_on_the_oauth_login() {
         let readonly = || clickhouse_cloud_api::Error::Sql {

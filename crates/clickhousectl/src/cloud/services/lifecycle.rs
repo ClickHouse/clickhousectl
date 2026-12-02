@@ -128,7 +128,6 @@ pub(super) async fn service_list(
     } else {
         client.list_services_filtered(&org_id, filters).await?
     };
-    #[cfg(feature = "experimental-access-negotiation")]
     if services.is_empty()
         && let Some(note) = crate::cloud::grant::active_grant(client.auth_source())
             .as_ref()

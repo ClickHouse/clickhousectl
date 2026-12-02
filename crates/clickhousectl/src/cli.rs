@@ -15,9 +15,6 @@ pub(crate) mod help_order {
 }
 
 // The root agent context, shared by builds with and without `feedback`.
-// With access negotiation compiled in, `cloud access request` is the route to
-// write access; a default binary must not name it.
-#[cfg(feature = "experimental-access-negotiation")]
 macro_rules! root_agent_context {
     () => {
         "\
@@ -31,20 +28,6 @@ CONTEXT FOR AGENTS:
   Install the ClickHouse agent skills: `clickhousectl skills --agent claude`"
     };
 }
-#[cfg(not(feature = "experimental-access-negotiation"))]
-macro_rules! root_agent_context {
-    () => {
-        "\
-CONTEXT FOR AGENTS:
-  Postgres for an app's transactional data: `local postgres start` (needs Docker), `cloud postgres create`
-  Cloud auth: OAuth (`cloud auth login`) is read-only; API keys
-  (`cloud auth login --api-key X --api-secret Y`) allow writes.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login --api-key X --api-secret Y` -> `cloud clickhouse create`
-  Check state first: `clickhousectl cloud auth status --json`, `clickhousectl local status --json`
-  Find a command or flag by keyword: `clickhousectl search <words>`
-  Install the ClickHouse and Postgres agent skills: `clickhousectl skills --agent claude`"
-    };
-}
 
 #[cfg(feature = "feedback")]
 const ROOT_AFTER_HELP: &str = concat!(
@@ -55,7 +38,6 @@ const ROOT_AFTER_HELP: &str = concat!(
 #[cfg(not(feature = "feedback"))]
 const ROOT_AFTER_HELP: &str = root_agent_context!();
 
-#[cfg(feature = "experimental-access-negotiation")]
 const CLOUD_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Credentials, first wins: --api-key/--api-secret, saved API keys,
@@ -64,17 +46,6 @@ CONTEXT FOR AGENTS:
   delete/remove act immediately — there is no confirmation prompt.
   Exit codes: 0 success, 1 error, 2 usage error, 3 cancelled, 4 auth required.
   Typical flow: `cloud auth login` -> `cloud clickhouse list` or `cloud postgres list`";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const CLOUD_AFTER_HELP: &str = "\
-CONTEXT FOR AGENTS:
-  Credentials, first wins: --api-key/--api-secret, saved API keys,
-  CLICKHOUSE_CLOUD_API_KEY/CLICKHOUSE_CLOUD_API_SECRET (shell then .env), OAuth.
-  API keys are read+write; OAuth is read-only and every write command fails on it.
-  `cloud auth login` and `cloud auth whoami` print who you are and your orgs.
-  `cloud auth status` shows the active source. Org: --org-id/--org-name, else the `cloud use` pin, else your only org.
-  delete/remove act immediately — there is no confirmation prompt.
-  Exit codes: 0 success, 1 error, 2 usage error, 3 cancelled, 4 auth required.
-  Typical flow: `cloud auth login --api-key X --api-secret Y` -> `cloud clickhouse list` or `cloud postgres list`";
 
 #[derive(Args)]
 #[command(name = "clickhousectl")]
@@ -446,24 +417,6 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The root agent context points at status commands; they must exist and take `--json`.
-    /// The access-negotiation root context names no `--json` status commands.
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    #[test]
-    fn root_agent_context_status_commands_parse() {
-        let commands: Vec<_> = ROOT_AFTER_HELP
-            .split('`')
-            .skip(1)
-            .step_by(2)
-            .filter(|span| span.starts_with("clickhousectl ") && span.ends_with(" --json"))
-            .collect();
-        assert!(commands.len() >= 2, "{commands:?}");
-        for command in commands {
-            Cli::try_parse_from(command.split_whitespace())
-                .unwrap_or_else(|error| panic!("`{command}` does not parse: {error}"));
-        }
-    }
-
     /// A `--file` request body has no clap schema, so the command's agent
     /// context names the body's required fields.
     #[test]
@@ -561,27 +514,27 @@ mod tests {
         assert_eq!(visible_subcommands(&root), top);
 
         let cloud = root.find_subcommand("cloud").unwrap();
-        let mut cloud_top = vec![
-            "auth",
-            "use",
-            "org",
-            "clickhouse",
-            "postgres",
-            "query-api-endpoint",
-            "saved-query",
-            "backup",
-            "clickpipe",
-            "clickstack",
-            "udf",
-            "key",
-            "member",
-            "invitation",
-            "activity",
-        ];
-        if cfg!(feature = "experimental-access-negotiation") {
-            cloud_top.insert(2, "access");
-        }
-        assert_eq!(visible_subcommands(cloud), cloud_top);
+        assert_eq!(
+            visible_subcommands(cloud),
+            [
+                "auth",
+                "use",
+                "access",
+                "org",
+                "clickhouse",
+                "postgres",
+                "query-api-endpoint",
+                "saved-query",
+                "backup",
+                "clickpipe",
+                "clickstack",
+                "udf",
+                "key",
+                "member",
+                "invitation",
+                "activity",
+            ]
+        );
 
         let local = root.find_subcommand("local").unwrap();
         assert_eq!(

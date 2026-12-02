@@ -1,4 +1,3 @@
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) use crate::cloud::access::AccessCommands;
 pub(crate) use crate::cloud::activity::ActivityCommands;
 pub(crate) use crate::cloud::api_keys::KeyCommands;
@@ -53,7 +52,6 @@ pub struct CloudArgs {
 impl CloudArgs {
     /// Reparse only access invocations without selector propagation so clap
     /// cannot erase conflicting values supplied at different command depths.
-    #[cfg(feature = "experimental-access-negotiation")]
     pub fn validate_access_selectors(
         &self,
         argv: &[std::ffi::OsString],
@@ -202,7 +200,6 @@ CONTEXT FOR AGENTS:
     Use(UseArgs),
 
     /// Get write access: request a short-lived key that the user approves
-    #[cfg(feature = "experimental-access-negotiation")]
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Write access: a short-lived API key the user approves in their browser.
@@ -236,9 +233,7 @@ CONTEXT FOR AGENTS:
 
     /// Manage ClickHouse services
     #[command(name = "clickhouse", visible_alias = "ch", alias = "service")]
-    #[cfg_attr(
-        feature = "experimental-access-negotiation",
-        command(after_help = "\
+    #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Service ID: `clickhousectl cloud clickhouse list`.
   Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
@@ -246,20 +241,7 @@ CONTEXT FOR AGENTS:
     snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
     jwt-provider list/get.
     Other commands are writes: on OAuth, run `cloud access request` first.
-  Typical flow: `create --name X` -> `get <id>` until state is `running` -> `query <id> -q 'SELECT 1'`.")
-    )]
-    #[cfg_attr(
-        not(feature = "experimental-access-negotiation"),
-        command(after_help = "\
-CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`.
-  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
-    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
-    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
-    jwt-provider list/get.
-    Other commands need API key auth.
-  Typical flow: `create --name X` -> `get <id>` until state is `running` -> `query <id> -q 'SELECT 1'`.")
-    )]
+  Typical flow: `create --name X` -> `get <id>` until state is `running` -> `query <id> -q 'SELECT 1'`.")]
     Service {
         #[command(subcommand)]
         command: ServiceCommands,
@@ -413,7 +395,6 @@ impl CloudCommands {
             CloudCommands::Auth { command } => command.is_write(),
             // Writes only the project's own pin file, never Cloud state.
             CloudCommands::Use(_) => false,
-            #[cfg(feature = "experimental-access-negotiation")]
             CloudCommands::Access { command, .. } => command.is_write(),
             CloudCommands::Org { command } => command.is_write(),
             CloudCommands::Service { command } => command.is_write(),

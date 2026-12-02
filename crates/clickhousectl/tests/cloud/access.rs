@@ -1,5 +1,4 @@
-//! `cloud access`, the experimental access-negotiation flow (src/cloud/access.rs). Compiled only
-//! with `--features experimental-access-negotiation`.
+//! `cloud access`, the access-negotiation flow (src/cloud/access.rs).
 #![allow(clippy::too_many_lines)]
 
 use std::path::{Path, PathBuf};

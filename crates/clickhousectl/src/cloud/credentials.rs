@@ -27,7 +27,6 @@ pub struct Credentials {
     pub service_query_keys: HashMap<String, serde_json::Value>,
     /// What `cloud access request` granted the saved key. Any other write of
     /// the key pair drops it; files without it keep working.
-    #[cfg(feature = "experimental-access-negotiation")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_grant: Option<crate::cloud::grant::AccessGrant>,
 }
@@ -61,12 +60,10 @@ pub fn credentials_path() -> std::io::Result<PathBuf> {
 /// project was found or named ([`init::PROJECT_DIR_ENV`]): only that project's
 /// key was read, and one in a directory above may exist. `this directory`
 /// when the current directory cannot be read.
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn no_key_search_dir() -> Option<String> {
     no_key_search_dir_for(init::project_root())
 }
 
-#[cfg(feature = "experimental-access-negotiation")]
 fn no_key_search_dir_for(root: std::io::Result<&init::ProjectRoot>) -> Option<String> {
     match root {
         Ok(root) if root.kind == init::ProjectRootKind::Unmarked => {
@@ -166,23 +163,13 @@ pub(crate) fn set_api_credentials(
     api_secret: String,
     api_url: &str,
 ) -> CloudResult<()> {
-    set_api_credentials_in(
-        &init::local_dir()?,
-        api_key,
-        api_secret,
-        api_url,
-        |_creds| {
-            // A key saved any other way has no grant: drop the previous key's.
-            #[cfg(feature = "experimental-access-negotiation")]
-            {
-                _creds.access_grant = None;
-            }
-        },
-    )
+    set_api_credentials_in(&init::local_dir()?, api_key, api_secret, api_url, |creds| {
+        // A key saved any other way has no grant: drop the previous key's.
+        creds.access_grant = None;
+    })
 }
 
 /// Save the key `cloud access request` issued along with what it granted.
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn set_api_credentials_with_grant(
     api_key: String,
     api_secret: String,
@@ -261,7 +248,6 @@ fn take_legacy_service_query_key_in(
 mod tests {
     use super::*;
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn the_no_key_directory_is_named_only_when_no_project_was_found() {
         let root = |kind| init::ProjectRoot {
@@ -286,7 +272,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn a_grant_is_saved_with_its_key_and_dropped_by_any_other_key_write() {
         let tmp = tempfile::tempdir().unwrap();
@@ -348,7 +333,6 @@ mod tests {
         let creds: Credentials =
             serde_json::from_str(r#"{"api_key":"k","api_secret":"s"}"#).unwrap();
         assert_eq!(creds.api_credentials(), Some(("k", "s")));
-        #[cfg(feature = "experimental-access-negotiation")]
         assert!(creds.access_grant.is_none());
     }
 

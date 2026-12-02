@@ -38,43 +38,21 @@ const SCOPE: &str = "openid profile email offline_access";
 
 const DEFAULT_API_URL: &str = "https://api.clickhouse.cloud/v1";
 
-// With access negotiation compiled in, help and `auth status` point an OAuth
-// login at `cloud access request` for writes; a default binary must not.
-#[cfg(feature = "experimental-access-negotiation")]
 const LOGIN_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   OAuth device flow: opens a browser, needs a human; the tokens are read-only.
   For writes afterwards, run `cloud access request`.
   In JSON mode the device code and URL go to stderr; stdout holds only the JSON report.
   Prints the verified identity.";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const LOGIN_AFTER_HELP: &str = "\
-CONTEXT FOR AGENTS:
-  No flags: OAuth device flow, opens a browser, needs a human; the tokens are read-only.
-  In JSON mode the device code and URL go to stderr; stdout holds only the JSON report.
-  --api-key/--api-secret: no browser, read+write; a key the API rejects is not saved (exit 4).
-  Prints the verified identity; offline, the key is saved unverified with a warning.
-  Create API keys: https://clickhouse.com/docs/cloud/manage/openapi?referrer=clickhousectl";
 
-#[cfg(feature = "experimental-access-negotiation")]
 const SIGNUP_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Opens the ClickHouse Cloud sign-up page in a browser; a human must finish it.
   Next: `cloud auth login`";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const SIGNUP_AFTER_HELP: &str = "\
-CONTEXT FOR AGENTS:
-  Opens the ClickHouse Cloud sign-up page in a browser; a human must finish it.
-  Next: `cloud auth login --api-key X --api-secret Y`";
 
 /// What `auth status` reports as `write_access` while OAuth is the active source.
-#[cfg(feature = "experimental-access-negotiation")]
-const OAUTH_WRITE_ACCESS: Option<&str> = Some(
-    "none: OAuth is read-only. Run `clickhousectl cloud access roles`, then \
-     `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`; the user approves it in their browser.",
-);
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const OAUTH_WRITE_ACCESS: Option<&str> = None;
+const OAUTH_WRITE_ACCESS: &str = "none: OAuth is read-only. Run `clickhousectl cloud access roles`, then \
+     `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`; the user approves it in their browser.";
 
 #[derive(Subcommand)]
 pub enum AuthCommands {
@@ -354,20 +332,16 @@ pub async fn run(
                 }
             };
             // The saved key's grant from `cloud access request`: its roles and expiry.
-            #[cfg(feature = "experimental-access-negotiation")]
             let saved_grant = saved.as_ref().and_then(crate::cloud::grant::grant_of);
             let saved_key = match saved.as_ref() {
                 _ if credentials_warning.is_some() => SavedKeyState::Unreadable,
                 Some(creds) if creds.api_credentials().is_some() => {
-                    let grant_scope = None;
-                    let expired = None;
-                    #[cfg(feature = "experimental-access-negotiation")]
                     let (grant_scope, expired) = match saved_grant {
                         Some(grant) => (
                             Some(crate::cloud::grant::status_scope(grant, now)),
                             crate::cloud::grant::status_expired(grant, now),
                         ),
-                        None => (grant_scope, expired),
+                        None => (None, None),
                     };
                     SavedKeyState::Complete {
                         api_url: creds.api_base_url(),
@@ -407,10 +381,7 @@ pub async fn run(
             }
 
             // A saved key with a grant takes its Scope from the grant.
-            #[cfg(feature = "experimental-access-negotiation")]
             let saved_has_grant = saved_grant.is_some();
-            #[cfg(not(feature = "experimental-access-negotiation"))]
-            let saved_has_grant = false;
 
             let mut key_roles = KeyRoles::Unknown;
             let identity = match active {
@@ -454,12 +425,11 @@ pub async fn run(
             // Only an active OAuth login lacks write access it could obtain;
             // JSON names the roles of an API key in use.
             let write_access: Option<String> = match active {
-                Some(AuthSource::OAuthTokens) => OAUTH_WRITE_ACCESS.map(str::to_string),
+                Some(AuthSource::OAuthTokens) => Some(OAUTH_WRITE_ACCESS.to_string()),
                 Some(_) if json => Some(key_roles.write_access()),
                 _ => None,
             };
             // JSON names what the saved `cloud access request` key may write.
-            #[cfg(feature = "experimental-access-negotiation")]
             let write_access = match saved_grant
                 .filter(|_| active == Some(AuthSource::CredentialsFile))
             {
@@ -708,18 +678,12 @@ pub fn expiry_phrase(expires: jiff::Timestamp, now: jiff::Timestamp) -> String {
     format!("{verb} {time}")
 }
 
-#[cfg(feature = "experimental-access-negotiation")]
 const OAUTH_IN_USE_SUMMARY: &str =
     "Commands here use the read-only OAuth login. For writes: `cloud access request`.";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const OAUTH_IN_USE_SUMMARY: &str = "Commands here use the read-only OAuth login.";
 
 /// The second summary line when the saved key fails but OAuth is valid.
-#[cfg(feature = "experimental-access-negotiation")]
-const OAUTH_REPLACES_KEY: Option<&str> =
-    Some("The OAuth login is valid: `cloud access request` works and replaces the key.");
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const OAUTH_REPLACES_KEY: Option<&str> = None;
+const OAUTH_REPLACES_KEY: &str =
+    "The OAuth login is valid: `cloud access request` works and replaces the key.";
 
 const NO_VALID_OAUTH: &str = "No valid OAuth login: `cloud auth login` (needs the user).";
 
@@ -914,9 +878,8 @@ impl StatusFacts {
         let mut lines = vec![format!(
             "Commands here use the saved API key, {failure}, so they fail."
         )];
-        match (&self.oauth, OAUTH_REPLACES_KEY) {
-            (OAuthState::Valid(_), Some(line)) => lines.push(line.into()),
-            (OAuthState::Valid(_), None) => {}
+        match &self.oauth {
+            OAuthState::Valid(_) => lines.push(OAUTH_REPLACES_KEY.into()),
             _ => lines.push(NO_VALID_OAUTH.into()),
         }
         lines.join("\n")
@@ -2635,13 +2598,10 @@ mod tests {
             lines[0],
             "Commands here use the saved API key, which has expired, so they fail."
         );
-        #[cfg(feature = "experimental-access-negotiation")]
         assert_eq!(
             lines[1..],
             ["The OAuth login is valid: `cloud access request` works and replaces the key."]
         );
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        assert_eq!(lines.len(), 1);
 
         // Expired is shown even when flags outrank the saved key.
         let outranked = StatusFacts {
@@ -2842,12 +2802,10 @@ mod tests {
             (oauth.1.as_str(), oauth.2.as_str(), oauth.3.as_str()),
             ("Valid", "read-only", "yes")
         );
-        #[cfg(feature = "experimental-access-negotiation")]
-        let expected =
-            "Commands here use the read-only OAuth login. For writes: `cloud access request`.";
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        let expected = "Commands here use the read-only OAuth login.";
-        assert_eq!(facts.summary(), expected);
+        assert_eq!(
+            facts.summary(),
+            "Commands here use the read-only OAuth login. For writes: `cloud access request`."
+        );
         let rejected = StatusFacts {
             verification: "rejected",
             ..facts
