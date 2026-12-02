@@ -51,9 +51,8 @@ pub(crate) fn compare(
     report
 }
 
-/// Returns all integer/f64 mismatches and the response-only subset eligible for
-/// a verified runtime divergence. Shared by the public policy inventory and the
-/// stale-exemption check so a corrected schema cannot silently retain an entry.
+/// Integer/f64 mismatches and their response-only subset, shared by the public
+/// policy inventory and stale-exemption checks.
 pub(crate) struct IntegerFloatFields {
     pub all: BTreeSet<(String, String)>,
     pub response_only: BTreeSet<(String, String)>,
@@ -359,10 +358,8 @@ fn compare_models_and_refs(
     }
 }
 
-/// The direction a schema usage was reached from. Requiredness/optionality is
-/// request-position-only semantics: response-position types are all-`Option`
-/// by policy, so optionality findings are suppressed there and field presence
-/// (plus enum values) is the retained drift signal.
+/// Usage direction for a schema. Optionality checks apply only in `Request`;
+/// `Response` types are all-`Option` by policy, retaining presence and enum checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Direction {
     Request,
@@ -386,10 +383,9 @@ pub(crate) fn response_position_type(
     }
 }
 
-/// Rust struct targets for a schema's field checks, one per direction the
-/// schema is used in. A bidirectional schema maps to two Rust types once the
-/// split `{Name}Response` variant exists; until then both directions collapse
-/// onto `{Name}` and only the request-direction target is kept.
+/// Rust struct targets for a schema's field checks, one per direction.
+/// Bidirectional schemas map to `{Name}` and `{Name}Response` when split;
+/// otherwise both collapse onto `{Name}` under request rules.
 pub(crate) fn field_check_targets(
     rust: &RustInventory,
     spec: &OpenApiInventory,
@@ -550,9 +546,6 @@ fn compare_fields(
     );
 }
 
-/// Resolve inline responses by the documented operation/status naming
-/// convention, and union branches by their discriminator and payload enums.
-/// Reuse the ordinary field checks in each direction.
 fn compare_inline_fields(
     rust: &RustInventory,
     spec: &OpenApiInventory,
@@ -682,9 +675,8 @@ fn compare_inline_fields(
     compare_fields(rust, &inline, config, report);
 }
 
-/// Dynamic keys are invisible to ordinary named-property comparison. Require a
-/// typed string-keyed map (directly, through aliases, or in a flattened field)
-/// so deserialization cannot silently discard those keys.
+// Require a string-keyed map (direct, aliased, or flattened) so dynamic keys
+// are not silently discarded during deserialization.
 fn compare_additional_properties(
     rust: &RustInventory,
     spec: &OpenApiInventory,
@@ -804,12 +796,10 @@ fn map_value_matches(
     }
 }
 
-/// An inline `oneOf`/`anyOf` map value carries no discriminator, so its typed
-/// form is an untagged union whose tuple variants pair one-to-one with the
-/// branches. A response value may instead be `serde_json::Value`: an untagged
-/// union of all-`Option` arms would greedily route an unknown shape into the
-/// first arm that deserializes and drop its keys, so raw JSON is the only
-/// lossless tolerant representation.
+// Undiscriminated `oneOf`/`anyOf` map values use an untagged union whose arms
+// pair one-to-one with branches. Response values may also be `serde_json::Value`
+// because an untagged union of all-`Option` arms would greedily match unknown
+// shapes into the first arm and drop keys.
 fn composition_map_value_matches(
     rust: &RustInventory,
     spec: &OpenApiInventory,
@@ -844,9 +834,6 @@ fn composition_map_value_matches(
             .all(|payload| branches.iter().any(|branch| matches(payload, branch)))
 }
 
-/// One composition branch against one union arm. An inline object branch
-/// must be a struct with exactly its properties, each typed like a map value
-/// and `Option` unless the branch requires it in request position.
 fn composition_branch_matches(
     rust: &RustInventory,
     spec: &OpenApiInventory,
@@ -893,15 +880,11 @@ fn composition_branch_matches(
         })
 }
 
-/// A `(RustStructName, specFieldName)` pair.
 pub(crate) type FieldKey = (String, String);
 
-/// The `(RustStructName, specFieldName)` pairs `DEPRECATED_FIELDS` must list,
-/// with each pair's spec pointer, plus the configured exemptions that matched.
-///
-/// A deprecated property is expected once per Rust type the schema maps to:
-/// `{Name}`, and additionally `{Name}Response` once a schema used in both
-/// directions is split, doubling the DEPRECATED_FIELDS bookkeeping.
+/// Expected `(RustStructName, specFieldName)` entries for `DEPRECATED_FIELDS`
+/// (including both `{Name}` and `{Name}Response` for split bidirectional schemas)
+/// alongside the exemptions that matched.
 pub(crate) fn expected_deprecated_fields<'a>(
     rust: &RustInventory,
     spec: &'a OpenApiInventory,
@@ -1415,30 +1398,20 @@ fn map_enum(rust: &RustInventory, constraint: &EnumConstraint) -> EnumMapping {
     }
 }
 
-/// Outcome of walking a property chain from a named schema to an enum position.
 enum ChainResolution {
-    /// The chain resolved end to end; `type_name` is the final field's candidate
-    /// enum type (or `None` when its shape is not a named type).
     Mapped {
         type_name: Option<String>,
         rust_item: String,
     },
-    /// A struct or field along the chain simply does not exist in the model, so
-    /// the enum has no counterpart to check — same semantics as a missing
-    /// top-level property.
+    // Struct or field missing along the chain; skip like a missing top-level property.
     Unmapped,
-    /// The chain exists but an intermediate hop cannot be followed to a struct,
-    /// so the enum cannot be mapped to a concrete value enum.
+    // Intermediate hop does not resolve to a named struct, so the enum is unsupported.
     Unsupported {
         rust_item: Option<String>,
         reason: String,
     },
 }
 
-/// Walks the property chain, resolving each step's Rust field type and stepping
-/// into the resulting struct for the next property, until the final step yields
-/// the candidate enum type. Intermediate hops must land on a named struct;
-/// otherwise the shape cannot be followed.
 fn resolve_property_chain(
     rust: &RustInventory,
     schema: &str,
@@ -1587,7 +1560,8 @@ fn compare_snapshot(
                             key.0, key.1
                         ),
                     )
-                    // Removed locations are explicitly attributed to the snapshot.
+                    // Removed parameter exists only in the snapshot (`previous_spec_pointer`),
+                    // so anchor `at_spec` on the live operation.
                     .at_spec(&spec.operations[operation].pointer)
                     .at_rust(format!("client.rs::Client::{operation}"))
                     .detail("operation", operation)
@@ -1926,7 +1900,6 @@ mod tests {
         let mismatch = |field: &str| (FindingKind::FieldOptionalityMismatch, field.to_string());
         let stale = |key: &str| (FindingKind::StaleExemption, key.to_string());
 
-        // Keyed by spec schema name, which may differ from the Rust type name.
         assert_eq!(
             optional_request_findings(&listed("widget"), "widget", Some(schema.clone())),
             []
@@ -2176,9 +2149,6 @@ mod tests {
         );
     }
 
-    /// A minimal spec with one operation that sends `Widget` as the request
-    /// body when `request` is set, and returns `Widget` when `response` is set,
-    /// so fixtures can place the schema in either or both positions.
     fn directional_spec(
         schema: serde_json::Value,
         request: bool,
@@ -2435,17 +2405,12 @@ mod tests {
     #[test]
     fn additional_properties_rejects_unpaired_composition_unions() {
         for models in [
-            // Raw JSON is only a tolerant response representation.
             "pub type Widget = BTreeMap<String, serde_json::Value>;".to_string(),
-            // A branch with no arm, and an arm duplicating a branch.
             "#[serde(untagged)] pub enum Entry { Text(String) } pub type Widget = BTreeMap<String, Entry>;".to_string(),
             format!("#[serde(untagged)] pub enum Entry {{ Text(String), Again(String), Pattern(Regex) }} {COMPOSITION_REGEX} pub type Widget = BTreeMap<String, Entry>;"),
-            // The object arm must carry exactly the branch's properties, with
-            // the required one strict and the optional one `Option`.
             r#"#[serde(untagged)] pub enum Entry { Text(String), Pattern(Regex) } pub struct Regex { #[serde(rename = "$regex")] pub regex: String } pub type Widget = BTreeMap<String, Entry>;"#.to_string(),
             r#"#[serde(untagged)] pub enum Entry { Text(String), Pattern(Regex) } pub struct Regex { #[serde(rename = "$regex")] pub regex: Option<String>, #[serde(rename = "$options")] pub options: Option<String> } pub type Widget = BTreeMap<String, Entry>;"#.to_string(),
             r#"#[serde(untagged)] pub enum Entry { Text(String), Pattern(Regex) } pub struct Regex { #[serde(rename = "$regex")] pub regex: String, #[serde(rename = "$options")] pub options: String } pub type Widget = BTreeMap<String, Entry>;"#.to_string(),
-            // A value enum is not a union.
             r#"pub enum Entry { #[serde(rename = "a")] A } pub type Widget = BTreeMap<String, Entry>;"#.to_string(),
         ] {
             let report = analyze_fixture(&models, composition_map_schema(), AnalyzerConfig::default());
@@ -2465,9 +2430,6 @@ mod tests {
 
     #[test]
     fn suppresses_optionality_but_keeps_presence_checks_in_response_position() {
-        // Response-only schema: `name` is required in the spec but Option<T>
-        // in Rust (all-Option response policy) — no optionality finding.
-        // Presence drift (missing `gone`, extra `extraCode`) still fires.
         let report = analyze_directional(
             r#"
                 pub struct Widget {
@@ -2689,7 +2651,6 @@ mod tests {
             )])
         );
 
-        // The field's request shape exemption covers its union arms too.
         let config = AnalyzerConfig {
             request_shape_exemptions: [("Widget".to_string(), "credentials".to_string())].into(),
             ..AnalyzerConfig::default()
@@ -2754,7 +2715,6 @@ mod tests {
 
     #[test]
     fn request_body_arguments_match_the_operation_request_body() {
-        // Named body (also generic over a caller type), exploded inline body.
         for put in [", body: &Widget", ", body: &Widget<T>"] {
             let report = analyze_bodies(&body_client(put, ", version: Option<i64>", ""));
             assert!(!report.has_drift(), "{}", report.render_text());
@@ -2819,9 +2779,6 @@ mod tests {
 
     #[test]
     fn bidirectional_schema_checks_both_split_variants() {
-        // `Widget` is used in both directions and the split `WidgetResponse`
-        // exists: the request variant is checked strictly, the response
-        // variant gets presence checks only.
         let models = r#"
             pub struct Widget {
                 pub name: String,
@@ -2845,8 +2802,6 @@ mod tests {
             directional_spec(schema, true, true),
             AnalyzerConfig::default(),
         );
-        // The strict request variant is compliant and the response variant is
-        // all-Option: no optionality findings anywhere.
         assert!(
             !report
                 .findings
@@ -2855,8 +2810,6 @@ mod tests {
             "{}",
             report.render_text()
         );
-        // Presence drift is reported per variant: `mode` is missing from the
-        // response variant, `extraCode` exists only there.
         assert!(report.findings.iter().any(|finding| {
             finding.kind == FindingKind::MissingStructField
                 && finding.rust_item.as_deref() == Some("models.rs::WidgetResponse::mode")
@@ -2873,8 +2826,6 @@ mod tests {
 
     #[test]
     fn bidirectional_schema_without_split_type_falls_back_to_the_shared_struct() {
-        // models.rs not yet split: both directions collapse onto `Widget`,
-        // which is checked once under request-position rules.
         let report = analyze_directional(
             "pub struct Widget { pub name: String }",
             directional_spec(
@@ -2892,11 +2843,6 @@ mod tests {
 
     #[test]
     fn response_mapping_does_not_hijack_a_type_modeling_a_response_named_schema() {
-        // The spec defines both `Widget` (response-only) and `WidgetResponse`.
-        // Rust `WidgetResponse` models the latter, so schema `Widget` must
-        // keep resolving to Rust `Widget` — `mode` missing from Rust
-        // `WidgetResponse` must be attributed to schema `WidgetResponse`,
-        // and Rust `Widget` must satisfy schema `Widget`.
         let spec = serde_json::json!({
             "paths": {"/widgets": {"get": {
                 "operationId": "getWidget",
@@ -2978,8 +2924,6 @@ mod tests {
         let openapi =
             OpenApiInventory::build(&directional_spec(schema, true, true), &config).unwrap();
         let report = compare(&rust, &openapi, &openapi, &config);
-        // The split response variant carries the marker but is missing from
-        // DEPRECATED_FIELDS: the doubled bookkeeping is enforced.
         assert!(report.findings.iter().any(|finding| {
             finding.kind == FindingKind::NewlyDeprecatedField
                 && finding.details.get("schema").map(String::as_str) == Some("WidgetResponse")

@@ -25,9 +25,8 @@ fn copy_sources(from: &Path, to: &Path) {
     }
 }
 
-/// The old success schemas are captured from a9dba36a (October 1), supplied in
-/// the UAT-01 evidence bundle. Splice only these response contracts into the
-/// current baseline so unrelated historical drift cannot affect this regression.
+// Splice only the legacy UDF response contracts into the current baseline so
+// unrelated spec changes do not affect this regression.
 #[test]
 fn udf_payload_migration_remains_actionable_after_component_removal_and_snapshot_refresh() {
     use clickhouse_openapi_analyzer::report::FindingKind::*;
@@ -35,8 +34,7 @@ fn udf_payload_migration_remains_actionable_after_component_removal_and_snapshot
     copy_sources(&Path::new(API_ROOT).join("src"), source.path());
     let client = source.path().join("client/udfs.rs");
     let repaired = std::fs::read_to_string(&client).unwrap();
-    // Reconstruct precisely the three incompatible method returns. Keep the
-    // legacy models in the tree: absence from components must not hide their use.
+    // Keep the legacy models in the tree so component removal cannot mask their use.
     let mut obsolete = repaired.clone();
     for (method, next, old) in [
         ("udf_list", "udf_get", "UdfListResponse"),
@@ -187,10 +185,6 @@ fn executable_and_library_return_the_same_vendored_report() {
     );
     let actual: DriftReport = serde_json::from_slice(&output.stdout).unwrap();
 
-    // Exact executable/library equality checks the source-tree input boundary.
-    // The vendored spec is the independent inventory oracle: a dropped method,
-    // model, field, or enum produces actionable drift, while the response-tree
-    // policy tests separately retain their model-count vacuity guard.
     assert_eq!(actual, expected);
     assert_eq!(actual.schema_version, REPORT_SCHEMA_VERSION);
     assert!(!actual.has_drift(), "{}", actual.render_text());
@@ -205,9 +199,7 @@ fn executable_and_library_return_the_same_vendored_report() {
     );
 }
 
-/// Operation fragments captured from the vendored snapshot at a65a9ca6 and
-/// https://api.clickhouse.cloud/v1 on 2026-09-18 for issue #978. Other operations
-/// and their referenced models are isolated from the evolving library source.
+// Isolate the before/after operation fixture fragments from the rest of the spec.
 fn contract_spec(after: bool) -> String {
     let mut spec: serde_json::Value = serde_json::from_str(SPEC).unwrap();
     let fragment: serde_json::Value = serde_json::from_str(if after {
@@ -229,8 +221,7 @@ fn contract_spec(after: bool) -> String {
     spec.to_string()
 }
 
-// The historical client shape is part of the regression fixture: otherwise
-// fixing the real library invalidates the before/after drift assertions.
+// Pin the client fixture shape so library updates do not invalidate before/after assertions.
 fn contract_report(target: &str, snapshot: &str) -> DriftReport {
     let source = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -451,9 +442,6 @@ fn executable_generates_the_committed_beta_and_deprecated_lists() {
         .unwrap()
     );
 
-    // Each generated declaration is pasted into meta.rs verbatim, so it must
-    // appear there byte for byte. Split request/response variants such as
-    // `ClickPipeScalingResponse` come from the analyzer, not by hand.
     assert!(generated.contains("(\"ClickPipeScalingResponse\", \"concurrency\"),"));
     let meta = std::fs::read_to_string(source_root.join("meta.rs")).unwrap();
     for declaration in generated.split("\n\n") {

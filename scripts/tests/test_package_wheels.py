@@ -131,14 +131,12 @@ class PackageWheelsTest(unittest.TestCase):
                 self.assertIn("Classifier: Environment :: Console\n", metadata)
                 self.assertIn("# clickhousectl\n\nTest README.\n", metadata)
 
-        # Deterministic output: a second run produces byte-identical wheels.
         out2 = self.root / "wheels2"
         wheels2 = mod.build_wheels(self.assets, self.tag, out2, root=self.repo)
         for w1, w2 in zip(sorted(wheels), sorted(wheels2)):
             self.assertEqual(w1.read_bytes(), w2.read_bytes())
 
     def test_reads_real_repo_metadata(self):
-        # Smoke-test parsing the real repository Cargo.toml and pypi/pyproject.toml.
         crate_version = mod.tomllib.loads(
             (REPO_ROOT / "crates/clickhousectl/Cargo.toml").read_text(encoding="utf-8")
         )["package"]["version"]

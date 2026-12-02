@@ -44,19 +44,14 @@ pub(crate) struct PropertyInfo {
     pub(crate) schema_type: Option<String>,
 }
 
-/// A named schema whose dynamic keys have a declared value schema.
 #[derive(Debug, Clone)]
 pub(crate) struct AdditionalPropertiesInfo {
     pub(crate) pointer: String,
     pub(crate) value_schema: Value,
 }
 
-/// One hop in a property chain from a named schema down to an enum position.
-///
-/// `property` is the spec property name entered at this step. `array_item` is
-/// set when an `items` traversal (array element) occurs after this property but
-/// before the next step or the terminal enum — mirroring how the Rust field's
-/// type must be unwrapped one array level to reach the next type.
+/// One hop in a property chain from a named schema to an enum position.
+/// `array_item` is set when an `items` hop follows this property before the next step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PropertyStep {
     pub(crate) property: String,
@@ -122,12 +117,9 @@ pub(crate) struct OpenApiInventory {
     pub(crate) properties: BTreeMap<(String, String), PropertyInfo>,
     pub(crate) additional_properties: BTreeMap<String, AdditionalPropertiesInfo>,
     pub(crate) referenced_schemas: BTreeMap<String, String>,
-    /// Schemas transitively reachable from a request body or an operation
-    /// parameter. Requiredness/optionality drift is checked only here.
+    /// Schemas transitively reachable from request bodies or parameters.
     pub(crate) request_position_schemas: BTreeSet<String>,
-    /// Schemas transitively reachable from an operation response. Optionality
-    /// findings are suppressed here by policy (every response field is
-    /// `Option<T>`); presence and enum-value checks still apply.
+    /// Schemas transitively reachable from operation responses.
     pub(crate) response_position_schemas: BTreeSet<String>,
     pub(crate) beta_operations: BTreeMap<String, String>,
     /// Deprecated spec properties keyed by (spec schema name, property name).
@@ -190,10 +182,8 @@ impl OpenApiInventory {
         Ok(inventory)
     }
 
-    /// Request-position semantics apply when the schema is reachable from a
-    /// request body or parameter, and also when it is reachable from neither
-    /// direction (e.g. defined but unused schemas), so unclassified schemas
-    /// keep the historical strict checks.
+    /// Applies to schemas reachable from a request body/parameter, and to
+    /// unreferenced schemas (neither direction) so they retain strict checks.
     pub(crate) fn is_request_position(&self, schema_name: &str) -> bool {
         self.request_position_schemas.contains(schema_name)
             || !self.response_position_schemas.contains(schema_name)
@@ -408,14 +398,6 @@ impl OpenApiInventory {
         Ok(())
     }
 
-    /// Classifies every named schema as request-position and/or
-    /// response-position by walking `$ref`s from each operation's parameters
-    /// and request body (request roots) and responses (response roots), then
-    /// taking the transitive closure through the schema reference graph. A
-    /// schema can be in both positions. Reusable component objects
-    /// (`#/components/responses/...` and friends) used in those positions are
-    /// resolved as part of the walk, so a schema reachable only through one is
-    /// still classified by direction.
     fn collect_schema_positions(&mut self, spec: &Value) {
         let mut request_roots = BTreeSet::new();
         let mut response_roots = BTreeSet::new();
@@ -463,7 +445,6 @@ impl OpenApiInventory {
     }
 }
 
-/// Resolve local references without losing the location of the definition.
 fn resolve_reference<'a>(
     spec: &'a Value,
     mut value: &'a Value,
@@ -632,22 +613,12 @@ fn collect_response_properties(
     Ok(())
 }
 
-/// Collects the names of every `#/components/schemas/...` schema referenced
-/// from `value`, resolving `$ref`s to reusable non-schema components against
-/// `spec` and continuing the walk through them.
-///
-/// An operation may name a component object instead of inlining it —
-/// `responses: {"200": {"$ref": "#/components/responses/Widget"}}`, or the
-/// `#/components/requestBodies/...` and `#/components/parameters/...`
-/// equivalents — and those components may in turn reference further
-/// components. Without following them the schemas behind such an operation
-/// would be classified in neither direction.
+// Follows non-schema `#/components/...` refs (responses, requestBodies,
+// parameters) so schemas reached through reusable components are classified.
 fn referenced_schema_names(spec: &Value, value: &Value, output: &mut BTreeSet<String>) {
     walk_schema_references(spec, value, output, &mut BTreeSet::new());
 }
 
-/// `visited` holds the component references already entered, so a reference
-/// cycle between components terminates instead of recursing forever.
 fn walk_schema_references(
     spec: &Value,
     value: &Value,
@@ -679,10 +650,6 @@ fn walk_schema_references(
     }
 }
 
-/// True for a local reference to a reusable component other than a schema —
-/// a response, request body, parameter, header, and so on. Schema references
-/// are recorded by name instead, because the transitive closure runs over the
-/// schema reference graph.
 fn is_component_reference(reference: &str) -> bool {
     reference.starts_with("#/components/") && !reference.starts_with("#/components/schemas/")
 }
@@ -834,14 +801,8 @@ fn collect_refs(value: &Value, path: &mut Vec<String>, refs: &mut BTreeMap<Strin
     }
 }
 
-/// Discovers enum constraints, walking only genuine JSON Schema positions.
-///
-/// Traversal starts from schema roots (`/components/schemas/*` and every
-/// OpenAPI-defined schema position under `paths`) and recurses only through
-/// schema-composing keywords. Non-schema content such as `example`, `examples`,
-/// `default`, or vendor extensions is never inspected, so an `enum` key that
-/// merely appears inside an example payload is not mistaken for an enum
-/// constraint.
+// Traverse only OpenAPI schema-bearing positions so `enum`/`schema` keys inside
+// `example`, `examples`, `default`, or vendor extensions are ignored.
 fn collect_enums(root: &Value, output: &mut Vec<EnumConstraint>) {
     if let Some(schemas) = root
         .pointer("/components/schemas")
@@ -862,12 +823,6 @@ fn collect_enums(root: &Value, output: &mut Vec<EnumConstraint>) {
     }
 }
 
-/// Walks the OpenAPI structure under `paths`, entering only fields that the
-/// specification defines as schema-bearing positions.
-///
-/// This must not be a recursive search for members named `schema`: example,
-/// default, and extension payloads are arbitrary JSON and may legitimately
-/// contain such a member without defining an OpenAPI schema.
 fn collect_path_schemas(
     root: &Value,
     value: &Value,
@@ -1106,8 +1061,6 @@ fn collect_callback_schemas(
     }
 }
 
-/// Records an `enum` constraint at this schema position and recurses only
-/// through keywords whose value is itself a schema (or a map/array of schemas).
 fn walk_schema(
     root: &Value,
     schema: &Value,
@@ -1288,14 +1241,9 @@ fn inline_response_name(operation_id: &str, status: &str) -> String {
     format!("{}Response{}", pascalize(operation_id), pascalize(status))
 }
 
-/// Derives the property chain from schema-relative pointer segments.
-///
-/// `segments` starts at the first `properties` keyword under the named schema
-/// (i.e. `path[3..]`). Each `properties/<name>` pair becomes a [`PropertyStep`];
-/// an `items` segment marks an array-element hop on the most recent step; and
-/// composition keywords (`oneOf`/`anyOf`/`allOf`/`not`), `additionalProperties`,
-/// and numeric indices are transparent so nested inline objects, arrays, and
-/// unions all collapse to the ordered list of properties actually traversed.
+// Collapse schema-relative pointer segments (`path[3..]`) into `PropertyStep`s:
+// `properties/<name>` starts a step, `items` marks an array hop on the latest
+// step, and composition keywords / `additionalProperties` / indices are transparent.
 fn property_steps(segments: &[String]) -> Vec<PropertyStep> {
     let mut steps: Vec<PropertyStep> = Vec::new();
     let mut index = 0;
@@ -1704,8 +1652,6 @@ mod tests {
                 "ResponseOnlyDetail".to_string(),
             ])
         );
-        // Shared schemas are in both positions; unclassified schemas keep
-        // request-position semantics.
         assert!(inventory.is_request_position("SharedNested"));
         assert!(inventory.is_response_position("SharedNested"));
         assert!(inventory.is_request_position("Unreferenced"));
@@ -1715,9 +1661,6 @@ mod tests {
 
     #[test]
     fn classifies_schemas_reached_through_reusable_components() {
-        // An operation may name a reusable component object instead of
-        // inlining it, and that component may reference another component. The
-        // schemas behind either hop must still be classified by direction.
         let spec = serde_json::json!({
             "paths": {
                 "/widgets": {
@@ -1782,8 +1725,6 @@ mod tests {
 
     #[test]
     fn terminates_on_a_component_reference_cycle() {
-        // Cyclic component references are malformed, but the walk must not
-        // recurse forever on them, and schemas seen on the way still classify.
         let spec = serde_json::json!({
             "paths": {
                 "/widgets": {
@@ -1817,10 +1758,6 @@ mod tests {
 
     #[test]
     fn inventories_only_openapi_schema_positions_under_paths() {
-        // Objects named `schema` inside example/default payloads or vendor
-        // extensions are ordinary JSON data, not schema constraints. Genuine
-        // path-level, parameter, request, response, and header schemas must
-        // still be inventoried.
         let spec = serde_json::json!({
             "paths": {
                 "x-vendor": {
@@ -1967,8 +1904,6 @@ mod tests {
     #[test]
     fn deprecated_request_fields_are_never_required() {
         let config = AnalyzerConfig::default();
-        // Without `required[]` the description heuristic would mark both
-        // fields required; with it, the deprecated entry is still dropped.
         let heuristic = serde_json::json!({"properties": {
             "replicas": {"type": "integer"},
             "concurrency": {"type": "integer", "deprecated": true}

@@ -38,8 +38,6 @@ fi
 PASS=0; FAIL=0
 FAILED_TESTS=()
 
-# Make a clean temp dir per test, run the body, then clean up containers
-# the test created.
 run_case() {
     local name=$1; shift
     local dir; dir=$(mktemp -d -t "pg-edge-$name.XXXX")
@@ -55,30 +53,25 @@ run_case() {
         FAIL=$((FAIL+1))
         FAILED_TESTS+=("$name")
     fi
-    # Best-effort cleanup of any containers this test left behind.
     docker ps -a --filter "label=clickhousectl.project=$real_dir" -q 2>/dev/null \
         | xargs -r docker rm -f >/dev/null 2>&1
     cd /
-    # On Linux, residual postgres data dirs are owned by uid 999 (the
-    # postgres user inside the container), so a plain `rm` fails. Try
-    # host-side first; fall back to a privileged Alpine container.
+    # On Linux, residual postgres data dirs are owned by uid 999 (container
+    # postgres user), so host `rm` fails; fall back to a root Alpine container.
     if [[ -d "$dir" ]] && ! rm -rf "$dir" 2>/dev/null; then
         docker run --rm -v "$(dirname "$dir"):/work" alpine:latest \
             rm -rf "/work/$(basename "$dir")" >/dev/null 2>&1 || true
     fi
 }
 
-# Helper: fail the case
 die() { echo "    -> $*"; return 1; }
 
-# ── 1. Reuses existing container after stop/delete-metadata via discovery ──
 case_orphan_recovery() {
     "$CTL" local postgres start --name a --version 18-alpine >/dev/null 2>&1 || { die "start"; return 1; }
     local meta=.clickhouse/servers/a-pg18.json
     local cid_before; cid_before=$(jq -r .container_id "$meta")
     "$CTL" local postgres stop a >/dev/null 2>&1 || { die "stop"; return 1; }
     rm "$meta"
-    # Recovery should re-populate metadata from the container labels.
     "$CTL" local postgres list 2>&1 | grep -q "^| a "  || { die "list did not see a"; return 1; }
     [[ -f "$meta" ]] || { die "metadata not recovered"; return 1; }
     local cid_after; cid_after=$(jq -r .container_id "$meta")
@@ -86,24 +79,19 @@ case_orphan_recovery() {
     "$CTL" local postgres remove a >/dev/null 2>&1 || { die "remove"; return 1; }
 }
 
-# ── 2. start with externally-removed container errors with recovery guidance ──
 case_externally_removed_container() {
     "$CTL" local postgres start --name b --version 18-alpine >/dev/null 2>&1 || { die "start"; return 1; }
     local cid; cid=$(jq -r .container_id .clickhouse/servers/b-pg18.json)
     docker rm -f "$cid" >/dev/null 2>&1 || { die "docker rm failed"; return 1; }
-    # Metadata still references the dead id. Should error with explicit
-    # recovery guidance, not silently recreate against potentially-corrupt PGDATA.
+    # Must error rather than silently recreating against existing PGDATA.
     local out; out=$("$CTL" local postgres start --name b --version 18-alpine 2>&1) || true
     echo "$out" | grep -q "container is gone" || { die "no recovery message: $out"; return 1; }
-    # `local postgres remove` should clean it up.
     "$CTL" local postgres remove b >/dev/null 2>&1 || { die "remove after orphan failed"; return 1; }
-    # Now start fresh should work.
     "$CTL" local postgres start --name b --version 18-alpine >/dev/null 2>&1 || { die "fresh start after remove failed"; return 1; }
     "$CTL" local postgres stop b >/dev/null 2>&1
     "$CTL" local postgres remove b >/dev/null 2>&1
 }
 
-# ── 3. Two named postgres servers coexist on different ports ──
 case_two_concurrent_servers() {
     "$CTL" local postgres start --name c1 --version 18-alpine >/dev/null 2>&1 || { die "start c1"; return 1; }
     "$CTL" local postgres start --name c2 --version 18-alpine >/dev/null 2>&1 || { die "start c2"; return 1; }
@@ -118,7 +106,6 @@ case_two_concurrent_servers() {
     "$CTL" local postgres remove c2 >/dev/null 2>&1
 }
 
-# ── 4. Same name, two majors → two isolated instances ──
 case_per_version_isolation() {
     "$CTL" local postgres start --name d --version 17-alpine >/dev/null 2>&1 || { die "start 17"; return 1; }
     "$CTL" local postgres stop d >/dev/null 2>&1
@@ -127,7 +114,6 @@ case_per_version_isolation() {
     [[ -f .clickhouse/servers/d-pg18.json ]] || { die "18 metadata not created"; return 1; }
     [[ -d .clickhouse/servers/d-pg17/data ]] || { die "17 data dir vanished"; return 1; }
     [[ -d .clickhouse/servers/d-pg18/data ]] || { die "18 data dir not created"; return 1; }
-    # Bare `local postgres stop d` should ask for --version since multiple match.
     local out; out=$("$CTL" local postgres stop d 2>&1) || true
     echo "$out" | grep -q "pass --version" || { die "no disambiguation message: $out"; return 1; }
     "$CTL" local postgres stop d --version 18 >/dev/null 2>&1 || { die "versioned stop failed"; return 1; }
@@ -135,7 +121,6 @@ case_per_version_isolation() {
     "$CTL" local postgres remove d --version 17 >/dev/null 2>&1
 }
 
-# ── 5. dotenv reflects the actual container password (post-restart) ──
 case_dotenv_password_consistency() {
     "$CTL" local postgres start --name e --version 18-alpine >/dev/null 2>&1 || { die "start"; return 1; }
     local pw_meta; pw_meta=$("$CTL" local postgres dotenv --name e 2>/dev/null \
@@ -150,26 +135,21 @@ case_dotenv_password_consistency() {
     "$CTL" local postgres remove e >/dev/null 2>&1
 }
 
-# ── 6. Path-traversal server name rejected ──
 case_path_traversal_name() {
     local out; out=$("$CTL" local postgres start --name "../etc" 2>&1) || true
     echo "$out" | grep -qiE "invalid|name" || { die "no rejection: $out"; return 1; }
 }
 
-# ── 7. install postgres@latest rejected ──
 case_install_rejects_latest() {
     local out; out=$("$CTL" local install postgres@latest 2>&1) || true
     echo "$out" | grep -Fq "invalid or unsupported postgres version 'latest'" || { die "no rejection: $out"; return 1; }
 }
 
-# ── 8. Cross-engine name reuse coexists (CH and PG can share a name) ──
 case_cross_engine_coexist() {
-    # Fake a stopped CH "shared" instance with metadata only.
     mkdir -p .clickhouse/servers/shared/data
     cat > .clickhouse/servers/shared.json <<EOF
 {"name":"shared","pid":99999,"version":"25.12.5.44","http_port":8123,"tcp_port":9000,"started_at":"0","cwd":"$PWD","engine":"clickhouse"}
 EOF
-    # Starting Postgres "shared" should succeed — CH and PG live in different files.
     "$CTL" local postgres start --name shared --version 18-alpine >/dev/null 2>&1 \
         || { die "postgres start with same name failed"; return 1; }
     [[ -f .clickhouse/servers/shared.json ]] || { die "CH metadata clobbered"; return 1; }
@@ -178,11 +158,9 @@ EOF
     "$CTL" local postgres remove shared >/dev/null 2>&1
 }
 
-# ── 10. Each engine's stop-all stops only that engine ──
 case_stop_all_engine_scopes() (
-    # A recorded ClickHouse PID only counts as the server while that process
-    # runs from the server's data directory, as `start` runs it (#1299), so the
-    # stand-in runs from there. `exec` keeps `$!` as the sleep's own PID.
+    # ClickHouse PID liveness checks that the process runs from the server's
+    # data directory; `exec` keeps `$!` as the sleep process's own PID.
     mkdir -p .clickhouse/servers/c/data
     (cd .clickhouse/servers/c/data && exec sleep 300) &
     local ch_pid; ch_pid=$!
@@ -220,22 +198,17 @@ EOF
     "$CTL" local postgres remove p >/dev/null 2>&1 || { die "remove postgres"; return 1; }
 )
 
-# ── 11. --port 0 rejected ──
 case_port_zero_rejected() {
-    # Assert the usage exit code and the offending flag, not the sentence.
     local out rc=0; out=$("$CTL" local postgres start --name z --port 0 2>&1) || rc=$?
     [[ $rc -eq 2 ]] || { die "expected exit 2, got $rc: $out"; return 1; }
     echo "$out" | grep -Fq -- "--port" || { die "rejection does not name --port: $out"; return 1; }
 }
 
-# ── 12. Non-TTY query path returns query result ──
 case_non_tty_query() {
     "$CTL" local postgres start --name q --version 18-alpine >/dev/null 2>&1 || { die "start"; return 1; }
-    # Wait for pg to be query-ready (up to ~5s); the first start already waits
-    # for the container, but pg itself takes a moment to accept queries.
     local cid; cid=$(jq -r .container_id .clickhouse/servers/q-pg18.json)
-    # `pg_isready` without -h checks a unix socket dir that may not exist in
-    # alpine builds yet; force TCP to wait for actual query readiness.
+    # Force TCP (-h 127.0.0.1); without -h, pg_isready checks a unix socket dir
+    # that may not exist yet in alpine images.
     for _ in {1..50}; do
         docker exec "$cid" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break
         sleep 0.2
@@ -247,7 +220,6 @@ case_non_tty_query() {
     "$CTL" local postgres remove q >/dev/null 2>&1
 }
 
-# ── 13. dotenv preserves unmanaged vars and replaces in-place ──
 case_dotenv_preserves_other_vars() {
     "$CTL" local postgres start --name r --version 18-alpine >/dev/null 2>&1 || { die "start"; return 1; }
     cat > .env <<EOF
@@ -262,7 +234,6 @@ EOF
     "$CTL" local postgres remove r >/dev/null 2>&1
 }
 
-# ── 14. remove of running postgres is rejected ──
 case_remove_running_rejected() {
     "$CTL" local postgres start --name s --version 18-alpine >/dev/null 2>&1 || { die "start"; return 1; }
     local out; out=$("$CTL" local postgres remove s 2>&1) || true
@@ -271,7 +242,6 @@ case_remove_running_rejected() {
     "$CTL" local postgres remove s >/dev/null 2>&1
 }
 
-# ── 15a. Each supported major (17/18) starts and is query-ready ──
 case_majors_start_and_serve() {
     local tag fail=0
     for tag in 17 18; do
@@ -300,7 +270,6 @@ case_majors_start_and_serve() {
     return $fail
 }
 
-# ── 16. validate_pg_tag rejects 14, 16, and 19 ──
 case_unsupported_majors() {
     local o14 o16 o19
     o14=$("$CTL" local postgres start --name t --version 14-alpine 2>&1) || true
@@ -311,7 +280,6 @@ case_unsupported_majors() {
     echo "$o19" | grep -q "invalid or unsupported postgres version" || { die "19 not rejected: $o19"; return 1; }
 }
 
-# ── Run all ──
 run_case orphan_recovery                case_orphan_recovery
 run_case externally_removed_container   case_externally_removed_container
 run_case two_concurrent_servers         case_two_concurrent_servers

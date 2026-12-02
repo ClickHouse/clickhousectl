@@ -461,15 +461,8 @@ pub(crate) struct FieldInfo {
     /// (e.g. map values). Used for response-tree reachability.
     pub(crate) type_names: BTreeSet<String>,
     pub(crate) deprecated_marker: bool,
-    /// Whether the field carries a field-level `#[serde(default)]` (bare or
-    /// `default = "path"`). Banned repository-wide: on a required request
-    /// field it fabricates a value the server never sent, and on `Option`
-    /// response fields it is meaningless (see the policy test in
-    /// `clickhouse-cloud-api/tests/spec_coverage_test.rs`).
+    /// True if the field or its enclosing struct carries `#[serde(default)]`.
     pub(crate) serde_default: bool,
-    /// Whether the field carries `#[serde(skip_serializing_if = "...")]`.
-    /// Response-tree `Option` fields must all carry it so an absent field is
-    /// omitted from serialized output rather than emitted as `null`.
     pub(crate) skip_serializing_if: bool,
     pub(crate) flatten: bool,
 }
@@ -477,9 +470,7 @@ pub(crate) struct FieldInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StructInfo {
     pub(crate) fields: BTreeMap<String, FieldInfo>,
-    /// Whether the struct carries `#[derive(Default)]` (any path ending in
-    /// `Default`). A hand-written `impl Default` is tracked separately in
-    /// [`RustInventory::manual_default_impls`].
+    /// Tracks `#[derive(Default)]`; hand-written impls are in `manual_default_impls`.
     pub(crate) derives_default: bool,
 }
 
@@ -492,15 +483,11 @@ pub(crate) struct EnumInfo {
     pub(crate) uses_i64_serde_conversion: bool,
     pub(crate) is_value_enum: bool,
     pub(crate) values_const: Option<BTreeSet<String>>,
-    /// Named types carried by any variant's payload (union arms), so
-    /// response-tree reachability can traverse data-carrying enums.
+    /// Named types in variant payloads, for response-tree reachability.
     pub(crate) variant_type_names: BTreeSet<String>,
-    /// Payload types of the single-field tuple variants, in declaration
-    /// order, so an undiscriminated composition can pair its branches with
-    /// the union arms that carry them.
+    /// Payloads of single-field tuple variants in declaration order.
     pub(crate) variant_payloads: Vec<TypeNode>,
-    /// Every variant in declaration order, with its payload when it is a
-    /// single-field tuple, so a request union can be checked arm by arm.
+    /// All variants in declaration order, with payload if single-field tuple.
     pub(crate) variant_arms: Vec<(String, Option<TypeNode>)>,
 }
 
@@ -531,8 +518,7 @@ pub(crate) struct RustInventory {
     pub(crate) enums: BTreeMap<String, EnumInfo>,
     pub(crate) aliases: BTreeMap<String, TypeNode>,
     pub(crate) generic_parameters: BTreeMap<String, Vec<(String, Option<TypeNode>)>>,
-    /// Named types mentioned anywhere in each alias's target type, for
-    /// response-tree reachability (parallel to `aliases`).
+    /// Named types in each alias target, for response-tree reachability.
     pub(crate) alias_type_names: BTreeMap<String, BTreeSet<String>>,
     /// Types carried by errors returned from Client methods. Error containers
     /// are traversal edges, not wire models subject to model-field policy.
@@ -662,10 +648,7 @@ impl RustInventory {
                                     rust_type: TypeNode::from_syn(&field.ty),
                                     type_names,
                                     deprecated_marker: has_deprecated_cfg(&field.attrs)?,
-                                    // A container-level `#[serde(default)]` fills every
-                                    // missing field, so it marks each field individually —
-                                    // the serde(default) ban cannot be dodged by moving
-                                    // the attribute up to the struct.
+                                    // Container-level `#[serde(default)]` applies to every field.
                                     serde_default: options.default || container.default,
                                     skip_serializing_if: options.skip_serializing_if,
                                     flatten: options.flatten,
@@ -868,10 +851,8 @@ impl RustInventory {
         }
     }
 
-    /// The set of model types transitively reachable from `Client` method
-    /// return types, traversing struct fields, enum variant payloads, and
-    /// type aliases. This is the "response tree": the types the library
-    /// deserializes API responses into.
+    /// Model types transitively reachable from `Client` method return types
+    /// via struct fields, enum payloads, type aliases, and error payloads.
     pub(crate) fn response_reachable_types(&self) -> BTreeSet<String> {
         let mut seen = BTreeSet::new();
         let mut stack: Vec<String> = self
@@ -973,13 +954,6 @@ impl RustInventory {
 }
 
 impl RustInventory {
-    /// Lists every public model struct field that carries a field-level
-    /// `#[serde(default)]` (bare or `default = "path"`), as
-    /// `StructName.rust_field_name`, sorted by struct name then wire field name.
-    ///
-    /// `cfg`-gated deprecated-marker fields are included, and a container-level
-    /// `#[serde(default)]` reports every field of its struct — the ban cannot be
-    /// dodged by moving the attribute up to the container.
     pub(crate) fn model_fields_with_serde_default(&self) -> Vec<String> {
         self.structs
             .iter()
@@ -992,13 +966,6 @@ impl RustInventory {
             .collect()
     }
 
-    /// Model structs with at least one non-`Option` field, split by whether they
-    /// also implement `Default` (derived or hand-written).
-    ///
-    /// A required field is the compiler's guard that a caller supplies a value;
-    /// `Default` undoes it, because `..Default::default()` fills a newly added
-    /// required field with `""`, `0`, `false` or the first enum variant and still
-    /// compiles. `cfg`-gated deprecated-marker fields count like any other field.
     pub(crate) fn strict_model_defaults(&self) -> StrictModelDefaults {
         let mut defaults = StrictModelDefaults::default();
         for (name, info) in &self.structs {
@@ -1017,14 +984,6 @@ impl RustInventory {
         defaults
     }
 
-    /// Model structs that carry a `#[cfg(feature = "deprecated-fields")]` field
-    /// and do not implement `Default`, split by whether they define an inherent
-    /// `pub fn new`.
-    ///
-    /// Without `Default` a caller must write an exhaustive struct literal, which
-    /// stops compiling as soon as any crate in the dependency graph enables
-    /// `deprecated-fields` (Cargo unifies features). A `new` constructor that
-    /// takes only the required fields keeps the feature additive.
     pub(crate) fn deprecated_field_constructors(&self) -> DeprecatedFieldConstructors {
         let mut constructors = DeprecatedFieldConstructors::default();
         for (name, info) in &self.structs {
@@ -1043,7 +1002,8 @@ impl RustInventory {
     }
 }
 
-/// See [`RustInventory::deprecated_field_constructors`].
+/// Public model structs without `Default` that have deprecated-gated fields,
+/// paired with the subset defining an inherent `pub fn new`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeprecatedFieldConstructors {
     /// Model structs without `Default` that carry a deprecated-gated field.
@@ -1064,7 +1024,8 @@ fn has_public_new_constructor(item_impl: &syn::ItemImpl) -> bool {
     })
 }
 
-/// See [`RustInventory::strict_model_defaults`].
+/// Public model structs with at least one non-`Option` field, paired with the
+/// subset implementing `Default`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StrictModelDefaults {
     /// Model structs with at least one non-`Option` field.
@@ -1104,10 +1065,6 @@ fn success_type(output: &syn::ReturnType) -> Option<TypeNode> {
     Some(TypeNode::from_syn(ty))
 }
 
-/// Collects every named type appearing anywhere in `ty`, including inside
-/// generic arguments of wrappers [`TypeNode`] does not model (`Result`, maps,
-/// tuples). Used for reachability, where dropping a nested name would silently
-/// shrink the response tree.
 fn collect_type_names(ty: &Type, output: &mut BTreeSet<String>) {
     match ty {
         Type::Path(type_path) => {
@@ -1188,8 +1145,7 @@ fn serde_options(attributes: &[Attribute]) -> syn::Result<SerdeOptions> {
             } else if meta.path.is_ident("other") {
                 options.other = true;
             } else if meta.path.is_ident("default") {
-                // Both `default` and `default = "path"` opt the field into value
-                // fabrication, so this must precede the generic `key = value` arm below.
+                // Must precede the generic `key = value` arm below to handle `default = "path"`.
                 options.default = true;
                 if meta.input.peek(syn::Token![=]) {
                     let _: Expr = meta.value()?.parse()?;

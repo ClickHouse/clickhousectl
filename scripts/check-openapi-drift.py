@@ -208,7 +208,7 @@ def is_generated_drift_issue(issue: dict) -> bool:
     if body.startswith(GENERATED_ISSUE_MARKER):
         return True
 
-    # Migrate the bot-authored issue created before generated issues had a marker.
+    # Match legacy bot-authored drift issues that predate the HTML marker.
     author = issue.get("author") or {}
     return author.get("login") in GITHUB_ACTIONS_LOGINS and body.startswith(REPORT_INTRO)
 
@@ -328,8 +328,7 @@ def split_issue_body(body: str) -> list[str]:
                 kept.append("</details>")
             start = end
         else:
-            # A single line alone exceeds the budget; hard-truncate it so the
-            # emitted chunk is guaranteed to fit, leaving a visible marker.
+            # Single line exceeds the budget; hard-truncate with a marker so the chunk fits.
             marker = "… [line truncated]"
             cut = max(budget - len(marker) - len(closers), 0)
             kept = [lines[start][:cut] + marker]
@@ -719,7 +718,6 @@ def main():
     print("Fetching live OpenAPI spec...", file=sys.stderr)
     live_spec = fetch_live_spec()
     if live_spec is None:
-        # Fail the run rather than pass silently; the drift issue is untouched.
         print(f"ERROR: Could not fetch the live spec from {LIVE_SPEC_URL}.", file=sys.stderr)
         raise SystemExit(1)
 
