@@ -1461,3 +1461,182 @@ async fn clickstack_list_pagination_encodes_only_supplied_parameters() {
         }
     }
 }
+
+#[tokio::test]
+async fn click_stack_apps_crud_and_validate() {
+    let (s, c) = setup().await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/clickstack/apps",
+        ))
+        .and(wiremock::matchers::query_param("limit", "25"))
+        .and(wiremock::matchers::query_param("offset", "5"))
+        .respond_with(ok_json(serde_json::json!([{
+            "id": "app-1",
+            "name": "Checkout health",
+            "isShared": true,
+            "versionId": "ver-1",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-06-15T10:30:00Z"
+        }])))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let listed = c
+        .click_stack_list_apps("org-1", "svc-1", Some(25), Some(5))
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id.as_deref(), Some("app-1"));
+    assert_eq!(listed[0].is_shared, Some(true));
+
+    let app_payload = serde_json::json!({
+        "id": "app-1",
+        "name": "Checkout health",
+        "isShared": true,
+        "versionId": "ver-1",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-06-15T10:30:00Z",
+        "code": "export default function App() { return <div />; }",
+        "purpose": "On-call checkout view",
+        "canChangeIsShared": true,
+        "manifest": {
+            "purpose": "On-call checkout view",
+            "requests": [],
+            "runtimeVersion": 2,
+            "builtAt": "2026-06-15T10:30:00Z",
+            "queries": [{
+                "title": "Errors",
+                "line": 12,
+                "query": "SELECT count() FROM otel_logs",
+                "sourceId": "src-1"
+            }]
+        }
+    });
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/clickstack/apps",
+        ))
+        .and(wiremock::matchers::body_json(serde_json::json!({
+            "name": "Checkout health",
+            "code": "export default function App() { return <div />; }",
+            "isShared": true,
+            "purpose": "On-call checkout view"
+        })))
+        .respond_with(ok_json(app_payload.clone()))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let input = ClickStackAppInput {
+        name: "Checkout health".into(),
+        code: "export default function App() { return <div />; }".into(),
+        is_shared: Some(true),
+        purpose: Some("On-call checkout view".into()),
+    };
+    let created = c
+        .click_stack_create_app("org-1", "svc-1", &input)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(created.id.as_deref(), Some("app-1"));
+    assert_eq!(created.manifest.as_ref().unwrap().runtime_version, Some(2));
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/clickstack/apps/validate",
+        ))
+        .respond_with(ok_json(serde_json::json!({
+            "valid": true,
+            "errors": [],
+            "normalized": {
+                "name": "Checkout health",
+                "code": "export default function App() { return <div />; }",
+                "isShared": true
+            }
+        })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let validated = c
+        .click_stack_validate_app("org-1", "svc-1", &input)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(validated.valid, Some(true));
+    assert_eq!(
+        validated.normalized.as_ref().unwrap().name.as_deref(),
+        Some("Checkout health")
+    );
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/clickstack/apps/app-1",
+        ))
+        .respond_with(ok_json(app_payload.clone()))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let fetched = c
+        .click_stack_get_app("org-1", "svc-1", "app-1")
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(fetched.can_change_is_shared, Some(true));
+
+    Mock::given(method("PUT"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/clickstack/apps/app-1",
+        ))
+        .and(wiremock::matchers::body_json(serde_json::json!({
+            "name": "Checkout health v2",
+            "isShared": false,
+            "code": "export default function App() { return <span />; }"
+        })))
+        .respond_with(ok_json(app_payload))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let update = ClickStackAppUpdateInput {
+        name: "Checkout health v2".into(),
+        is_shared: false,
+        code: "export default function App() { return <span />; }".into(),
+        purpose: None,
+    };
+    let updated = c
+        .click_stack_update_app("org-1", "svc-1", "app-1", &update)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(updated.id.as_deref(), Some("app-1"));
+
+    Mock::given(method("DELETE"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/clickstack/apps/app-1",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "requestId": "req-1"
+        })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let deleted = c
+        .click_stack_delete_app("org-1", "svc-1", "app-1")
+        .await
+        .unwrap();
+    assert_eq!(deleted.status, Some(200));
+}

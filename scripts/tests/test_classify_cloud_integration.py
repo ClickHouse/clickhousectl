@@ -154,6 +154,7 @@ class CloudIntegrationClassifierTests(unittest.TestCase):
                 "crates/clickhouse-cloud-api/src/meta.rs",
                 "crates/clickhouse-cloud-api/src/meta/operations.rs",
                 "crates/clickhouse-cloud-api/src/models/clickstack/alerts.rs",
+                "crates/clickhouse-cloud-api/src/models/clickstack/apps.rs",
                 "crates/clickhouse-cloud-api/src/models/clickstack/dashboards.rs",
                 "crates/clickhouse-cloud-api/src/models/clickstack/enums.rs",
                 "crates/clickhouse-cloud-api/src/models/clickstack/mod.rs",

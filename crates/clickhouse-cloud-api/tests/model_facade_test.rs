@@ -679,4 +679,40 @@ fn clickstack_alert_silencing_and_dashboard_filter_types_are_available_through_b
         PhantomData::<api::ClickPipePatchPostgresSourceAuthentication>,
         PhantomData::<api::models::ClickPipePatchPostgresSourceAuthentication>,
     );
+    assert_same_type(
+        PhantomData::<api::ClickStackApp>,
+        PhantomData::<api::models::ClickStackApp>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppListItem>,
+        PhantomData::<api::models::ClickStackAppListItem>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppManifest>,
+        PhantomData::<api::models::ClickStackAppManifest>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppManifestQuery>,
+        PhantomData::<api::models::ClickStackAppManifestQuery>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppInput>,
+        PhantomData::<api::models::ClickStackAppInput>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppInputResponse>,
+        PhantomData::<api::models::ClickStackAppInputResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppUpdateInput>,
+        PhantomData::<api::models::ClickStackAppUpdateInput>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppValidateResponse>,
+        PhantomData::<api::models::ClickStackAppValidateResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppValidateResponseErrorsItem>,
+        PhantomData::<api::models::ClickStackAppValidateResponseErrorsItem>,
+    );
 }

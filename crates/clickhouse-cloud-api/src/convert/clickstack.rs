@@ -1583,3 +1583,28 @@ impl TryFrom<ClickStackCASLPermissionResponse> for ClickStackCASLPermission {
         })
     }
 }
+
+impl TryFrom<ClickStackAppInputResponse> for ClickStackAppInput {
+    type Error = MissingRequiredFields;
+
+    /// Converts a validated/normalized app payload returned by
+    /// `click_stack_validate_app` into a create/validate request body.
+    fn try_from(value: ClickStackAppInputResponse) -> Result<Self, Self::Error> {
+        let mut missing = Vec::new();
+        if value.code.is_none() {
+            missing.push("code");
+        }
+        if value.name.is_none() {
+            missing.push("name");
+        }
+        match (value.code, value.name) {
+            (Some(code), Some(name)) => Ok(Self {
+                code,
+                is_shared: value.is_shared,
+                name,
+                purpose: value.purpose,
+            }),
+            _ => Err(MissingRequiredFields::new(missing)),
+        }
+    }
+}
