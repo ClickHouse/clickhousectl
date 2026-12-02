@@ -305,12 +305,14 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 service_id,
                 setting,
                 settings_file,
+                reset,
             } => {
                 service_settings_set(
                     client,
                     &service_id.resolve(client, NamedResource::Service).await?,
                     &setting,
                     settings_file.as_deref(),
+                    &reset,
                     json,
                 )
                 .await
