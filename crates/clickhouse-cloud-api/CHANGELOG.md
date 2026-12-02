@@ -18,6 +18,27 @@ minor version; read the entries before raising it.
 
 The vendored OpenAPI snapshot is refreshed from the live spec.
 
+ClickPipes source patches gain table/collection resync and Postgres
+authentication updates:
+- `ClickPipePatchPostgresSource` gains `authentication:
+  Option<ClickPipePatchPostgresSourceAuthentication>`, `iam_role:
+  Option<String>` (`iamRole`), and `table_mappings_to_resync:
+  Option<Vec<ClickPipePostgresPipeTableMapping>>` (`tableMappingsToResync`).
+- `ClickPipePatchMySQLSource` gains `table_mappings_to_resync:
+  Option<Vec<ClickPipeMySQLPipeTableMapping>>` (`tableMappingsToResync`).
+- `ClickPipePatchMongoDBSource` gains `table_mappings_to_resync:
+  Option<Vec<ClickPipeMongoDBPipeResyncTableMapping>>`
+  (`tableMappingsToResync`), along with
+  `ClickPipeMongoDBPipeResyncTableMapping`,
+  `ClickPipeMongoDBPipeResyncTableMappingTableengine`, and
+  `ClickPipeMongoDBResyncStructuredIngestion`.
+- `ClickPipeObjectStorageSourceAuthentication`,
+  `ClickPipePatchObjectStorageSourceAuthentication`, and
+  `ClickPipePostObjectStorageSourceAuthentication` gain the `PUBLIC` variant.
+  Struct-literal callers of the patched source structs need the new fields set
+  to `None` or `..Default::default()`, and exhaustive matches on object-storage
+  authentication enums need a `PUBLIC` arm.
+
 The beta `observability_usage_cost_get` method reports an organization's daily,
 per-service observability (ClickStack) usage costs for `from_date` to `to_date`
 inclusive (at most 31 days) as `ApiResponse<ObservabilityUsageCost>`, with

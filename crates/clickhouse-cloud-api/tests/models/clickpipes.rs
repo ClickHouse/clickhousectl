@@ -2711,3 +2711,100 @@ fn cdc_pipe_settings_responses_read_use_json_native_format() {
         serde_json::from_value(serde_json::json!({"useJsonNativeFormat": null})).unwrap();
     assert_eq!(mysql.use_json_native_format, None);
 }
+
+#[test]
+fn clickpipe_patch_sources_resync_and_postgres_auth() {
+    let pg: ClickPipePatchPostgresSource = serde_json::from_value(serde_json::json!({
+        "authentication": "IAM_ROLE",
+        "iamRole": "arn:aws:iam::123456789012:role/pg-pipe",
+        "tableMappingsToResync": [{
+            "excludedColumns": [],
+            "partitionByExpr": "",
+            "partitionKey": "",
+            "sortingKeys": ["id"],
+            "sourceSchemaName": "public",
+            "sourceTable": "orders",
+            "targetTable": "orders",
+            "tableEngine": "ReplacingMergeTree",
+            "useCustomSortingKey": false
+        }]
+    }))
+    .unwrap();
+    assert_eq!(
+        pg.authentication,
+        Some(ClickPipePatchPostgresSourceAuthentication::IAM_ROLE)
+    );
+    assert_eq!(pg.authentication.as_ref().unwrap().to_string(), "IAM_ROLE");
+    assert_eq!(
+        pg.iam_role.as_deref(),
+        Some("arn:aws:iam::123456789012:role/pg-pipe")
+    );
+    assert_eq!(pg.table_mappings_to_resync.as_ref().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::to_value(ClickPipePatchPostgresSource::default()).unwrap(),
+        serde_json::json!({})
+    );
+
+    let mysql: ClickPipePatchMySQLSource = serde_json::from_value(serde_json::json!({
+        "tableMappingsToResync": [{
+            "sourceSchemaName": "shop",
+            "sourceTable": "items",
+            "targetTable": "items"
+        }]
+    }))
+    .unwrap();
+    assert_eq!(mysql.table_mappings_to_resync.as_ref().unwrap().len(), 1);
+
+    let mongo: ClickPipePatchMongoDBSource = serde_json::from_value(serde_json::json!({
+        "tableMappingsToResync": [{
+            "sourceDatabaseName": "mydb",
+            "sourceCollection": "users",
+            "targetTable": "mydb_users",
+            "tableEngine": "ReplacingMergeTree",
+            "structuredIngestion": {
+                "enabled": true,
+                "reinferColumns": true,
+                "excludedColumns": ["internal_notes"]
+            }
+        }]
+    }))
+    .unwrap();
+    let resync = &mongo.table_mappings_to_resync.as_ref().unwrap()[0];
+    assert_eq!(resync.source_database_name, "mydb");
+    assert_eq!(resync.source_collection, "users");
+    assert_eq!(resync.target_table, "mydb_users");
+    assert_eq!(
+        resync.table_engine,
+        Some(ClickPipeMongoDBPipeResyncTableMappingTableengine::ReplacingMergeTree)
+    );
+    let structured = resync.structured_ingestion.as_ref().unwrap();
+    assert!(structured.enabled);
+    assert_eq!(structured.reinfer_columns, Some(true));
+
+    // Request strictness: missing required fields fail deserialization.
+    assert!(
+        serde_json::from_value::<ClickPipeMongoDBPipeResyncTableMapping>(
+            serde_json::json!({"sourceDatabaseName": "mydb", "sourceCollection": "users"})
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ClickPipeMongoDBResyncStructuredIngestion>(
+            serde_json::json!({"reinferColumns": true})
+        )
+        .is_err()
+    );
+
+    // Object storage PUBLIC auth variant round-trips.
+    let raw = r#""PUBLIC""#;
+    let post: ClickPipePostObjectStorageSourceAuthentication = serde_json::from_str(raw).unwrap();
+    assert_eq!(post, ClickPipePostObjectStorageSourceAuthentication::PUBLIC);
+    assert_eq!(post.to_string(), "PUBLIC");
+    let patch: ClickPipePatchObjectStorageSourceAuthentication = serde_json::from_str(raw).unwrap();
+    assert_eq!(
+        patch,
+        ClickPipePatchObjectStorageSourceAuthentication::PUBLIC
+    );
+    let resp: ClickPipeObjectStorageSourceAuthentication = serde_json::from_str(raw).unwrap();
+    assert_eq!(resp, ClickPipeObjectStorageSourceAuthentication::PUBLIC);
+}

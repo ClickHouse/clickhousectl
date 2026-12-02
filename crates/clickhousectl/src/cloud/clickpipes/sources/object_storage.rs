@@ -42,6 +42,9 @@ fn parse_object_storage_authentication(
         | Auth::CONNECTION_STRING
         | Auth::SERVICE_ACCOUNT
         | Auth::ServiceAccountWorkloadIdentity) => Ok(authentication),
+        Auth::PUBLIC => Err(CloudError::usage(
+            "unknown object-storage authentication method 'PUBLIC'",
+        )),
         Auth::Unknown(value) => Err(CloudError::usage(format!(
             "unknown object-storage authentication method '{value}'"
         ))),
@@ -316,6 +319,11 @@ pub(in crate::cloud::clickpipes) fn validate_object_storage_source_args(
                     "--auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY cannot be combined with credential flags",
                 ));
             }
+        }
+        Some(ClickPipePostObjectStorageSourceAuthentication::PUBLIC) => {
+            return Err(CloudError::usage(
+                "unknown object-storage authentication method 'PUBLIC'",
+            ));
         }
         Some(ClickPipePostObjectStorageSourceAuthentication::Unknown(value)) => {
             return Err(CloudError::usage(format!(
