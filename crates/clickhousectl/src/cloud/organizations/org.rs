@@ -3,10 +3,10 @@ use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::output::{ABSENT, or_absent, print_human, yes_no};
 use crate::cloud::shared::resolve_org_id;
 use clickhouse_cloud_api::models::{
-    InferenceUsageCostRecord, Notification, NotificationType, OrganizationPatchPrivateEndpoint,
-    OrganizationPatchPrivateEndpointCloudprovider, OrganizationPatchPrivateEndpointRegion,
-    OrganizationPatchRequest, OrganizationPrivateEndpointsPatch, PublicPreview,
-    PublicPreviewPatchRequest,
+    InferenceUsageCostRecord, Notification, NotificationType, ObservabilityUsageCostRecord,
+    OrganizationPatchPrivateEndpoint, OrganizationPatchPrivateEndpointCloudprovider,
+    OrganizationPatchPrivateEndpointRegion, OrganizationPatchRequest,
+    OrganizationPrivateEndpointsPatch, PublicPreview, PublicPreviewPatchRequest,
 };
 use tabled::{Table, Tabled, settings::Style};
 
@@ -15,6 +15,7 @@ pub(super) struct OrgUpdateOptions {
     pub(super) name: Option<String>,
     pub(super) remove_private_endpoints: Vec<String>,
     pub(super) enable_core_dumps: Option<bool>,
+    pub(super) is_pci_enabled: Option<bool>,
 }
 
 fn parse_org_private_endpoint_remove(value: &str) -> CloudResult<OrganizationPatchPrivateEndpoint> {
@@ -145,7 +146,7 @@ fn build_org_update_request(options: &OrgUpdateOptions) -> CloudResult<Organizat
         name: options.name.clone(),
         private_endpoints: parse_org_private_endpoints_patch(&options.remove_private_endpoints)?,
         enable_core_dumps: options.enable_core_dumps,
-        is_pci_enabled: None,
+        is_pci_enabled: options.is_pci_enabled,
     })
 }
 
@@ -663,6 +664,67 @@ fn inference_usage_table(costs: &[InferenceUsageCostRecord]) -> String {
     Table::new(rows).with(Style::markdown()).to_string()
 }
 
+pub(super) async fn org_observability_usage(
+    client: &CloudClient,
+    from_date: &str,
+    to_date: &str,
+    json: bool,
+) -> CloudResult<()> {
+    validate_inference_usage_window(from_date, to_date)?;
+    let org_id = resolve_org_id(client).await?;
+    let usage = client
+        .get_org_observability_usage(&org_id, from_date, to_date)
+        .await?;
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&usage)?);
+    } else {
+        println!(
+            "Grand Total: {} CHC",
+            or_absent(usage.grand_total_chc.map(|total| format!("{total:.2}")))
+        );
+        let costs = usage.costs.unwrap_or_default();
+        if costs.is_empty() {
+            println!("No observability usage cost records found");
+            return Ok(());
+        }
+        println!("{}", observability_usage_table(&costs));
+    }
+    Ok(())
+}
+
+fn observability_usage_table(costs: &[ObservabilityUsageCostRecord]) -> String {
+    #[derive(Tabled)]
+    struct Row {
+        #[tabled(rename = "Date")]
+        date: String,
+        #[tabled(rename = "Service")]
+        service: String,
+        #[tabled(rename = "Provider")]
+        provider: String,
+        #[tabled(rename = "Total (CHC)")]
+        total: String,
+        #[tabled(rename = "Locked")]
+        locked: String,
+    }
+    let rows: Vec<Row> = costs
+        .iter()
+        .map(|cost| Row {
+            date: or_absent(cost.date.as_deref()),
+            service: or_absent(
+                cost.entity_name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .or(cost.entity_id.as_deref()),
+            ),
+            provider: or_absent(cost.cloud_provider.as_deref()),
+            total: or_absent(cost.total_chc.map(|total| format!("{total:.2}"))),
+            locked: yes_no(cost.locked),
+        })
+        .collect();
+    Table::new(rows).with(Style::markdown()).to_string()
+}
+
 fn usage_entity_label(name: Option<&str>, id: Option<uuid::Uuid>) -> String {
     match (name.filter(|name| !name.is_empty()), id) {
         (Some(name), _) => name.to_string(),
@@ -826,6 +888,7 @@ pub(super) mod tests {
         assert!(request.name.is_none());
         assert!(request.private_endpoints.is_none());
         assert!(request.enable_core_dumps.is_none());
+        assert!(request.is_pci_enabled.is_none());
     }
 
     #[test]
@@ -837,11 +900,13 @@ pub(super) mod tests {
                 "pe-2,description=legacy,cloud-provider=azure,region=eastus".to_string(),
             ],
             enable_core_dumps: Some(false),
+            is_pci_enabled: Some(true),
         };
         let request = build_org_update_request(&options).unwrap();
 
         assert_eq!(request.name.as_deref(), Some("Updated Org"));
         assert_eq!(request.enable_core_dumps, Some(false));
+        assert_eq!(request.is_pci_enabled, Some(true));
         let private_endpoints = request.private_endpoints.as_ref().unwrap();
         #[cfg(feature = "deprecated-fields")]
         assert!(private_endpoints.add.is_none());
@@ -935,5 +1000,30 @@ pub(super) mod tests {
                 .collect::<Vec<_>>(),
             vec![ABSENT; 7]
         );
+    }
+
+    #[test]
+    fn observability_usage_table_prefers_entity_name_and_renders_absent_fields() {
+        let table = observability_usage_table(&[
+            ObservabilityUsageCostRecord {
+                date: Some("2026-11-01".into()),
+                entity_id: Some("svc-raw-id".into()),
+                entity_name: Some("Prod ClickStack".into()),
+                cloud_provider: Some("aws".into()),
+                total_chc: Some(4.25),
+                locked: Some(true),
+                metrics: None,
+            },
+            ObservabilityUsageCostRecord {
+                entity_id: Some("svc-only-id".into()),
+                ..ObservabilityUsageCostRecord::default()
+            },
+        ]);
+        assert!(table.contains("Prod ClickStack"), "{table}");
+        assert!(!table.contains("svc-raw-id"), "{table}");
+        assert!(table.contains("svc-only-id"), "{table}");
+        assert!(table.contains("4.25"), "{table}");
+        let sparse = table.lines().last().unwrap();
+        assert!(sparse.contains(ABSENT), "{table}");
     }
 }

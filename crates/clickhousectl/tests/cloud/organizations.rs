@@ -2011,3 +2011,60 @@ async fn byoc_enrollment_token_posts_the_ttl_and_prints_the_token_once() {
         "the token goes to stdout only"
     );
 }
+
+#[tokio::test]
+async fn org_observability_usage_sends_the_window_and_prints_rows_and_total() {
+    let mock = MockServer::start().await;
+    let result = serde_json::json!({
+        "grandTotalCHC": 12.5,
+        "costs": [{
+            "date": "2026-11-01",
+            "entityId": "svc-1",
+            "entityName": "Prod ClickStack",
+            "cloudProvider": "aws",
+            "totalCHC": 12.5,
+            "locked": true,
+            "metrics": [{
+                "metric": "logs",
+                "unit": "GB",
+                "usage": 5.0,
+                "unitPriceCHC": 2.5,
+                "totalCHC": 12.5
+            }]
+        }]
+    });
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations/org-1/observabilityUsageCost"))
+        .and(query_param("from_date", "2026-11-01"))
+        .and(query_param("to_date", "2026-11-30"))
+        .respond_with(byoc_envelope(result.clone(), "stub-observability-usage"))
+        .expect(2)
+        .mount(&mock)
+        .await;
+    let args = [
+        "org",
+        "observability-usage",
+        "--from-date",
+        "2026-11-01",
+        "--to-date",
+        "2026-11-30",
+        "--org-id",
+        "org-1",
+    ];
+
+    let json = invoke_cli_with_cloud_credentials(&mock, &args);
+    assert_success(&json);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&json.stdout).unwrap(),
+        result
+    );
+
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
+    assert_success(&human);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    for expected in ["2026-11-01", "Prod ClickStack", "aws", "12.50"] {
+        assert!(stdout.contains(expected), "{expected}: {stdout}");
+    }
+    // Per-signal breakdown is only in --json.
+    assert!(!stdout.contains("logs"), "{stdout}");
+}
