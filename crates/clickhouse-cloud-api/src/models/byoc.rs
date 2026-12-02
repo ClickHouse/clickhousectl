@@ -844,9 +844,9 @@ pub struct ByocInfrastructureDetails {
     pub is_byo_vpc: Option<bool>,
     #[serde(rename = "regionId", skip_serializing_if = "Option::is_none")]
     pub region_id: Option<ByocInfrastructureDetailsRegionid>,
-    /// Facts the `restricted` infrastructure was registered with.
+    /// Facts reported for a `restricted` infrastructure.
     #[serde(rename = "restrictedFacts", skip_serializing_if = "Option::is_none")]
-    pub restricted_facts: Option<ByocRestrictedFactsResponse>,
+    pub restricted_facts: Option<ByocReportedRestrictedFacts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<ByocInfrastructureDetailsState>,
     #[serde(
@@ -962,8 +962,8 @@ pub struct ByocCustomerAuthorizedAccessPatchRequest {
 /// `ByocRestrictedFacts` from the ClickHouse Cloud API.
 ///
 /// Facts about the EKS cluster a `restricted` BYOC infrastructure is reached
-/// through, as sent when registering or validating it. The response variant is
-/// [`ByocRestrictedFactsResponse`].
+/// through, as sent when registering or validating it. The response schema is
+/// [`ByocReportedRestrictedFacts`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ByocRestrictedFacts {
     /// At least three distinct availability zones of the region. Omitted: the
@@ -1024,12 +1024,12 @@ pub struct ByocRestrictedFacts {
     pub storage_role_arn: String,
 }
 
-/// `ByocRestrictedFacts` as returned by the ClickHouse Cloud API.
+/// `ByocReportedRestrictedFacts` from the ClickHouse Cloud API.
 ///
-/// Response variant of [`ByocRestrictedFacts`]; convert it with `TryFrom` to
-/// send the facts back.
+/// Restricted-infrastructure facts reported on [`ByocInfrastructureDetails`];
+/// convert to [`ByocRestrictedFacts`] with `TryFrom` to send them back.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct ByocRestrictedFactsResponse {
+pub struct ByocReportedRestrictedFacts {
     #[serde(rename = "availabilityZones", skip_serializing_if = "Option::is_none")]
     pub availability_zones: Option<Vec<String>>,
     #[serde(rename = "backupBucket", skip_serializing_if = "Option::is_none")]
@@ -1123,3 +1123,7 @@ pub struct ByocInfrastructureEnrollmentToken {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
 }
+
+/// Compatibility alias for [`ByocReportedRestrictedFacts`], kept for callers
+/// written before the OpenAPI spec split the response schema.
+pub type ByocRestrictedFactsResponse = ByocReportedRestrictedFacts;

@@ -262,12 +262,20 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::ByocInfrastructureEnrollmentTokenPostRequest>,
     );
     assert_same_type(
+        PhantomData::<api::ByocReportedRestrictedFacts>,
+        PhantomData::<api::models::ByocReportedRestrictedFacts>,
+    );
+    assert_same_type(
         PhantomData::<api::ByocRestrictedFacts>,
         PhantomData::<api::models::ByocRestrictedFacts>,
     );
     assert_same_type(
         PhantomData::<api::ByocRestrictedFactsResponse>,
         PhantomData::<api::models::ByocRestrictedFactsResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ByocReportedRestrictedFacts>,
+        PhantomData::<api::ByocRestrictedFactsResponse>,
     );
     assert_same_type(
         PhantomData::<api::InferenceUsageCost>,
@@ -280,6 +288,18 @@ fn extracted_models_keep_root_and_models_paths() {
     assert_same_type(
         PhantomData::<api::InferenceUsageCostRecord>,
         PhantomData::<api::models::InferenceUsageCostRecord>,
+    );
+    assert_same_type(
+        PhantomData::<api::ObservabilityUsageCost>,
+        PhantomData::<api::models::ObservabilityUsageCost>,
+    );
+    assert_same_type(
+        PhantomData::<api::ObservabilityUsageCostMetric>,
+        PhantomData::<api::models::ObservabilityUsageCostMetric>,
+    );
+    assert_same_type(
+        PhantomData::<api::ObservabilityUsageCostRecord>,
+        PhantomData::<api::models::ObservabilityUsageCostRecord>,
     );
     assert_same_type(
         PhantomData::<api::NotificationType>,

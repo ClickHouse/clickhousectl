@@ -1264,3 +1264,35 @@ fn deserialize_inference_usage_cost() {
         serde_json::json!({"costs": []})
     );
 }
+
+#[test]
+fn observability_usage_cost_decodes_full_and_sparse_payloads() {
+    let parsed: ObservabilityUsageCost = serde_json::from_value(serde_json::json!({
+        "grandTotalCHC": 4.5,
+        "costs": [{
+            "date": "2026-11-15",
+            "entityId": "svc-1",
+            "entityName": "obs",
+            "cloudProvider": "gcp",
+            "totalCHC": 4.5,
+            "locked": false,
+            "metrics": [{
+                "metric": "metrics",
+                "unit": "datapointMillions",
+                "usage": 3.0,
+                "unitPriceCHC": 1.5,
+                "totalCHC": 4.5
+            }]
+        }]
+    }))
+    .unwrap();
+    assert_eq!(parsed.grand_total_chc, Some(4.5));
+    let record = &parsed.costs.as_ref().unwrap()[0];
+    assert_eq!(record.entity_id.as_deref(), Some("svc-1"));
+    assert_eq!(record.cloud_provider.as_deref(), Some("gcp"));
+    let metric = &record.metrics.as_ref().unwrap()[0];
+    assert_eq!(metric.unit.as_deref(), Some("datapointMillions"));
+
+    let sparse: ObservabilityUsageCost = serde_json::from_str("{}").unwrap();
+    assert_eq!(serde_json::to_value(sparse).unwrap(), serde_json::json!({}));
+}

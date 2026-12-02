@@ -115,7 +115,8 @@ pub use byoc::{
     ByocInfrastructureProgressStatus, ByocInfrastructureTags, ByocInfrastructureTagsResponse,
     ByocInfrastructureValidatePostRequest, ByocInfrastructureValidatePostRequestRegionid,
     ByocInfrastructureValidation, ByocInfrastructureValidationCheck,
-    ByocInfrastructureValidationCloudprovider, ByocRestrictedFacts, ByocRestrictedFactsResponse,
+    ByocInfrastructureValidationCloudprovider, ByocReportedRestrictedFacts, ByocRestrictedFacts,
+    ByocRestrictedFactsResponse,
 };
 pub use clickpipes::*;
 pub use clickstack::*;
@@ -193,7 +194,8 @@ pub use services::{
     CurrentScalingEffectiveautoscalingmode, InferenceUsageCost, InferenceUsageCostMetric,
     InferenceUsageCostRecord, InstancePrivateEndpoint, InstancePrivateEndpointCloudprovider,
     InstancePrivateEndpointRegion, InstancePrivateEndpointsPatch,
-    InstanceServiceQueryApiEndpointsPostRequest, InstanceTagsPatch, PrivateEndpointConfig,
+    InstanceServiceQueryApiEndpointsPostRequest, InstanceTagsPatch, ObservabilityUsageCost,
+    ObservabilityUsageCostMetric, ObservabilityUsageCostRecord, PrivateEndpointConfig,
     QueryEndpointRole, ReplicaAwareRouting, ReplicaAwareRoutingPatchRequest, ScalingSchedule,
     ScalingScheduleBaseConfig, ScalingScheduleEntry, ScalingScheduleEntryRequest,
     ScalingSchedulePostRequest, ServicPrivateEndpointePostRequest, Service,

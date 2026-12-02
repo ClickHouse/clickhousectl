@@ -145,6 +145,7 @@ fn build_org_update_request(options: &OrgUpdateOptions) -> CloudResult<Organizat
         name: options.name.clone(),
         private_endpoints: parse_org_private_endpoints_patch(&options.remove_private_endpoints)?,
         enable_core_dumps: options.enable_core_dumps,
+        is_pci_enabled: None,
     })
 }
 

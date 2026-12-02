@@ -338,6 +338,56 @@ async fn get_inference_usage_cost_with_query_params() {
 }
 
 #[tokio::test]
+async fn get_observability_usage_cost_with_query_params() {
+    let (s, c) = setup().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations/org-1/observabilityUsageCost"))
+        .and(query_param("from_date", "2026-11-01"))
+        .and(query_param("to_date", "2026-11-30"))
+        .respond_with(ok_json(serde_json::json!({
+            "grandTotalCHC": 18.25,
+            "costs": [{
+                "date": "2026-11-01",
+                "entityId": "svc-clickstack-1",
+                "entityName": "Prod ClickStack",
+                "cloudProvider": "aws",
+                "totalCHC": 18.25,
+                "locked": true,
+                "metrics": [{
+                    "metric": "logs",
+                    "unit": "GB",
+                    "usage": 10.0,
+                    "unitPriceCHC": 1.825,
+                    "totalCHC": 18.25
+                }]
+            }]
+        })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let cost = c
+        .observability_usage_cost_get("org-1", "2026-11-01", "2026-11-30")
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(cost.grand_total_chc, Some(18.25));
+    let record = &cost.costs.unwrap()[0];
+    assert_eq!(record.entity_id.as_deref(), Some("svc-clickstack-1"));
+    assert_eq!(record.entity_name.as_deref(), Some("Prod ClickStack"));
+    assert_eq!(record.cloud_provider.as_deref(), Some("aws"));
+    assert_eq!(record.locked, Some(true));
+    let metric = &record.metrics.as_ref().unwrap()[0];
+    assert_eq!(metric.metric.as_deref(), Some("logs"));
+    assert_eq!(metric.unit.as_deref(), Some("GB"));
+    assert_eq!(metric.usage, Some(10.0));
+    assert_eq!(metric.unit_price_chc, Some(1.825));
+    assert_eq!(metric.total_chc, Some(18.25));
+}
+
+#[tokio::test]
 async fn get_prometheus_metrics() {
     let mock_server = MockServer::start().await;
 
