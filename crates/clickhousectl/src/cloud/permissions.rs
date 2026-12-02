@@ -138,13 +138,8 @@ impl Declaration {
 }
 
 fn declarations() -> impl Iterator<Item = &'static Declaration> {
-    // Feature-gated declarations stay a compile-time constant in both builds
-    // so the iterator's shape is feature-agnostic.
-    #[cfg(feature = "experimental-access-negotiation")]
-    const ACCESS_DECLARATIONS: &[&[Declaration]] = &[super::access::PERMISSIONS];
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    const ACCESS_DECLARATIONS: &[&[Declaration]] = &[];
     [
+        super::access::PERMISSIONS,
         super::activity::PERMISSIONS,
         super::api_keys::PERMISSIONS,
         super::auth::PERMISSIONS,
@@ -161,7 +156,6 @@ fn declarations() -> impl Iterator<Item = &'static Declaration> {
         super::udfs::PERMISSIONS,
     ]
     .into_iter()
-    .chain(ACCESS_DECLARATIONS.iter().copied())
     .flatten()
 }
 
@@ -223,7 +217,6 @@ fn conditional_permissions(
 
 /// The named permissions a command declares, as its help renders them:
 /// the required ones, then each conditional one with its condition labels.
-#[cfg(feature = "experimental-access-negotiation")]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeclaredNeeds {
     pub required: Vec<&'static str>,
@@ -231,7 +224,6 @@ pub(crate) struct DeclaredNeeds {
     pub conditional: Vec<(String, &'static str)>,
 }
 
-#[cfg(feature = "experimental-access-negotiation")]
 impl DeclaredNeeds {
     pub fn is_empty(&self) -> bool {
         self.required.is_empty() && self.conditional.is_empty()
@@ -253,7 +245,6 @@ impl DeclaredNeeds {
 }
 
 /// What the command at `path` (e.g. `clickhouse update`) declares it needs.
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn declared_needs(path: &str) -> Option<DeclaredNeeds> {
     let declaration = declarations().find(|declaration| declaration.path == path)?;
     let required = permission_set(declaration.required);
@@ -269,15 +260,12 @@ pub(crate) fn declared_needs(path: &str) -> Option<DeclaredNeeds> {
 
 /// The cloud command path this process runs (e.g. `clickhouse update`), set
 /// once from the parsed command line so errors can name what it declares.
-#[cfg(feature = "experimental-access-negotiation")]
 static RUNNING_COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn set_running_command(path: String) {
     let _ = RUNNING_COMMAND.set(path);
 }
 
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn running_command() -> Option<&'static str> {
     RUNNING_COMMAND.get().map(String::as_str)
 }
@@ -630,7 +618,6 @@ mod tests {
         assert!(permission_lines(&DECLARATION).is_empty());
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn declared_needs_match_the_rendered_help() {
         let needs = declared_needs("clickhouse update").unwrap();

@@ -96,7 +96,6 @@ async fn run_main() {
             let cli = Cli::from_arg_matches(&matches)
                 .expect("Cli::from_arg_matches must accept matches from Cli::command()");
             // The cloud command path, so errors can name what it declares.
-            #[cfg(feature = "experimental-access-negotiation")]
             if let Some(("cloud", mut current)) = matches.subcommand() {
                 let mut names = Vec::new();
                 while let Some((name, sub)) = current.subcommand() {
@@ -106,13 +105,10 @@ async fn run_main() {
                 cloud::permissions::set_running_command(names.join(" "));
             }
             let read_only_telemetry_status = is_read_only_telemetry_status(&cli.command);
-            #[cfg(feature = "experimental-access-negotiation")]
             let access_validation = match &cli.command {
                 Commands::Cloud(args) => args.validate_access_selectors(&argv),
                 _ => Ok(()),
             };
-            #[cfg(not(feature = "experimental-access-negotiation"))]
-            let access_validation = Ok::<(), clap::Error>(());
             let run_result =
                 match access_validation.and_then(|()| validate_post_parse(&cli, &mut cmd)) {
                     Ok(()) => run_parsed(cli, read_only_telemetry_status).await,
@@ -262,7 +258,6 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
         ));
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     if let cloud::cli::CloudCommands::Access {
         command: cloud::cli::AccessCommands::Request(request),
         ..

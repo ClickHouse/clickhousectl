@@ -47,15 +47,6 @@ pub(crate) fn recovery_lines(path: &str, granted: Option<&str>, oauth_valid: boo
         "  OAuth login: none valid."
     };
     let mut lines = vec![key, oauth.to_string()];
-    // Without `cloud access` the key can only be cleared, or the user log in.
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    lines.push(if oauth_valid {
-        "  Clear it to use the OAuth login: `clickhousectl cloud auth logout --api-keys`"
-            .to_string()
-    } else {
-        "  Log in (needs the user): `clickhousectl cloud auth login`.".to_string()
-    });
-    #[cfg(feature = "experimental-access-negotiation")]
     if oauth_valid {
         lines.push(format!(
             "  New key: `clickhousectl cloud access roles`, then `{}`",
@@ -118,11 +109,8 @@ pub(crate) async fn explain_unauthorized(client: &CloudClient, error: CloudError
     if !is_saved_key_401(client, &error) {
         return error;
     }
-    #[cfg(feature = "experimental-access-negotiation")]
     let granted =
         crate::cloud::grant::active_grant(client.auth_source()).map(|grant| grant.roles_phrase());
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    let granted: Option<String> = None;
     let oauth_valid = refreshed_oauth_login_valid().await;
     rewrite_unauthorized(error, granted.as_deref(), oauth_valid)
 }
@@ -160,7 +148,6 @@ mod tests {
 
     const PATH: &str = "/home/dev/work/.clickhouse/credentials.json";
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn recovery_lines_with_a_valid_oauth_login_offer_a_new_key_or_clearing_it() {
         let lines = recovery_lines(PATH, Some("role Service API Reader"), true);
@@ -175,7 +162,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn recovery_lines_without_a_valid_oauth_login_ask_for_a_login_first() {
         let lines = recovery_lines(PATH, None, false);
@@ -185,27 +171,6 @@ mod tests {
                 "  Key: /home/dev/work/.clickhouse/credentials.json",
                 "  OAuth login: none valid.",
                 "  First log in (needs the user): `clickhousectl cloud auth login`. Then: `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`",
-            ]
-        );
-    }
-
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    #[test]
-    fn recovery_lines_without_cloud_access_only_clear_the_key_or_log_in() {
-        assert_eq!(
-            recovery_lines(PATH, None, true),
-            [
-                "  Key: /home/dev/work/.clickhouse/credentials.json",
-                "  OAuth login: valid (read-only).",
-                "  Clear it to use the OAuth login: `clickhousectl cloud auth logout --api-keys`",
-            ]
-        );
-        assert_eq!(
-            recovery_lines(PATH, None, false),
-            [
-                "  Key: /home/dev/work/.clickhouse/credentials.json",
-                "  OAuth login: none valid.",
-                "  Log in (needs the user): `clickhousectl cloud auth login`.",
             ]
         );
     }

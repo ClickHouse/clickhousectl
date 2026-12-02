@@ -1,4 +1,3 @@
-#[cfg(feature = "experimental-access-negotiation")]
 pub mod access;
 pub mod activity;
 pub mod api_keys;
@@ -12,7 +11,6 @@ pub mod client;
 pub(crate) mod config;
 pub mod context;
 pub mod credentials;
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) mod grant;
 pub mod organizations;
 pub mod output;
@@ -83,7 +81,6 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         }
         // Access negotiation refreshes and uses only the OAuth user identity,
         // bypassing normal API-key precedence and the ordinary OAuth write gate.
-        #[cfg(feature = "experimental-access-negotiation")]
         CloudCommands::Access { command, org } => {
             return access::run(
                 command,
@@ -155,7 +152,6 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
     // A saved key whose `cloud access request` grant has expired would only
     // earn a bare 401, and it outranks the OAuth login: stop before the call
     // and say how to replace or clear it.
-    #[cfg(feature = "experimental-access-negotiation")]
     grant::refuse_expired_saved_key(client.auth_source())
         .await
         .map_err(cloud_error_to_top_level)?;
@@ -163,26 +159,10 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
     // OAuth (Bearer) tokens are read-only. Block write commands early
     // to avoid fail loops where agents repeatedly hit 403 errors.
     if client.is_bearer_auth() && command.is_write_command() {
-        #[cfg(feature = "experimental-access-negotiation")]
         return Err(Error::AuthRequired(oauth_write_refused(
             permissions::running_command(),
             credentials::no_key_search_dir().as_deref(),
         )));
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        const BASE: &str = "This command requires API key authentication. \
-             OAuth (browser login) provides read-only access.\n\n\
-             To authenticate with an API key:\n  \
-             clickhousectl cloud auth login --api-key YOUR_KEY --api-secret YOUR_SECRET\n\n\
-             Or set environment variables:\n  \
-             export CLICKHOUSE_CLOUD_API_KEY=your-key\n  \
-             export CLICKHOUSE_CLOUD_API_SECRET=your-secret\n\n\
-             Learn how to create API keys:\n  \
-             https://clickhouse.com/docs/cloud/manage/openapi?referrer=clickhousectl";
-        // The scoped-access flow exists only when compiled with the
-        // `experimental-access-negotiation` feature, so a default binary must
-        // not advertise commands it does not carry.
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        return Err(Error::AuthRequired(BASE.to_string()));
     }
 
     // `clickhouse client` ends in an `exec()` of the local client, and its
@@ -201,7 +181,6 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
             let error = client.explain_pinned_org_error(error).await;
             // A bare `FORBIDDEN` under an API key names no permission: say what
             // the running command declares and what the saved grant lacks.
-            #[cfg(feature = "experimental-access-negotiation")]
             let error = grant::explain_forbidden(&client, error);
             // A bare 401 under the saved key hides that it outranks the OAuth
             // login: name the file and how to replace or clear it.
@@ -215,7 +194,6 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
 /// `cloud ` prefix) declares it needs, where no key was found (`searched`,
 /// from [`credentials::no_key_search_dir`]; `None` names no directory), and
 /// how to get a key that has it.
-#[cfg(feature = "experimental-access-negotiation")]
 fn oauth_write_refused(path: Option<&str>, searched: Option<&str>) -> String {
     let mut message = String::from("Write refused: the OAuth login is read-only.");
     if let Some(path) = path
@@ -269,7 +247,6 @@ async fn dispatch(client: &CloudClient, command: CloudCommands, json: bool) -> c
     match command {
         CloudCommands::Auth { command } => auth::run_with_client(client, command, json).await,
         CloudCommands::Use(args) => context::run(client, args, json).await,
-        #[cfg(feature = "experimental-access-negotiation")]
         CloudCommands::Access { .. } => unreachable!("handled above"),
         CloudCommands::Org { command } => organizations::run_org(client, command, json).await,
         CloudCommands::Service { command } => services::run(client, command, json).await,
@@ -433,7 +410,6 @@ mod runtime_tests {
         assert_eq!(error.exit_code(), 4);
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn oauth_write_block_names_the_declared_needs_and_the_access_commands() {
         let message = oauth_write_refused(Some("clickhouse update"), Some("/work/dir"));
@@ -469,7 +445,6 @@ mod runtime_tests {
         assert!(!oauth_write_refused(Some("clickhouse list"), None).contains("needs:"));
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn oauth_write_block_names_the_directory_only_when_no_project_was_found() {
         // No needs line: the directory line follows the header directly.

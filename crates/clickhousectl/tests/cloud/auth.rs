@@ -571,36 +571,27 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
         assert_eq!(output.status.code(), Some(4), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        #[cfg(not(feature = "experimental-access-negotiation"))]
+        // The block names the command's needs and the access commands instead of API-key setup.
         assert!(
-            stderr.contains("clickhousectl cloud auth login --api-key"),
+            stderr.contains("Write refused: the OAuth login is read-only."),
             "{stderr}"
         );
-        // With access negotiation the block names the command's needs and the
-        // access commands instead of API-key setup.
-        #[cfg(feature = "experimental-access-negotiation")]
-        {
-            assert!(
-                stderr.contains("Write refused: the OAuth login is read-only."),
-                "{stderr}"
-            );
-            assert!(stderr.contains("needs: control-plane:"), "{stderr}");
-            // No project here or above: the block names the directory searched.
-            let cwd = project.path().canonicalize().unwrap();
-            assert!(
-                stderr.contains(&format!(
-                    "No API key in {} or above. A key you already requested is active only in \
-                     its project: cd there and rerun.",
-                    cwd.display()
-                )),
-                "{stderr}"
-            );
-            assert!(
-                stderr.contains("clickhousectl cloud access request --perms role:<UUID> --purpose"),
-                "{stderr}"
-            );
-            assert!(!stderr.contains("--api-secret"), "{stderr}");
-        }
+        assert!(stderr.contains("needs: control-plane:"), "{stderr}");
+        // No project here or above: the block names the directory searched.
+        let cwd = project.path().canonicalize().unwrap();
+        assert!(
+            stderr.contains(&format!(
+                "No API key in {} or above. A key you already requested is active only in \
+                 its project: cd there and rerun.",
+                cwd.display()
+            )),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("clickhousectl cloud access request --perms role:<UUID> --purpose"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("--api-secret"), "{stderr}");
         if json {
             assert_eq!(cloud_runtime_error(&output)["code"], "auth_required");
         }
@@ -611,7 +602,6 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
 /// A found project (`.clickhouse/` in the working directory) was the only
 /// place a key was looked for, so the write block makes no claim about the
 /// directories above it.
-#[cfg(feature = "experimental-access-negotiation")]
 #[tokio::test]
 async fn oauth_write_block_names_no_directory_inside_a_project() {
     let mock = MockServer::start().await;
@@ -1607,7 +1597,6 @@ async fn auth_status_without_credentials_skips_the_identity_check() {
 /// A saved `cloud access request` key past its expiry, with a valid OAuth
 /// login: the key is in use but expired, and the summary says so and points
 /// at the OAuth login.
-#[cfg(feature = "experimental-access-negotiation")]
 #[tokio::test]
 async fn auth_status_reports_an_expired_saved_key_beside_a_valid_oauth_login() {
     let server = MockServer::start().await;
@@ -1823,7 +1812,6 @@ async fn auth_status_never_looks_up_a_rejected_key() {
 
 /// A saved `cloud access request` key shows its grant's roles and expiry;
 /// status never reads its key record.
-#[cfg(feature = "experimental-access-negotiation")]
 #[tokio::test]
 async fn auth_status_takes_a_grant_keys_role_from_the_grant() {
     let server = MockServer::start().await;
@@ -1992,12 +1980,9 @@ async fn auth_status_refreshes_a_lapsed_oauth_login_beside_a_refused_saved_key()
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(status["verification"], "rejected");
     let first = "Commands here use the saved API key, which the API refused, so they fail.";
-    #[cfg(feature = "experimental-access-negotiation")]
     let summary = format!(
         "{first}\nThe OAuth login is valid: `cloud access request` works and replaces the key."
     );
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    let summary = first.to_string();
     assert_eq!(status["summary"], summary, "{status}");
     let oauth = status["sources"]
         .as_array()

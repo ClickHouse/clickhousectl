@@ -567,7 +567,6 @@ async fn service_query_accepts_independent_sql_sources_and_stdin_fallback() {
 /// directory the hint names that directory and points back to the project a
 /// key was requested from; with the project named by
 /// `CLICKHOUSECTL_PROJECT_DIR` it names no directory.
-#[cfg(feature = "experimental-access-negotiation")]
 #[tokio::test]
 async fn readonly_sql_error_on_oauth_names_the_directory_searched() {
     for named_project in [false, true] {
@@ -1244,13 +1243,10 @@ async fn first_use_binds_the_caller_key_alongside_the_existing_bindings() {
     // Every call the run made is one `clickhouse query --help` advertises.
     let help_mock = MockServer::start().await;
     let help = permission_help(&help_mock, &["clickhouse", "query"], "--help");
-    // With access negotiation, the bound-key lookup is declared as tolerated:
-    // it only prunes deleted keys and keeps a binding when refused, so help
-    // does not list `view-api-keys` (checked on real Cloud, 2026-11-19).
-    #[cfg(feature = "experimental-access-negotiation")]
+    // The bound-key lookup is declared as tolerated: it only prunes deleted
+    // keys and keeps a binding when refused, so help does not list
+    // `view-api-keys` (checked on real Cloud, 2026-11-19).
     let tolerated: &[&str] = &["openapiKeyGet"];
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    let tolerated: &[&str] = &[];
     assert_observed_permissions_advertised_except(&control, &help, tolerated).await;
 }
 

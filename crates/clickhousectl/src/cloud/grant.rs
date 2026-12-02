@@ -1,7 +1,6 @@
 //! The grant saved with a key from `cloud access request`, and the messages
 //! built from it: `auth status`, a bare `FORBIDDEN` under that key, and the
-//! empty `clickhouse list` note. Compiled only with
-//! `experimental-access-negotiation`.
+//! empty `clickhouse list` note.
 
 use crate::cloud::client::{AuthSource, CloudClient, CloudError};
 use crate::cloud::permissions::DeclaredNeeds;

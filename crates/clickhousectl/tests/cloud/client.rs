@@ -263,8 +263,6 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
             "`clickhousectl cloud auth login`"
         };
         assert!(message.contains(recovery), "{message}");
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        assert!(!message.contains("cloud access"), "{message}");
         assert!(!message.contains("file-secret"));
     }
 
