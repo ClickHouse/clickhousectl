@@ -4,10 +4,11 @@
 //! Both commands authenticate only with the project's saved credentials file:
 //! connection flags are rejected and environment credentials are never read.
 //! `claim` makes one `POST`, prints the one-time claim link and returns
-//! without waiting; `claim status` makes one `GET`. The claim link is never
+//! without waiting (a refused claim past the saved expiry adds one `GET`);
+//! `claim status` makes one `GET`. The claim link is never
 //! saved and the key secret never appears on stdout, stderr or `--debug`.
 
-use super::permissions::Declaration as Permission;
+use super::permissions::{Conditional, Declaration as Permission};
 use crate::cloud::cli::NoCloudConnectionArgs;
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::credentials::{self, Credentials};
@@ -20,6 +21,10 @@ use serde::Serialize;
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("claim", &[&op::CLAIM_CREATE])
         .unscoped()
+        .when(&[Conditional::tolerated(
+            "If the claim is refused after the saved expiry",
+            &[&op::CLAIM_GET],
+        )])
         .authorization("The API key `cloud init` saved for this project."),
     Permission::api("claim status", &[&op::CLAIM_GET])
         .unscoped()
@@ -127,15 +132,22 @@ async fn run_claim(
     let claim = match client.claim_create(organization_id).await {
         Ok(claim) => claim,
         // The API answers the same 409 for a claimed and for an expired
-        // organisation; the saved expiry tells them apart. The file is left
-        // as it is either way: the local clock can be behind the server's, so
-        // the 409 does not prove a claim. Only `claim status` seeing `claimed`
-        // removes the expiry.
+        // organisation. Before the saved expiry it can only be claimed. Past
+        // it, the org may also have been claimed since the last `claim
+        // status`, so ask the API once: `claimed` removes the expiry, as
+        // `claim status` does; any other answer, or a failed check, reads as
+        // expired. The 409 stays the error either way.
         Err(error) if has_code(&error, CloudErrorCode::AlreadyClaimed) => {
-            if conflict_is_expiry(creds.expires_at, jiff::Timestamp::now()) {
-                return Err(claim_expired(error, organization_id));
+            if !conflict_may_be_expiry(creds.expires_at, jiff::Timestamp::now()) {
+                return Err(error);
             }
-            return Err(error);
+            if reports_claimed(organization_id, client.claim_get(organization_id).await) {
+                // Best effort: the 409 is the answer, and `claim status`
+                // removes the expiry again.
+                let _ = credentials::update_claimable_expiry(None);
+                return Err(error);
+            }
+            return Err(claim_expired(error, organization_id));
         }
         Err(error) => return Err(error),
     };
@@ -315,12 +327,21 @@ fn has_code(error: &CloudError, code: CloudErrorCode) -> bool {
         .is_some_and(|details| details.code == code)
 }
 
-/// Whether a 409 from `claim_create` means the organisation has expired
+/// Whether a 409 from `claim_create` may mean the organisation has expired
 /// rather than been claimed: the saved expiry is not after `now`. The API
-/// refuses a claim once `expiresAt <= now`. With no saved expiry, the 409
-/// reads as claimed.
-fn conflict_is_expiry(saved_expires_at: Option<jiff::Timestamp>, now: jiff::Timestamp) -> bool {
+/// refuses a claim once `expiresAt <= now`, but also once the org is claimed,
+/// so the caller asks `claim_get` to tell them apart. With a future or no
+/// saved expiry, the 409 reads as claimed.
+fn conflict_may_be_expiry(saved_expires_at: Option<jiff::Timestamp>, now: jiff::Timestamp) -> bool {
     saved_expires_at.is_some_and(|expires_at| expires_at <= now)
+}
+
+/// Whether a `claim_get` answer says the organisation is claimed. Any other
+/// state, no claim, an unknown status or a failed request is not a claim.
+fn reports_claimed(organization_id: &str, status: CloudResult<Option<ClaimStatus>>) -> bool {
+    status
+        .and_then(|status| ClaimStatusReport::new(organization_id, status))
+        .is_ok_and(|report| report.state == ClaimState::Claimed)
 }
 
 /// Rewrite the 409 of an expired organisation as `claim_expired`, keeping
@@ -585,13 +606,32 @@ mod tests {
     }
 
     #[test]
-    fn a_conflict_is_an_expiry_only_once_the_saved_expiry_has_passed() {
+    fn a_conflict_may_be_an_expiry_only_once_the_saved_expiry_has_passed() {
         let now: jiff::Timestamp = "2026-06-01T12:00:00Z".parse().unwrap();
         let at = |s: &str| Some(s.parse::<jiff::Timestamp>().unwrap());
-        assert!(conflict_is_expiry(at("2026-06-01T11:59:59Z"), now));
-        assert!(conflict_is_expiry(Some(now), now));
-        assert!(!conflict_is_expiry(at("2026-06-01T12:00:01Z"), now));
-        assert!(!conflict_is_expiry(None, now));
+        assert!(conflict_may_be_expiry(at("2026-06-01T11:59:59Z"), now));
+        assert!(conflict_may_be_expiry(Some(now), now));
+        assert!(!conflict_may_be_expiry(at("2026-06-01T12:00:01Z"), now));
+        assert!(!conflict_may_be_expiry(None, now));
+    }
+
+    #[test]
+    fn only_a_claimed_status_reports_claimed() {
+        assert!(reports_claimed(
+            "org-1",
+            Ok(Some(api_status("claimed", None)))
+        ));
+        for status in [
+            Ok(None),
+            Ok(Some(api_status("pending", None))),
+            Ok(Some(api_status("denied", None))),
+            Ok(Some(api_status("revoked", None))),
+            Ok(Some(ClaimStatus::default())),
+            Err(convert_get(401)),
+            Err(convert_get(500)),
+        ] {
+            assert!(!reports_claimed("org-1", status));
+        }
     }
 
     #[test]

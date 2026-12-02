@@ -244,25 +244,96 @@ async fn claim_of_a_claimed_org_keeps_the_credentials_and_exits_1() {
     let output = invoke_claim(project_dir.path(), &["--json"], &[]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(cloud_runtime_error(&output)["code"], "already_claimed");
+
+    // Neither case asks for the claim state.
+    let requests = mock.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| r.method.as_str() == "POST"));
 }
 
-#[tokio::test]
-async fn claim_of_an_expired_org_keeps_the_credentials_and_exits_1() {
-    let mock = MockServer::start().await;
-    mount_claim(&mock, 409, error_body(409)).await;
-    let project_dir = claimable_project(&mock);
+/// A project whose saved expiry has passed, with the claim refused (409) and
+/// the claim state answered with `get_status`/`get_body`. Returns the
+/// project and its credentials file as saved.
+async fn refused_past_the_expiry(
+    mock: &MockServer,
+    get_status: u16,
+    get_body: Value,
+) -> (tempfile::TempDir, Vec<u8>) {
+    mount_claim(mock, 409, error_body(409)).await;
+    Mock::given(method("GET"))
+        .and(path(CLAIM_PATH))
+        .and(basic_auth("saved-key-id", KEY_SECRET))
+        .respond_with(ResponseTemplate::new(get_status).set_body_json(get_body))
+        .expect(1)
+        .mount(mock)
+        .await;
+    let project_dir = claimable_project(mock);
     let path = project_dir.path().join(".clickhouse/credentials.json");
     let mut creds = read_credentials(project_dir.path());
     creds["expires_at"] = "2000-01-01T00:00:00Z".into();
     std::fs::write(&path, creds.to_string()).unwrap();
     let saved = std::fs::read(&path).unwrap();
+    (project_dir, saved)
+}
+
+#[tokio::test]
+async fn claim_of_an_expired_org_keeps_the_credentials_and_exits_1() {
+    let mock = MockServer::start().await;
+    let (project_dir, saved) = refused_past_the_expiry(
+        &mock,
+        200,
+        serde_json::json!({"result": {"status": "pending"}, "status": 200}),
+    )
+    .await;
 
     let output = invoke_claim(project_dir.path(), &["--json"], &[]);
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(cloud_runtime_error(&output)["code"], "claim_expired");
+    let path = project_dir.path().join(".clickhouse/credentials.json");
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_secret_absent(&output);
+    mock.verify().await;
+}
+
+/// Claimed in the browser after the saved expiry, before any `claim status`.
+#[tokio::test]
+async fn claim_past_the_expiry_of_a_claimed_org_is_already_claimed_and_removes_the_expiry() {
+    let mock = MockServer::start().await;
+    let (project_dir, _) = refused_past_the_expiry(
+        &mock,
+        200,
+        serde_json::json!({"result": {"status": "claimed"}, "status": 200}),
+    )
+    .await;
+
+    let output = invoke_claim(project_dir.path(), &["--json"], &[]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(cloud_runtime_error(&output)["code"], "already_claimed");
+    let creds = read_credentials(project_dir.path());
+    assert!(creds.get("expires_at").is_none(), "{creds}");
+    assert_eq!(creds["api_key"], "saved-key-id");
+    assert_eq!(creds["organization_id"], ORG_ID);
+    assert_eq!(creds["service_query_keys"]["svc-1"]["key_id"], "kid");
+    assert_secret_absent(&output);
+    mock.verify().await;
+}
+
+/// The expiry job revokes the key, so the check can answer 401: the 409 is
+/// still the answer, not `auth_required`.
+#[tokio::test]
+async fn claim_past_the_expiry_with_a_failed_check_is_claim_expired() {
+    let mock = MockServer::start().await;
+    let (project_dir, saved) = refused_past_the_expiry(&mock, 401, error_body(401)).await;
+
+    let output = invoke_claim(project_dir.path(), &["--json"], &[]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(cloud_runtime_error(&output)["code"], "claim_expired");
+    let path = project_dir.path().join(".clickhouse/credentials.json");
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    assert_secret_absent(&output);
+    mock.verify().await;
 }
 
 #[tokio::test]
