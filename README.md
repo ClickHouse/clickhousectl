@@ -118,26 +118,30 @@ OAuth tokens are global (`~/.clickhouse/tokens.json`); saved API keys and organi
 
 ### Create and query ClickHouse
 
-Save the initial password shown at creation; it is only returned once.
+Provision a ClickHouse Cloud service, run SQL directly over the Query API, or open an interactive `clickhouse client` session:
 
 ```bash
 clickhousectl cloud clickhouse create --name analytics --provider aws --region us-east-1
 clickhousectl cloud clickhouse get <service-id>
 clickhousectl cloud clickhouse query <service-id> --query "SELECT version()"
+clickhousectl cloud clickhouse client <service-id>
 ```
 
-Creation returns before provisioning finishes; poll `get` until `state=running`. Queries use OAuth for read-only SQL or an API key for permitted reads and writes (on first use, API-key queries can bind the key to the service's Query API endpoint; pass `--no-auto-enable` to require an existing binding). The Query API may time out while SQL continues running; verify before retrying writes, and use `clickhousectl cloud clickhouse client <service-id>` for interactive sessions, long queries, or bulk loads. See [Cloud services](docs/guides/cloud-service.md) and [SQL and Query API behavior](docs/reference/query-api.md).
+From there you can scale replicas and profiles, tune settings, manage IP allowlists and backups, or write connection details to `.env` with `cloud clickhouse dotenv`. See [Cloud services](docs/guides/cloud-service.md) and [SQL and Query API behavior](docs/reference/query-api.md).
 
 ### Create ClickHouse Managed Postgres
+
+Provision a managed Postgres service, download its CA certificate for `psql`, or run read-only SQL directly from the CLI:
 
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18
 clickhousectl cloud postgres get <postgres-id>
 clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
+clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"
 ```
 
-Save any initial password and connection string, wait for `state=running`, then connect with `psql` using verified TLS. See the [ClickHouse Managed Postgres guide](docs/guides/managed-postgres.md) for networking, configuration, read-only OAuth queries, and recovery.
+Manage network access, AWS PrivateLink, Postgres/PgBouncer config, HA standbys, read replicas, logs, metrics, and point-in-time recovery. See the [ClickHouse Managed Postgres guide](docs/guides/managed-postgres.md).
 
 ### Ingest with ClickPipes
 
@@ -160,7 +164,7 @@ See the [ClickPipes guide](docs/guides/clickpipes.md) for Managed Postgres CDC s
 
 ### Configure ClickStack
 
-Use an existing Managed ClickStack service and a complete resource definition:
+Manage sources, roles, saved searches, dashboards, alerts, and webhooks for an existing Managed ClickStack service:
 
 ```bash
 clickhousectl cloud clickstack source list <service-id>
@@ -168,7 +172,7 @@ clickhousectl cloud clickstack dashboard validate <service-id> --file dashboard.
 clickhousectl cloud clickstack dashboard create <service-id> --file dashboard.json
 ```
 
-All ClickStack updates replace the complete resource. See the [ClickStack guide](docs/guides/clickstack.md).
+See the [ClickStack guide](docs/guides/clickstack.md) for JSON templates, webhooks, alerting, silencing, and safe updates.
 
 ## Use with coding agents and scripts
 
