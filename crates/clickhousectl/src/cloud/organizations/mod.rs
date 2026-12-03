@@ -155,7 +155,7 @@ use roles::{
 
 pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> CloudResult<()> {
     match command {
-        OrgCommands::List => org_list(client, json).await,
+        OrgCommands::List(page) => org_list(client, page, json).await,
         OrgCommands::Get => {
             let org_id = resolve_org_id(client).await?;
             org_get(client, &org_id, json).await
@@ -207,7 +207,7 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
 
 async fn run_role(client: &CloudClient, command: RoleCommands, json: bool) -> CloudResult<()> {
     match command {
-        RoleCommands::List => role_list(client, json).await,
+        RoleCommands::List(page) => role_list(client, page, json).await,
         RoleCommands::Get { role_id } => {
             role_get(
                 client,

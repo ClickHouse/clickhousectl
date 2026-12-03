@@ -1,4 +1,5 @@
 use super::org::parse_org_private_endpoint_remove_arg;
+use crate::cloud::pagination::PageArgs;
 use crate::cloud::shared::{
     EmailSelector, NameSelector, parse_date_only, parse_datetime, parse_tag_filter,
 };
@@ -8,7 +9,11 @@ use clap::{ArgAction, ArgGroup, Args, Subcommand, ValueEnum};
 #[derive(Subcommand)]
 pub enum OrgCommands {
     /// List organizations
-    List,
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Returns one page by default; use --all to fetch every page.
+  JSON pages expose result, nextCursor and limit when provided; --all gives {result}.")]
+    List(#[command(flatten)] PageArgs),
 
     /// Get organization details
     Get,
@@ -133,7 +138,7 @@ CONTEXT FOR AGENTS:
 impl OrgCommands {
     pub fn is_write(&self) -> bool {
         match self {
-            OrgCommands::List => false,
+            OrgCommands::List(_) => false,
             OrgCommands::Get => false,
             OrgCommands::Quota { command } => command.is_write(),
             OrgCommands::Balance => false,
@@ -190,7 +195,12 @@ pub struct NotificationListArgs {
 #[derive(Subcommand)]
 pub enum RoleCommands {
     /// List organization roles
-    List,
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Returns one page by default; use --all to fetch every page.
+  JSON pages expose result, nextCursor and limit when provided; --all gives {result}.
+  Role name lookup for get, update and delete always searches every page.")]
+    List(#[command(flatten)] PageArgs),
 
     /// Get organization role details
     Get {
@@ -246,7 +256,7 @@ CONTEXT FOR AGENTS:
 impl RoleCommands {
     fn is_write(&self) -> bool {
         match self {
-            Self::List | Self::Get { .. } => false,
+            Self::List(_) | Self::Get { .. } => false,
             Self::Create { .. } | Self::Update { .. } | Self::Delete { .. } => true,
         }
     }

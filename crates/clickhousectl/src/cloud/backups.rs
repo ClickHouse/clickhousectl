@@ -57,6 +57,7 @@ use crate::cloud::client::{
 };
 use crate::cloud::config::{deserialize_strict_config, read_config_value};
 use crate::cloud::output::{or_absent, print_human};
+use crate::cloud::pagination::{Page, PageArgs, print_continuation_hint, print_empty};
 use crate::cloud::shared::resolve_org_id;
 use crate::cloud::shared::{NameSelector, NamedResource};
 use crate::cloud::types::DeleteResponse;
@@ -74,9 +75,15 @@ use tabled::{Table, Tabled, settings::Style};
 #[derive(Subcommand)]
 pub enum SnapshotCommands {
     /// List service snapshots
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Returns one page by default; use --all to fetch every page.
+  JSON pages expose result, nextCursor, limit and totalCount when provided; --all gives {result}.")]
     List {
         #[command(flatten)]
         service_id: NameSelector,
+        #[command(flatten)]
+        page: PageArgs,
     },
     /// Get snapshot details
     Get {
@@ -171,13 +178,19 @@ pub async fn run_snapshot(
 ) -> CloudResult<()> {
     let org = resolve_org_id(client).await?;
     match command {
-        SnapshotCommands::List { service_id } => {
+        SnapshotCommands::List { service_id, page } => {
             let id = service_id.resolve(client, NamedResource::Service).await?;
-            let snapshots = client.list_snapshots(&org, &id).await?;
+            let snapshots = if page.all {
+                Page::all(client.list_snapshots(&org, &id, page.limit).await?)
+            } else {
+                client
+                    .list_snapshots_page(&org, &id, page.limit, page.cursor.as_deref())
+                    .await?
+            };
             if json {
                 println!("{}", serde_json::to_string_pretty(&snapshots)?);
-            } else if snapshots.is_empty() {
-                println!("No snapshots found");
+            } else if snapshots.result.is_empty() {
+                print_empty("snapshots", page.all);
             } else {
                 #[derive(Tabled)]
                 struct Row {
@@ -190,13 +203,21 @@ pub async fn run_snapshot(
                     #[tabled(rename = "Created")]
                     created: String,
                 }
-                let rows = snapshots.into_iter().map(|snapshot| Row {
+                let rows = snapshots.result.into_iter().map(|snapshot| Row {
                     id: or_absent(snapshot.id),
                     status: or_absent(snapshot.status.as_ref()),
                     size: or_absent(snapshot.size_in_bytes.map(format_bytes)),
                     created: format_backup_created(snapshot.started_at),
                 });
                 println!("{}", Table::new(rows).with(Style::markdown()));
+            }
+            if !json {
+                print_continuation_hint(
+                    "snapshots",
+                    Some(&org),
+                    page.limit,
+                    snapshots.next_cursor.as_deref(),
+                );
             }
         }
         SnapshotCommands::Get {
@@ -810,15 +831,37 @@ fn format_backup_created(value: Option<jiff::Timestamp>) -> String {
 }
 
 impl CloudClient {
-    /// Every snapshot of the service, read across all pages.
+    /// One page of the service's snapshots.
+    async fn list_snapshots_page(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        limit: Option<i64>,
+        cursor: Option<&str>,
+    ) -> CloudResult<Page<clickhouse_cloud_api::models::Snapshot>> {
+        let response = self
+            .api()
+            .snapshot_get_list(org_id, service_id, limit, cursor)
+            .await
+            .map_err(|error| {
+                self.convert_error_for_resource(
+                    error,
+                    ResourceLookup::in_org(ResourceKind::Service, service_id, org_id),
+                )
+            })?;
+        Page::from_response(response)
+    }
+
+    /// Every snapshot of the service, read across pages of `limit` records.
     pub async fn list_snapshots(
         &self,
         org_id: &str,
         service_id: &str,
+        limit: Option<i64>,
     ) -> CloudResult<Vec<clickhouse_cloud_api::models::Snapshot>> {
         Self::collect_cursor_pages("snapshot", |cursor| async move {
             self.api()
-                .snapshot_get_list(org_id, service_id, None, cursor.as_deref())
+                .snapshot_get_list(org_id, service_id, limit, cursor.as_deref())
                 .await
                 .map_err(|error| {
                     self.convert_error_for_resource(

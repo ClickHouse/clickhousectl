@@ -804,15 +804,45 @@ pub(crate) async fn mount_cursor_page(
     body: Value,
     expected: u64,
 ) {
+    mount_cursor_page_with_limit(mock, route, cursor, None, body, expected).await;
+}
+
+/// Mounts one page that must be requested with exactly this cursor and `limit`
+/// (`None` requires both query parameters to be absent).
+pub(crate) async fn mount_cursor_page_with_limit(
+    mock: &MockServer,
+    route: &str,
+    cursor: Option<&str>,
+    limit: Option<&str>,
+    body: Value,
+    expected: u64,
+) {
     let matcher = Mock::given(method("GET")).and(path(route));
     let matcher = match cursor {
         Some(cursor) => matcher.and(query_param("cursor", cursor)),
         None => matcher.and(wiremock::matchers::query_param_is_missing("cursor")),
     };
+    let matcher = match limit {
+        Some(limit) => matcher.and(query_param("limit", limit)),
+        None => matcher.and(wiremock::matchers::query_param_is_missing("limit")),
+    };
     matcher
-        .and(wiremock::matchers::query_param_is_missing("limit"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .expect(expected)
         .mount(mock)
         .await;
+}
+
+/// The `--flag=value` arguments of the continuation hint in human list output,
+/// split as a shell would, so a test asserts identifiers rather than wording.
+pub(crate) fn continuation_hint_arguments(stdout: &str) -> Vec<String> {
+    let hint = stdout
+        .lines()
+        .find(|line| line.contains("--cursor="))
+        .unwrap_or_else(|| panic!("no continuation hint in {stdout}"));
+    shlex::split(hint)
+        .unwrap_or_else(|| panic!("hint does not split: {hint}"))
+        .into_iter()
+        .filter(|token| token.starts_with("--") && token.contains('='))
+        .collect()
 }

@@ -259,7 +259,7 @@ impl NameSelector {
                 )
             }
             NamedResource::Role => {
-                let rows = client.list_organization_roles(&org).await?;
+                let rows = client.list_organization_roles(&org, None).await?;
                 select_named_id(
                     ResourceKind::OrganizationRole,
                     Scope::Organization(&org),

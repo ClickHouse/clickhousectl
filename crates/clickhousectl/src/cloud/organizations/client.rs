@@ -3,6 +3,7 @@ use super::org::CursorPage;
 use crate::cloud::client::{
     CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult,
 };
+use crate::cloud::pagination::Page;
 use crate::cloud::types::DeleteResponse;
 use clickhouse_cloud_api::models::{
     ByocCustomerAuthorizedAccess, ByocCustomerAuthorizedAccessPatchRequest,
@@ -22,13 +23,35 @@ impl CloudClient {
     pub async fn list_organizations(
         &self,
     ) -> crate::cloud::client::Result<Vec<clickhouse_cloud_api::models::Organization>> {
+        self.list_organizations_all(None).await
+    }
+
+    /// Every organization, read across pages of `limit` records (server default when `None`).
+    pub(super) async fn list_organizations_all(
+        &self,
+        limit: Option<i64>,
+    ) -> crate::cloud::client::Result<Vec<clickhouse_cloud_api::models::Organization>> {
         Self::collect_cursor_pages("organization", |cursor| async move {
             self.api()
-                .organization_get_list(None, cursor.as_deref())
+                .organization_get_list(limit, cursor.as_deref())
                 .await
                 .map_err(|error| self.convert_error(error))
         })
         .await
+    }
+
+    /// One page of organizations.
+    pub(super) async fn list_organizations_page(
+        &self,
+        limit: Option<i64>,
+        cursor: Option<&str>,
+    ) -> crate::cloud::client::Result<Page<clickhouse_cloud_api::models::Organization>> {
+        let response = self
+            .api()
+            .organization_get_list(limit, cursor)
+            .await
+            .map_err(|error| self.convert_error(error))?;
+        Page::from_response(response)
     }
 
     pub async fn get_organization(
@@ -433,14 +456,32 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Read every page of the organization's roles, for listing and name lookup.
+    /// One page of the organization's roles.
+    pub(super) async fn list_organization_roles_page(
+        &self,
+        org_id: &str,
+        limit: Option<i64>,
+        cursor: Option<&str>,
+    ) -> crate::cloud::client::Result<Page<clickhouse_cloud_api::models::RBACRole>> {
+        let response = self
+            .api()
+            .organization_roles_get_list(org_id, limit, cursor)
+            .await
+            .map_err(|error| {
+                self.convert_error_for_resource(error, ResourceLookup::organization(org_id))
+            })?;
+        Page::from_response(response)
+    }
+
+    /// Read every page of the organization's roles, for `--all` and name lookup.
     pub async fn list_organization_roles(
         &self,
         org_id: &str,
+        limit: Option<i64>,
     ) -> crate::cloud::client::Result<Vec<clickhouse_cloud_api::models::RBACRole>> {
         Self::collect_cursor_pages("role", |cursor| async move {
             self.api()
-                .organization_roles_get_list(org_id, None, cursor.as_deref())
+                .organization_roles_get_list(org_id, limit, cursor.as_deref())
                 .await
                 .map_err(|error| {
                     self.convert_error_for_resource(error, ResourceLookup::organization(org_id))
