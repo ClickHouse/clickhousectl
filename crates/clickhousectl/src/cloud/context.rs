@@ -625,7 +625,9 @@ fn pin_dir() -> CloudResult<PathBuf> {
     Ok(crate::init::local_dir()?)
 }
 
-fn org_pin_required(args: &UseArgs) -> CloudError {
+/// `cloud use --clickhouse/--postgres` without `--org` needs an org pin for this API;
+/// `pinned_api` is the API an existing org pin was set for instead.
+fn org_pin_required(args: &UseArgs, pinned_api: Option<&str>) -> CloudError {
     let mut command = String::from("clickhousectl cloud use --org <ID_OR_NAME>");
     for (flag, value) in [
         ("clickhouse", &args.clickhouse),
@@ -635,11 +637,15 @@ fn org_pin_required(args: &UseArgs) -> CloudError {
             command.push_str(&format!(" --{flag} {value}"));
         }
     }
-    CloudError::usage(format!(
-        "pinning a service needs an organization pin: pin one first, or in the same \
-         command: `{command}`"
-    ))
-    .with_failure(ApiFailure::new(FailureKind::Other))
+    let reason = match pinned_api {
+        Some(pinned_api) => format!(
+            "pinning a service needs an organization pin for this API, but the pinned \
+             organization is for {pinned_api}: pin one for this API first"
+        ),
+        None => "pinning a service needs an organization pin: pin one first".to_string(),
+    };
+    CloudError::usage(format!("{reason}, or in the same command: `{command}`"))
+        .with_failure(ApiFailure::new(FailureKind::Other))
 }
 
 /// The organization `--org` names, confirmed to exist.
@@ -668,7 +674,8 @@ pub(super) async fn run(client: &CloudClient, args: UseArgs, json: bool) -> Clou
         }
         None => match stored.get(PinSlot::Org) {
             Some(id) if stored.api_base_url() == api_url => (id.to_string(), None),
-            _ => return Err(org_pin_required(&args)),
+            Some(_) => return Err(org_pin_required(&args, Some(&stored.api_base_url()))),
+            None => return Err(org_pin_required(&args, None)),
         },
     };
     let mut change = PinChange {
@@ -1033,14 +1040,23 @@ pub(crate) mod tests {
             postgres: None,
             clear: None,
         };
-        let error = org_pin_required(&args);
-        assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
-        assert!(
-            error
-                .message
-                .contains("clickhousectl cloud use --org <ID_OR_NAME> --clickhouse analytics"),
-            "{}",
-            error.message
-        );
+        let other_api = "https://api.control-plane.clickhouse-dev.com/v1";
+        for pinned_api in [None, Some(other_api)] {
+            let error = org_pin_required(&args, pinned_api);
+            assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
+            assert!(
+                error
+                    .message
+                    .contains("clickhousectl cloud use --org <ID_OR_NAME> --clickhouse analytics"),
+                "{}",
+                error.message
+            );
+            assert_eq!(
+                error.message.contains(other_api),
+                pinned_api.is_some(),
+                "{}",
+                error.message
+            );
+        }
     }
 }

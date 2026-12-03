@@ -209,3 +209,107 @@ async fn pinning_a_service_without_an_org_pin_is_a_usage_error_before_any_reques
     assert!(!project.path().join(".clickhouse/context.json").exists());
     assert!(mock.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn pinning_a_service_when_the_org_pin_is_for_another_api_is_refused_before_any_request() {
+    let mock = MockServer::start().await;
+    let project = tempfile::tempdir().unwrap();
+    let state = project.path().join(".clickhouse");
+    std::fs::create_dir_all(&state).unwrap();
+    let elsewhere = "https://api.clickhouse.cloud/v1";
+    let stored =
+        serde_json::json!({"version": 1, "api_url": elsewhere, "org": {"id": ACME}}).to_string();
+    std::fs::write(state.join("context.json"), &stored).unwrap();
+
+    let output = cloud_runtime_error_command(project.path(), &mock.uri(), "explicit")
+        .args(["use", "--clickhouse", "analytics"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for identifier in [elsewhere, "cloud use --org", "--clickhouse analytics"] {
+        assert!(stderr.contains(identifier), "{stderr}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(state.join("context.json")).unwrap(),
+        stored
+    );
+    assert!(mock.received_requests().await.unwrap().is_empty());
+}
+
+const MISSING: &str = "33333333-4444-4555-8666-777777777777";
+
+#[tokio::test]
+async fn a_pin_that_fails_verification_writes_nothing() {
+    let mock = MockServer::start().await;
+    mount_orgs_and_services(&mock).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/organizations/{OTHER}/services")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": []})))
+        .mount(&mock)
+        .await;
+    for org in [ACME, OTHER] {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/organizations/{org}/services/{MISSING}")))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "status": 404, "error": "not found"
+            })))
+            .mount(&mock)
+            .await;
+    }
+    let run = |project: &std::path::Path, args: &[&str]| {
+        cloud_runtime_error_command(project, &mock.uri(), "explicit")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let refused = |output: &std::process::Output, args: &[&str]| {
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    };
+
+    // No file yet: a valid --org with a service that does not verify creates none.
+    for args in [
+        &[
+            "use",
+            "--org",
+            "acme",
+            "--clickhouse",
+            "nothing-by-this-name",
+        ][..],
+        &["use", "--org", "acme", "--clickhouse", MISSING],
+    ] {
+        let project = tempfile::tempdir().unwrap();
+        refused(&run(project.path(), args), args);
+        assert!(
+            !project.path().join(".clickhouse/context.json").exists(),
+            "{args:?}"
+        );
+    }
+
+    // An existing file is left byte-for-byte, org slot included.
+    let project = tempfile::tempdir().unwrap();
+    assert_success(&run(
+        project.path(),
+        &["use", "--org", "acme", "--clickhouse", "analytics"],
+    ));
+    let path = project.path().join(".clickhouse/context.json");
+    let before = std::fs::read(&path).unwrap();
+    for args in [
+        &["use", "--clickhouse", "nothing-by-this-name"][..],
+        &["use", "--clickhouse", MISSING],
+        &[
+            "use",
+            "--org",
+            "other",
+            "--clickhouse",
+            "nothing-by-this-name",
+        ],
+        &["use", "--org", "other", "--clickhouse", MISSING],
+    ] {
+        refused(&run(project.path(), args), args);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{args:?}");
+    }
+}
