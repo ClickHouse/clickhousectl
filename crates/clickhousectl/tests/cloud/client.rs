@@ -814,7 +814,7 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
             service_list.clone(),
         ),
         (
-            vec!["query-api-endpoint", "list", SERVICE],
+            vec!["query-api-endpoint", "list", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
@@ -848,9 +848,16 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
             in_service_flag("saved-query list"),
         ),
         (
-            vec!["query-api-endpoint", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "query-api-endpoint",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--endpoint",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("query-api-endpoint list"),
+            in_service_flag("query-api-endpoint list"),
         ),
         // Service singletons and Postgres observability name the missing parent.
         (

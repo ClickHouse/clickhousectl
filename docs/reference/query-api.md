@@ -82,10 +82,11 @@ Separate from the service-level Query API binding above. Define `name`, `sql`, `
 ```
 
 ```bash
-clickhousectl cloud query-api-endpoint create <service-id> --file endpoint.json
-clickhousectl cloud query-api-endpoint get <service-id> <endpoint-id>
+clickhousectl cloud query-api-endpoint create --clickhouse <ID_OR_NAME> --file endpoint.json
+clickhousectl cloud query-api-endpoint get --clickhouse <ID_OR_NAME> --endpoint <ID_OR_NAME>
 ```
 
+- `--clickhouse` falls back to the `cloud use` pin; `--endpoint` (on `get`, `update` and `delete`) takes the endpoint's ID or exact name (a name pages through the list first).
 - `update` replaces the complete definition (omitted `parameters`/`allowedOrigins` become empty; do not resubmit raw `get` output). User-owned endpoints are read-only here.
 - `list --json` returns `{items, pagination}`; continue with `pagination.nextCursor` via `--cursor` (`--limit` `1` to `100`).
 - Call the returned `url` with the bound key's authentication `keyId:keySecret` (not management ID) and supply every SQL placeholder explicitly:

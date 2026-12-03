@@ -272,10 +272,10 @@ macro_rules! clickstack_target {
             service: ClickHouseSelector,
             #[doc = $help]
             #[arg(
-                                        long = $flag,
-                                        value_name = "ID_OR_NAME",
-                                        value_parser = NonEmptyStringValueParser::new()
-                                    )]
+                                                long = $flag,
+                                                value_name = "ID_OR_NAME",
+                                                value_parser = NonEmptyStringValueParser::new()
+                                            )]
             $field: String,
         }
 

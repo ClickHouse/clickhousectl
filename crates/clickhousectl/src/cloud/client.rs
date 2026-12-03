@@ -482,6 +482,7 @@ impl ResourceKind {
                 | Self::ClickStackWebhook
                 | Self::ClickStackSavedSearch
                 | Self::ClickStackApp
+                | Self::QueryApiEndpoint
         )
     }
 

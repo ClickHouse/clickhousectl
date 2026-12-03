@@ -395,7 +395,7 @@ async fn selectors_query_endpoints_read_all_cursor_pages_before_mutating() {
         let unique = second["nextCursor"].is_null()
             && second["result"].as_array().is_some_and(Vec::is_empty);
         let mock = MockServer::start().await;
-        let list_path = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/query-api-endpoints";
+        let list_path = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/query-api-endpoints";
         Mock::given(method("GET"))
             .and(path(list_path))
             .and(query_param("limit", "100"))
@@ -429,8 +429,9 @@ async fn selectors_query_endpoints_read_all_cursor_pages_before_mutating() {
             &[
                 "query-api-endpoint",
                 "delete",
-                "parent",
-                "--name",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+                "--endpoint",
                 "target",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
@@ -661,7 +662,7 @@ async fn selectors_endpoint_pagination_integrity_and_later_errors_block_mutation
         (401, serde_json::json!({"error": "later page forbidden"}), 4),
     ] {
         let mock = MockServer::start().await;
-        let list_path = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/query-api-endpoints";
+        let list_path = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/query-api-endpoints";
         Mock::given(method("GET")).and(path(list_path)).and(wiremock::matchers::query_param_is_missing("cursor"))
             .respond_with(query_api_endpoint_list_page(serde_json::json!([{"id": target_id, "name": "target"}, {"id": other_id, "name": "other"}]), Some("page-2"), Some(3), Some(100)))
             .expect(1).mount(&mock).await;
@@ -677,8 +678,9 @@ async fn selectors_endpoint_pagination_integrity_and_later_errors_block_mutation
             &[
                 "query-api-endpoint",
                 "delete",
-                "parent",
-                "--name",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+                "--endpoint",
                 "target",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",

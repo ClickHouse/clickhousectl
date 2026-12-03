@@ -196,8 +196,8 @@ async fn query_endpoint_create_refuses_failed_or_incomplete_get_without_writing(
     }
 }
 
-const QUERY_API_ENDPOINTS_PATH: &str =
-    "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/query-api-endpoints";
+const SVC: &str = "b0000000-0000-4000-8000-00000000000b";
+const QUERY_API_ENDPOINTS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/query-api-endpoints";
 const QUERY_API_ENDPOINT_ID: &str = "11111111-2222-3333-8444-555555555555";
 const QUERY_API_KEY_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
@@ -379,7 +379,8 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
             "--org",
             "a0000000-0000-4000-8000-000000000001",
             "create",
-            "svc-1",
+            "--clickhouse",
+            SVC,
             file_flag,
             config_path.to_str().unwrap(),
         ],
@@ -399,7 +400,9 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         true,
         &[
             "update",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
             QUERY_API_ENDPOINT_ID,
             file_flag,
             "-",
@@ -421,7 +424,8 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         true,
         &[
             "list",
-            "svc-1",
+            "--clickhouse",
+            SVC,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -439,7 +443,9 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         true,
         &[
             "get",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
             QUERY_API_ENDPOINT_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -458,7 +464,9 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         true,
         &[
             "delete",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
             QUERY_API_ENDPOINT_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -532,7 +540,8 @@ async fn query_api_endpoint_reads_support_oauth_and_preserve_reserved_list_curso
         true,
         &[
             "list",
-            "svc-1",
+            "--clickhouse",
+            SVC,
             "--cursor",
             "page /+?",
             "--limit",
@@ -559,7 +568,9 @@ async fn query_api_endpoint_reads_support_oauth_and_preserve_reserved_list_curso
         true,
         &[
             "get",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
             QUERY_API_ENDPOINT_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -623,7 +634,9 @@ async fn query_api_endpoint_human_reads_tolerate_sparse_fields_and_show_next_cur
         false,
         &[
             "get",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
             QUERY_API_ENDPOINT_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -639,7 +652,8 @@ async fn query_api_endpoint_human_reads_tolerate_sparse_fields_and_show_next_cur
         false,
         &[
             "list",
-            "svc-1",
+            "--clickhouse",
+            SVC,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -693,7 +707,8 @@ async fn query_api_endpoint_human_reads_tolerate_sparse_fields_and_show_next_cur
         false,
         &[
             "list",
-            "svc-1",
+            "--clickhouse",
+            SVC,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],

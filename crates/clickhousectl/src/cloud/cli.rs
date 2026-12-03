@@ -187,8 +187,8 @@ CONTEXT FOR AGENTS:
     /// Manage Query API endpoints
     #[command(after_help = "CONTEXT FOR AGENTS:
   Writes require API key authentication; list/get support OAuth.
-  Service IDs: `cloud clickhouse list`; API key IDs: `cloud key list`.
-  Endpoint IDs: `cloud query-api-endpoint list <service-id>`.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin; API key IDs: `cloud key list`.
+  Endpoints: `cloud query-api-endpoint list`; --endpoint takes an ID or exact name.
   User-owned endpoints can be read but cannot be updated or deleted.
   Typical flow: create -> get -> update -> delete.")]
     QueryApiEndpoint(QueryApiEndpointArgs),
@@ -562,7 +562,6 @@ pub(crate) mod tests {
         "member",
         "org",
         "postgres",
-        "query-api-endpoint",
         "udf",
     ];
 
@@ -643,7 +642,14 @@ pub(crate) mod tests {
             &["udf", "version", "list", "my_udf"],
             &["udf", "attachment", "get", "my_udf", "svc-1"],
             &["udf", "deploy", "my_udf", "--service", "svc-1"],
-            &["query-api-endpoint", "get", "svc-1", "endpoint-1"],
+            &[
+                "query-api-endpoint",
+                "get",
+                "--clickhouse",
+                "svc-1",
+                "--endpoint",
+                "endpoint-1",
+            ],
             &["saved-query", "get", "--saved-query", "query-1"],
             &["org", "get"],
             &["org", "update", "--new-name", "Renamed"],
@@ -817,8 +823,11 @@ pub(crate) mod tests {
             (&["key", "delete", "key-1"], true),
             (&["udf", "list"], false),
             (&["udf", "delete", "my_udf"], true),
-            (&["query-api-endpoint", "list", "svc-1"], false),
-            (&["query-api-endpoint", "delete", "svc-1", "ep-1"], true),
+            (&["query-api-endpoint", "list"], false),
+            (
+                &["query-api-endpoint", "delete", "--endpoint", "ep-1"],
+                true,
+            ),
             (&["saved-query", "list"], false),
             (&["saved-query", "delete", "--saved-query", "q-1"], true),
             (&["activity", "list"], false),

@@ -791,12 +791,6 @@ mod selector_tests {
                 &["clickpipe", "settings", "update", "parent"],
                 &["--streaming-max-insert-wait-ms", "1000"],
             ),
-            (&["query-api-endpoint", "get", "parent"], &[]),
-            (
-                &["query-api-endpoint", "update", "parent"],
-                &["--file", "endpoint.json"],
-            ),
-            (&["query-api-endpoint", "delete", "parent"], &[]),
         ];
         for (prefix, suffix) in cases {
             let parse = |selector: &[&str]| {
@@ -1098,7 +1092,6 @@ mod selector_usage_tests {
         for path in [
             vec!["cloud", "clickpipe", "get"],
             vec!["cloud", "clickpipe", "settings", "get"],
-            vec!["cloud", "query-api-endpoint", "get"],
         ] {
             let mut command = &root;
             for part in path {
