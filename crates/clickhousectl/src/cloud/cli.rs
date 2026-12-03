@@ -177,8 +177,9 @@ CONTEXT FOR AGENTS:
   Service: --postgres <ID_OR_NAME> (from `cloud postgres list`), else the `cloud use` pin.
   Credentials come only from `create` and `reset-password`; treat `get` as never returning them.
   `get` shows host/user; connections use port 5432, database postgres and TLS.
-  Role changes return after API acceptance; see each command's help for verification.
-  Typical flow: `create --name X` -> `get --postgres X` until running -> `certs get --postgres X --output ca.pem`."
+  Async commands return on acceptance; create, restore, read-replica create, update --size, promote,
+    delete and private-endpoint create take --wait. Others: see each command's help for verification.
+  Typical flow: `create --name X --wait` -> `certs get --postgres X --output ca.pem`."
     )]
     Postgres {
         #[command(subcommand)]

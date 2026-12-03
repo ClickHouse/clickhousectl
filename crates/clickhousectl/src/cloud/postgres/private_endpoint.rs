@@ -1,6 +1,8 @@
+use super::lifecycle::postgres_subject;
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
-use crate::cloud::output::print_human;
+use crate::cloud::output::{NextStep, json_with_next, print_human};
 use crate::cloud::shared::resolve_org_id;
+use crate::cloud::wait::{Completion, WaitArgs};
 use clickhouse_cloud_api::models::{
     PostgresPrivateEndpoint, PostgresPrivateEndpointPatchRequest,
     PostgresPrivateEndpointPostRequest, PostgresPrivateEndpointVpcEndpoint,
@@ -150,25 +152,64 @@ pub(super) async fn private_endpoint_get(
     print_endpoint(&endpoint, json)
 }
 
+/// The endpoint service is `creating` for about 5 to 10 minutes, then
+/// `available`. `deleting` means it will not become available.
+fn private_endpoint_create_next(org_id: &str, postgres_id: &str) -> NextStep {
+    NextStep::poll(
+        &[
+            "postgres",
+            "private-endpoint",
+            "get",
+            "--postgres",
+            postgres_id,
+        ],
+        org_id,
+        "state",
+    )
+    .until(&["available"])
+    .fail_on(&["deleting"])
+    .every(30)
+}
+
 pub(super) async fn private_endpoint_create(
     client: &CloudClient,
     postgres_id: &str,
     supported_regions: &[String],
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
     let request = build_private_endpoint_create_request(supported_regions);
     let endpoint = client
         .create_postgres_private_endpoint(&org_id, postgres_id, &request)
         .await?;
-    print_endpoint(&endpoint, json)?;
-    if !json {
-        println!(
-            "Next: clickhousectl cloud postgres private-endpoint get --postgres {postgres_id} \
-             (wait for state=available, about 5 to 10 minutes)"
-        );
-    }
-    Ok(())
+    let completion = Completion::new(
+        postgres_subject(
+            postgres_id,
+            "private-endpoint create",
+            "the private endpoint creation",
+        ),
+        private_endpoint_create_next(&org_id, postgres_id),
+        || client.get_postgres_private_endpoint(&org_id, postgres_id),
+    );
+    waiter
+        .settle(endpoint, completion)
+        .await
+        .print(|endpoint, next| {
+            if json {
+                println!("{}", json_with_next(&endpoint, next)?);
+                return Ok(());
+            }
+            print_human(&endpoint)?;
+            if next.is_some() {
+                println!(
+                    "Next: clickhousectl cloud postgres private-endpoint get --postgres {postgres_id} \
+                     (wait for state=available, about 5 to 10 minutes)"
+                );
+            }
+            Ok(())
+        })
 }
 
 pub(super) async fn private_endpoint_update(
@@ -219,6 +260,26 @@ mod tests {
 
     const VPCE_A: &str = "vpce-0123456789abcdef0";
     const VPCE_B: &str = "vpce-0123456789abcdef1";
+
+    #[test]
+    fn private_endpoint_create_next_polls_the_endpoint_state() {
+        let next = private_endpoint_create_next("org-1", "pg-1");
+        assert_eq!(
+            next.command,
+            "clickhousectl cloud postgres private-endpoint get --postgres pg-1 --org org-1 --json"
+        );
+        let endpoint = |state: &str| {
+            serde_json::to_value(PostgresPrivateEndpoint {
+                state: Some(state.into()),
+                ..PostgresPrivateEndpoint::default()
+            })
+            .unwrap()[next.field]
+                .clone()
+        };
+        assert_eq!(next.until, [endpoint("available")]);
+        assert_eq!(next.fail_on, [endpoint("deleting")]);
+        assert_eq!(next.until_error_code, None);
+    }
 
     fn vpce(id: &str, description: Option<&str>) -> PostgresPrivateEndpointVpcEndpoint {
         PostgresPrivateEndpointVpcEndpoint {

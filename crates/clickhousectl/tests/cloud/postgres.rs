@@ -1092,6 +1092,7 @@ async fn postgres_delete_json_emits_the_resource_object_not_the_envelope() {
     assert_eq!(stdout["id"], postgres_id);
     assert_eq!(stdout["name"], "my-postgres");
     assert_eq!(stdout["state"], "running");
+    assert_eq!(stdout["next"]["until_error_code"], "resource_not_found");
     assert!(
         stdout.get("status").is_none() && stdout.get("requestId").is_none(),
         "must not emit the raw API envelope, got: {stdout}"
@@ -3693,5 +3694,267 @@ async fn a_pinned_postgres_service_feeds_reads_but_never_a_delete() {
             .iter()
             .all(|request| request.method == wiremock::http::Method::GET),
         "{requests:?}"
+    );
+}
+
+// `--wait` on the Postgres commands. The classifier, deadline, timeout and
+// `operation_failed` paths are covered in `src/cloud/wait.rs` and
+// `tests/cloud/services.rs`; these cover what is Postgres-specific.
+
+const PG_WAIT_ORG: &str = "a0000000-0000-4000-8000-000000000001";
+
+fn pg_wait_path(suffix: &str) -> String {
+    format!("/v1/organizations/{PG_WAIT_ORG}/postgres/{POSTGRES_ID}{suffix}")
+}
+
+fn pg_result(result: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "result": result,
+        "status": 200,
+        "requestId": "stub-postgres",
+    }))
+}
+
+/// Answers GET `path` with `responses` in order, repeating the last.
+async fn mount_pg_reads(mock: &MockServer, at: String, responses: Vec<ResponseTemplate>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let index = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path(at))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = index.fetch_add(1, Ordering::SeqCst);
+            responses[at.min(responses.len() - 1)].clone()
+        })
+        .mount(mock)
+        .await;
+}
+
+/// Runs `cloud <args> --org <ORG>` with 50 ms polls (JSON mode unless `human`).
+fn invoke_pg_wait(mock: &MockServer, args: &[&str], human: bool) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    let url = mock.uri();
+    let mut argv = vec!["cloud", "--url", &url];
+    if !human {
+        argv.push("--json");
+    }
+    argv.extend(args);
+    argv.extend(["--org", PG_WAIT_ORG]);
+    Command::new(clickhousectl_binary())
+        .isolated_env()
+        .env("DO_NOT_TRACK", "1")
+        .env("HOME", dir.path())
+        .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
+        .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
+        .env("CHCTL_WAIT_POLL_INTERVAL_MS", "50")
+        .current_dir(dir.path())
+        .args(argv)
+        .output()
+        .expect("failed to run clickhousectl")
+}
+
+const PG_CREATE_WAIT: [&str; 10] = [
+    "postgres",
+    "create",
+    "--name",
+    "pg1",
+    "--region",
+    "us-east-1",
+    "--size",
+    "c6gd.large",
+    "--wait",
+    "--block-public-access",
+];
+
+async fn mount_pg_create(mock: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/organizations/{PG_WAIT_ORG}/postgres")))
+        .respond_with(pg_result(serde_json::json!({
+            "id": POSTGRES_ID,
+            "name": "pg1",
+            "state": "creating",
+            "username": "postgres",
+            "password": "one-time-secret",
+        })))
+        .expect(1)
+        .mount(mock)
+        .await;
+    mount_pg_reads(
+        mock,
+        pg_wait_path(""),
+        vec![
+            pg_result(serde_json::json!({"id": POSTGRES_ID, "name": "pg1", "state": "creating"})),
+            pg_result(serde_json::json!({"id": POSTGRES_ID, "name": "pg1", "state": "running"})),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn postgres_create_wait_follows_the_new_service_and_keeps_the_one_time_password() {
+    // JSON: one object when the wait ends, the password beside the final service.
+    let mock = MockServer::start().await;
+    mount_pg_create(&mock).await;
+    let output = invoke_pg_wait(&mock, &PG_CREATE_WAIT, false);
+    assert_success(&output);
+    let (svc, next) = take_next(&output.stdout);
+    assert_eq!(svc["state"], "running", "the final polled service");
+    assert_eq!(svc["password"], "one-time-secret");
+    assert!(next.is_none());
+    let (events, error) = wait_events_and_error(&output.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["event"], "wait_start");
+    assert_eq!(events[0]["resource"], "postgres");
+    assert_eq!(events[0]["id"], POSTGRES_ID);
+    assert_eq!(events[0]["operation"], "create");
+    assert_eq!(events.last().unwrap()["state"], "running");
+
+    // Human: the password is on stdout ahead of the wait's final line.
+    let mock = MockServer::start().await;
+    mount_pg_create(&mock).await;
+    let output = invoke_pg_wait(&mock, &PG_CREATE_WAIT, true);
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let password = stdout.find("one-time-secret").expect("the password");
+    let running = stdout.rfind("running").expect("the final state");
+    assert!(password < running, "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(POSTGRES_ID), "{stderr}");
+}
+
+#[tokio::test]
+async fn postgres_delete_wait_finishes_when_the_service_is_gone() {
+    let mock = MockServer::start().await;
+    mount_pg_reads(
+        &mock,
+        pg_wait_path(""),
+        vec![
+            pg_result(serde_json::json!({"id": POSTGRES_ID, "name": "pg1", "state": "running"})),
+            pg_result(serde_json::json!({"id": POSTGRES_ID, "name": "pg1", "state": "deleting"})),
+            ResponseTemplate::new(404)
+                .set_body_json(serde_json::json!({"status": 404, "error": "NOT_FOUND"})),
+        ],
+    )
+    .await;
+    Mock::given(method("DELETE"))
+        .and(path(pg_wait_path("")))
+        .respond_with(successful_delete_response("stub-postgres-delete"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let output = invoke_pg_wait(
+        &mock,
+        &["postgres", "delete", "--postgres", POSTGRES_ID, "--wait"],
+        false,
+    );
+    assert_success(&output);
+    let (svc, next) = take_next(&output.stdout);
+    assert_eq!(
+        svc["state"], "running",
+        "the service read before the delete"
+    );
+    assert!(next.is_none());
+    let (events, error) = wait_events_and_error(&output.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["operation"], "delete");
+    assert_eq!(
+        events[0]["next"]["until_error_code"], "resource_not_found",
+        "{events:?}"
+    );
+    // `deleting` is pending here, not a failure.
+    assert_eq!(events.last().unwrap()["state"], "deleting");
+}
+
+#[tokio::test]
+async fn postgres_update_wait_polls_until_the_requested_size_and_skips_other_updates() {
+    let mock = MockServer::start().await;
+    let service = |size: &str| serde_json::json!({"id": POSTGRES_ID, "name": "pg1", "size": size, "tags": []});
+    // The tag-preserving read, then the resize's probes.
+    mount_pg_reads(
+        &mock,
+        pg_wait_path(""),
+        vec![
+            pg_result(service("c6gd.large")),
+            pg_result(service("c6gd.large")),
+            pg_result(service("c6gd.xlarge")),
+        ],
+    )
+    .await;
+    Mock::given(method("PATCH"))
+        .and(path(pg_wait_path("")))
+        .respond_with(pg_result(service("c6gd.large")))
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    let update = ["postgres", "update", "--postgres", POSTGRES_ID, "--wait"];
+    let output = invoke_pg_wait(
+        &mock,
+        &[&update[..], &["--size", "c6gd.xlarge"]].concat(),
+        false,
+    );
+    assert_success(&output);
+    let (svc, next) = take_next(&output.stdout);
+    assert_eq!(svc["size"], "c6gd.xlarge", "the final polled service");
+    assert!(next.is_none());
+    let (events, _) = wait_events_and_error(&output.stderr);
+    assert_eq!(events[0]["operation"], "update");
+    assert_eq!(
+        events[0]["next"]["until"],
+        serde_json::json!(["c6gd.xlarge"])
+    );
+
+    // A rename applies at once: --wait has nothing to wait for.
+    let output = invoke_pg_wait(
+        &mock,
+        &[&update[..], &["--new-name", "pg2"]].concat(),
+        false,
+    );
+    assert_success(&output);
+    let (_, next) = take_next(&output.stdout);
+    assert!(next.is_none());
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[tokio::test]
+async fn postgres_private_endpoint_create_wait_polls_the_endpoint_until_available() {
+    let mock = MockServer::start().await;
+    let endpoint = |state: &str| pg_result(serde_json::json!({"state": state}));
+    Mock::given(method("POST"))
+        .and(path(pg_wait_path("/privateEndpoint")))
+        .respond_with(endpoint("creating"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_pg_reads(
+        &mock,
+        pg_wait_path("/privateEndpoint"),
+        vec![endpoint("creating"), endpoint("available")],
+    )
+    .await;
+
+    let output = invoke_pg_wait(
+        &mock,
+        &[
+            "postgres",
+            "private-endpoint",
+            "create",
+            "--postgres",
+            POSTGRES_ID,
+            "--wait",
+        ],
+        false,
+    );
+    assert_success(&output);
+    let (endpoint, next) = take_next(&output.stdout);
+    assert_eq!(endpoint["state"], "available");
+    assert!(next.is_none());
+    let (events, _) = wait_events_and_error(&output.stderr);
+    assert_eq!(events[0]["operation"], "private-endpoint create");
+    assert_eq!(
+        events[0]["next"]["command"],
+        format!(
+            "clickhousectl cloud postgres private-endpoint get --postgres {POSTGRES_ID} --org {PG_WAIT_ORG} --json"
+        )
     );
 }
