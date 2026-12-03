@@ -107,7 +107,7 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   The password and connection string are returned once, here — save them.
   Treat `get` as never returning credentials; `reset-password` is the only way back.
-  Not usable until `cloud postgres get --postgres <id>` reports state=running.
+  Not usable until `cloud postgres get --postgres <ID_OR_NAME>` reports state=running.
   Omitting --ip-allow allows all addresses on 5432 (Postgres) and 6432 (PgBouncer); with --ip-allow
     only the listed rules apply, so add one for each port you need.")]
     Create {
@@ -169,8 +169,8 @@ CONTEXT FOR AGENTS:
     /// Update a Postgres service's settings, tags or access rules
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  --size/--ha-type/--standby-count: exit 0 means accepted; each takes minutes. Poll `cloud postgres get
-    --postgres <id> --json` until `size` changes; HA fields flip at once, so check the primary's `pg_stat_replication`.
+  --size/--ha-type/--standby-count: exit 0 means accepted; each takes minutes. Poll `cloud postgres get --json`
+    until `size` changes; HA fields flip at once, so check the primary's `pg_stat_replication`.
   --new-name changes the service hostname; re-read `cloud postgres get` and update connection strings.
   --remove-ip-allow takes rule IDs from `cloud postgres get`; removals apply before additions.
   Access rule changes can partially succeed: after a failure, read the rules with
@@ -231,7 +231,7 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Irreversible: the service and its data cannot be recovered.
   Deletes from any state, including running — no stop first, unlike `cloud clickhouse delete`.
-  Rejected while deletion protection is on (`cloud postgres update --deletion-protection false`).")]
+  Rejected while deletion protection is on: `cloud postgres update --postgres <ID_OR_NAME> --deletion-protection false`.")]
     Delete {
         #[command(flatten)]
         postgres: ExplicitPostgresSelector,
@@ -249,7 +249,7 @@ CONTEXT FOR AGENTS:
   `replace` sends the whole object — start from `config get --json` output, not a fragment.
   `patch --set` only touches pgConfig; use --file to patch pgBouncerConfig.
   Exit 0 from `patch` or `replace` means accepted; confirm stored values with `config get`.
-  If the response requires a restart, run `cloud postgres restart --postgres <id>`,
+  If the response requires a restart, run `cloud postgres restart --postgres <ID_OR_NAME>`,
   then reconnect and use `SHOW <setting>` to confirm a Postgres setting is active."
     )]
     Config(ConfigCommands),
@@ -259,7 +259,7 @@ CONTEXT FOR AGENTS:
         group(ArgGroup::new("password_source").required(true).args(["password", "generate"])),
         after_help = "\
 CONTEXT FOR AGENTS:
-  The response contains no endpoint; use `cloud postgres get --postgres <id>` for host and username.
+  The response contains no endpoint; use `cloud postgres get --postgres <ID_OR_NAME>` for host and username.
   Prefer a psql password prompt; if a URI embeds the password, percent-encode it first.
   Run it on the primary: read replicas reject it (400) and receive the primary's new password."
     )]
@@ -323,7 +323,7 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   AWS Postgres services only, in organizations with private endpoints enabled.
   Typical flow: `create`, poll `get` until state=available (5 to 10 minutes), create an AWS
-    VPC endpoint for endpointServiceName, then `update --add-vpc-endpoint <vpce-id>`.
+    VPC endpoint for endpointServiceName, then `update --add-vpc-endpoint <VPCE_ID>`.
   Connect through privateHostname from an approved VPC endpoint."
     )]
     PrivateEndpoint(PrivateEndpointCommands),
@@ -385,7 +385,7 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Exit 0 means accepted, not completed; promotion is asynchronous.
   The replica becomes an independent primary service; its source remains primary.
-  Poll `cloud postgres get --postgres <replica-id> --json` until isPrimary=true.")]
+  Poll `cloud postgres get --postgres <ID_OR_NAME> --json` until isPrimary=true.")]
     Promote {
         #[command(flatten)]
         postgres: ExplicitPostgresSelector,
@@ -464,7 +464,7 @@ CONTEXT FOR AGENTS:
   The replica inherits the --postgres source's provider, region, size and version.
   The response has no password; use its ID with `get` for the replica endpoint.
   The replica uses the source's password and follows later resets made on the source.
-  Next: `cloud postgres promote --postgres <replica-id>` to make it primary.")]
+  Next: `cloud postgres promote --postgres <ID_OR_NAME>` to make it primary.")]
     Create {
         #[command(flatten)]
         postgres: PostgresSelector,

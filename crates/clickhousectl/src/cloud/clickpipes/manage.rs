@@ -176,7 +176,7 @@ impl ClickPipeLifecycleCommand {
     }
 }
 
-/// `clickpipe <verb> --clickhouse <service> --clickpipe <pipe>`, for generated commands.
+/// `clickpipe <verb> --clickhouse <ID_OR_NAME> --clickpipe <pipe>`, for generated commands.
 fn pipe_command<'a>(verb: &'a str, service_id: &'a str, clickpipe_id: &'a str) -> [&'a str; 6] {
     [
         "clickpipe",

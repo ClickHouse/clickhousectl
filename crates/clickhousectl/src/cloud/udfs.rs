@@ -90,7 +90,7 @@ pub enum UdfCommands {
     Create(UdfCreateArgs),
     /// Deploy a UDF directory and attach it to a service
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy --udf NAME --clickhouse <svc>`."
+        after_help = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy --udf NAME --clickhouse <ID_OR_NAME>`."
     )]
     Deploy(UdfDeployArgs),
     /// Delete a UDF
@@ -100,7 +100,7 @@ pub enum UdfCommands {
     Delete(UdfNameArgs),
     /// Attach a UDF to a service
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Replaces the service's attached version; omission selects the latest ready version.\n  Fails on an idle service unless --wake; a stopped service must be started first.\n  Returns while it provisions: poll `cloud udf attachment get --udf NAME --clickhouse <svc>` until status is `deployed`."
+        after_help = "CONTEXT FOR AGENTS:\n  Replaces the service's attached version; omission selects the latest ready version.\n  Fails on an idle service unless --wake; a stopped service must be started first.\n  Returns while it provisions: poll `cloud udf attachment get --udf NAME --clickhouse <ID_OR_NAME>` until `deployed`."
     )]
     Attach {
         #[command(flatten)]
@@ -960,7 +960,7 @@ fn classify_wake_state(state: Option<&ServiceState>) -> CloudResult<Outcome> {
             };
             Ok(Outcome::Failed(
                 format!(
-                    "the service is {state}; start it with `cloud clickhouse start --clickhouse <ID>` before attaching"
+                    "the service is {state}; start it with `cloud clickhouse start --clickhouse <ID_OR_NAME>` before attaching"
                 ),
                 code,
             ))
@@ -2330,7 +2330,7 @@ mod tests {
         assert!(stopped.starts_with("failed:"), "{stopped}");
         assert!(stopped.contains("stopped"), "{stopped}");
         assert!(
-            stopped.contains("`cloud clickhouse start --clickhouse <ID>`"),
+            stopped.contains("`cloud clickhouse start --clickhouse <ID_OR_NAME>`"),
             "{stopped}"
         );
         assert!(outcome(classify_wake_state(None)).starts_with("error:"));

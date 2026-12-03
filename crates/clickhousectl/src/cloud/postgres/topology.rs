@@ -213,7 +213,7 @@ async fn apply_restored_access_rules(
             "restored service {restored_id} was created, but its access rules were not fully \
              applied and it may allow all addresses on 5432 and 6432: {}. Read its rules with \
              `cloud postgres get --postgres {restored_id}` and fix them with \
-             `cloud postgres update --postgres {restored_id} --remove-ip-allow <rule-id>`",
+             `cloud postgres update --postgres {restored_id} --remove-ip-allow <RULE_ID>`",
             error.message
         ),
         ..error

@@ -307,6 +307,106 @@ mod tests {
         }
     }
 
+    /// Commands quoted in help (`` `cloud clickhouse get --clickhouse <ID_OR_NAME>` ``,
+    /// or `` `get --clickhouse X` `` relative to the command or to `cloud`) must name
+    /// real subcommands and flags. Placeholders become a value; a quote may leave out a
+    /// required flag, as prose often names just the command.
+    #[test]
+    fn commands_quoted_in_help_parse() {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+        let root = Cli::command();
+        let cloud = root.find_subcommand("cloud").unwrap();
+        let mut quoted = Vec::new();
+        visit_commands(&root, "clickhousectl", &mut |command, path| {
+            let texts = command
+                .get_after_help()
+                .map(|help| help.to_string())
+                .into_iter()
+                .chain(
+                    command
+                        .get_arguments()
+                        .filter_map(|arg| arg.get_help().map(|help| help.to_string())),
+                );
+            for text in texts {
+                for span in text.split('`').skip(1).step_by(2) {
+                    let span = span.strip_prefix("clickhousectl ").unwrap_or(span);
+                    let first = span.split_whitespace().next().unwrap_or_default();
+                    let prefix = if ["cloud", "local"].contains(&first) {
+                        "clickhousectl"
+                    } else if command.find_subcommand(first).is_some() {
+                        path
+                    } else if path.starts_with("clickhousectl cloud ")
+                        && cloud.find_subcommand(first).is_some()
+                    {
+                        "clickhousectl cloud"
+                    } else {
+                        continue;
+                    };
+                    // Skip usage syntax such as `[--clickhouse Y]` and `NAME...`.
+                    if !span.contains("...") && !span.contains('[') {
+                        quoted.push((path.to_string(), format!("{prefix} {span}")));
+                    }
+                }
+            }
+        });
+        assert!(!quoted.is_empty());
+        let mut failures = Vec::new();
+        for (path, span) in quoted {
+            let mut filled = String::new();
+            let mut rest = span.as_str();
+            while let Some((before, after)) = rest.split_once('<') {
+                let (placeholder, after) = after.split_once('>').unwrap_or((after, ""));
+                filled.push_str(before);
+                filled.push_str(match placeholder {
+                    "UUID" => "00000000-0000-4000-8000-000000000001",
+                    _ => "1",
+                });
+                rest = after;
+            }
+            filled.push_str(rest);
+            // Split like a shell: quotes group words and are dropped.
+            let mut words = vec![String::new()];
+            let mut quote = None;
+            for ch in filled.chars() {
+                match (quote, ch) {
+                    (None, '\'' | '"') => quote = Some(ch),
+                    (Some(open), _) if ch == open => quote = None,
+                    (None, ch) if ch.is_whitespace() => {
+                        if !words.last().unwrap().is_empty() {
+                            words.push(String::new());
+                        }
+                    }
+                    (_, ch) => words.last_mut().unwrap().push(ch),
+                }
+            }
+            words.retain(|word| !word.is_empty());
+            // A bare trailing flag names the flag rather than an invocation.
+            let names_a_flag = words.last().is_some_and(|word| word.starts_with("--"));
+            // A placeholder may stand for a subcommand or a value with its own syntax.
+            let rejects_a_placeholder = |error: &clap::Error| {
+                [ContextKind::InvalidSubcommand, ContextKind::InvalidValue]
+                    .into_iter()
+                    .any(|kind| {
+                        matches!(error.get(kind), Some(ContextValue::String(value)) if value == "1")
+                    })
+            };
+            match Cli::try_parse_from(&words) {
+                Ok(_) => {}
+                Err(error) if names_a_flag && error.kind() == ErrorKind::InvalidValue => {}
+                Err(error) if rejects_a_placeholder(&error) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::MissingRequiredArgument
+                            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            | ErrorKind::MissingSubcommand
+                    ) => {}
+                Err(error) => failures.push(format!("{path}: `{span}`: {:?}", error.kind())),
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
     #[test]
     fn whole_command_tree_is_valid() {
         Cli::command().debug_assert();

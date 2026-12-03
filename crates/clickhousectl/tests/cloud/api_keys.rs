@@ -124,7 +124,7 @@ async fn key_create_human_output_shows_the_secret_and_warns_about_deny_all() {
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.starts_with("Warning: "), "{stderr}");
     assert!(
-        stderr.contains("`cloud key update --key <id> --ip-allow <IP_OR_CIDR>`"),
+        stderr.contains("`cloud key update --key aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee --ip-allow"),
         "{stderr}"
     );
 }

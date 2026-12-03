@@ -590,8 +590,9 @@ async fn key_create(
     } else {
         print!("{}", render_key_created(name, resource_id, &material));
         if deny_all {
+            let key = resource_id.map_or_else(|| "<ID_OR_NAME>".to_string(), ToString::to_string);
             eprintln!(
-                "Warning: no --ip-allow entries were supplied; the empty IP allowlist denies all network access. Add an allowed IP/CIDR with `cloud key update --key <id> --ip-allow <IP_OR_CIDR>`."
+                "Warning: no --ip-allow entries were supplied; the empty IP allowlist denies all network access. Add an allowed IP/CIDR with `cloud key update --key {key} --ip-allow <IP_OR_CIDR>`."
             );
         }
     }

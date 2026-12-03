@@ -68,7 +68,7 @@ CONTEXT FOR AGENTS:
   Omitting --ip-allow opens the service to 0.0.0.0/0 (\"Allow all\").
   The initial password is printed once — save it; `cloud clickhouse reset-password` issues a new one.
   --dotenv writes it and the connection settings to the file instead, keeping it out of the output.
-  Returns before the service is up: poll `cloud clickhouse get --clickhouse <ID>` until state is `running` (minutes).")]
+  Returns before the service is up: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running` (minutes).")]
     Create {
         /// Service name
         #[arg(long)]
@@ -228,10 +228,10 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Irreversible. A running service cannot be deleted: stop it first, or pass --force.
   A service with deletion protection on is refused, and --force does not stop it: turn it off
-    first (`cloud clickhouse update --clickhouse <ID> --deletion-protection false`).
+    first (`cloud clickhouse update --clickhouse <ID_OR_NAME> --deletion-protection false`).
   --force stops the service and waits up to 10 minutes for the stop, with progress lines on stderr.
   If the wait times out (code `timeout`) or the service leaves the stop path, nothing is deleted:
-    check `cloud clickhouse get --clickhouse <ID>`, then rerun.")]
+    check `cloud clickhouse get --clickhouse <ID_OR_NAME>`, then rerun.")]
     Delete {
         #[command(flatten)]
         service: ExplicitClickHouseSelector,
@@ -245,7 +245,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Resumes a stopped service; an idle service wakes on its own when queried.
-  Returns as soon as the start is accepted: poll `cloud clickhouse get --clickhouse <ID>` until state is `running`.")]
+  Returns once the start is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running`.")]
     Start {
         #[command(flatten)]
         service: ClickHouseSelector,
@@ -254,8 +254,8 @@ CONTEXT FOR AGENTS:
     /// Wake an idled service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Wakes an idle service; use `cloud clickhouse start --clickhouse <ID>` for a stopped service.
-  Returns as soon as the wake is accepted: poll `cloud clickhouse get --clickhouse <ID>` until state is `running`.")]
+  Wakes an idle service; use `cloud clickhouse start --clickhouse <ID_OR_NAME>` for a stopped service.
+  Returns once the wake is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running`.")]
     Wake {
         #[command(flatten)]
         service: ClickHouseSelector,
@@ -265,8 +265,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Idles the service: compute billing stops, data is preserved.
-  Returns as soon as the stop is accepted: poll `cloud clickhouse get --clickhouse <ID>` until state is `stopped`
-    or `idle`.")]
+  Returns once the stop is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `stopped` or `idle`.")]
     Stop {
         #[command(flatten)]
         service: ExplicitClickHouseSelector,

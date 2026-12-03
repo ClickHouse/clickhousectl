@@ -341,11 +341,11 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Preflight the same flags with `cloud org byoc validate` before creating.
-  Watch provisioning with `cloud org byoc progress --byoc <id>`.
-  Wait for `cloud org byoc get --byoc <id>` to show state `infra-ready` before creating a service.
+  Watch provisioning with `cloud org byoc progress --byoc <ID_OR_NAME>`.
+  Wait for `cloud org byoc get --byoc <ID_OR_NAME>` to show state `infra-ready` before creating a service.
   `--access-model restricted` registers an EKS cluster you own; once its roles are admitted,
-  enroll its connector with `cloud org byoc enrollment-token --byoc <id>`.
-  Discover profiles with `cloud clickhouse profile list --region <region> --byoc-id <id>`.")]
+  enroll its connector with `cloud org byoc enrollment-token --byoc <ID_OR_NAME>`.
+  Discover profiles with `cloud clickhouse profile list --region <REGION> --byoc-id <BYOC_ID>`.")]
     Create {
         #[command(flatten)]
         infrastructure: Box<ByocInfrastructureArgs>,
@@ -381,7 +381,7 @@ CONTEXT FOR AGENTS:
   For restricted-access infrastructure: the connector in your cluster enrolls with the token.
   The token is a secret printed once; capture stdout or create another.
   Fails with 409 until the infrastructure's roles are admitted; retry later and check
-  `cloud org byoc get --byoc <id>`.")]
+  `cloud org byoc get --byoc <ID_OR_NAME>`.")]
     EnrollmentToken {
         #[command(flatten)]
         byoc: ByocTarget,

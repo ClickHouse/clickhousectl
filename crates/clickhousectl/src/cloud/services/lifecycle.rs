@@ -750,7 +750,7 @@ fn service_credentials_block(password: Option<&str>, service_id: Option<uuid::Uu
         ),
         (None, None) => "WARNING: the API response omitted the one-time password, so it cannot be \
                          shown.\nThe service was created; once you have its id, reset the password \
-                         with `clickhousectl cloud clickhouse reset-password --clickhouse <ID>` to \
+                         with `clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>` to \
                          get a usable credential."
             .to_string(),
     }
@@ -1512,8 +1512,9 @@ mod tests {
     #[test]
     fn service_credentials_block_warns_generically_when_the_service_id_is_absent() {
         assert!(
-            service_credentials_block(None, None)
-                .contains("clickhousectl cloud clickhouse reset-password --clickhouse <ID>")
+            service_credentials_block(None, None).contains(
+                "clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>"
+            )
         );
     }
 

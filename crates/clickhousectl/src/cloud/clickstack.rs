@@ -189,7 +189,7 @@ CONTEXT FOR AGENTS:
 
 const SAVED_SEARCH_BODY_CONTEXT: &str = "\
 CONTEXT FOR AGENTS:
-  Requires name and sourceId (from `clickstack source list`); select, where, whereLanguage,
+  Requires name and sourceId (from `cloud clickstack source list`); select, where, whereLanguage,
   orderBy, tags and filters are optional.";
 
 const WEBHOOK_BODY_CONTEXT: &str = "\
@@ -293,49 +293,49 @@ clickstack_target!(
     source,
     "source",
     ClickStackResource::Source,
-    "Source ID or exact name (from `clickstack source list`)"
+    "Source ID or exact name (from `cloud clickstack source list`)"
 );
 clickstack_target!(
     RoleTarget,
     role,
     "role",
     ClickStackResource::Role,
-    "Role ID or exact name (from `clickstack role list`)"
+    "Role ID or exact name (from `cloud clickstack role list`)"
 );
 clickstack_target!(
     DashboardTarget,
     dashboard,
     "dashboard",
     ClickStackResource::Dashboard,
-    "Dashboard ID or exact name (from `clickstack dashboard list`)"
+    "Dashboard ID or exact name (from `cloud clickstack dashboard list`)"
 );
 clickstack_target!(
     AlertTarget,
     alert,
     "alert",
     ClickStackResource::Alert,
-    "Alert ID, or exact displayName or name template"
+    "Alert ID, or exact displayName or name template (from `cloud clickstack alert list`)"
 );
 clickstack_target!(
     WebhookTarget,
     webhook,
     "webhook",
     ClickStackResource::Webhook,
-    "Webhook ID or exact name (from `clickstack webhook list`)"
+    "Webhook ID or exact name (from `cloud clickstack webhook list`)"
 );
 clickstack_target!(
     SavedSearchTarget,
     saved_search,
     "saved-search",
     ClickStackResource::SavedSearch,
-    "Saved search ID or exact name (from `clickstack saved-search list`)"
+    "Saved search ID or exact name (from `cloud clickstack saved-search list`)"
 );
 clickstack_target!(
     AppTarget,
     app,
     "app",
     ClickStackResource::App,
-    "App ID or exact name (from `clickstack app list`)"
+    "App ID or exact name (from `cloud clickstack app list`)"
 );
 
 #[derive(Subcommand)]
@@ -407,7 +407,7 @@ CONTEXT FOR AGENTS:
     /// Silence a ClickStack alert (Beta)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Notifications stop until the end time passes or `clickstack alert unsilence` clears it.")]
+  Notifications stop until the end time passes or `cloud clickstack alert unsilence` clears it.")]
     Silence {
         #[command(flatten)]
         target: AlertTarget,
@@ -674,7 +674,7 @@ pub enum DashboardCommands {
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Requires name and tiles; each tile needs name, x, y, w and h, and its config holds the chart.
-  Check a body first with `clickstack dashboard validate`.")]
+  Check a body first with `cloud clickstack dashboard validate`.")]
     Create {
         #[command(flatten)]
         service: ClickHouseSelector,
@@ -938,7 +938,7 @@ pub enum AppCommands {
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Requires name and code (TSX source); optional isShared (default true) and purpose.
-  Check a body first with `clickstack app validate`.")]
+  Check a body first with `cloud clickstack app validate`.")]
     Create {
         #[command(flatten)]
         service: ClickHouseSelector,

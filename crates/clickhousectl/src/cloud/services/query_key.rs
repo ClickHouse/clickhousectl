@@ -228,7 +228,7 @@ fn bind_forbidden_or(
          service {service_id} before it can query it, and the Cloud API refused the binding \
          ({}). Nothing was changed. Binding needs write access, so bind this key with an API \
          key that has it:\n  clickhousectl cloud clickhouse query-endpoint create --clickhouse {service_id} \
-         --role <role> --open-api-key {caller_uuid} --org {org_id}\n(add \
+         --role <ROLE> --open-api-key {caller_uuid} --org {org_id}\n(add \
          --allowed-origins '*' when the service has no endpoint yet). --role replaces the \
          endpoint's roles for every bound key; read them first with\n  {inspect}",
         error.message
@@ -394,7 +394,7 @@ fn legacy_query_key_notice(record: &serde_json::Value, service_id: &str, org_id:
             .unwrap_or_default();
         return format!(
             "{prefix} find it{name} with\n  clickhousectl cloud key list --org {org_id}\nand \
-             delete it with `clickhousectl cloud key delete --key <id> --org {org_id}`."
+             delete it with `clickhousectl cloud key delete --key <ID_OR_NAME> --org {org_id}`."
         );
     }
     let commands: String = api_key_ids

@@ -144,7 +144,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   `org list` is the source of the org IDs and names that other cloud commands take as --org.
-  BYOC infrastructure IDs and state are shown by `cloud org get --org <ID>`.
+  BYOC infrastructure IDs and state are shown by `cloud org get --org <ID_OR_NAME>`.
   Next: `cloud clickhouse list`, `cloud member list`.")]
     Org {
         #[command(subcommand)]
@@ -155,13 +155,13 @@ CONTEXT FOR AGENTS:
     #[command(name = "clickhouse", visible_alias = "ch", alias = "service")]
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`.
+  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
   Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
     query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
     snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
     jwt-provider list/get.
     Other commands are writes: on OAuth, run `cloud access request` first.
-  Typical flow: `create --name X` -> `get <id>` until state is `running` -> `query <id> -q 'SELECT 1'`.")]
+  Typical flow: `create --name X` -> `get --clickhouse X` until `running` -> `query --clickhouse X --query 'SELECT 1'`.")]
     Service {
         #[command(subcommand)]
         command: ServiceCommands,
@@ -173,11 +173,11 @@ CONTEXT FOR AGENTS:
         after_help = "\
 CONTEXT FOR AGENTS:
   Write commands need API key auth.
-  Service IDs: `cloud postgres list`.
+  Service: --postgres <ID_OR_NAME> (from `cloud postgres list`), else the `cloud use` pin.
   Credentials come only from `create` and `reset-password`; treat `get` as never returning them.
   `get` shows host/user; connections use port 5432, database postgres and TLS.
   Role changes return after API acceptance; see each command's help for verification.
-  Typical flow: `create` -> `get <id>` until running -> `certs get <id> --output ca.pem` -> connect."
+  Typical flow: `create --name X` -> `get --postgres X` until running -> `certs get --postgres X --output ca.pem`."
     )]
     Postgres {
         #[command(subcommand)]
@@ -207,7 +207,7 @@ CONTEXT FOR AGENTS:
   Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin; backup IDs: `cloud backup list`.
   Backup list/get and bucket get support OAuth; bucket writes require API key auth.
   Bucket create/update read strict provider JSON from `--file`, with `-` for stdin.
-  Restore a backup into a new service: `cloud clickhouse create --backup-id <backup-id>`.
+  Restore a backup into a new service: `cloud clickhouse create --backup-id <ID>`.
   Change schedule or retention with `cloud clickhouse backup-config update`, not here.")]
     Backup {
         #[command(subcommand)]
@@ -223,7 +223,7 @@ CONTEXT FOR AGENTS:
   ClickPipes: `clickpipe list`; --clickpipe takes an ID or exact name.
   Everything except list/get is a write and needs API key auth, schema-discover included.
   Lifecycle requests return immediately; use `get` to observe the resulting transition.
-  Metrics: `cloud clickhouse prometheus --clickhouse <ID>`; filter samples by `clickpipe_id`.
+  Metrics: `cloud clickhouse prometheus --clickhouse <ID_OR_NAME>`; filter samples by `clickpipe_id`.
   Streaming/object-storage errors: query `system.clickpipes_log` with `cloud clickhouse query`.
   Typical flow: `clickpipe schema-discover <source>` -> `clickpipe create <source>` -> `clickpipe get`."
     )]
@@ -237,8 +237,8 @@ CONTEXT FOR AGENTS:
         name = "clickstack",
         after_help = "\
 CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`.
-  Resource IDs come from their respective `list` commands.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
+  Resources take their ID (24 hex characters) or exact name, from their `list` commands.
   Everything except list/get is a write and needs API key auth.
   Create/update read complete JSON bodies from --file; `-` reads stdin.
   Updates replace the resource; supply the complete desired definition."
@@ -262,7 +262,7 @@ CONTEXT FOR AGENTS:
   `create` prints a generated key secret exactly once — capture stdout or create a new key.
   Role IDs come from `cloud org role list` and must be UUIDs here.
   `update` replaces --role-id and --ip-allow wholesale; omitted flags are left as-is.
-  Next: `cloud auth login --api-key <id> --api-secret <secret>` to use a new key.")]
+  Next: `cloud auth login --api-key <API_KEY> --api-secret <API_SECRET>` to use a new key.")]
     Key {
         #[command(subcommand)]
         command: KeyCommands,

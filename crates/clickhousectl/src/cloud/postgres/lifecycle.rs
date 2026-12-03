@@ -550,7 +550,7 @@ fn postgres_credentials_block(
         (None, None, None) => "WARNING: the API response omitted the one-time password, so it \
                                cannot be shown.\nThe service was created; once you have its id, \
                                reset the password with `clickhousectl cloud postgres \
-                               reset-password --postgres <postgres-id> --generate` to get a usable credential."
+                               reset-password --postgres <ID_OR_NAME> --generate` to get a usable credential."
             .to_string(),
     }
 }
@@ -1467,7 +1467,7 @@ pub(super) mod tests {
             (
                 None,
                 None,
-                "clickhousectl cloud postgres reset-password --postgres <postgres-id> --generate",
+                "clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate",
             ),
         ] {
             let block = postgres_credentials_block(Some("pg_user"), None, connection_string, id);

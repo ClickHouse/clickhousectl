@@ -64,7 +64,7 @@ pub enum ReversePrivateEndpointCommands {
         #[command(flatten)]
         service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID (from `reverse-private-endpoint list`)
+        /// Reverse private endpoint ID (from `cloud clickpipe reverse-private-endpoint list`)
         #[arg(
             long = "endpoint-id",
             value_name = "ID",
@@ -86,7 +86,7 @@ pub enum ReversePrivateEndpointCommands {
         #[command(flatten)]
         service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID (from `reverse-private-endpoint list`)
+        /// Reverse private endpoint ID (from `cloud clickpipe reverse-private-endpoint list`)
         #[arg(
             long = "endpoint-id",
             value_name = "ID",
@@ -115,7 +115,7 @@ pub enum ReversePrivateEndpointCommands {
         #[command(flatten)]
         service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID (from `reverse-private-endpoint list`)
+        /// Reverse private endpoint ID (from `cloud clickpipe reverse-private-endpoint list`)
         #[arg(
             long = "endpoint-id",
             value_name = "ID",
