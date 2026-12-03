@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-Read commands support browser OAuth; creating or modifying resources requires an API key (request a short-lived scoped key with `clickhousectl cloud access request --purpose "..."` or configure an API key; see [authentication and access](../reference/authentication.md)). Pin an organization (and optionally a service) for the project with `clickhousectl cloud use --org <ID_OR_NAME> [--clickhouse <ID_OR_NAME>]` so later commands need no `--org` (or `--clickhouse` where a command takes it); see [select an organization and services](../reference/authentication.md#select-an-organization-and-services).
+Read commands support browser OAuth; creating or modifying resources requires an API key (request a short-lived scoped key with `clickhousectl cloud access request --purpose "..."` or configure an API key; see [authentication and access](../reference/authentication.md)). Every command needs an organization: pass `--org <ID_OR_NAME>` (from `clickhousectl cloud org list`), or pin one (and optionally a service) for the project with `clickhousectl cloud use --org <ID_OR_NAME> [--clickhouse <ID_OR_NAME>]` so later commands need no `--org` (or `--clickhouse` where a command takes it); see [select an organization and services](../reference/authentication.md#select-an-organization-and-services).
 
 Aliases: `cloud ch` (`cloud clickhouse`), `cloud pg` (`cloud postgres`), and legacy `cloud service` (`cloud clickhouse`).
 

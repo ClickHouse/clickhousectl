@@ -23,7 +23,7 @@ pub struct CloudArgs {
     #[arg(long, global = true, display_order = crate::cli::help_order::API_SECRET)]
     pub api_secret: Option<String>,
 
-    /// Organization ID or exact name (else the `cloud use` pin, or your only org)
+    /// Organization ID or exact name (else the `cloud use` pin)
     #[arg(
         long,
         global = true,
@@ -134,7 +134,7 @@ CONTEXT FOR AGENTS:
   `cloud auth status`: roles held, expiry. On FORBIDDEN the error lists what the key lacks: request a role covering it.
   These commands always use OAuth credentials and ignore saved API keys. OAuth is required to send access requests.
   Check `cloud auth status`: if it shows no valid OAuth login, run `cloud auth login` (needs the user).
-  Several orgs: pass --org.")]
+  Organization: --org <ID_OR_NAME>, else the `cloud use` pin.")]
     Access {
         #[command(subcommand)]
         command: AccessCommands,

@@ -2264,6 +2264,9 @@ async fn an_organization_lookup_failure_names_its_own_stage() {
             QUERY_SERVICE_ID,
             "--query",
             "SELECT 1",
+            // A name is what makes the organization a lookup.
+            "--org",
+            "acme",
         ])
         .current_dir(project.path())
         .env("CHCTL_TELEMETRY_DEBUG", "1")

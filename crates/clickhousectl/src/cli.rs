@@ -22,7 +22,7 @@ CONTEXT FOR AGENTS:
   Use ClickHouse for analytical workloads (`local clickhouse`, `cloud clickhouse`).
   Cloud auth: OAuth is read-only. For writes, run `cloud access request`
   (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud access request` -> `cloud clickhouse create`
+  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list` -> `cloud use --org <ID_OR_NAME>`
   Find a command or flag by keyword: `clickhousectl search <words>`
   Install the ClickHouse agent skills: `clickhousectl skills --agent claude`"
     };
@@ -44,7 +44,8 @@ CONTEXT FOR AGENTS:
   OAuth is read-only: for writes, run `cloud access request` (the user approves it).
   delete/remove act immediately — there is no confirmation prompt.
   Exit codes: 0 success, 1 error, 2 usage error, 3 cancelled, 4 auth required.
-  Typical flow: `cloud auth login` -> `cloud clickhouse list` or `cloud postgres list`";
+  Organization: --org <ID_OR_NAME> (from `cloud org list`), else the `cloud use` pin; it is never guessed.
+  Typical flow: `cloud auth login` -> `cloud org list` -> `cloud use --org <ID_OR_NAME>` -> `cloud clickhouse list`";
 
 #[derive(Args)]
 #[command(name = "clickhousectl")]

@@ -9,9 +9,10 @@ ClickPipes ingests from object storage, Kafka, Kinesis, Pub/Sub, Postgres, MySQL
 Creation, updates, and schema discovery require [API-key authentication](../reference/authentication.md). Wait for the destination ClickHouse Cloud service to reach `running`:
 
 ```bash
+clickhousectl cloud use --org <ID_OR_NAME>
 clickhousectl cloud clickhouse list
 clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
-clickhousectl cloud use --org <ID_OR_NAME> --clickhouse <ID_OR_NAME>
+clickhousectl cloud use --clickhouse <ID_OR_NAME>
 ```
 
 Every `clickpipe` command takes the destination service as `--clickhouse <ID_OR_NAME>`; the examples below rely on the `cloud use` pin instead, and an explicit `--clickhouse` overrides it. The CLI configures ingestion but never grants source IAM permissions or network reachability; set those up first. Existing-pipe commands (`get`, `update`, `delete`, `start`, `stop`, `resync`, `scale`, `settings get|update`) select the pipe with `--clickpipe <ID_OR_NAME>` (an ID or exact name from `clickpipe list`). For GCP workload identity on GCP-hosted services, see [source credentials](../reference/clickpipe-configuration.md#source-credentials-and-connectivity).

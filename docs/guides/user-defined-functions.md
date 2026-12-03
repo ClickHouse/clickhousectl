@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-`local udf` tests [executable UDFs](https://clickhouse.com/docs/sql-reference/functions/udf#executable-user-defined-functions) on a local ClickHouse server, and `cloud udf` deploys the same source directory (`clickhouse/udfs/<name>/`) to ClickHouse Cloud. Cloud reads support OAuth; Cloud writes require an [API key](../reference/authentication.md).
+`local udf` tests [executable UDFs](https://clickhouse.com/docs/sql-reference/functions/udf#executable-user-defined-functions) on a local ClickHouse server, and `cloud udf` deploys the same source directory (`clickhouse/udfs/<name>/`) to ClickHouse Cloud. Cloud commands need an organization (`--org <ID_OR_NAME>`, else the `cloud use` pin). Cloud reads support OAuth; Cloud writes require an [API key](../reference/authentication.md).
 
 ## Scaffold and test locally
 

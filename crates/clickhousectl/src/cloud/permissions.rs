@@ -23,6 +23,16 @@ pub(super) const CLICKHOUSE_BY_NAME: Conditional =
 pub(super) const POSTGRES_BY_NAME: Conditional =
     Conditional::name_lookup("postgres", &[&operations::POSTGRES_SERVICE_GET_LIST]);
 
+/// Calls organization resolution can add: the list behind an `--org <NAME>` lookup (an ID
+/// or the pin needs none), and the one that tells a stale pin from a real refusal.
+const ORGANIZATION: [Conditional; 2] = [
+    Conditional::name_lookup("org", &[&operations::ORGANIZATION_GET_LIST]),
+    Conditional::tolerated(
+        "If the request is refused under the pinned organization",
+        &[&operations::ORGANIZATION_GET_LIST],
+    ),
+];
+
 #[derive(Clone, Copy, Debug)]
 enum FlagCondition {
     /// The call happens whenever the flag is passed.
@@ -95,7 +105,7 @@ pub(super) struct Declaration {
     pub required: Operations,
     pub conditional: &'static [Conditional],
     pub authorization: Option<&'static str>,
-    /// Organization resolution is lazy and adds a list call without an `--org` ID.
+    /// The command acts in an organization, so resolving it can add [`ORGANIZATION`] calls.
     pub organization: bool,
     pub oauth_only: bool,
 }
@@ -146,13 +156,12 @@ impl Declaration {
     }
 
     fn groups(&self) -> impl Iterator<Item = Conditional> + '_ {
-        self.conditional
-            .iter()
-            .copied()
-            .chain(self.organization.then_some(Conditional::new(
-                "Without an --org ID",
-                &[&operations::ORGANIZATION_GET_LIST],
-            )))
+        self.conditional.iter().copied().chain(
+            self.organization
+                .then_some(ORGANIZATION)
+                .into_iter()
+                .flatten(),
+        )
     }
 }
 

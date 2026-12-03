@@ -287,13 +287,15 @@ impl CloudClient {
         Ok(roles)
     }
 
-    /// `--org` (an ID as is, else an exact name), or the user's only organization.
+    /// `--org` (an ID as is, else an exact name), else the project's pinned organization.
     async fn resolve_access_organization_id(&self, org: Option<String>) -> CloudResult<String> {
-        if let Some(id) = org
-            .as_deref()
-            .filter(|value| crate::cloud::selectors::ORG.is_id(value))
-        {
-            return Ok(id.to_string());
+        let Some(org) = org else {
+            return self
+                .pinned(crate::cloud::context::PinSlot::Org)?
+                .ok_or_else(crate::cloud::selectors::missing_organization);
+        };
+        if crate::cloud::selectors::ORG.is_id(&org) {
+            return Ok(org);
         }
         let mut organizations = Vec::new();
         let mut cursor = None;
@@ -329,24 +331,13 @@ impl CloudClient {
                 }
             }
         }
-        if let Some(name) = org {
-            return crate::cloud::selectors::ORG.select(
-                crate::cloud::client::Scope::Account,
-                &name,
-                organizations
-                    .iter()
-                    .map(|(id, org)| (org.name.as_deref(), Some(id))),
-            );
-        }
-        match organizations.as_slice() {
-            [] => Err(CloudError::new(
-                "Your OAuth user has no organizations. Join or create an organization, then run `clickhousectl cloud org list --json`.",
-            )),
-            [(id, _)] => Ok(id.to_string()),
-            _ => Err(CloudError::new(
-                "Your OAuth user belongs to multiple organizations. Run `clickhousectl cloud org list --json` and pass its ID or exact name to --org.",
-            )),
-        }
+        crate::cloud::selectors::ORG.select(
+            crate::cloud::client::Scope::Account,
+            &org,
+            organizations
+                .iter()
+                .map(|(id, org)| (org.name.as_deref(), Some(id))),
+        )
     }
 }
 
@@ -1656,6 +1647,53 @@ mod tests {
                 error.message
             );
         }
+    }
+
+    #[tokio::test]
+    async fn access_organization_is_the_flag_then_the_pin_and_is_never_guessed() {
+        use crate::cloud::client::CloudErrorKind;
+        use crate::cloud::context::PinSlot;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        const ONLY: &str = "00000000-0000-0000-0000-0000000000a1";
+        const FLAGGED: &str = "00000000-0000-0000-0000-0000000000a2";
+        let server = MockServer::start().await;
+        // The user's one membership is not a selection.
+        Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/organizations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{"id": ONLY, "name": "only"}]
+            })))
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        let client = || CloudClient::for_tests_bearer(&server.uri()).with_pin_dir(tmp.path());
+
+        let error = client()
+            .resolve_access_organization_id(None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        for identifier in ["--org", "clickhousectl cloud use --org"] {
+            assert!(error.message.contains(identifier), "{error}");
+        }
+
+        crate::cloud::context::tests::pin(tmp.path(), &server.uri(), "pinned-org");
+        let pinned = client();
+        assert_eq!(
+            pinned.resolve_access_organization_id(None).await.unwrap(),
+            "pinned-org"
+        );
+        assert_eq!(pinned.used_pins(), [PinSlot::Org]);
+        let flagged = client();
+        assert_eq!(
+            flagged
+                .resolve_access_organization_id(Some(FLAGGED.into()))
+                .await
+                .unwrap(),
+            FLAGGED
+        );
+        assert!(flagged.used_pins().is_empty());
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
