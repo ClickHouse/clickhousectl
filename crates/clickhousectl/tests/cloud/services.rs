@@ -723,7 +723,7 @@ async fn service_delete_drops_a_stored_query_key_record_and_names_the_key_it_lea
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(&format!(
-            "clickhousectl cloud key delete {DELETE_TEST_API_KEY_ID} --org a0000000-0000-4000-8000-000000000001"
+            "clickhousectl cloud key delete --key {DELETE_TEST_API_KEY_ID} --org a0000000-0000-4000-8000-000000000001"
         )),
         "{stderr}"
     );

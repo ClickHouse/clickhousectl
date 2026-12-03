@@ -30,8 +30,8 @@ pub enum ActivityCommands {
 
     /// Get activity log entry details
     Get {
-        /// Activity ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Activity ID (from `cloud activity list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
         activity_id: String,
     },
 }
@@ -270,8 +270,18 @@ mod tests {
     #[test]
     fn every_activity_command_is_read_only() {
         assert!(!parse_activity(&["clickhousectl", "cloud", "activity", "list"]).is_write());
-        assert!(
-            !parse_activity(&["clickhousectl", "cloud", "activity", "get", "act-1"]).is_write()
-        );
+        let get = parse_activity(&[
+            "clickhousectl",
+            "cloud",
+            "activity",
+            "get",
+            "--activity-id",
+            "act-1",
+        ]);
+        assert!(!get.is_write());
+        let ActivityCommands::Get { activity_id } = get else {
+            panic!("expected activity get");
+        };
+        assert_eq!(activity_id, "act-1");
     }
 }

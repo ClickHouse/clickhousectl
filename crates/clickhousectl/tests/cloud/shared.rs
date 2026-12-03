@@ -151,63 +151,6 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
             "name",
             "id",
         ),
-        (&["key", "get"], "keys", "keys", "GET", "name", "id"),
-        (
-            &["org", "role", "get"],
-            "roles",
-            "roles",
-            "GET",
-            "name",
-            "id",
-        ),
-        (
-            &["member", "get"],
-            "members",
-            "members",
-            "GET",
-            "email",
-            "userId",
-        ),
-        (
-            &["invitation", "get"],
-            "invitations",
-            "invitations",
-            "GET",
-            "email",
-            "id",
-        ),
-        (
-            &["org", "role", "delete"],
-            "roles",
-            "roles",
-            "DELETE",
-            "name",
-            "id",
-        ),
-        (
-            &["member", "remove"],
-            "members",
-            "members",
-            "DELETE",
-            "email",
-            "userId",
-        ),
-        (
-            &["invitation", "delete"],
-            "invitations",
-            "invitations",
-            "DELETE",
-            "email",
-            "id",
-        ),
-        (
-            &["org", "byoc", "delete"],
-            "",
-            "byocInfrastructure",
-            "DELETE",
-            "displayName",
-            "id",
-        ),
     ];
     // Every resource's name lookup (its list route and name field) once. A
     // positional ID skips the list in `NameSelector::resolve` for all of them,
@@ -331,7 +274,7 @@ async fn selectors_refuse_bad_lists_before_mutation_and_preserve_list_errors() {
 async fn selectors_rename_body_and_organization_name_scope_are_independent() {
     let org = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     let id = "11111111-2222-3333-4444-555555555555";
-    for resource in ["clickhouse", "postgres", "key", "org"] {
+    for resource in ["clickhouse", "postgres", "org"] {
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/organizations"))
@@ -346,7 +289,6 @@ async fn selectors_rename_body_and_organization_name_scope_are_independent() {
         let suffix = match resource {
             "clickhouse" => "services",
             "postgres" => "postgres",
-            "key" => "keys",
             _ => "",
         };
         let target_path = if resource == "org" {

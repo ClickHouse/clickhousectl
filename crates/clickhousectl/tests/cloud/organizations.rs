@@ -204,7 +204,7 @@ async fn organization_role_writes_use_expected_routes_auth_and_bodies_with_file_
         .and(header("authorization", BASIC_TEST_AUTH))
         .and(body_json(create_body.clone()))
         .respond_with(organization_role_envelope(serde_json::json!({
-            "id": "role-1",
+            "id": "a1e00000-0000-4000-8000-000000000001",
             "name": "auditor",
             "type": "custom"
         })))
@@ -232,18 +232,20 @@ async fn organization_role_writes_use_expected_routes_auth_and_bodies_with_file_
         .and(path(ORG_ROLES_PATH))
         .and(header("authorization", BASIC_TEST_AUTH))
         .respond_with(organization_role_envelope(serde_json::json!([
-            {"id": "role-1", "name": "auditor", "type": "custom"}
+            {"id": "a1e00000-0000-4000-8000-000000000001", "name": "auditor", "type": "custom"}
         ])))
         .expect(1)
         .mount(&mock)
         .await;
     let update_body = serde_json::json!({"name": "renamed"});
     Mock::given(method("PATCH"))
-        .and(path(format!("{ORG_ROLES_PATH}/role-1")))
+        .and(path(format!(
+            "{ORG_ROLES_PATH}/a1e00000-0000-4000-8000-000000000001"
+        )))
         .and(header("authorization", BASIC_TEST_AUTH))
         .and(body_json(update_body.clone()))
         .respond_with(organization_role_envelope(serde_json::json!({
-            "id": "role-1",
+            "id": "a1e00000-0000-4000-8000-000000000001",
             "name": "renamed",
             "type": "custom"
         })))
@@ -256,7 +258,7 @@ async fn organization_role_writes_use_expected_routes_auth_and_bodies_with_file_
             "org",
             "role",
             "update",
-            "--name",
+            "--role",
             "auditor",
             file_flag,
             "-",
@@ -268,7 +270,9 @@ async fn organization_role_writes_use_expected_routes_auth_and_bodies_with_file_
     assert_success(&update);
 
     Mock::given(method("DELETE"))
-        .and(path(format!("{ORG_ROLES_PATH}/role-1")))
+        .and(path(format!(
+            "{ORG_ROLES_PATH}/a1e00000-0000-4000-8000-000000000001"
+        )))
         .and(header("authorization", BASIC_TEST_AUTH))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "status": 200,
@@ -283,7 +287,8 @@ async fn organization_role_writes_use_expected_routes_auth_and_bodies_with_file_
             "org",
             "role",
             "delete",
-            "role-1",
+            "--role",
+            "a1e00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -357,7 +362,7 @@ async fn organization_role_list_and_name_lookup_follow_every_page() {
             "org",
             "role",
             "get",
-            "--name",
+            "--role",
             "auditor",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -383,7 +388,9 @@ async fn organization_role_human_output_handles_sparse_fields() {
         .mount(&mock)
         .await;
     Mock::given(method("GET"))
-        .and(path(format!("{ORG_ROLES_PATH}/role-sparse")))
+        .and(path(format!(
+            "{ORG_ROLES_PATH}/a1e00000-0000-4000-8000-0000000000ff"
+        )))
         .respond_with(organization_role_envelope(serde_json::json!({})))
         .expect(1)
         .mount(&mock)
@@ -423,7 +430,8 @@ async fn organization_role_human_output_handles_sparse_fields() {
             "org",
             "role",
             "get",
-            "role-sparse",
+            "--role",
+            "a1e00000-0000-4000-8000-0000000000ff",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -539,6 +547,7 @@ async fn org_quota_get_uses_lookup_key_and_human_detail_output() {
             "org",
             "quota",
             "get",
+            "--quota",
             "replicas-per-warehouse",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -872,6 +881,7 @@ async fn member_update_sends_set_and_cleared_role_lists() {
         let mut args = vec![
             "member",
             "update",
+            "--user-id",
             "user-1",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -888,7 +898,7 @@ async fn member_update_sends_set_and_cleared_role_lists() {
 async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
     let mock = MockServer::start().await;
     let collection = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure";
-    let item = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/byoc-1";
+    let item = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/b0c00000-0000-4000-8000-000000000001";
 
     Mock::given(method("POST"))
         .and(path(collection))
@@ -900,7 +910,7 @@ async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
             "displayName": "production"
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": {"id": "byoc-1", "displayName": "production"},
+            "result": {"id": "b0c00000-0000-4000-8000-000000000001", "displayName": "production"},
             "status": 200,
             "requestId": "stub-byoc-create"
         })))
@@ -911,7 +921,7 @@ async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
         .and(path(item))
         .and(body_json(serde_json::json!({"displayName": "renamed"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": {"id": "byoc-1", "displayName": "renamed"},
+            "result": {"id": "b0c00000-0000-4000-8000-000000000001", "displayName": "renamed"},
             "status": 200,
             "requestId": "stub-byoc-update"
         })))
@@ -954,7 +964,7 @@ async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
     let printed: Value = serde_json::from_slice(&create.stdout).unwrap();
     assert_eq!(
         printed,
-        serde_json::json!({"id": "byoc-1", "displayName": "production"})
+        serde_json::json!({"id": "b0c00000-0000-4000-8000-000000000001", "displayName": "production"})
     );
 
     let update = invoke_cli_with_cloud_credentials_human(
@@ -963,7 +973,8 @@ async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
             "org",
             "byoc",
             "update",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--display-name",
             "renamed",
             "--org",
@@ -984,7 +995,8 @@ async fn byoc_infrastructure_commands_send_exact_paths_and_bodies() {
             "org",
             "byoc",
             "delete",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1007,9 +1019,9 @@ fn byoc_envelope(result: Value, request_id: &str) -> ResponseTemplate {
 #[tokio::test]
 async fn byoc_get_and_progress_send_exact_paths_and_print_results() {
     let mock = MockServer::start().await;
-    let item = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/byoc-1";
+    let item = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/b0c00000-0000-4000-8000-000000000001";
     let details = serde_json::json!({
-        "id": "byoc-1",
+        "id": "b0c00000-0000-4000-8000-000000000001",
         "accountId": "123456789012",
         "state": "infra-ready",
         "isByoVpc": true,
@@ -1017,7 +1029,7 @@ async fn byoc_get_and_progress_send_exact_paths_and_print_results() {
         "byoVpcPrivateSubnetIds": ["subnet-a"]
     });
     let progress = serde_json::json!({
-        "id": "byoc-1",
+        "id": "b0c00000-0000-4000-8000-000000000001",
         "status": "in_progress",
         "updatedAt": "2026-09-30T10:00:00Z",
         "stages": [{
@@ -1048,7 +1060,8 @@ async fn byoc_get_and_progress_send_exact_paths_and_print_results() {
             "org",
             "byoc",
             "get",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1065,7 +1078,8 @@ async fn byoc_get_and_progress_send_exact_paths_and_print_results() {
             "org",
             "byoc",
             "progress",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1082,7 +1096,8 @@ async fn byoc_get_and_progress_send_exact_paths_and_print_results() {
             "org",
             "byoc",
             "get",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1098,7 +1113,8 @@ async fn byoc_get_and_progress_send_exact_paths_and_print_results() {
             "org",
             "byoc",
             "progress",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1305,10 +1321,10 @@ fn invoke_org_with_oauth(mock: &MockServer, cli_args: &[&str]) -> std::process::
 #[tokio::test]
 async fn byoc_private_endpoint_config_and_tags_are_oauth_reads_with_exact_paths() {
     let mock = MockServer::start().await;
-    let item = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/byoc-1";
+    let item = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/b0c00000-0000-4000-8000-000000000001";
     let config = serde_json::json!({
         "endpointName": "com.amazonaws.vpce.us-east-1.vpce-svc-1",
-        "privateDnsHostname": "byoc-1.private.example.com"
+        "privateDnsHostname": "b0c00000-0000-4000-8000-000000000001.private.example.com"
     });
     let tags = serde_json::json!({"tags": {"team": "data", "env": "prod"}});
     Mock::given(method("GET"))
@@ -1330,7 +1346,8 @@ async fn byoc_private_endpoint_config_and_tags_are_oauth_reads_with_exact_paths(
             &[
                 "byoc",
                 subcommand,
-                "byoc-1",
+                "--byoc",
+                "b0c00000-0000-4000-8000-000000000001",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
             ],
@@ -1348,14 +1365,18 @@ async fn byoc_private_endpoint_config_and_tags_are_oauth_reads_with_exact_paths(
             "org",
             "byoc",
             "private-endpoint-config",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&config_human);
     let stdout = String::from_utf8_lossy(&config_human.stdout);
-    assert!(stdout.contains("byoc-1.private.example.com"), "{stdout}");
+    assert!(
+        stdout.contains("b0c00000-0000-4000-8000-000000000001.private.example.com"),
+        "{stdout}"
+    );
 
     let tags_human = invoke_cli_with_cloud_credentials_human(
         &mock,
@@ -1363,7 +1384,8 @@ async fn byoc_private_endpoint_config_and_tags_are_oauth_reads_with_exact_paths(
             "org",
             "byoc",
             "tags",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1826,7 +1848,7 @@ async fn org_notifications_human_output_prints_rows_and_the_next_cursor() {
 #[tokio::test]
 async fn byoc_access_get_and_update_send_exact_paths_and_bodies() {
     let mock = MockServer::start().await;
-    let access = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/byoc-1/customerAuthorizedAccess";
+    let access = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/b0c00000-0000-4000-8000-000000000001/customerAuthorizedAccess";
     let stored = serde_json::json!({
         "mode": "window",
         "startTimestamp": "2026-11-10T07:00:00Z",
@@ -1861,7 +1883,8 @@ async fn byoc_access_get_and_update_send_exact_paths_and_bodies() {
             "byoc",
             "access",
             "get",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1879,7 +1902,8 @@ async fn byoc_access_get_and_update_send_exact_paths_and_bodies() {
             "byoc",
             "access",
             "update",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
             "--mode",
@@ -1951,6 +1975,7 @@ async fn org_preview_list_and_update_send_exact_paths_and_bodies() {
             "org",
             "preview",
             "update",
+            "--preview-id",
             "preview-1",
             "--enabled",
             "false",
@@ -2010,6 +2035,7 @@ async fn member_notification_settings_list_and_update_send_exact_requests() {
             "member",
             "notification-settings",
             "list",
+            "--user-id",
             "user-1",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2037,6 +2063,7 @@ async fn member_notification_settings_list_and_update_send_exact_requests() {
             "member",
             "notification-settings",
             "update",
+            "--user-id",
             "user-1",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2118,7 +2145,7 @@ async fn org_inference_usage_sends_the_window_and_prints_rows_and_total() {
 #[tokio::test]
 async fn byoc_enrollment_token_posts_the_ttl_and_prints_the_token_once() {
     let mock = MockServer::start().await;
-    let endpoint = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/byoc-1/enrollmentToken";
+    let endpoint = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/b0c00000-0000-4000-8000-000000000001/enrollmentToken";
     let result = serde_json::json!({
         "token": "enroll-secret",
         "expiresAt": "2026-11-23T16:00:00Z"
@@ -2144,7 +2171,8 @@ async fn byoc_enrollment_token_posts_the_ttl_and_prints_the_token_once() {
             "org",
             "byoc",
             "enrollment-token",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -2161,7 +2189,8 @@ async fn byoc_enrollment_token_posts_the_ttl_and_prints_the_token_once() {
             "org",
             "byoc",
             "enrollment-token",
-            "byoc-1",
+            "--byoc",
+            "b0c00000-0000-4000-8000-000000000001",
             "--ttl-seconds",
             "7200",
             "--org",
@@ -2235,4 +2264,158 @@ async fn org_observability_usage_sends_the_window_and_prints_rows_and_total() {
     }
     // Per-signal breakdown is only in --json.
     assert!(!stdout.contains("logs"), "{stdout}");
+}
+
+/// Each selector flag's lookup (its list route and match field) once, by name and by
+/// ID: a name reads the list then acts on the one exact (case-sensitive) match; an ID
+/// acts directly, so the list may be forbidden.
+#[tokio::test]
+async fn org_resource_selectors_match_exact_names_and_use_ids_without_listing() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const ID: &str = "11111111-2222-3333-4444-555555555555";
+    // (command, list route ("" = `org get`), target route, verb, name flag, ID flag, name field, ID field)
+    type Case = (
+        &'static [&'static str],
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    let cases: &[Case] = &[
+        (
+            &["org", "role", "get"],
+            "roles",
+            "roles",
+            "GET",
+            "--role",
+            "--role",
+            "name",
+            "id",
+        ),
+        (
+            &["org", "role", "delete"],
+            "roles",
+            "roles",
+            "DELETE",
+            "--role",
+            "--role",
+            "name",
+            "id",
+        ),
+        (
+            &["org", "byoc", "delete"],
+            "",
+            "byocInfrastructure",
+            "DELETE",
+            "--byoc",
+            "--byoc",
+            "displayName",
+            "id",
+        ),
+        (
+            &["member", "get"],
+            "members",
+            "members",
+            "GET",
+            "--email",
+            "--user-id",
+            "email",
+            "userId",
+        ),
+        (
+            &["member", "remove"],
+            "members",
+            "members",
+            "DELETE",
+            "--email",
+            "--user-id",
+            "email",
+            "userId",
+        ),
+        (
+            &["invitation", "get"],
+            "invitations",
+            "invitations",
+            "GET",
+            "--email",
+            "--invitation-id",
+            "email",
+            "id",
+        ),
+        (
+            &["invitation", "delete"],
+            "invitations",
+            "invitations",
+            "DELETE",
+            "--email",
+            "--invitation-id",
+            "email",
+            "id",
+        ),
+    ];
+    for (prefix, list_suffix, target_suffix, verb, name_flag, id_flag, name_field, id_field) in
+        cases
+    {
+        for named in [true, false] {
+            let mock = MockServer::start().await;
+            let list_path = if list_suffix.is_empty() {
+                format!("/v1/organizations/{ORG}")
+            } else {
+                format!("/v1/organizations/{ORG}/{list_suffix}")
+            };
+            let row = serde_json::json!({*name_field: "Exact", *id_field: ID});
+            let other = serde_json::json!({
+                *name_field: "exact",
+                *id_field: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            });
+            let rows = serde_json::json!([other, row]);
+            let result = if list_suffix.is_empty() {
+                serde_json::json!({"byocConfig": rows})
+            } else {
+                rows
+            };
+            Mock::given(method("GET"))
+                .and(path(&list_path))
+                .respond_with(if named {
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": result}))
+                } else {
+                    ResponseTemplate::new(403).set_body_string("list forbidden")
+                })
+                .expect(u64::from(named))
+                .mount(&mock)
+                .await;
+            Mock::given(method(*verb))
+                .and(path(format!(
+                    "/v1/organizations/{ORG}/{target_suffix}/{ID}"
+                )))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"result": {}, "status": 200})),
+                )
+                .expect(1)
+                .mount(&mock)
+                .await;
+            let mut args = prefix.to_vec();
+            args.extend(if named {
+                [*name_flag, "Exact"]
+            } else {
+                [*id_flag, ID]
+            });
+            args.extend(["--org", ORG]);
+            let output = invoke_cli_with_cloud_credentials(&mock, &args);
+            assert!(
+                output.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                mock.received_requests().await.unwrap().len(),
+                if named { 2 } else { 1 },
+                "{args:?}"
+            );
+        }
+    }
 }

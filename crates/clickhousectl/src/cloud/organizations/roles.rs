@@ -1,6 +1,8 @@
-use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use super::cli::RoleTarget;
+use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
 use crate::cloud::config::read_typed_config;
 use crate::cloud::output::{ABSENT, or_absent, print_human};
+use crate::cloud::selectors::{IdPattern, ResourceFlag};
 use crate::cloud::shared::resolve_org_id;
 use clickhouse_cloud_api::models::{
     RBACPolicyCreateRequest, RBACPolicyCreateRequestAllowdeny, RBACPolicyTagsRolev2,
@@ -48,6 +50,25 @@ pub(super) fn build_role_update_request(config_file: &str) -> CloudResult<RoleUp
         validate_role_policies(policies, config_file)?;
     }
     Ok(request)
+}
+
+/// `--role <ID_OR_NAME>`: organization role IDs are UUIDs.
+const ROLE: ResourceFlag =
+    ResourceFlag::new("role", ResourceKind::OrganizationRole, IdPattern::UUID);
+
+impl RoleTarget {
+    /// The role ID: the value itself, else the one role with exactly that name.
+    pub(super) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
+        if ROLE.is_id(&self.role) {
+            return Ok(self.role.clone());
+        }
+        let org_id = resolve_org_id(client).await?;
+        ROLE.resolve(Scope::Organization(&org_id), &self.role, || async {
+            let rows = client.list_organization_roles(&org_id).await?;
+            Ok(rows.into_iter().map(|row| (row.name, row.id)).collect())
+        })
+        .await
+    }
 }
 
 pub(super) async fn role_list(client: &CloudClient, json: bool) -> CloudResult<()> {

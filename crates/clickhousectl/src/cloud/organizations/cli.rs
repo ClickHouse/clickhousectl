@@ -1,7 +1,5 @@
 use super::org::parse_org_private_endpoint_remove_arg;
-use crate::cloud::shared::{
-    EmailSelector, NameSelector, parse_date_only, parse_datetime, parse_tag_filter,
-};
+use crate::cloud::shared::{parse_date_only, parse_datetime, parse_tag_filter};
 use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgAction, ArgGroup, Args, Subcommand, ValueEnum};
 
@@ -215,9 +213,8 @@ pub enum RoleCommands {
 
     /// Get organization role details
     Get {
-        /// Role ID (from `cloud org role list`)
         #[command(flatten)]
-        role_id: NameSelector,
+        role: RoleTarget,
     },
 
     /// Create a custom organization role
@@ -242,9 +239,8 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Only fields present in the JSON body change; actors and policies replace their whole lists.")]
     Update {
-        /// Role ID (from `cloud org role list`)
         #[command(flatten)]
-        role_id: NameSelector,
+        role: RoleTarget,
 
         /// JSON request body path, or `-` for stdin
         #[arg(
@@ -258,9 +254,8 @@ CONTEXT FOR AGENTS:
 
     /// Delete a custom organization role
     Delete {
-        /// Role ID (from `cloud org role list`)
         #[command(flatten)]
-        role_id: NameSelector,
+        role: RoleTarget,
     },
 }
 
@@ -284,8 +279,8 @@ CONTEXT FOR AGENTS:
   `list` shows canToggle: whether you may switch a preview. Only previews offered to the
   organization can be turned on (else 403); turning one off is always allowed.")]
     Update {
-        /// Preview ID (from `cloud org preview list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Preview feature ID (from `cloud org preview list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
         preview_id: String,
 
         /// Turn the preview feature on (true) or off (false)
@@ -307,30 +302,26 @@ impl PreviewCommands {
 pub enum ByocCommands {
     /// Get BYOC infrastructure details
     Get {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
     },
 
     /// Get BYOC infrastructure provisioning progress (Beta)
     Progress {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
     },
 
     /// Get BYOC private endpoint configuration (Beta)
     PrivateEndpointConfig {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
     },
 
     /// Get BYOC infrastructure tags (Beta)
     Tags {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
     },
 
     /// Validate cloud account readiness for BYOC (Beta)
@@ -350,10 +341,10 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Preflight the same flags with `cloud org byoc validate` before creating.
-  Watch provisioning with `cloud org byoc progress <id>`.
-  Wait for `cloud org byoc get <id>` to show state `infra-ready` before creating a service.
+  Watch provisioning with `cloud org byoc progress --byoc <id>`.
+  Wait for `cloud org byoc get --byoc <id>` to show state `infra-ready` before creating a service.
   `--access-model restricted` registers an EKS cluster you own; once its roles are admitted,
-  enroll its connector with `cloud org byoc enrollment-token <id>`.
+  enroll its connector with `cloud org byoc enrollment-token --byoc <id>`.
   Discover profiles with `cloud clickhouse profile list --region <region> --byoc-id <id>`.")]
     Create {
         #[command(flatten)]
@@ -371,9 +362,8 @@ CONTEXT FOR AGENTS:
   `--enable-private-link false` is rejected while any service has active private endpoints.
   The update is validated as a whole; rerunning a partly applied update is safe and converges.")]
     Update {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
 
         #[command(flatten)]
         changes: ByocUpdateArgs,
@@ -381,9 +371,8 @@ CONTEXT FOR AGENTS:
 
     /// Delete BYOC infrastructure
     Delete {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
     },
 
     /// Create a connector enrollment token for BYOC infrastructure (Beta)
@@ -392,11 +381,10 @@ CONTEXT FOR AGENTS:
   For restricted-access infrastructure: the connector in your cluster enrolls with the token.
   The token is a secret printed once; capture stdout or create another.
   Fails with 409 until the infrastructure's roles are admitted; retry later and check
-  `cloud org byoc get <id>`.")]
+  `cloud org byoc get --byoc <id>`.")]
     EnrollmentToken {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
 
         /// Token lifetime in seconds: 3600-86400, whole minutes; omit for 4 hours
         #[arg(long, value_name = "SECONDS", value_parser = parse_enrollment_token_ttl)]
@@ -414,9 +402,8 @@ CONTEXT FOR AGENTS:
 pub enum ByocAccessCommands {
     /// Get BYOC customer-authorized access (Beta)
     Get {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
     },
 
     /// Update BYOC customer-authorized access (Beta)
@@ -426,9 +413,8 @@ CONTEXT FOR AGENTS:
   `window` allows it for --duration seconds from --start. The response's `allowed` is the
   data plane verdict at request time.")]
     Update {
-        /// BYOC infrastructure ID
         #[command(flatten)]
-        byoc_id: NameSelector,
+        byoc: ByocTarget,
 
         #[command(flatten)]
         access: ByocAccessArgs,
@@ -649,9 +635,13 @@ pub enum QuotaCommands {
 
     /// Get organization quota details
     Get {
-        /// Quota code
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        quota_code: String,
+        /// Quota code (from `cloud org quota list`)
+        #[arg(
+            long = "quota",
+            value_name = "CODE",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        quota: String,
     },
 }
 
@@ -678,16 +668,14 @@ pub enum MemberCommands {
 
     /// Get member details
     Get {
-        /// User ID
         #[command(flatten)]
-        user_id: EmailSelector,
+        member: MemberSelector,
     },
 
     /// Update member roles
     Update {
-        /// User ID
         #[command(flatten)]
-        user_id: EmailSelector,
+        member: MemberSelector,
 
         /// Role ID to assign (repeatable; conflicts with --clear-roles)
         #[arg(long, conflicts_with = "clear_roles")]
@@ -700,9 +688,8 @@ pub enum MemberCommands {
 
     /// Remove a member from the organization
     Remove {
-        /// User ID
         #[command(flatten)]
-        user_id: EmailSelector,
+        member: MemberSelector,
     },
 
     /// Manage a member's notification settings (Beta)
@@ -725,9 +712,8 @@ CONTEXT FOR AGENTS:
   Returns one page; JSON exposes result, limit, and nextCursor when provided.
   Pass nextCursor unchanged as --cursor until it is absent.")]
     List {
-        /// User ID
         #[command(flatten)]
-        user_id: EmailSelector,
+        member: MemberSelector,
 
         #[command(flatten)]
         page: NotificationSettingsListArgs,
@@ -745,9 +731,8 @@ CONTEXT FOR AGENTS:
   repeating a request is safe."
     )]
     Update {
-        /// User ID
         #[command(flatten)]
-        user_id: EmailSelector,
+        member: MemberSelector,
 
         #[command(flatten)]
         changes: NotificationSettingsUpdateArgs,
@@ -886,16 +871,14 @@ pub enum InvitationCommands {
 
     /// Get invitation details
     Get {
-        /// Invitation ID
         #[command(flatten)]
-        invitation_id: EmailSelector,
+        invitation: InvitationSelector,
     },
 
     /// Delete an invitation
     Delete {
-        /// Invitation ID
         #[command(flatten)]
-        invitation_id: EmailSelector,
+        invitation: InvitationSelector,
     },
 }
 
@@ -910,6 +893,56 @@ impl InvitationCommands {
     }
 }
 
+/// `--role <ID_OR_NAME>`: the organization role a command acts on.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct RoleTarget {
+    /// Organization role ID or exact name (from `cloud org role list`)
+    #[arg(
+        long = "role",
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    pub(super) role: String,
+}
+
+/// `--byoc <ID_OR_NAME>`: the BYOC infrastructure a command acts on.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct ByocTarget {
+    /// BYOC infrastructure ID or exact display name (from `cloud org get`)
+    #[arg(
+        long = "byoc",
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    pub(super) byoc: String,
+}
+
+/// Exactly one of `--user-id` or `--email`: display names are not unique.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+#[group(id = "member_selector", required = true, multiple = false)]
+pub struct MemberSelector {
+    /// Member user ID (from `cloud member list`)
+    #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+    pub(super) user_id: Option<String>,
+
+    /// Member's exact stored email address (case-sensitive)
+    #[arg(long, value_name = "EMAIL", value_parser = NonEmptyStringValueParser::new())]
+    pub(super) email: Option<String>,
+}
+
+/// Exactly one of `--invitation-id` or `--email`.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+#[group(id = "invitation_selector", required = true, multiple = false)]
+pub struct InvitationSelector {
+    /// Invitation ID (from `cloud invitation list`)
+    #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+    pub(super) invitation_id: Option<String>,
+
+    /// Invitee's exact stored email address (case-sensitive)
+    #[arg(long, value_name = "EMAIL", value_parser = NonEmptyStringValueParser::new())]
+    pub(super) email: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -920,7 +953,7 @@ mod tests {
             &["config-file"],
         );
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "org", "role", "update", "role-1"],
+            &["cloud", "org", "role", "update", "--role", "role-1"],
             "config_file",
             &["config-file"],
         );
@@ -930,6 +963,7 @@ mod tests {
                 "member",
                 "notification-settings",
                 "update",
+                "--user-id",
                 "user-1",
             ],
             "file",
@@ -991,20 +1025,25 @@ mod tests {
         assert!(remove_private_endpoint.is_empty());
         assert!(enable_core_dumps.is_none());
 
-        let CloudCommands::Member { command } =
-            parse_cloud_command(&["clickhousectl", "cloud", "member", "update", "user-1"])
-        else {
+        let CloudCommands::Member { command } = parse_cloud_command(&[
+            "clickhousectl",
+            "cloud",
+            "member",
+            "update",
+            "--user-id",
+            "user-1",
+        ]) else {
             panic!("expected member command");
         };
         let MemberCommands::Update {
-            user_id,
+            member,
             role_id,
             clear_roles,
         } = command
         else {
             panic!("expected member update");
         };
-        assert_eq!(user_id.id.as_deref(), Some("user-1"));
+        assert_eq!(member.user_id.as_deref(), Some("user-1"));
         assert!(role_id.is_empty());
         assert!(!clear_roles);
 
@@ -1070,6 +1109,7 @@ mod tests {
             "cloud",
             "member",
             "update",
+            "--user-id",
             "user-1",
             "--role-id",
             "role-1",
@@ -1081,14 +1121,14 @@ mod tests {
             panic!("expected member command");
         };
         let MemberCommands::Update {
-            user_id,
+            member,
             role_id,
             clear_roles,
         } = command
         else {
             panic!("expected member update");
         };
-        assert_eq!(user_id.id.as_deref(), Some("user-1"));
+        assert_eq!(member.user_id.as_deref(), Some("user-1"));
         assert_eq!(role_id, vec!["role-1", "role-2"]);
         assert!(!clear_roles);
 
@@ -1188,9 +1228,16 @@ mod tests {
             ["--clear-roles", "--role-id", "role-1"],
         ] {
             let result = Cli::try_parse_from(
-                ["clickhousectl", "cloud", "member", "update", "user-1"]
-                    .into_iter()
-                    .chain(flags),
+                [
+                    "clickhousectl",
+                    "cloud",
+                    "member",
+                    "update",
+                    "--user-id",
+                    "user-1",
+                ]
+                .into_iter()
+                .chain(flags),
             );
             let Err(error) = result else {
                 panic!("set and clear flags must conflict");
@@ -1435,6 +1482,7 @@ mod tests {
             "org",
             "byoc",
             "enrollment-token",
+            "--byoc",
             "byoc-1",
         ];
         argv.extend(extra);
@@ -1463,26 +1511,23 @@ mod tests {
                 "org",
                 "byoc",
                 "enrollment-token",
+                "--byoc",
                 "byoc-1",
             ],
             true,
         );
-        let ByocCommands::EnrollmentToken {
-            byoc_id,
-            ttl_seconds,
-        } = parse_byoc_command(&[
+        let ByocCommands::EnrollmentToken { byoc, ttl_seconds } = parse_byoc_command(&[
             "clickhousectl",
             "cloud",
             "org",
             "byoc",
             "enrollment-token",
-            "--name",
+            "--byoc",
             "production",
-        ])
-        else {
+        ]) else {
             panic!("expected BYOC enrollment-token");
         };
-        assert_eq!(byoc_id.name.as_deref(), Some("production"));
+        assert_eq!(byoc.byoc, "production");
         assert_eq!(ttl_seconds, None);
     }
 
@@ -1593,6 +1638,7 @@ mod tests {
                 "org",
                 "quota",
                 "get",
+                "--quota",
                 "services-per-organization",
             ],
             false,
@@ -1627,15 +1673,36 @@ mod tests {
 
         assert_write(&["clickhousectl", "cloud", "member", "list"], false);
         assert_write(
-            &["clickhousectl", "cloud", "member", "get", "user-1"],
+            &[
+                "clickhousectl",
+                "cloud",
+                "member",
+                "get",
+                "--user-id",
+                "user-1",
+            ],
             false,
         );
         assert_write(
-            &["clickhousectl", "cloud", "member", "update", "user-1"],
+            &[
+                "clickhousectl",
+                "cloud",
+                "member",
+                "update",
+                "--user-id",
+                "user-1",
+            ],
             true,
         );
         assert_write(
-            &["clickhousectl", "cloud", "member", "remove", "user-1"],
+            &[
+                "clickhousectl",
+                "cloud",
+                "member",
+                "remove",
+                "--user-id",
+                "user-1",
+            ],
             true,
         );
 
@@ -1646,6 +1713,7 @@ mod tests {
                 "cloud",
                 "invitation",
                 "get",
+                "--invitation-id",
                 "invitation-1",
             ],
             false,
@@ -1667,6 +1735,7 @@ mod tests {
                 "cloud",
                 "invitation",
                 "delete",
+                "--invitation-id",
                 "invitation-1",
             ],
             true,
@@ -1740,19 +1809,20 @@ mod tests {
         );
         assert_eq!(display_name.as_deref(), Some("production"));
 
-        let ByocCommands::Update { byoc_id, changes } = parse_byoc_command(&[
+        let ByocCommands::Update { byoc, changes } = parse_byoc_command(&[
             "clickhousectl",
             "cloud",
             "org",
             "byoc",
             "update",
+            "--byoc",
             "byoc-1",
             "--display-name",
             "renamed",
         ]) else {
             panic!("expected BYOC update");
         };
-        assert_eq!(byoc_id.id.as_deref(), Some("byoc-1"));
+        assert_eq!(byoc.byoc, "byoc-1");
         assert_eq!(changes.display_name.as_deref(), Some("renamed"));
         assert_eq!(changes.enable_private_link, None);
         assert!(changes.tags.is_empty());
@@ -1764,6 +1834,7 @@ mod tests {
                 "org",
                 "byoc",
                 "delete",
+                "--byoc",
                 "byoc-1",
                 "--org",
                 "org-1",
@@ -1781,16 +1852,17 @@ mod tests {
                 "org",
                 "byoc",
                 subcommand,
+                "--byoc",
                 "byoc-1",
             ]);
-            let byoc_id = match command {
-                ByocCommands::Get { byoc_id }
-                | ByocCommands::Progress { byoc_id }
-                | ByocCommands::PrivateEndpointConfig { byoc_id }
-                | ByocCommands::Tags { byoc_id } => byoc_id,
+            let byoc = match command {
+                ByocCommands::Get { byoc }
+                | ByocCommands::Progress { byoc }
+                | ByocCommands::PrivateEndpointConfig { byoc }
+                | ByocCommands::Tags { byoc } => byoc,
                 _ => panic!("expected BYOC {subcommand}"),
             };
-            assert_eq!(byoc_id.id.as_deref(), Some("byoc-1"));
+            assert_eq!(byoc.byoc, "byoc-1");
             assert_write(
                 &[
                     "clickhousectl",
@@ -1798,6 +1870,7 @@ mod tests {
                     "org",
                     "byoc",
                     subcommand,
+                    "--byoc",
                     "byoc-1",
                 ],
                 false,
@@ -1809,21 +1882,21 @@ mod tests {
                 "org",
                 "byoc",
                 subcommand,
-                "--name",
+                "--byoc",
                 "production",
             ]);
-            let (ByocCommands::Get { byoc_id }
-            | ByocCommands::Progress { byoc_id }
-            | ByocCommands::PrivateEndpointConfig { byoc_id }
-            | ByocCommands::Tags { byoc_id }) = command
+            let (ByocCommands::Get { byoc }
+            | ByocCommands::Progress { byoc }
+            | ByocCommands::PrivateEndpointConfig { byoc }
+            | ByocCommands::Tags { byoc }) = command
             else {
                 panic!("expected BYOC {subcommand}");
             };
-            assert_eq!(byoc_id.name.as_deref(), Some("production"));
+            assert_eq!(byoc.byoc, "production");
 
             let error = Cli::try_parse_from(["clickhousectl", "cloud", "org", "byoc", subcommand])
                 .err()
-                .expect("an ID or --name is required");
+                .expect("--byoc is required");
             assert_eq!(
                 error.kind(),
                 clap::error::ErrorKind::MissingRequiredArgument
@@ -2006,13 +2079,13 @@ mod tests {
 
     #[test]
     fn parses_byoc_update_change_flags() {
-        let ByocCommands::Update { byoc_id, changes } = parse_byoc_command(&[
+        let ByocCommands::Update { byoc, changes } = parse_byoc_command(&[
             "clickhousectl",
             "cloud",
             "org",
             "byoc",
             "update",
-            "--name",
+            "--byoc",
             "production",
             "--enable-private-link",
             "true",
@@ -2029,7 +2102,7 @@ mod tests {
         ]) else {
             panic!("expected BYOC update");
         };
-        assert_eq!(byoc_id.name.as_deref(), Some("production"));
+        assert_eq!(byoc.byoc, "production");
         assert_eq!(
             changes,
             ByocUpdateArgs {
@@ -2048,6 +2121,7 @@ mod tests {
                 "org",
                 "byoc",
                 "update",
+                "--byoc",
                 "byoc-1",
                 "--enable-private-link",
                 "false",
@@ -2058,10 +2132,17 @@ mod tests {
 
     #[test]
     fn byoc_update_requires_a_change_and_psc_subnet_requires_private_link() {
-        let error =
-            Cli::try_parse_from(["clickhousectl", "cloud", "org", "byoc", "update", "byoc-1"])
-                .err()
-                .expect("a change is required");
+        let error = Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "org",
+            "byoc",
+            "update",
+            "--byoc",
+            "byoc-1",
+        ])
+        .err()
+        .expect("a change is required");
         assert_eq!(
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
@@ -2073,6 +2154,7 @@ mod tests {
             "org",
             "byoc",
             "update",
+            "--byoc",
             "byoc-1",
             "--gcp-psc-subnet-id",
             "psc-nat",
@@ -2090,6 +2172,7 @@ mod tests {
             "org",
             "byoc",
             "update",
+            "--byoc",
             "byoc-1",
             "--enable-private-link",
             "yes",
@@ -2124,13 +2207,21 @@ mod tests {
 
         assert_write(&["clickhousectl", "cloud", "org", "role", "list"], false);
         assert_write(
-            &["clickhousectl", "cloud", "org", "role", "get", "role-1"],
+            &[
+                "clickhousectl",
+                "cloud",
+                "org",
+                "role",
+                "get",
+                "--role",
+                "role-1",
+            ],
             false,
         );
         for verb in ["create", "update", "delete"] {
             let mut args = vec!["clickhousectl", "cloud", "org", "role", verb];
             if verb != "create" {
-                args.push("role-1");
+                args.extend(["--role", "role-1"]);
             }
             if verb != "delete" {
                 args.extend(["--file", "role.json"]);
@@ -2142,20 +2233,37 @@ mod tests {
     #[test]
     fn new_beta_commands_classify_reads_and_writes() {
         for (args, expected) in [
-            (&["org", "byoc", "access", "get", "byoc-1"][..], false),
+            (
+                &["org", "byoc", "access", "get", "--byoc", "byoc-1"][..],
+                false,
+            ),
             (
                 &[
-                    "org", "byoc", "access", "update", "byoc-1", "--mode", "never",
+                    "org", "byoc", "access", "update", "--byoc", "byoc-1", "--mode", "never",
                 ][..],
                 true,
             ),
             (&["org", "preview", "list"][..], false),
             (
-                &["org", "preview", "update", "p-1", "--enabled", "true"][..],
+                &[
+                    "org",
+                    "preview",
+                    "update",
+                    "--preview-id",
+                    "p-1",
+                    "--enabled",
+                    "true",
+                ][..],
                 true,
             ),
             (
-                &["member", "notification-settings", "list", "user-1"][..],
+                &[
+                    "member",
+                    "notification-settings",
+                    "list",
+                    "--user-id",
+                    "user-1",
+                ][..],
                 false,
             ),
             (
@@ -2163,6 +2271,7 @@ mod tests {
                     "member",
                     "notification-settings",
                     "update",
+                    "--user-id",
                     "user-1",
                     "--file",
                     "-",
@@ -2201,7 +2310,7 @@ mod tests {
     #[test]
     fn byoc_access_update_requires_window_start_and_duration() {
         assert_eq!(
-            parse_byoc_access(&["byoc-1", "--mode", "always"]).unwrap(),
+            parse_byoc_access(&["--byoc", "byoc-1", "--mode", "always"]).unwrap(),
             ByocAccessArgs {
                 mode: ByocAccessMode::Always,
                 start: None,
@@ -2210,7 +2319,7 @@ mod tests {
         );
         assert_eq!(
             parse_byoc_access(&[
-                "--name",
+                "--byoc",
                 "production",
                 "--mode",
                 "window",
@@ -2227,16 +2336,17 @@ mod tests {
             }
         );
         for extra in [
-            &["byoc-1", "--mode", "window"][..],
+            &["--byoc", "byoc-1", "--mode", "window"][..],
             &[
+                "--byoc",
                 "byoc-1",
                 "--mode",
                 "window",
                 "--start",
                 "2026-11-10T09:00:00Z",
             ][..],
-            &["byoc-1", "--mode", "window", "--duration", "60"][..],
-            &["byoc-1"][..],
+            &["--byoc", "byoc-1", "--mode", "window", "--duration", "60"][..],
+            &["--byoc", "byoc-1"][..],
         ] {
             let error = parse_byoc_access(extra).unwrap_err();
             assert_eq!(
@@ -2246,6 +2356,7 @@ mod tests {
             );
         }
         let error = parse_byoc_access(&[
+            "--byoc",
             "byoc-1",
             "--mode",
             "window",
@@ -2276,6 +2387,7 @@ mod tests {
                 "org",
                 "preview",
                 "update",
+                "--preview-id",
                 "preview-1",
                 "--enabled",
                 value,
@@ -2286,7 +2398,10 @@ mod tests {
             assert_eq!(preview_id, "preview-1");
             assert_eq!(enabled, expected);
         }
-        for extra in [&["preview-1"][..], &["preview-1", "--enabled"][..]] {
+        for extra in [
+            &["--preview-id", "preview-1"][..],
+            &["--preview-id", "preview-1", "--enabled"][..],
+        ] {
             let error = Cli::try_parse_from(
                 ["clickhousectl", "cloud", "org", "preview", "update"]
                     .into_iter()
@@ -2310,7 +2425,7 @@ mod tests {
         let CloudCommands::Member {
             command:
                 MemberCommands::NotificationSettings {
-                    command: NotificationSettingsCommands::List { user_id, page },
+                    command: NotificationSettingsCommands::List { member, page },
                 },
         } = parse_cloud_command(&[
             "clickhousectl",
@@ -2324,13 +2439,13 @@ mod tests {
         else {
             panic!("expected notification-settings list");
         };
-        assert_eq!(user_id.email.as_deref(), Some("dev@example.com"));
+        assert_eq!(member.email.as_deref(), Some("dev@example.com"));
         assert_eq!(page, NotificationSettingsListArgs::default());
 
         let CloudCommands::Member {
             command:
                 MemberCommands::NotificationSettings {
-                    command: NotificationSettingsCommands::List { user_id, page },
+                    command: NotificationSettingsCommands::List { member, page },
                 },
         } = parse_cloud_command(&[
             "clickhousectl",
@@ -2338,6 +2453,7 @@ mod tests {
             "member",
             "notification-settings",
             "list",
+            "--user-id",
             "user-1",
             "--limit",
             "250",
@@ -2353,7 +2469,7 @@ mod tests {
         else {
             panic!("expected notification-settings list");
         };
-        assert_eq!(user_id.id.as_deref(), Some("user-1"));
+        assert_eq!(member.user_id.as_deref(), Some("user-1"));
         assert_eq!(
             page,
             NotificationSettingsListArgs {
@@ -2376,6 +2492,7 @@ mod tests {
                 "member",
                 "notification-settings",
                 "update",
+                "--user-id",
                 "user-1",
             ]
             .into_iter()
@@ -2523,6 +2640,107 @@ mod tests {
                     bad[3],
                 ])
                 .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn named_org_resources_require_one_id_or_name_flag() {
+        use clap::error::ErrorKind;
+        let cases: &[(&[&str], &str, &[&str])] = &[
+            (&["org", "role", "get"], "--role", &[]),
+            (
+                &["org", "role", "update"],
+                "--role",
+                &["--file", "role.json"],
+            ),
+            (&["org", "role", "delete"], "--role", &[]),
+            (&["org", "byoc", "get"], "--byoc", &[]),
+            (&["org", "byoc", "progress"], "--byoc", &[]),
+            (&["org", "byoc", "private-endpoint-config"], "--byoc", &[]),
+            (&["org", "byoc", "tags"], "--byoc", &[]),
+            (
+                &["org", "byoc", "update"],
+                "--byoc",
+                &["--new-name", "renamed"],
+            ),
+            (&["org", "byoc", "delete"], "--byoc", &[]),
+            (&["org", "byoc", "enrollment-token"], "--byoc", &[]),
+            (&["org", "byoc", "access", "get"], "--byoc", &[]),
+            (
+                &["org", "byoc", "access", "update"],
+                "--byoc",
+                &["--mode", "never"],
+            ),
+        ];
+        for (prefix, flag, suffix) in cases {
+            let parse = |selector: &[&str]| {
+                Cli::try_parse_from(
+                    ["chctl", "cloud"]
+                        .into_iter()
+                        .chain(prefix.iter().copied())
+                        .chain(selector.iter().copied())
+                        .chain(suffix.iter().copied()),
+                )
+            };
+            for value in ["00000000-0000-4000-8000-000000000001", "Exact Name"] {
+                assert!(parse(&[flag, value]).is_ok(), "{prefix:?} {value}");
+            }
+            assert_eq!(
+                parse(&[]).err().unwrap().kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{prefix:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn member_and_invitation_selectors_take_exactly_one_of_id_or_email() {
+        use clap::error::ErrorKind;
+        let cases: &[(&[&str], &str, &[&str])] = &[
+            (&["member", "get"], "--user-id", &[]),
+            (&["member", "update"], "--user-id", &[]),
+            (&["member", "remove"], "--user-id", &[]),
+            (
+                &["member", "notification-settings", "list"],
+                "--user-id",
+                &[],
+            ),
+            (
+                &["member", "notification-settings", "update"],
+                "--user-id",
+                &["--file", "-"],
+            ),
+            (&["invitation", "get"], "--invitation-id", &[]),
+            (&["invitation", "delete"], "--invitation-id", &[]),
+        ];
+        for (prefix, id_flag, suffix) in cases {
+            let parse = |selector: &[&str]| {
+                Cli::try_parse_from(
+                    ["chctl", "cloud"]
+                        .into_iter()
+                        .chain(prefix.iter().copied())
+                        .chain(selector.iter().copied())
+                        .chain(suffix.iter().copied()),
+                )
+            };
+            assert!(parse(&[id_flag, "opaque-id"]).is_ok(), "{prefix:?}");
+            assert!(
+                parse(&["--email", "Person@example.com"]).is_ok(),
+                "{prefix:?}"
+            );
+            assert_eq!(
+                parse(&[]).err().unwrap().kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{prefix:?}"
+            );
+            assert_eq!(
+                parse(&[id_flag, "opaque-id", "--email", "Person@example.com"])
+                    .err()
+                    .unwrap()
+                    .kind(),
+                ErrorKind::ArgumentConflict,
+                "{prefix:?}"
             );
         }
     }

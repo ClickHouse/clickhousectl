@@ -124,7 +124,7 @@ async fn key_create_human_output_shows_the_secret_and_warns_about_deny_all() {
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.starts_with("Warning: "), "{stderr}");
     assert!(
-        stderr.contains("`cloud key update <resource-id> --ip-allow <IP_OR_CIDR>`"),
+        stderr.contains("`cloud key update --key <id> --ip-allow <IP_OR_CIDR>`"),
         "{stderr}"
     );
 }
@@ -237,7 +237,8 @@ async fn invoke_key_update(server: &MockServer, flags: &[&str]) -> std::process:
             "--json",
             "key",
             "update",
-            "key-1",
+            "--key",
+            UPDATE_KEY_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ])
@@ -283,9 +284,9 @@ async fn key_update_passes_every_flag_to_the_exact_body() {
     for (flags, expected) in cases {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path(
-                "/v1/organizations/a0000000-0000-4000-8000-000000000001/keys/key-1",
-            ))
+            .and(path(format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/keys/{UPDATE_KEY_ID}"
+            )))
             .and(wiremock::matchers::basic_auth(
                 "expiry-test-key",
                 "expiry-test-secret",
@@ -307,6 +308,8 @@ async fn key_update_passes_every_flag_to_the_exact_body() {
 
 const API_KEYS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/keys";
 const KEY_PAGE_CURSOR: &str = "opaque +/&?=雪";
+/// A management key ID, so `--key` sends it as is without listing keys.
+const UPDATE_KEY_ID: &str = "cccccccc-dddd-4eee-8fff-000000000001";
 const PAGED_KEY_ID: &str = "11111111-2222-3333-4444-555555555555";
 const OTHER_PAGED_KEY_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
@@ -472,7 +475,7 @@ async fn key_pagination_name_lookup_finds_later_match_and_rejects_cross_page_amb
             &[
                 "key",
                 command,
-                "--name",
+                "--key",
                 "target",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
@@ -484,7 +487,9 @@ async fn key_pagination_name_lookup_finds_later_match_and_rejects_cross_page_amb
             let error = cloud_runtime_error(&output);
             let message = error["message"].as_str().unwrap();
             assert!(message.contains("'target'"), "{message}");
-            assert_eq!(digits(message), "2", "{message}");
+            for identifier in ["--key", PAGED_KEY_ID, OTHER_PAGED_KEY_ID] {
+                assert!(message.contains(identifier), "{message}");
+            }
         } else {
             assert_success(&output);
             assert_eq!(
@@ -528,7 +533,7 @@ async fn key_pagination_later_page_errors_prevent_partial_output_and_name_resolu
             vec![
                 "key",
                 "get",
-                "--name",
+                "--key",
                 "target",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",

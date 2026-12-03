@@ -271,8 +271,9 @@ CONTEXT FOR AGENTS:
     /// Manage organization members
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  User IDs come from `cloud member list`; role IDs from `cloud member list --json`
-  or `cloud org role list`. `update` replaces the member's whole role set.
+  Select a member with --user-id (from `cloud member list`) or its exact --email.
+  Role IDs come from `cloud member list --json` or `cloud org role list`.
+  `update` replaces the member's whole role set.
   `remove` takes effect immediately with no confirmation.
   Next: `cloud invitation create --email ...` to add someone who is not yet a member.")]
     Member {
@@ -296,7 +297,7 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Audit log of org and service changes. `activity list` without --from-date covers the last 7 days;
   pass an earlier --from-date for older entries.
-  Activity IDs for `activity get` come from `activity list`.")]
+  Activity IDs for `activity get --activity-id` come from `activity list`.")]
     Activity {
         #[command(subcommand)]
         command: ActivityCommands,
@@ -454,6 +455,7 @@ pub(crate) mod tests {
     const SELECTOR_FLAGS: &[&str] = &[
         "activity-id",
         "backup-id",
+        "email",
         "endpoint-id",
         "invitation-id",
         "jwt-provider",
@@ -470,6 +472,8 @@ pub(crate) mod tests {
     const NOT_SELECTORS: &[(&str, &str)] = &[
         // Repeatable KEY=VALUE pairs to set, not the setting to read.
         ("cloud clickhouse settings set", "setting"),
+        // The address to invite, not an existing invitation.
+        ("cloud invitation create", "email"),
     ];
 
     fn is_selector(arg: &clap::Arg) -> bool {
@@ -553,14 +557,7 @@ pub(crate) mod tests {
     /// Command paths (below `cloud`) that still take positional selectors.
     /// TODO(#1510): delete each entry as its domain moves to flag selectors; only
     /// `clickhouse client`'s trailing native arguments stay.
-    const POSITIONALS_NOT_YET_MIGRATED: &[&str] = &[
-        "activity",
-        "clickhouse",
-        "invitation",
-        "key",
-        "member",
-        "org",
-    ];
+    const POSITIONALS_NOT_YET_MIGRATED: &[&str] = &["clickhouse"];
 
     #[test]
     fn no_cloud_command_takes_a_positional_argument() {
@@ -606,10 +603,10 @@ pub(crate) mod tests {
                 "svc-1",
             ],
             &["clickhouse", "settings", "get", "svc-1", "setting"],
-            &["member", "get", "user-1"],
-            &["invitation", "get", "invite-1"],
-            &["key", "get", "key-1"],
-            &["activity", "get", "activity-1"],
+            &["member", "get", "--user-id", "user-1"],
+            &["invitation", "get", "--email", "invitee@example.com"],
+            &["key", "get", "--key", "key-1"],
+            &["activity", "get", "--activity-id", "activity-1"],
             &[
                 "backup",
                 "get",
@@ -670,7 +667,7 @@ pub(crate) mod tests {
             ],
             &["org", "prometheus"],
             &["org", "prometheus", "discovery"],
-            &["org", "role", "get", "role-1"],
+            &["org", "role", "get", "--role", "role-1"],
             &["org", "list"],
             &["auth", "status"],
             &[
@@ -802,11 +799,11 @@ pub(crate) mod tests {
             (&["org", "prometheus"], false),
             (&["org", "prometheus", "discovery"], false),
             (&["org", "quota", "list"], false),
-            (&["org", "quota", "get", "q-1"], false),
+            (&["org", "quota", "get", "--quota", "q-1"], false),
             (&["org", "role", "list"], false),
             (&["org", "update", "--new-name", "renamed"], true),
-            (&["org", "role", "delete", "role-1"], true),
-            (&["org", "byoc", "delete", "byoc-1"], true),
+            (&["org", "role", "delete", "--role", "role-1"], true),
+            (&["org", "byoc", "delete", "--byoc", "byoc-1"], true),
             (&["clickhouse", "list"], false),
             (
                 &["clickhouse", "query", "svc-1", "--query", "SELECT 1"],
@@ -824,14 +821,27 @@ pub(crate) mod tests {
                 true,
             ),
             (&["member", "list"], false),
-            (&["member", "update", "user-1", "--role-id", "role-1"], true),
+            (
+                &[
+                    "member",
+                    "update",
+                    "--user-id",
+                    "user-1",
+                    "--role-id",
+                    "role-1",
+                ],
+                true,
+            ),
             (&["invitation", "list"], false),
-            (&["invitation", "delete", "inv-1"], true),
+            (&["invitation", "delete", "--invitation-id", "inv-1"], true),
             (&["key", "list"], false),
-            (&["key", "get", "key-1"], false),
+            (&["key", "get", "--key", "key-1"], false),
             (&["key", "create", "--name", "k"], true),
-            (&["key", "update", "key-1", "--new-name", "new"], true),
-            (&["key", "delete", "key-1"], true),
+            (
+                &["key", "update", "--key", "key-1", "--new-name", "new"],
+                true,
+            ),
+            (&["key", "delete", "--key", "key-1"], true),
             (&["udf", "list"], false),
             (&["udf", "delete", "--udf", "my_udf"], true),
             (&["query-api-endpoint", "list"], false),
@@ -842,7 +852,7 @@ pub(crate) mod tests {
             (&["saved-query", "list"], false),
             (&["saved-query", "delete", "--saved-query", "q-1"], true),
             (&["activity", "list"], false),
-            (&["activity", "get", "act-1"], false),
+            (&["activity", "get", "--activity-id", "act-1"], false),
             (&["postgres", "list"], false),
             (&["postgres", "get", "--postgres", "pg-1"], false),
             (&["postgres", "certs", "get", "--postgres", "pg-1"], false),

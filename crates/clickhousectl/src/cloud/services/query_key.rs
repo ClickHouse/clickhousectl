@@ -194,7 +194,7 @@ pub(crate) fn bound_caller_key_rejected_error(
          service {service_id}, yet the Query API still rejected it after waiting {}s. Nothing \
          was changed. Likely causes: the endpoint's roles or allowed origins, the key's IP \
          access list not covering this machine, or the key's role. Inspect the endpoint \
-         with\n  {inspect}\nand the key with\n  clickhousectl cloud key get {caller_uuid} \
+         with\n  {inspect}\nand the key with\n  clickhousectl cloud key get --key {caller_uuid} \
          --org {org_id}",
         waited.as_secs()
     );
@@ -392,12 +392,12 @@ fn legacy_query_key_notice(record: &serde_json::Value, service_id: &str, org_id:
             .unwrap_or_default();
         return format!(
             "{prefix} find it{name} with\n  clickhousectl cloud key list --org {org_id}\nand \
-             delete it with `clickhousectl cloud key delete <id> --org {org_id}`."
+             delete it with `clickhousectl cloud key delete --key <id> --org {org_id}`."
         );
     }
     let commands: String = api_key_ids
         .iter()
-        .map(|id| format!("\n  clickhousectl cloud key delete {id} --org {org_id}"))
+        .map(|id| format!("\n  clickhousectl cloud key delete --key {id} --org {org_id}"))
         .collect();
     format!("{prefix} delete it with{commands}")
 }
@@ -741,7 +741,7 @@ mod tests {
             "key-uuid-1",
             "after waiting 120s",
             "cloud clickhouse query-endpoint get svc-1 --org org-1",
-            "cloud key get key-uuid-1 --org org-1",
+            "cloud key get --key key-uuid-1 --org org-1",
         ] {
             assert!(
                 error.message.contains(needle),
@@ -825,7 +825,7 @@ mod tests {
         let notice = legacy_query_key_notice(&record, "svc-1", "org-now");
         assert!(notice.contains("svc-1"), "{notice}");
         for id in ["key-active", "key-retired"] {
-            let command = format!("clickhousectl cloud key delete {id} --org org-stored");
+            let command = format!("clickhousectl cloud key delete --key {id} --org org-stored");
             assert_eq!(notice.matches(&command).count(), 1, "{id}: {notice}");
         }
         assert!(!notice.contains("query-key-secret"), "{notice}");

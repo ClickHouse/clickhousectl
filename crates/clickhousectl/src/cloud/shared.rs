@@ -192,6 +192,7 @@ pub(super) fn select_named_id_or<'a, I: std::fmt::Display>(
 
 // TODO(#1510): remove once every domain uses flag selectors
 #[derive(Clone, Copy)]
+#[allow(dead_code)] // TODO(#1510): the organization domain no longer names keys, roles or BYOC.
 pub(super) enum NamedResource {
     Service,
     #[allow(dead_code)] // TODO(#1510): unused since postgres moved to --postgres.
@@ -287,6 +288,7 @@ impl SourceSelector {
     }
 }
 
+#[allow(dead_code)] // TODO(#1510): members and invitations use their own selectors.
 impl EmailSelector {
     pub(super) async fn resolve_member(&self, client: &CloudClient) -> CloudResult<String> {
         let email = match (&self.id, &self.email) {
@@ -734,17 +736,6 @@ mod selector_tests {
                 &["--weekday", "1", "--start-hour", "0"],
             ),
             (&["clickhouse", "upgrade-window", "delete"], &[]),
-            (&["key", "get"], &[]),
-            (&["key", "update"], &["--new-name", "replacement"]),
-            (&["key", "delete"], &[]),
-            (&["org", "role", "get"], &[]),
-            (&["org", "role", "update"], &["--file", "role.json"]),
-            (&["org", "role", "delete"], &[]),
-            (
-                &["org", "byoc", "update"],
-                &["--display-name", "replacement"],
-            ),
-            (&["org", "byoc", "delete"], &[]),
         ];
         for (prefix, suffix) in cases {
             let parse = |selector: &[&str]| {
@@ -905,35 +896,6 @@ mod selector_tests {
 mod scoped_selector_tests {
     use crate::cli::Cli;
     use clap::Parser;
-
-    #[test]
-    fn email_selectors_are_required_exclusive_and_never_use_display_names() {
-        for prefix in [
-            vec!["member", "get"],
-            vec!["member", "update"],
-            vec!["member", "remove"],
-            vec!["invitation", "get"],
-            vec!["invitation", "delete"],
-        ] {
-            let parse = |selection: &[&str]| {
-                Cli::try_parse_from(
-                    ["chctl", "cloud"]
-                        .into_iter()
-                        .chain(prefix.iter().copied())
-                        .chain(selection.iter().copied()),
-                )
-            };
-            assert!(parse(&["opaque-id"]).is_ok());
-            assert!(parse(&["--email", "Person@example.com"]).is_ok());
-            for selection in [
-                vec![],
-                vec!["id", "--email", "Person@example.com"],
-                vec!["--name", "Person"],
-            ] {
-                assert!(parse(&selection).is_err());
-            }
-        }
-    }
 
     #[test]
     fn settings_keep_both_keys_across_options_and_reject_incomplete_forms() {

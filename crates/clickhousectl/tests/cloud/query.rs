@@ -781,7 +781,7 @@ async fn a_stored_query_key_record_is_ignored_dropped_and_reported() {
     for id in ["stored-api-key-uuid", "retired-api-key-uuid"] {
         assert!(
             stderr.contains(&format!(
-                "clickhousectl cloud key delete {id} --org a0000000-0000-4000-8000-000000000001"
+                "clickhousectl cloud key delete --key {id} --org a0000000-0000-4000-8000-000000000001"
             )),
             "{stderr}"
         );
