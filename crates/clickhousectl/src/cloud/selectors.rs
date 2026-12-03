@@ -13,7 +13,9 @@
 //!
 //! No service is ever auto-detected: without the flag or a pin, resolution fails.
 
-use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
+use crate::cloud::client::{
+    CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope, name_not_found,
+};
 use crate::cloud::context::PinSlot;
 use clap::builder::NonEmptyStringValueParser;
 use std::fmt::Display;
@@ -74,15 +76,38 @@ impl ResourceFlag {
 
     /// Select `name` from the complete list of `(name, id)` records in `scope`;
     /// duplicates name every match and tell the user to pass its ID to this flag.
+    /// An incomplete list could hide a duplicate, so callers pass every page.
     pub(crate) fn select<'a, I: Display>(
         &self,
         scope: Scope<'_>,
         name: &str,
         records: impl IntoIterator<Item = (Option<&'a str>, Option<I>)>,
     ) -> CloudResult<String> {
-        crate::cloud::shared::select_named_id_or(self.kind, scope, name, records, |ids| {
-            format!("pass its ID to --{}: {}", self.flag, ids.join(", "))
-        })
+        let noun = self.kind.noun();
+        let mut matches = Vec::new();
+        for (candidate, id) in records {
+            let candidate = candidate.ok_or_else(|| {
+                CloudError::new(format!(
+                    "cannot resolve {noun}: list contains an entry without a name or email"
+                ))
+            })?;
+            if candidate == name {
+                let id = id
+                    .map(|id| id.to_string())
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| CloudError::new(format!("matching {noun} has no usable ID")))?;
+                matches.push(id);
+            }
+        }
+        match matches.len() {
+            0 => Err(name_not_found(self.kind, scope, name)),
+            1 => Ok(matches.remove(0)),
+            count => Err(CloudError::new(format!(
+                "found {count} {noun} resources matching '{name}'; pass its ID to --{}: {}",
+                self.flag,
+                matches.join(", ")
+            ))),
+        }
     }
 
     /// `value` itself when it has this resource's ID shape, else the ID of the one
@@ -361,6 +386,45 @@ mod tests {
         let ambiguous = QUERY.resolve(scope, "twice", listed).await.unwrap_err();
         for identifier in ["--saved-query", PINNED, FLAGGED] {
             assert!(ambiguous.message.contains(identifier), "{ambiguous}");
+        }
+    }
+
+    #[test]
+    fn select_rejects_incomplete_or_ambiguous_collections() {
+        let select = |rows: Vec<(Option<&str>, Option<&str>)>| {
+            CLICKHOUSE.select(Scope::Organization("org-1"), "analytics", rows)
+        };
+        let rows = vec![
+            (Some("Analytics"), Some("id-1")),
+            (Some("analytics"), Some("opaque-id")),
+        ];
+        assert_eq!(select(rows).unwrap(), "opaque-id");
+        for (rows, missing) in [
+            (vec![], true),
+            (vec![(Some("other"), Some("id"))], true),
+            (vec![(Some("analytics"), None)], false),
+            (vec![(Some("analytics"), Some(" "))], false),
+            (vec![(None, Some("id"))], false),
+            (
+                vec![
+                    (Some("analytics"), Some("one")),
+                    (Some("analytics"), Some("two")),
+                ],
+                false,
+            ),
+        ] {
+            let error = select(rows).unwrap_err();
+            let detail = error.details.as_deref();
+            assert_eq!(
+                detail.map(|detail| detail.code),
+                missing.then_some(crate::cloud::output::CloudErrorCode::ResourceNotFound)
+            );
+            if missing {
+                assert_eq!(
+                    detail.unwrap().command.as_deref(),
+                    Some("clickhousectl cloud clickhouse list --org org-1")
+                );
+            }
         }
     }
 

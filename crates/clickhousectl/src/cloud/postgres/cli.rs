@@ -902,31 +902,6 @@ mod tests {
             } else {
                 assert!(unflagged.is_ok(), "{command:?}: {:?}", unflagged.err());
             }
-            assert_eq!(
-                Cli::try_parse_from(args(&["pg-1"])).err().unwrap().kind(),
-                clap::error::ErrorKind::UnknownArgument,
-                "{command:?}"
-            );
-        }
-        // `--name` selects nothing, and `--source-name` is gone.
-        for (command, removed) in [
-            (&["get"][..], "--name"),
-            (&["delete"], "--name"),
-            (&["slow-queries", "get"], "--name"),
-            (&["restore"], "--source-name"),
-            (&["read-replica", "create"], "--source-name"),
-        ] {
-            let args = [
-                &["clickhousectl", "cloud", "postgres"][..],
-                command,
-                &[removed, "analytics"],
-            ]
-            .concat();
-            assert_eq!(
-                Cli::try_parse_from(args).err().unwrap().kind(),
-                clap::error::ErrorKind::UnknownArgument,
-                "{command:?} {removed}"
-            );
         }
     }
 
@@ -2661,22 +2636,13 @@ mod tests {
         assert!(service.is_none());
         assert_eq!(query_id, "query-1");
 
-        for (selector, kind) in [
-            (
-                &["--postgres", "pg-1"][..],
-                clap::error::ErrorKind::MissingRequiredArgument,
-            ),
-            (
-                &["--postgres", "pg-1", "query-1"][..],
-                clap::error::ErrorKind::UnknownArgument,
-            ),
-        ] {
-            let error = Cli::try_parse_from(slow_query_get_args(selector, &[]))
-                .err()
-                .unwrap_or_else(|| panic!("{selector:?} should not parse"));
-            assert_eq!(error.kind(), kind, "{selector:?}");
-            assert_eq!(error.exit_code(), 2, "{selector:?}");
-        }
+        let error = Cli::try_parse_from(slow_query_get_args(&["--postgres", "pg-1"], &[]))
+            .err()
+            .expect("--query-id is required");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]

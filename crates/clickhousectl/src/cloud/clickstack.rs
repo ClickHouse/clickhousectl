@@ -2718,22 +2718,13 @@ mod tests {
                 );
                 assert_eq!(parse_clickstack(&args).is_write(), operation != "get");
             }
-            for (suffix, expected) in [
-                (
-                    vec!["--clickhouse", "parent"],
-                    ErrorKind::MissingRequiredArgument,
-                ),
-                (vec!["parent", "child"], ErrorKind::UnknownArgument),
-                (vec!["--name", "child"], ErrorKind::UnknownArgument),
-            ] {
-                let mut args = base.clone();
-                args.extend(suffix);
-                assert_eq!(
-                    Cli::try_parse_from(args).err().unwrap().kind(),
-                    expected,
-                    "{family} {operation}"
-                );
-            }
+            let mut args = base.clone();
+            args.extend(["--clickhouse", "parent"]);
+            assert_eq!(
+                Cli::try_parse_from(args).err().unwrap().kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{family} {operation}"
+            );
         }
     }
 

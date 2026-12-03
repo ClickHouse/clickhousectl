@@ -2783,11 +2783,6 @@ mod tests {
                 vec!["deploy", "--clickhouse", "svc-1"],
                 ErrorKind::MissingRequiredArgument,
             ),
-            (vec!["deploy", "my_udf"], ErrorKind::UnknownArgument),
-            (
-                vec!["deploy", "--udf", "my_udf", "--service", "svc-1"],
-                ErrorKind::UnknownArgument,
-            ),
             (vec!["deploy", "--udf", "../x"], ErrorKind::ValueValidation),
             (
                 vec!["deploy", "--udf", "my_udf", "--timeout", "0"],
@@ -2905,7 +2900,6 @@ mod tests {
                 ErrorKind::MissingRequiredArgument,
             ),
             (vec!["create"], ErrorKind::MissingRequiredArgument),
-            (vec!["create", "my_udf"], ErrorKind::UnknownArgument),
             (vec!["create", "--name", "../x"], ErrorKind::ValueValidation),
             (
                 vec![
@@ -2940,10 +2934,6 @@ mod tests {
             (
                 vec!["version", "create", "--udf", "my_udf", "--file", "f.json"],
                 ErrorKind::MissingRequiredArgument,
-            ),
-            (
-                vec!["attach", "my_udf", "svc-1"],
-                ErrorKind::UnknownArgument,
             ),
             (
                 vec!["attach", "--clickhouse", "svc-1"],

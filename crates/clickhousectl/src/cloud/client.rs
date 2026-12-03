@@ -467,29 +467,6 @@ impl ResourceKind {
         }
     }
 
-    /// Whether this kind's commands take the parent service as `--clickhouse` (#1510).
-    // TODO(#1510): delete once every service-scoped domain uses flag selectors.
-    const fn selects_service_by_flag(self) -> bool {
-        matches!(
-            self,
-            Self::Backup
-                | Self::Snapshot
-                | Self::SavedQuery
-                | Self::ClickStackSource
-                | Self::ClickStackRole
-                | Self::ClickStackDashboard
-                | Self::ClickStackAlert
-                | Self::ClickStackWebhook
-                | Self::ClickStackSavedSearch
-                | Self::ClickStackApp
-                | Self::QueryApiEndpoint
-                | Self::ClickPipe
-                | Self::ReversePrivateEndpoint
-                | Self::ClickHouseSetting
-                | Self::JwtProvider
-        )
-    }
-
     pub fn list_command(self, scope: Scope<'_>) -> String {
         let base = self.list_base();
         match scope {
@@ -498,11 +475,9 @@ impl ResourceKind {
             _ if self == Self::Organization => base.to_string(),
             Scope::Account => base.to_string(),
             Scope::Organization(org_id) => format!("{base} --org {org_id}"),
-            Scope::Service { org_id, service_id } if self.selects_service_by_flag() => {
-                format!("{base} --clickhouse {service_id} --org {org_id}")
-            }
+            // Every service-scoped kind is a child of a ClickHouse service.
             Scope::Service { org_id, service_id } => {
-                format!("{base} {service_id} --org {org_id}")
+                format!("{base} --clickhouse {service_id} --org {org_id}")
             }
         }
     }

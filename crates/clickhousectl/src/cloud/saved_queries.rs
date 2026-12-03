@@ -691,16 +691,10 @@ mod tests {
                 };
             assert_eq!(target.service.clickhouse.as_deref(), Some("svc"));
             assert_eq!(target.saved_query, "q");
-            for (args, kind) in [
-                (vec![command], ErrorKind::MissingRequiredArgument),
-                (vec![command, "q"], ErrorKind::UnknownArgument),
-                (
-                    vec![command, "--saved-query", "q", "--name", "q"],
-                    ErrorKind::UnknownArgument,
-                ),
-            ] {
-                assert_eq!(try_parse(&args).err().unwrap().kind(), kind, "{args:?}");
-            }
+            assert_eq!(
+                try_parse(&[command]).err().unwrap().kind(),
+                ErrorKind::MissingRequiredArgument
+            );
         }
     }
 

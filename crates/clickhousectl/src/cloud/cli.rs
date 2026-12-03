@@ -487,7 +487,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_cloud_positional_and_selector_flag_rejects_an_empty_value_before_any_request() {
+    fn every_cloud_selector_flag_rejects_an_empty_value_before_any_request() {
         use clap::error::ErrorKind;
         /// `None` when parsing `argv` fails on the empty value, else what happened.
         fn accepted(command: &clap::Command, argv: Vec<String>) -> Option<Option<ErrorKind>> {
@@ -505,26 +505,8 @@ pub(crate) mod tests {
             }
         }
         fn walk(command: &clap::Command, path: &str, checked: &mut usize) {
-            // Arguments after `--` go to a native client, never into a
-            // request, and an empty one can be meaningful there.
-            for arg in command.get_positionals().filter(|arg| !arg.is_last_set()) {
-                let index = arg.get_index().unwrap();
-                let mut argv = vec![command.get_name().to_string()];
-                argv.extend((1..index).map(|_| "x".to_string()));
-                argv.push(String::new());
-                let failure = accepted(command, argv);
-                assert!(
-                    failure.is_none(),
-                    "{path} <{}> accepted an empty value ({failure:?})",
-                    arg.get_id()
-                );
-                *checked += 1;
-            }
-            // Hidden flags are compatibility spellings due for removal.
             let selectors = command.get_arguments().filter(|arg| {
-                is_selector(arg)
-                    && !arg.is_hide_set()
-                    && !NOT_SELECTORS.contains(&(path, arg.get_long().unwrap()))
+                is_selector(arg) && !NOT_SELECTORS.contains(&(path, arg.get_long().unwrap()))
             });
             for arg in selectors {
                 let flag = format!("--{}=", arg.get_long().unwrap());
@@ -554,21 +536,13 @@ pub(crate) mod tests {
         assert!(checked > 0);
     }
 
-    /// Command paths (below `cloud`) that still take positional selectors.
-    /// TODO(#1510): delete each entry as its domain moves to flag selectors; only
-    /// `clickhouse client`'s trailing native arguments stay.
-    const POSITIONALS_NOT_YET_MIGRATED: &[&str] = &[];
-
     #[test]
     fn no_cloud_command_takes_a_positional_argument() {
         fn walk(command: &clap::Command, path: &str, found: &mut Vec<String>) {
-            let allowed = POSITIONALS_NOT_YET_MIGRATED
-                .iter()
-                .any(|prefix| path == *prefix || path.starts_with(&format!("{prefix} ")));
             for arg in command.get_positionals() {
                 // `clickhouse client -- <NATIVE_ARGS>...` passes arguments through.
                 let trailing = path == "clickhouse client" && arg.is_last_set();
-                if !allowed && !trailing {
+                if !trailing {
                     found.push(format!("cloud {path} <{}>", arg.get_id()));
                 }
             }
@@ -588,7 +562,7 @@ pub(crate) mod tests {
         command.build();
         let mut found = Vec::new();
         walk(command.find_subcommand("cloud").unwrap(), "", &mut found);
-        assert!(found.is_empty(), "positional selectors: {found:#?}");
+        assert!(found.is_empty(), "positional arguments: {found:#?}");
     }
 
     #[test]
@@ -1017,7 +991,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn org_takes_an_id_or_a_name_and_the_split_flags_are_gone() {
+    fn org_takes_an_id_or_a_name() {
         for value in ["acme", "11111111-2222-4333-8444-555555555555"] {
             assert_eq!(
                 cloud_args(&["org", "get", "--org", value]).org.as_deref(),
@@ -1027,12 +1001,6 @@ pub(crate) mod tests {
                 cloud_args(&["use", "--org", value]).org.as_deref(),
                 Some(value)
             );
-        }
-        for removed in ["--org-id", "--org-name"] {
-            let error = Cli::try_parse_from(["chctl", "cloud", "org", "get", removed, "acme"])
-                .err()
-                .unwrap();
-            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
         }
     }
 

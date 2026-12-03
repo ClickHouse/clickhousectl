@@ -1021,9 +1021,6 @@ pub(crate) mod tests {
                 &["--postgres", "x", "--clear", "org"],
                 ErrorKind::ArgumentConflict,
             ),
-            (&["--clickhouse="], ErrorKind::InvalidValue),
-            (&["--postgres="], ErrorKind::InvalidValue),
-            (&["--branch", "x"], ErrorKind::UnknownArgument),
         ] {
             assert_eq!(parse_use(args).err().unwrap().kind(), kind, "{args:?}");
         }

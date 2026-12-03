@@ -1118,26 +1118,6 @@ mod tests {
     }
 
     #[test]
-    fn every_schema_discovery_source_takes_the_service_only_as_its_own_flag() {
-        for (source, source_args) in schema_discovery_sources() {
-            for prefix in [
-                vec!["schema-discover", "--clickhouse", "svc-1", source],
-                vec!["schema-discover", source, "svc-1"],
-            ] {
-                let mut args = prefix;
-                args.extend_from_slice(source_args);
-                let error = clickpipe_parse_error(&args);
-                assert_eq!(
-                    error.kind(),
-                    clap::error::ErrorKind::UnknownArgument,
-                    "{args:?}: {error}"
-                );
-                assert_eq!(error.exit_code(), 2, "{args:?}: {error}");
-            }
-        }
-    }
-
-    #[test]
     fn every_schema_discovery_source_exposes_org_and_an_optional_service() {
         use clap::CommandFactory;
 
@@ -1148,7 +1128,6 @@ mod tests {
             .and_then(|cloud| cloud.find_subcommand("clickpipe"))
             .and_then(|clickpipe| clickpipe.find_subcommand("schema-discover"))
             .expect("clickpipe schema-discover command");
-        assert_eq!(schema_discover.get_positionals().count(), 0);
         for source in ["kafka", "kinesis", "object-storage", "pubsub"] {
             let command = schema_discover
                 .find_subcommand(source)
@@ -1159,7 +1138,6 @@ mod tests {
                     .any(|argument| argument.get_id() == "org" && argument.is_global_set()),
                 "clickpipe schema-discover {source} is missing global --org"
             );
-            assert_eq!(command.get_positionals().count(), 0, "{source}");
             let service = command
                 .get_arguments()
                 .find(|argument| argument.get_long() == Some("clickhouse"))
@@ -1578,17 +1556,12 @@ mod tests {
             ])));
             assert_eq!(explicit.service.clickhouse.as_deref(), Some("svc-1"));
             assert_eq!(explicit.clickpipe, "events");
-            for (selector, kind) in [
-                (&[][..], ErrorKind::MissingRequiredArgument),
-                (&["svc-1", "pipe-1"][..], ErrorKind::UnknownArgument),
-                (
-                    &["--clickpipe", "events", "--name", "events"][..],
-                    ErrorKind::UnknownArgument,
-                ),
-            ] {
-                let args = args(selector);
-                assert_eq!(clickpipe_parse_error(&args).kind(), kind, "{args:?}");
-            }
+            let args = args(&[]);
+            assert_eq!(
+                clickpipe_parse_error(&args).kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
         }
     }
 

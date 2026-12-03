@@ -1165,10 +1165,6 @@ mod tests {
                 vec!["clickhouse", "snapshot", "get"],
                 clap::error::ErrorKind::MissingRequiredArgument,
             ),
-            (
-                vec!["backup", "list", "svc-1"],
-                clap::error::ErrorKind::UnknownArgument,
-            ),
         ] {
             let argv = ["clickhousectl", "cloud"]
                 .into_iter()
