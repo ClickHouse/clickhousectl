@@ -154,12 +154,12 @@ impl ClickPipeLifecycleCommand {
     /// Poll target for an accepted state change: CDC pipes settle in `Paused`,
     /// and one-off loads may transition directly to `Completed`.
     fn next(self, org_id: &str, service_id: &str, clickpipe_id: &str) -> NextStep {
-        use clickhouse_cloud_api::models::ClickPipeState::{Paused, Stopped};
+        use clickhouse_cloud_api::models::ClickPipeState::{Completed, Paused, Stopped};
         match self {
             Self::Start | Self::Resync => clickpipe_running_next(org_id, service_id, clickpipe_id),
-            Self::Stop => {
-                pipe_state_next(org_id, service_id, clickpipe_id).until(&[Stopped, Paused])
-            }
+            // A stop is accepted on a `Completed` pipe, which stays `Completed`.
+            Self::Stop => pipe_state_next(org_id, service_id, clickpipe_id)
+                .until(&[Stopped, Paused, Completed]),
         }
     }
 
@@ -185,15 +185,16 @@ impl ClickPipeLifecycleCommand {
 }
 
 /// `clickpipe get` until the pipe ingests: streaming and CDC pipes settle in
-/// `Running`, one-off loads in `Completed`. Shared by `start`, `resync` and
+/// `Running`, one-off loads in `Completed`, and a CDC pipe's initial load sits
+/// in `Snapshot` (possibly for hours). Shared by `start`, `resync` and
 /// `create`, so their `next` hints and `--wait` agree.
 pub(super) fn clickpipe_running_next(
     org_id: &str,
     service_id: &str,
     clickpipe_id: &str,
 ) -> NextStep {
-    use clickhouse_cloud_api::models::ClickPipeState::{Completed, Running};
-    pipe_state_next(org_id, service_id, clickpipe_id).until(&[Running, Completed])
+    use clickhouse_cloud_api::models::ClickPipeState::{Completed, Running, Snapshot};
+    pipe_state_next(org_id, service_id, clickpipe_id).until(&[Running, Snapshot, Completed])
 }
 
 /// `clickpipe get` on `state`, failing on `Failed` and `InternalError`.
@@ -286,10 +287,14 @@ pub(super) async fn clickpipe_state(
         command.next(&org_id, service_id, clickpipe_id),
         || client.get_clickpipe(&org_id, service_id, clickpipe_id),
     );
-    // A resync is accepted on a `Running` or `Completed` pipe, which still reads
-    // as done until the resync begins. A start is rejected while `Running` (and
-    // a `Completed` answer fails above), and a stop while it is already halted,
-    // so for those a done state after acceptance is their own result.
+    // All three are accepted on a `Failed` pipe, and the response keeps the old
+    // state when nothing changed within 2 s, so that `Failed` is pending until
+    // the pipe moves. A resync is also accepted on a `Running` or `Completed`
+    // pipe, which still reads as done until the resync begins. A start is
+    // rejected while `Running` (and a `Completed` answer fails above), and a
+    // stop leaves a halted or `Completed` pipe as it is, so for those a done
+    // state after acceptance is their own result.
+    let completion = completion.accepted_while_failed();
     let completion = match command {
         ClickPipeLifecycleCommand::Resync => completion.require_change(),
         ClickPipeLifecycleCommand::Start | ClickPipeLifecycleCommand::Stop => completion,
@@ -495,13 +500,14 @@ mod tests {
         let stop = ClickPipeLifecycleCommand::Stop.next("org", "svc", "pipe");
         assert_eq!(
             stop.until,
-            [serde_json::json!("Stopped"), serde_json::json!("Paused")]
+            [
+                serde_json::json!("Stopped"),
+                serde_json::json!("Paused"),
+                serde_json::json!("Completed")
+            ]
         );
         let resync = ClickPipeLifecycleCommand::Resync.next("org", "svc", "pipe");
-        assert_eq!(
-            resync.until,
-            [serde_json::json!("Running"), serde_json::json!("Completed")]
-        );
+        assert_eq!(resync, clickpipe_running_next("org", "svc", "pipe"));
     }
 
     #[test]
@@ -510,7 +516,11 @@ mod tests {
         assert_eq!(create.field, "state");
         assert_eq!(
             create.until,
-            [serde_json::json!("Running"), serde_json::json!("Completed")]
+            [
+                serde_json::json!("Running"),
+                serde_json::json!("Snapshot"),
+                serde_json::json!("Completed")
+            ]
         );
         assert_eq!(
             create.fail_on,

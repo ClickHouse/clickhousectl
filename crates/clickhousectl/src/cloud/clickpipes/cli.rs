@@ -119,8 +119,8 @@ CONTEXT FOR AGENTS:
   A start answered with Pausing, or with Paused just after a stop, is not applied
   and exits 1, even with --wait: wait for Paused (`get`), rerun start until it returns Running.
   A Completed pipe does not re-run: start exits 1 and there is nothing to retry.
-  Returns once the start is accepted: pass --wait, or poll `next` until Running or Completed.")]
-    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running or Completed (progress on stderr)")))]
+  Returns once the start is accepted: pass --wait, or poll `next` until Running, Snapshot or Completed.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running, Snapshot or Completed (progress on stderr)")))]
     Start {
         #[command(flatten)]
         target: ClickPipeTarget,
@@ -135,8 +135,8 @@ CONTEXT FOR AGENTS:
   Streaming and object-storage pipes transition through Stopping to Stopped;
   database CDC pipes transition through Pausing to Paused.
   Rejected while Stopped, Stopping, Paused, Pausing, Modifying, Resync or Provisioning.
-  Returns once the stop is accepted: pass --wait, or poll `next` until Stopped or Paused.")]
-    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Stopped or Paused (progress on stderr)")))]
+  Returns once the stop is accepted: pass --wait, or poll `next` until Stopped, Paused or Completed.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Stopped, Paused or Completed (progress on stderr)")))]
     Stop {
         #[command(flatten)]
         target: ClickPipeTarget,
@@ -150,8 +150,8 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Re-ingests data, so it is not a safe retry target. Only Postgres, MySQL, MongoDB and
   BigQuery pipes; rejected for a Postgres CDC-only pipe with a named replication slot.
-  --wait counts Running or Completed only after the pipe has left the state it was accepted in.")]
-    #[command(mut_arg("wait", |arg| arg.help("Wait until the resync is Running or Completed (progress on stderr)")))]
+  --wait counts Running, Snapshot or Completed only after the pipe has left the state it was accepted in.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the resync is Running, Snapshot or Completed (progress on stderr)")))]
     Resync {
         #[command(flatten)]
         target: ClickPipeTarget,
@@ -252,7 +252,7 @@ CONTEXT FOR AGENTS:
   The source must be reachable from ClickPipes; allow the static egress IPs:
   https://clickhouse.com/docs/integrations/clickpipes/networking/static-ips
   Returns once the pipe is created, before it ingests: pass --wait (not with --start-paused),
-  or poll `next` (`clickpipe get --clickpipe <ID_OR_NAME>`) until Running or Completed.")]
+  or poll `next` (`clickpipe get --clickpipe <ID_OR_NAME>`) until Running, Snapshot or Completed.")]
     Create {
         #[command(subcommand)]
         command: ClickPipeCreateCommands,
@@ -711,7 +711,7 @@ pub struct DestinationRoleArgs {
 
 /// Sample validation and `--wait`, shared by every `clickpipe create` source.
 #[derive(Args, Debug, Default)]
-#[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running or Completed (progress on stderr)")))]
+#[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running, Snapshot or Completed (progress on stderr)")))]
 pub struct ClickPipeCreateValidationArgs {
     /// Validate source data samples, not only connectivity
     #[arg(long, value_name = "true|false")]

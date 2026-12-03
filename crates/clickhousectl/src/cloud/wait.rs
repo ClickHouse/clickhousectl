@@ -502,10 +502,6 @@ impl<F> Completion<F> {
     /// failed, until a different value has been seen: for a request accepted
     /// while the resource is already failed (`clickpipe start` on a `Failed`
     /// pipe), whose response still shows the old state.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by PR 5 (ClickPipes)")
-    )]
     pub(crate) fn accepted_while_failed(mut self) -> Self {
         self.accepted_while_failed = true;
         self

@@ -1031,7 +1031,10 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
         "clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000001 --org c0000000-0000-4000-8000-00000000000c --json"
     );
     assert_eq!(next["field"], "state");
-    assert_eq!(next["until"], serde_json::json!(["Running", "Completed"]));
+    assert_eq!(
+        next["until"],
+        serde_json::json!(["Running", "Snapshot", "Completed"])
+    );
     assert_eq!(
         next["fail_on"],
         serde_json::json!(["Failed", "InternalError"])
@@ -1188,7 +1191,10 @@ async fn clickpipe_resync_answered_with_paused_still_succeeds() {
     let (response, next) = take_next(&output.stdout);
     assert_eq!(response["state"], "Paused");
     let next = next.expect("an applied resync names its poll");
-    assert_eq!(next["until"], serde_json::json!(["Running", "Completed"]));
+    assert_eq!(
+        next["until"],
+        serde_json::json!(["Running", "Snapshot", "Completed"])
+    );
 }
 
 // The API rejects `kafka_read_committed` on non-Kafka pipes, so `settings update` GETs the
