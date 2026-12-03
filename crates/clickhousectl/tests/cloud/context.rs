@@ -313,3 +313,53 @@ async fn a_pin_that_fails_verification_writes_nothing() {
         assert_eq!(std::fs::read(&path).unwrap(), before, "{args:?}");
     }
 }
+
+#[tokio::test]
+async fn an_org_flag_keeps_the_pinned_service_and_a_miss_names_the_pin() {
+    let mock = MockServer::start().await;
+    mount_orgs_and_services(&mock).await;
+    let in_other = format!("/v1/organizations/{OTHER}/services/{ANALYTICS}");
+    Mock::given(method("GET"))
+        .and(path(in_other.clone()))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404, "error": "not found"
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let project = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        cloud_runtime_error_command(project.path(), &mock.uri(), "explicit")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_success(&run(&["use", "--org", "acme", "--clickhouse", "analytics"]));
+    let before = mock.received_requests().await.unwrap().len();
+
+    // --org replaces the org pin, not the service pin: the pinned ID is sent as is.
+    let output = run(&["clickhouse", "get", "--org", OTHER]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let requests = mock.received_requests().await.unwrap();
+    let paths: Vec<_> = requests[before..]
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    assert_eq!(paths, [in_other]);
+
+    // The pin notice precedes the JSON error on stderr.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let envelope: Value = serde_json::from_str(&stderr[stderr.find('{').unwrap()..]).unwrap();
+    let error = &envelope["error"];
+    assert_eq!(error["code"], "resource_not_found");
+    let message = error["message"].as_str().unwrap();
+    for identifier in [
+        ANALYTICS,
+        OTHER,
+        ".clickhouse/context.json",
+        "clickhousectl cloud use --clear clickhouse",
+    ] {
+        assert!(message.contains(identifier), "{message}");
+    }
+}
