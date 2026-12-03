@@ -466,6 +466,8 @@ pub(crate) mod tests {
         "snapshot-id",
         "udf",
         "user-id",
+        // A UDF version, with --udf.
+        "version",
     ];
 
     /// Flags spelled like a selector that take something else: `(command path, flag)`.
