@@ -26,17 +26,7 @@ impl Client {
             req
         };
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -51,17 +41,7 @@ impl Client {
             req = req.query(&[("filter", f)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
     /// Create new service
@@ -73,17 +53,7 @@ impl Client {
         let mut req = self.request(&operations::INSTANCE_CREATE, &[organization_id])?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -95,17 +65,7 @@ impl Client {
     ) -> Result<ApiResponse<Service>, Error> {
         let req = self.request(&operations::INSTANCE_GET, &[organization_id, service_id])?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -119,17 +79,7 @@ impl Client {
         let mut req = self.request(&operations::INSTANCE_UPDATE, &[organization_id, service_id])?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -141,17 +91,7 @@ impl Client {
     ) -> Result<ApiResponse<serde_json::Value>, Error> {
         let req = self.request(&operations::INSTANCE_DELETE, &[organization_id, service_id])?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -168,17 +108,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -195,17 +125,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -220,17 +140,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -249,18 +159,7 @@ impl Client {
             req = req.query(&[("filtered_metrics", v)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body_text = resp.text().await?;
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text),
-            });
-        }
-        Ok(resp.text().await?)
+        super::success_body(resp).await
     }
 
     /// Get replica aware routing
@@ -274,17 +173,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -303,17 +192,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -330,17 +209,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -359,17 +228,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -384,17 +243,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -411,17 +260,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -436,17 +275,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -461,17 +290,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -488,17 +307,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -513,17 +322,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -538,17 +337,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -563,17 +352,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -590,17 +369,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -617,17 +386,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -642,17 +401,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -669,17 +418,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -694,17 +433,7 @@ impl Client {
             &[organization_id, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -720,17 +449,7 @@ impl Client {
             &[organization_id, service_id, setting_name],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
     /// Reset a ClickHouse setting to its default.
@@ -748,17 +467,7 @@ impl Client {
             &[organization_id, service_id, setting_name],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 }

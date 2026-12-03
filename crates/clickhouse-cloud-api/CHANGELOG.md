@@ -17,6 +17,20 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+**Breaking:** an HTTP 429 response is now `Error::RateLimited { message,
+retry_after }` instead of `Error::Api { status: 429, message }`, on every
+management API method and on the Query API methods (`run_query`,
+`run_query_bearer`, `run_postgres_query_bearer`). `retry_after:
+Option<std::time::Duration>` is the delay the response's `Retry-After` header
+asked for, read as delay-seconds or as an HTTP-date (measured from when the
+response arrived, and zero once the date has passed); it is `None` when the
+header is absent or unreadable. `Display` is unchanged (`API error (status 429):
+{message}`), and on the Query API a body that is a SQL error report is still
+`Error::Sql`. Callers that match `Error::Api { status: 429, .. }` must match
+`Error::RateLimited { .. }` instead; one that matches every `Error::Api` to read
+a status now needs a `RateLimited` arm (status 429) for rate limits. Every other
+status is still `Error::Api`.
+
 ## 1.0.0
 
 The vendored OpenAPI snapshot is refreshed from the live spec.

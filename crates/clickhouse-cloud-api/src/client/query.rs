@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::{Auth, Client};
 use crate::error::Error;
 
@@ -36,7 +38,31 @@ fn query_api_sql_error(body: &str) -> Option<(String, String)> {
     Some((code, details.to_string()))
 }
 
-pub(super) fn query_api_error(status: reqwest::StatusCode, body: &str) -> Error {
+/// Reads the body of a failed Query API response, with the delay its
+/// `Retry-After` header asked for. A body that cannot be read becomes the
+/// error for the status alone.
+pub(super) async fn read_query_api_failure(
+    response: reqwest::Response,
+) -> Result<(String, Option<Duration>), Error> {
+    let status = response.status();
+    let retry_after = super::response_retry_after(&response);
+    let body_text = response.text().await.map_err(|error| {
+        Error::from_status(
+            status.as_u16(),
+            format!(
+                "Query API returned HTTP {status}, but its response body could not be read: {error}"
+            ),
+            retry_after,
+        )
+    })?;
+    Ok((body_text, retry_after))
+}
+
+pub(super) fn query_api_error(
+    status: reqwest::StatusCode,
+    body: &str,
+    retry_after: Option<Duration>,
+) -> Error {
     if query_api_reports_timeout(status, body) {
         return Error::QueryTimeout;
     }
@@ -47,14 +73,12 @@ pub(super) fn query_api_error(status: reqwest::StatusCode, body: &str) -> Error 
             details,
         };
     }
-    Error::Api {
-        status: status.as_u16(),
-        message: if body.is_empty() {
-            format!("Query API returned HTTP {status} with an empty response body")
-        } else {
-            format!("Query API returned HTTP {status}: {body}")
-        },
-    }
+    let message = if body.is_empty() {
+        format!("Query API returned HTTP {status} with an empty response body")
+    } else {
+        format!("Query API returned HTTP {status}: {body}")
+    };
+    Error::from_status(status.as_u16(), message, retry_after)
 }
 
 // Match the exact gateway timeout payload rather than a `Timeout` substring so
@@ -248,12 +272,7 @@ impl Client {
         let status = response.status();
         // The Query API overloads HTTP 206 to report idle/stopped service states.
         if status.as_u16() == 206 {
-            let body_text = response.text().await.map_err(|error| Error::Api {
-                status: status.as_u16(),
-                message: format!(
-                    "Query API returned HTTP {status}, but its response body could not be read: {error}"
-                ),
-            })?;
+            let (body_text, retry_after) = read_query_api_failure(response).await?;
             #[derive(serde::Deserialize)]
             struct StateBody {
                 data: Option<String>,
@@ -264,20 +283,15 @@ impl Client {
             return Err(match data.as_deref() {
                 Some("Confirm wake service") => Error::ServiceIdle,
                 Some("Service is stopped") => Error::ServiceStopped,
-                _ => query_api_error(status, &body_text),
+                _ => query_api_error(status, &body_text, retry_after),
             });
         }
         if !status.is_success() {
-            let body_text = response.text().await.map_err(|error| Error::Api {
-                status: status.as_u16(),
-                message: format!(
-                    "Query API returned HTTP {status}, but its response body could not be read: {error}"
-                ),
-            })?;
+            let (body_text, retry_after) = read_query_api_failure(response).await?;
             if query_api_reports_stopped_service(status, &body_text) {
                 return Err(Error::ServiceStopped);
             }
-            return Err(query_api_error(status, &body_text));
+            return Err(query_api_error(status, &body_text, retry_after));
         }
 
         Ok(response)
@@ -346,7 +360,7 @@ mod tests {
     #[test]
     fn query_api_error_extracts_documented_sql_error() {
         let body = r#"{"error":{"code":"62","details":"Syntax error","extra":"ignored"}}"#;
-        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, body);
+        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, body, None);
         assert!(
             matches!(
                 &error,
@@ -361,7 +375,7 @@ mod tests {
     #[test]
     fn query_api_error_accepts_numeric_codes() {
         let body = r#"{"error":{"code":241,"details":"Memory limit exceeded"}}"#;
-        let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body);
+        let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body, None);
         assert!(
             matches!(
                 &error,
@@ -376,7 +390,7 @@ mod tests {
     #[test]
     fn query_api_error_preserves_status_and_unrecognized_body() {
         let malformed = r#"{"error":{"code":"62","details":"truncated"#;
-        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, malformed);
+        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, malformed, None);
         assert!(
             matches!(&error, Error::Api { status: 400, .. }),
             "a body that is not a SQL error report must stay an API error: {error:?}"
@@ -386,7 +400,7 @@ mod tests {
             format!("API error (status 400): Query API returned HTTP 400 Bad Request: {malformed}")
         );
 
-        let error = query_api_error(reqwest::StatusCode::BAD_GATEWAY, "upstream failed");
+        let error = query_api_error(reqwest::StatusCode::BAD_GATEWAY, "upstream failed", None);
         assert!(matches!(&error, Error::Api { status: 502, .. }));
         assert_eq!(
             error.to_string(),
@@ -395,10 +409,28 @@ mod tests {
     }
 
     #[test]
+    fn query_api_error_reports_a_429_as_rate_limited_unless_it_is_a_sql_error() {
+        let delay = Some(std::time::Duration::from_secs(5));
+        let error = query_api_error(reqwest::StatusCode::TOO_MANY_REQUESTS, "slow down", delay);
+        assert!(
+            matches!(&error, Error::RateLimited { retry_after, .. } if *retry_after == delay),
+            "{error:?}"
+        );
+
+        let body = r#"{"error":{"code":"202","details":"Too many simultaneous queries"}}"#;
+        let error = query_api_error(reqwest::StatusCode::TOO_MANY_REQUESTS, body, delay);
+        assert!(
+            matches!(&error, Error::Sql { status: 429, .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn query_api_error_recognizes_the_gateway_timeout() {
         let error = query_api_error(
             reqwest::StatusCode::INTERNAL_SERVER_ERROR,
             r#"{"error":"Timeout error."}"#,
+            None,
         );
         assert!(
             matches!(&error, Error::QueryTimeout),
@@ -420,7 +452,7 @@ mod tests {
             "Timeout error.",
             "",
         ] {
-            let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body);
+            let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body, None);
             assert!(
                 matches!(&error, Error::Api { status: 500, .. }),
                 "only the exact gateway timeout body may become QueryTimeout: {body} -> {error:?}"
@@ -436,7 +468,7 @@ mod tests {
             reqwest::StatusCode::BAD_GATEWAY,
             reqwest::StatusCode::GATEWAY_TIMEOUT,
         ] {
-            let error = query_api_error(status, r#"{"error":"Timeout error."}"#);
+            let error = query_api_error(status, r#"{"error":"Timeout error."}"#, None);
             assert!(
                 matches!(&error, Error::Api { .. }),
                 "status {status} must not produce QueryTimeout: {error:?}"
@@ -456,7 +488,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    query_api_error(reqwest::StatusCode::BAD_REQUEST, body),
+                    query_api_error(reqwest::StatusCode::BAD_REQUEST, body, None),
                     Error::Api { .. }
                 ),
                 "partial SQL error body must not become Error::Sql: {body}"

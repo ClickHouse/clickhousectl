@@ -170,6 +170,7 @@ pub fn classify_api_error(error: &clickhouse_cloud_api::Error) -> ApiFailure {
         E::Api { status, .. } | E::UdfAttachmentUnavailable { status, .. } => {
             ApiFailure::with_status(status_kind(*status), *status)
         }
+        E::RateLimited { .. } => ApiFailure::with_status(FailureKind::RateLimited, 429),
         E::Sql { status, .. } => ApiFailure::with_status(FailureKind::SqlError, *status),
         E::Http(error) => ApiFailure::new(if error.is_timeout() {
             FailureKind::Timeout
@@ -394,6 +395,22 @@ mod tests {
                 E::Api {
                     status: 429,
                     message: "TOO_MANY_REQUESTS".into(),
+                },
+                FailureKind::RateLimited,
+                Some(429),
+            ),
+            (
+                E::RateLimited {
+                    message: "TOO_MANY_REQUESTS".into(),
+                    retry_after: None,
+                },
+                FailureKind::RateLimited,
+                Some(429),
+            ),
+            (
+                E::RateLimited {
+                    message: "TOO_MANY_REQUESTS".into(),
+                    retry_after: Some(Duration::from_secs(30)),
                 },
                 FailureKind::RateLimited,
                 Some(429),

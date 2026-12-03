@@ -1,7 +1,10 @@
 //! HTTP client for the ClickHouse Cloud API.
 
+use std::time::Duration;
+
 use crate::error::Error;
 use crate::meta::OperationMetadata;
+use crate::models::ApiResponse;
 
 mod activity;
 mod api_keys;
@@ -182,6 +185,65 @@ fn endpoint_url(base: &str, template: &str, params: &[&str]) -> Result<String, E
     Ok(url.into())
 }
 
+/// Reads a response's body, turning a non-success status into its error.
+///
+/// Every endpoint without a special case goes through here, so a failure's
+/// message (the envelope's `error`, else the raw body) and its variant are
+/// decided in one place.
+async fn success_body(resp: reqwest::Response) -> Result<String, Error> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp.text().await?);
+    }
+    let retry_after = response_retry_after(&resp);
+    let body_text = resp.text().await?;
+    Err(Error::from_status(
+        status.as_u16(),
+        api_error_message(body_text),
+        retry_after,
+    ))
+}
+
+/// The message of a failed management-API response: the envelope's `error`
+/// when the body is one, else the body itself.
+fn api_error_message(body_text: String) -> String {
+    serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
+        .ok()
+        .and_then(|r| r.error)
+        .unwrap_or(body_text)
+}
+
+/// The delay a response's `Retry-After` header asks for, read before the
+/// body consumes the response. The only place the header is read.
+fn response_retry_after(resp: &reqwest::Response) -> Option<Duration> {
+    let value = resp.headers().get(reqwest::header::RETRY_AFTER)?;
+    parse_retry_after(value.to_str().ok()?, jiff::Timestamp::now())
+}
+
+/// Parses a `Retry-After` value in either form RFC 9110 allows:
+/// delay-seconds, or an HTTP-date measured from `now` (zero once it has
+/// passed). The date accepts the IMF-fixdate form and the two obsolete forms
+/// recipients must still read. `None` when the value is neither.
+fn parse_retry_after(value: &str, now: jiff::Timestamp) -> Option<Duration> {
+    use jiff::civil::DateTime;
+    use jiff::tz::TimeZone;
+
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let utc = |date: DateTime| {
+        date.to_zoned_datetime(TimeZone::UTC)
+            .map(|zoned| zoned.timestamp())
+    };
+    let date = jiff::fmt::rfc2822::DateTimeParser::new()
+        .parse_timestamp(value)
+        .or_else(|_| DateTime::strptime("%A, %d-%b-%y %H:%M:%S GMT", value).and_then(utc))
+        .or_else(|_| DateTime::strptime("%a %b %e %H:%M:%S %Y", value).and_then(utc))
+        .ok()?;
+    Some(Duration::try_from(date.duration_since(now)).unwrap_or(Duration::ZERO))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +302,63 @@ mod tests {
     #[should_panic(expected = "takes 2 parameter(s)")]
     fn parameter_count_must_match_the_template() {
         let _ = endpoint_url(BASE, TEMPLATE, &["org-1"]);
+    }
+
+    fn now() -> jiff::Timestamp {
+        "2026-03-01T12:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn retry_after_reads_delay_seconds() {
+        assert_eq!(parse_retry_after("0", now()), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after(" 45 ", now()),
+            Some(Duration::from_secs(45))
+        );
+    }
+
+    #[test]
+    fn retry_after_reads_every_http_date_form_relative_to_now() {
+        for value in [
+            "Sun, 01 Mar 2026 12:01:30 GMT",
+            "Sunday, 01-Mar-26 12:01:30 GMT",
+            "Sun Mar  1 12:01:30 2026",
+        ] {
+            assert_eq!(
+                parse_retry_after(value, now()),
+                Some(Duration::from_secs(90)),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_after_clamps_a_past_http_date_to_zero() {
+        assert_eq!(
+            parse_retry_after("Sun, 01 Mar 2026 11:00:00 GMT", now()),
+            Some(Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn retry_after_rejects_unreadable_values() {
+        for value in ["", "soon", "-1", "1.5", "Sun, 31 Feb 2026 12:00:00 GMT"] {
+            assert_eq!(parse_retry_after(value, now()), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_429_status_becomes_rate_limited() {
+        let delay = Some(Duration::from_secs(3));
+        assert!(matches!(
+            Error::from_status(429, "slow".into(), delay),
+            Error::RateLimited { retry_after, .. } if retry_after == delay
+        ));
+        for status in [400, 404, 428, 500, 503] {
+            assert!(matches!(
+                Error::from_status(status, "x".into(), delay),
+                Error::Api { status: s, .. } if s == status
+            ));
+        }
     }
 }

@@ -1280,6 +1280,10 @@ impl CloudClient {
                     CloudError::new(msg)
                 }
             }
+            // A 429 reads as the bare API message, as it did when it arrived as `Error::Api`.
+            clickhouse_cloud_api::Error::RateLimited { message, .. } => {
+                CloudError::new(message.clone())
+            }
             other => CloudError::new(other.to_string()),
         }
     }
@@ -1874,6 +1878,26 @@ mod tests {
             message: "Internal Server Error".into(),
         });
         assert_eq!(err.kind, CloudErrorKind::Generic);
+    }
+
+    #[test]
+    fn convert_error_treats_a_rate_limit_as_the_429_it_was() {
+        let client = test_client();
+        let as_api = client.convert_error(clickhouse_cloud_api::Error::Api {
+            status: 429,
+            message: "TOO_MANY_REQUESTS".into(),
+        });
+        for retry_after in [None, Some(std::time::Duration::from_secs(30))] {
+            let err = client.convert_error(clickhouse_cloud_api::Error::RateLimited {
+                message: "TOO_MANY_REQUESTS".into(),
+                retry_after,
+            });
+            assert_eq!(err.message, as_api.message);
+            assert_eq!(err.kind, as_api.kind);
+            assert_eq!(err.failure, as_api.failure);
+            assert_eq!(err.details, as_api.details);
+            assert_eq!(err.kind, CloudErrorKind::Generic);
+        }
     }
 
     #[test]

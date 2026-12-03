@@ -250,6 +250,40 @@ async fn run_query_non_success_status_maps_to_api_error() {
 }
 
 #[tokio::test]
+async fn run_query_429_maps_to_rate_limited_with_retry_after() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/service/svc-1/run"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "12")
+                .set_body_string("slow down"),
+        )
+        .mount(&mock)
+        .await;
+    let client = Client::with_bearer_token(mock.uri(), "oauth-token").with_query_host(mock.uri());
+
+    let err = client
+        .run_query_bearer("svc-1", "SELECT 1", None, "CSV", false)
+        .await
+        .expect_err("expected RateLimited error");
+    assert_eq!(
+        err.to_string(),
+        "API error (status 429): Query API returned HTTP 429 Too Many Requests: slow down"
+    );
+    assert!(
+        matches!(
+            err,
+            Error::RateLimited {
+                retry_after: Some(delay),
+                ..
+            } if delay == std::time::Duration::from_secs(12)
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
 async fn run_query_formats_documented_sql_error_envelope() {
     let mock = start_mock_query_host(
         400,
@@ -558,6 +592,9 @@ async fn run_postgres_query_bearer_preserves_http_errors_without_retry() {
                 message,
             } => {
                 assert_eq!(actual, status);
+                assert!(message.contains(body));
+            }
+            Error::RateLimited { message, .. } if status == 429 => {
                 assert!(message.contains(body));
             }
             error => panic!("expected HTTP {status} API error, got {error:?}"),
