@@ -45,6 +45,12 @@ fn udf_test_command(
     cmd
 }
 
+/// The error envelope after any NDJSON progress a wait wrote to stderr.
+fn error_after_progress(stderr: &[u8]) -> Value {
+    let (_, error) = wait_events_and_error(stderr);
+    serde_json::json!({"error": error.expect("an error object on stderr")})
+}
+
 fn udf_definition(kind: &str, create: bool) -> Value {
     let mut value = serde_json::json!({"type": kind, "runtime": "native", "arguments": [{"name": "x", "type": "UInt64"}], "returnType": "UInt64"});
     if create {
@@ -1226,7 +1232,7 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
     .output()
     .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let error = error_after_progress(&output.stderr);
     assert_eq!(error["error"]["code"], "service_stopped", "{error}");
 }
 
@@ -1476,7 +1482,7 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
                 "my_udf",
                 "--clickhouse",
                 "b0000000-0000-4000-8000-00000000000b",
-                "--timeout",
+                "--wait-timeout",
                 "30",
             ],
         )
@@ -1502,9 +1508,10 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
                 assert!(stdout.contains(identifier), "{identifier}: {stdout}");
             }
             let stderr = String::from_utf8_lossy(&output.stderr);
+            // One header per phase; the state lines under each are the engine's.
             let waits: Vec<&str> = stderr
                 .lines()
-                .filter(|line| !line.starts_with("Warning: "))
+                .filter(|line| !line.starts_with("Warning: ") && !line.starts_with(' '))
                 .collect();
             assert_eq!(waits.len(), 2, "{stderr}");
             assert!(
@@ -1714,7 +1721,7 @@ async fn udf_deploy_failures_after_publish_name_the_built_version() {
     .output()
     .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let error = error_after_progress(&output.stderr);
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("SERVICE_STOPPED"), "{message}");
     assert!(
@@ -1798,7 +1805,7 @@ async fn udf_deploy_idle_at_attach_resumes_with_a_waking_attach() {
     .output()
     .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let error = error_after_progress(&output.stderr);
     assert_eq!(error["error"]["code"], "service_idle", "{error}");
     assert_eq!(
         error["error"]["command"],
@@ -1845,7 +1852,7 @@ async fn udf_deploy_failed_build_offers_no_resume() {
     .output()
     .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    let error: Value = serde_json::from_slice(&output.stderr).unwrap();
+    let error = error_after_progress(&output.stderr);
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("failed"), "{message}");
     assert!(!message.contains("cloud udf attach"), "{message}");
@@ -2062,4 +2069,255 @@ async fn udf_deploy_proceeds_on_an_idle_service_without_waking_it_early() {
         !calls.iter().any(|call| call.starts_with("PATCH ")),
         "{calls:?}"
     );
+}
+
+/// The `timeout_seconds` of each `wait_start` event: what was left of the
+/// command's one deadline when that phase began.
+fn phase_budgets(stderr: &[u8]) -> Vec<(String, u64)> {
+    let (events, error) = wait_events_and_error(stderr);
+    assert!(error.is_none(), "{error:?}");
+    events
+        .iter()
+        .filter(|event| event["event"] == "wait_start")
+        .map(|event| {
+            (
+                event["operation"].as_str().unwrap().to_string(),
+                event["timeout_seconds"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// Responds `pending` to the first `count` GETs of `route`, then `done`.
+async fn mount_pending_then(
+    route: &str,
+    count: u64,
+    pending: Value,
+    done: Value,
+    server: &MockServer,
+) {
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(pending))
+        .up_to_n_times(count)
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(done))
+        .mount(server)
+        .await;
+}
+
+// The build, wake and deployment run on one deadline: the deployment phase
+// starts with what the build left, not a fresh bound.
+#[tokio::test]
+async fn udf_deploy_phases_share_one_deadline() {
+    let server = MockServer::start().await;
+    let storage = MockServer::start().await;
+    let project = tempfile::tempdir().unwrap();
+    project_udf(project.path(), "my_udf", "python3.11");
+    mount_udf_upload_session(&server, &storage).await;
+    mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", "running").await;
+    let udf = |status: &str| serde_json::json!({"result": {"functionName": "my_udf", "version": 1, "status": status}});
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        ))
+        .respond_with(
+            ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "NOT_FOUND"})),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    // At the 100 ms test interval the build reads `building` for over a second.
+    mount_pending_then(
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        12,
+        udf("building"),
+        udf("ready"),
+        &server,
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(udf("building")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let attachment = |status: &str| {
+        serde_json::json!({"result": {
+            "functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 1, "status": status
+        }})
+    };
+    Mock::given(method("PUT"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attachment("provisioning")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attachment("deployed")))
+        .mount(&server)
+        .await;
+    let output = udf_test_command(
+        &server,
+        project.path(),
+        false,
+        true,
+        &[
+            "deploy",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
+    )
+    // No --wait-timeout: the shared default applies, shortened for the test.
+    .env("CHCTL_WAIT_TIMEOUT_MS", "4000")
+    .output()
+    .unwrap();
+    assert_success(&output);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["udf"]["status"], "ready");
+    assert_eq!(result["attachment"]["status"], "deployed");
+    let budgets = phase_budgets(&output.stderr);
+    assert_eq!(budgets.len(), 2, "{budgets:?}");
+    assert_eq!(budgets[0].1, 4, "{budgets:?}");
+    assert!(budgets[1].1 < 4, "{budgets:?}");
+}
+
+// `--wake` waits for the service on the command's deadline; `--wait` then
+// follows the deployment on what is left of it.
+#[tokio::test]
+async fn udf_attach_wake_wait_follows_the_deployment_on_one_deadline() {
+    let server = MockServer::start().await;
+    let project = tempfile::tempdir().unwrap();
+    let attachments = "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b";
+    Mock::given(method("PUT"))
+        .and(path(attachments))
+        .respond_with(ResponseTemplate::new(424).set_body_json(serde_json::json!({
+            "error": "service is idle", "code": "SERVICE_IDLE", "serviceState": "idle",
+            "canWake": true, "status": 424
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"result": {"state": "awaking"}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    // At the 100 ms test interval the wake takes over a second.
+    mount_pending_then(
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+        12,
+        serde_json::json!({"result": {"state": "awaking"}}),
+        serde_json::json!({"result": {"state": "running"}}),
+        &server,
+    )
+    .await;
+    let attachment = |status: &str| {
+        serde_json::json!({"result": {
+            "functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 1, "status": status
+        }})
+    };
+    Mock::given(method("PUT"))
+        .and(path(attachments))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attachment("provisioning")))
+        .mount(&server)
+        .await;
+    mount_pending_then(
+        attachments,
+        2,
+        attachment("provisioning"),
+        attachment("deployed"),
+        &server,
+    )
+    .await;
+    let output = udf_test_command(
+        &server,
+        project.path(),
+        false,
+        true,
+        &[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--wake",
+            "--wait",
+        ],
+    )
+    .env("CHCTL_WAIT_TIMEOUT_MS", "4000")
+    .output()
+    .unwrap();
+    assert_success(&output);
+    let attached: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(attached["status"], "deployed");
+    assert!(attached.get("next").is_none(), "{attached}");
+    let budgets = phase_budgets(&output.stderr);
+    assert_eq!(
+        budgets
+            .iter()
+            .map(|(operation, _)| operation.as_str())
+            .collect::<Vec<_>>(),
+        ["wake", "attach"]
+    );
+    assert_eq!(budgets[0].1, 4, "{budgets:?}");
+    assert!(budgets[1].1 < 4, "{budgets:?}");
+    let (events, _) = wait_events_and_error(&output.stderr);
+    let follow = events
+        .iter()
+        .find(|event| event["operation"] == "attach")
+        .unwrap();
+    assert_eq!(
+        follow["next"]["command"],
+        "clickhousectl cloud udf attachment get --udf my_udf --clickhouse b0000000-0000-4000-8000-00000000000b --org a0000000-0000-4000-8000-000000000001 --json"
+    );
+    let calls = deploy_calls(&server).await;
+    assert!(
+        calls.ends_with(&[
+            format!("PUT {attachments}"),
+            format!("GET {attachments}"),
+            format!("GET {attachments}"),
+            format!("GET {attachments}"),
+        ]),
+        "{calls:?}"
+    );
+
+    // Without --wait the same accepted attachment carries `next` to poll.
+    let output = udf_test_command(
+        &server,
+        project.path(),
+        false,
+        true,
+        &[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert_success(&output);
+    let attached: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(attached["status"], "provisioning");
+    assert_eq!(attached["next"]["command"], follow["next"]["command"]);
 }
