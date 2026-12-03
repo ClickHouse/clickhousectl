@@ -483,7 +483,9 @@ pub(super) fn postgres_provisioning_next(org_id: &str, svc: &PostgresService) ->
     Some(
         postgres_poll(org_id, &id, "state")
             .until(&[PgStateProperty::Running])
-            .fail_on(&[PgStateProperty::Deleting]),
+            // `stopped` (paused for non-payment) never becomes `running`;
+            // `unavailable` may be transient, so it stays pending.
+            .fail_on(&[PgStateProperty::Deleting, PgStateProperty::Stopped]),
     )
 }
 
@@ -1142,7 +1144,13 @@ pub(super) mod tests {
             )
         };
         assert_eq!(next.until, [state(PgStateProperty::Running)]);
-        assert_eq!(next.fail_on, [state(PgStateProperty::Deleting)]);
+        assert_eq!(
+            next.fail_on,
+            [
+                state(PgStateProperty::Deleting),
+                state(PgStateProperty::Stopped)
+            ]
+        );
     }
 
     #[test]

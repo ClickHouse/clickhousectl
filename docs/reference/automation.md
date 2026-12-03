@@ -108,7 +108,7 @@ A command that waits in more than one phase (`clickhouse delete --force --wait`:
 | `clickhouse start` | `clickhouse get` | `state` | `running`, `idle` (starting an idle service leaves it idle) | `failed`, `degraded` |
 | `clickhouse stop` | `clickhouse get` | `state` | `stopped`, `idle` | `failed`, `terminated` |
 | `clickhouse delete` | `clickhouse get` | `state` | `terminated`, `softdeleted` (or `resource_not_found`) | `failed` |
-| `postgres create`, `restore`, `read-replica create` | `postgres get` | `state` | `running` | `deleting` |
+| `postgres create`, `restore`, `read-replica create` | `postgres get` | `state` | `running` | `deleting`, `stopped` |
 | `postgres update --size` (without HA flags; with them `--wait` is a usage error) | `postgres get` | `size` | Requested size | None |
 | `postgres promote` | `postgres get` | `isPrimary` | `true` | None |
 | `postgres delete` | `postgres get` | `state` | (`resource_not_found`; `deleting` is pending) | None |
