@@ -1,6 +1,6 @@
 //! `clickhousectl cloud clickpipe reverse-private-endpoint` — CRUD for ClickPipes reverse private endpoints.
 
-use super::permissions::{CLICKHOUSE_BY_NAME, Declaration as Permission};
+use super::permissions::{CLICKHOUSE_BY_NAME, Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
 pub(super) const PERMISSIONS: &[Permission] = &[
@@ -18,7 +18,10 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         "clickpipe reverse-private-endpoint create",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_CREATE],
     )
-    .when(&[CLICKHOUSE_BY_NAME]),
+    .when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_GET]),
+    ]),
     Permission::api(
         "clickpipe reverse-private-endpoint update",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_UPDATE],
@@ -37,12 +40,14 @@ use crate::cloud::client::{
 use crate::cloud::output::{ABSENT, NextStep, json_with_next, or_absent, print_human};
 use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{parse_serde_enum, resolve_org_id};
+use crate::cloud::wait::{Completion, Subject, WaitArgs};
 use clap::builder::NonEmptyStringValueParser;
 use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args, Subcommand};
 use clickhouse_cloud_api::models::{
     CreateReversePrivateEndpoint, CreateReversePrivateEndpointMskauthentication,
-    CreateReversePrivateEndpointType, CustomPrivateDnsMapping, UpdateReversePrivateEndpoint,
+    CreateReversePrivateEndpointType, CustomPrivateDnsMapping, ReversePrivateEndpoint,
+    ReversePrivateEndpointStatus, UpdateReversePrivateEndpoint,
 };
 use tabled::{Table, Tabled, settings::Style};
 
@@ -74,6 +79,12 @@ pub enum ReversePrivateEndpointCommands {
     },
 
     /// Create a reverse private endpoint
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Returns once the endpoint is created: pass --wait, or poll `next` until Ready.
+  An AWS PrivateLink endpoint stays PendingAcceptance until the source account accepts it;
+  --wait keeps waiting through that, up to --wait-timeout.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the endpoint is Ready (progress on stderr)")))]
     Create(Box<ReversePrivateEndpointCreateArgs>),
 
     /// Replace a reverse private endpoint's DNS mappings
@@ -178,6 +189,9 @@ pub struct ReversePrivateEndpointCreateArgs {
         value_parser = parse_custom_private_dns_mapping
     )]
     pub custom_private_dns_mappings: Vec<CustomDnsMappingArg>,
+
+    #[command(flatten)]
+    pub wait: WaitArgs,
 }
 
 /// Parsed `NAME[=TARGET_ID]` value for `--custom-private-dns-mapping`; omitted `target_id` uses the default target.
@@ -362,15 +376,50 @@ async fn endpoint_create(
     let request = build_create_reverse_private_endpoint_request(args)?;
     let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
+    let waiter = args.wait.waiter(json);
     let endpoint = client
         .create_clickpipe_reverse_private_endpoint(&org_id, &service_id, &request)
         .await?;
 
+    let Some(endpoint_id) = endpoint.id.map(|id| id.to_string()) else {
+        print_created_endpoint(&endpoint, None, json)?;
+        if waiter.requested() {
+            return Err(CloudError::new(
+                "the reverse private endpoint was created, but the API response omitted its ID, \
+                 so --wait cannot follow it; find it with `clickhousectl cloud clickpipe \
+                 reverse-private-endpoint list`",
+            ));
+        }
+        return Ok(());
+    };
+    let completion = Completion::new(
+        Subject::new(
+            "clickpipe reverse-private-endpoint",
+            &endpoint_id,
+            "create",
+            format!("reverse private endpoint {endpoint_id} becoming Ready"),
+        ),
+        endpoint_create_next(&org_id, &service_id, &endpoint_id),
+        || client.get_clickpipe_reverse_private_endpoint(&org_id, &service_id, &endpoint_id),
+    )
+    // Only the owner of the source account can move it on.
+    .note(
+        &ReversePrivateEndpointStatus::PendingAcceptance,
+        "waiting for the source account to accept the endpoint",
+    );
+    waiter
+        .settle(endpoint, completion)
+        .await
+        .print(|endpoint, next| print_created_endpoint(&endpoint, next, json))
+}
+
+fn print_created_endpoint(
+    endpoint: &ReversePrivateEndpoint,
+    next: Option<NextStep>,
+    json: bool,
+) -> CloudResult<()> {
     if json {
-        let next = endpoint
-            .id
-            .map(|id| endpoint_create_next(&org_id, &service_id, &id.to_string()));
-        println!("{}", json_with_next(&endpoint, next)?);
+        println!("{}", json_with_next(endpoint, next)?);
     } else {
         println!("Reverse private endpoint created");
         println!("  ID: {}", or_absent(endpoint.id.as_ref()));

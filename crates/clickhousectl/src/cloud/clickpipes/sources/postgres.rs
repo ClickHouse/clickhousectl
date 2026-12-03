@@ -404,8 +404,15 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_postgres(
         .create_clickpipe(&org_id, &service_id, &request)
         .await
         .map_err(add_postgres_tls_error_hint)?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.validation.wait,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]

@@ -305,8 +305,15 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_pubsub(
     let clickpipe = client
         .create_clickpipe(&org_id, &service_id, &request)
         .await?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.request.validation.wait,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]

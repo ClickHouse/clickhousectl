@@ -1,7 +1,10 @@
 use super::cli::{ClickPipeCreateRequestArgs, ClickPipeCreateValidationArgs};
+use super::manage::clickpipe_running_next;
 use super::{ClickPipeSourceKind, non_empty};
-use crate::cloud::client::{CloudError, Result as CloudResult};
-use crate::cloud::output::or_absent;
+use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::output::{NextStep, json_with_next, or_absent};
+use crate::cloud::wait::{Completion, Subject, WaitArgs};
+use clickhouse_cloud_api::models::ClickPipe;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,12 +140,51 @@ pub(super) fn apply_create_request_args(
     request.field_mappings = non_empty(args.field_mappings);
 }
 
-pub(super) fn print_created(
-    clickpipe: &clickhouse_cloud_api::models::ClickPipe,
+/// Prints the created pipe with its `next`; with `--wait`, the pipe once it
+/// is `Running` or `Completed`.
+pub(super) async fn print_created(
+    client: &CloudClient,
+    org_id: &str,
+    service_id: &str,
+    clickpipe: ClickPipe,
+    wait: WaitArgs,
+    json: bool,
+) -> CloudResult<()> {
+    let waiter = wait.waiter(json);
+    let Some(clickpipe_id) = clickpipe.id.map(|id| id.to_string()) else {
+        print_created_pipe(&clickpipe, None, json)?;
+        if waiter.requested() {
+            return Err(CloudError::new(
+                "the ClickPipe was created, but the API response omitted its ID, so --wait cannot \
+                 follow it; find it with `clickhousectl cloud clickpipe list`",
+            ));
+        }
+        return Ok(());
+    };
+    // A new pipe has no earlier `Running` or `Completed` to mistake for done.
+    let completion = Completion::new(
+        Subject::new(
+            "clickpipe",
+            &clickpipe_id,
+            "create",
+            format!("the creation of ClickPipe {clickpipe_id}"),
+        ),
+        clickpipe_running_next(org_id, service_id, &clickpipe_id),
+        || client.get_clickpipe(org_id, service_id, &clickpipe_id),
+    );
+    waiter
+        .settle(clickpipe, completion)
+        .await
+        .print(|clickpipe, next| print_created_pipe(&clickpipe, next, json))
+}
+
+fn print_created_pipe(
+    clickpipe: &ClickPipe,
+    next: Option<NextStep>,
     json: bool,
 ) -> CloudResult<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(clickpipe)?);
+        println!("{}", json_with_next(clickpipe, next)?);
     } else {
         println!("ClickPipe created successfully!");
         println!("  Name: {}", or_absent(clickpipe.name.as_deref()));
@@ -269,6 +311,7 @@ mod tests {
                 start_paused: true,
                 validation: ClickPipeCreateValidationArgs {
                     validate_samples: Some(false),
+                    ..Default::default()
                 },
                 replicas: Some(1),
                 cpu_millicores: Some(125),
