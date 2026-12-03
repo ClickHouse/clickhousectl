@@ -5,6 +5,7 @@
 #[macro_use]
 mod stdout;
 
+mod backoff;
 mod build_info;
 mod cli;
 #[cfg(any(feature = "telemetry", feature = "feedback"))]
