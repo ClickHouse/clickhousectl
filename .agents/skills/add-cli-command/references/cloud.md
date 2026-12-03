@@ -20,6 +20,7 @@ Keep a domain's clap definitions, `PERMISSIONS`, dispatch, `CloudClient` wrapper
    ])
    ```
 
+   - A flag selector from `src/cloud/selectors.rs` (`--clickhouse`, `--postgres`, `--<resource> <ID_OR_NAME>`) lists only when given a name: declare it with `CLICKHOUSE_BY_NAME` / `POSTGRES_BY_NAME` or `Conditional::name_lookup("<flag>", &[&op::<LIST>])`. New commands select resources with these flags, never positionals.
    - `Permission::api` includes org discovery; add `.unscoped()` only if the handler never resolves an org.
    - Use `Permission::non_api(path, purpose)` when no API is called; add `.authorization(...)` for extra SQL/other auth; use `.oauth_only(...)` when API keys are refused before any call (hides `API key` lines in help).
    - Runnable parent commands (e.g., `org prometheus`) need their own entry.

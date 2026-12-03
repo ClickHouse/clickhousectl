@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-Read commands support browser OAuth; creating or modifying resources requires an API key (request a short-lived scoped key with `clickhousectl cloud access request --purpose "..."` or configure an API key; see [authentication and access](../reference/authentication.md)). Pin an organization for the project with `clickhousectl cloud use --org-name <name>` so later commands need no `--org-id`.
+Read commands support browser OAuth; creating or modifying resources requires an API key (request a short-lived scoped key with `clickhousectl cloud access request --purpose "..."` or configure an API key; see [authentication and access](../reference/authentication.md)). Pin an organization (and optionally a service) for the project with `clickhousectl cloud use --org <ID_OR_NAME> [--clickhouse <ID_OR_NAME>]` so later commands need no `--org` (or `--clickhouse` where a command takes it); see [select an organization and services](../reference/authentication.md#select-an-organization-and-services).
 
 Aliases: `cloud ch` (`cloud clickhouse`), `cloud pg` (`cloud postgres`), and legacy `cloud service` (`cloud clickhouse`).
 
@@ -110,13 +110,13 @@ clickhousectl cloud clickhouse jwt-provider create <service-id> corp-sso \
 ## Back up and restore
 
 ```bash
-clickhousectl cloud backup list <service-id>
-clickhousectl cloud backup get <service-id> <backup-id>
+clickhousectl cloud backup list --clickhouse <ID_OR_NAME>
+clickhousectl cloud backup get --clickhouse <ID_OR_NAME> --backup-id <backup-id>
 clickhousectl cloud clickhouse create --name restored-analytics \
   --provider aws --region us-east-1 --ip-allow 203.0.113.10/32 --backup-id <backup-id>
 ```
 
-- `backup list` accepts `--name <service-name>`; `backup get` and `backup bucket` require `<service-id>`. Restoration creates a new service.
+- `backup`, `backup bucket`, `clickhouse snapshot` and `clickhouse backup-config` commands select the service with `--clickhouse <ID_OR_NAME>`, else the `cloud use` pin; `backup bucket delete` requires `--clickhouse` and ignores the pin. Restoration creates a new service.
 - Service snapshots (`cloud clickhouse snapshot list|get` and `snapshot config get|update`) are a separate Beta feature.
 - `cloud clickhouse backup-config` manages retention (`24` to `1080` hours in whole days) and start time (requires a 24- or 48-hour period; `--clear-backup-start-time` clears it).
 - For bring-your-own backup buckets (`cloud backup bucket get|create|update|delete`), pass `--file` (`-` for stdin) with `bucketProvider` set to `AWS`, `GCP`, or `AZURE` and all required fields for that provider (including credentials on update):

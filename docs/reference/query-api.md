@@ -99,10 +99,10 @@ clickhousectl cloud query-api-endpoint get <service-id> <endpoint-id>
 ### Saved queries (`cloud saved-query`)
 
 ```bash
-clickhousectl cloud saved-query create <service-id> --name "Order count" \
+clickhousectl cloud saved-query create --clickhouse <ID_OR_NAME> --name "Order count" \
   --sql 'SELECT count() FROM orders WHERE status = {status:String}' \
   --database default --param status=paid
-clickhousectl cloud saved-query get <service-id> <query-id>
+clickhousectl cloud saved-query get --clickhouse <ID_OR_NAME> --saved-query <ID_OR_NAME>
 ```
 
-`saved-query update` replaces the complete definition and **requires `--new-name <name>`** (even to keep the current name), `--database`, `--sql` or `--sql-file` (`-` reads stdin; max 4,194,304 chars), and every `--param` to retain (duplicate keys fail locally). `list` is paginated via `nextCursor`.
+`saved-query update` replaces the complete definition and **requires `--new-name <name>`** (even to keep the current name), `--database`, `--sql` or `--sql-file` (`-` reads stdin; max 4,194,304 chars), and every `--param` to retain (duplicate keys fail locally). `list` is paginated via `nextCursor`. `--clickhouse` falls back to the `cloud use` pin; `--saved-query` takes the query's ID or exact name (a name pages through the list first).

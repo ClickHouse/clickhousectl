@@ -114,7 +114,7 @@ Browser OAuth is **read-only**. Creating or changing resources requires an API k
 - **Existing API key (interactive):** run `clickhousectl cloud auth login --interactive` to save a key without placing its secret in shell history.
 - **CI or `.env`:** set `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` in your environment (or a git-ignored `.env` file in the project root).
 
-OAuth tokens are global (`~/.clickhouse/tokens.json`); saved API keys and organization pins (`clickhousectl cloud use --org-name <name>`) belong to the project (`.clickhouse/`). See [authentication and access](docs/reference/authentication.md) for precedence, organization selection, and logout.
+OAuth tokens are global (`~/.clickhouse/tokens.json`); saved API keys and organization and service pins (`clickhousectl cloud use --org <ID_OR_NAME>`) belong to the project (`.clickhouse/`). See [authentication and access](docs/reference/authentication.md) for precedence, organization selection, and logout.
 
 ### Create and query ClickHouse
 

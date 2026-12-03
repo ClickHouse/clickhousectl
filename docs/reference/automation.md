@@ -17,7 +17,7 @@ Cloud JSON follows each endpoint's API shape (usually camelCase, sometimes snake
 | `cloud clickhouse list` | Bare array |
 | `cloud auth login` / `logout` / `signup` | Single object (`saved`/`identity`/`verification`, `oauth_tokens`/`api_keys`, `url`/`browser_opened`); OAuth device code/URL go to stderr |
 | `cloud auth status` | Single object with `active`, `summary`, `write_access`, `sources`, and optional `oauth_warning`/`credentials_warning` |
-| `cloud use` | Single object with pinned organization (`--clear` reports cleared state) |
+| `cloud use` | Single object with `org`, `clickhouse`, `postgres` (`{id}` or `null`), `api_url`, `path`, and `cleared` after a change |
 | `cloud access roles` / `request` | Compact role summary array (or full API array with `--policies`) / single grant object (`status`, `keyId`, `grantedRoles`, `activeIn`, etc.) |
 | `cloud clickhouse create` | `service`, one-time `password` (omitted with `--dotenv`, replaced by `dotenv`), plus `next` |
 | `cloud clickhouse dotenv` | `{file, service, vars}` (never a password) |
@@ -33,7 +33,7 @@ Cloud JSON follows each endpoint's API shape (usually camelCase, sometimes snake
 | `cloud udf deploy` | `{action, udf, attachment}` |
 | `local client`, `local postgres client` | Native client output and exit code, even in JSON mode |
 
-**Pagination:** `cloud org list`, `cloud clickhouse snapshot list`, `cloud clickpipe list`, and `--name`/`--org-name` lookups drain all pages automatically. Other paginated commands return one page with `nextCursor` (or `pagination.nextCursor` on `cloud query-api-endpoint list`): pass the cursor unchanged (even if empty or starting with `-`) until it is absent.
+**Pagination:** `cloud org list`, `cloud clickhouse snapshot list`, `cloud clickpipe list`, and name lookups (`--name`, `--org`, `--clickhouse`, `--postgres`, `--saved-query`) drain all pages automatically. Other paginated commands return one page with `nextCursor` (or `pagination.nextCursor` on `cloud query-api-endpoint list`): pass the cursor unchanged (even if empty or starting with `-`) until it is absent.
 
 **Non-interactive safety:** Destructive `cloud` and `local` commands never prompt for confirmation (there are no `--yes`/`--no-input` flags). Only `skills` (without `--agent`/`--all`/`--detected-only`) and `cloud auth login --interactive` prompt on a TTY and exit 2 without one.
 
@@ -66,7 +66,7 @@ Async Cloud commands return upon acceptance and include a `next` object in `--js
 
 ```json
 "next": {
-  "command": "clickhousectl cloud clickhouse get 1234-... --org-id 5678-... --json",
+  "command": "clickhousectl cloud clickhouse get 1234-... --org 5678-... --json",
   "field": "state",
   "until": ["running"],
   "fail_on": ["failed"],
@@ -74,7 +74,7 @@ Async Cloud commands return upon acceptance and include a `next` object in `--js
 }
 ```
 
-Run `next.command` as given (it carries resolved IDs and `--org-id`, never credentials) every `interval_seconds` until top-level `field` matches `until` (or `command` returns `until_error_code`, such as `resource_not_found` after delete). A value in `fail_on` means the operation failed.
+Run `next.command` as given (it carries resolved IDs and `--org`, never credentials) every `interval_seconds` until top-level `field` matches `until` (or `command` returns `until_error_code`, such as `resource_not_found` after delete). A value in `fail_on` means the operation failed.
 
 | Command | Polls | `field` | `until` | `fail_on` |
 | --- | --- | --- | --- | --- |
