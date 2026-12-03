@@ -5,8 +5,9 @@ use crate::cloud::clickpipes::create::{
 };
 use crate::cloud::clickpipes::sources::{AuthenticationValueParser, read_protobuf_schema_file};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{parse_serde_enum, resolve_org_id};
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args};
 use clickhouse_cloud_api::models::{
     ClickPipeKafkaOffsetStrategy, ClickPipePostKafkaSourceAuthentication,
@@ -47,9 +48,8 @@ pub(in crate::cloud::clickpipes) fn parse_supported_kafka_auth(
 
 #[derive(Args)]
 pub struct KafkaSchemaDiscoverArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     #[command(flatten)]
     pub source: KafkaSourceFields,
@@ -309,9 +309,8 @@ pub struct KafkaSourceFields {
 
 #[derive(Args, Debug)]
 pub struct KafkaCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -860,9 +859,10 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_kafka(
     };
     apply_create_request_args(&mut request, request_args);
 
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
     print_created(&clickpipe, json)?;
     Ok(())
@@ -887,6 +887,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "kafka",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -950,7 +951,7 @@ mod tests {
         else {
             panic!("expected kafka create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.source.brokers, "broker-1:9092,broker-2:9092");
         assert_eq!(args.source.topics, "topic-1,topic-2");
@@ -1009,6 +1010,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "kafka",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",

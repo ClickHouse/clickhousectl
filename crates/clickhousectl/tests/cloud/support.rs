@@ -343,7 +343,8 @@ pub(crate) fn postgres_args_minimal() -> Vec<String> {
         "clickpipe",
         "create",
         "postgres",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "t",
         "--host",
@@ -524,8 +525,7 @@ pub(crate) fn saved_access_token(token_path: &Path) -> String {
     saved["access_token"].as_str().unwrap().to_owned()
 }
 
-pub(crate) const CDC_SCALING_PATH: &str =
-    "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickpipesCdcScaling";
+pub(crate) const CDC_SCALING_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipesCdcScaling";
 
 pub(crate) fn cdc_scaling_envelope(result: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(serde_json::json!({

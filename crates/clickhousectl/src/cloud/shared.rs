@@ -779,18 +779,6 @@ mod selector_tests {
                 &["--display-name", "replacement"],
             ),
             (&["org", "byoc", "delete"], &[]),
-            (&["clickpipe", "get", "parent"], &[]),
-            (&["clickpipe", "update", "parent"], &["--file", "pipe.json"]),
-            (&["clickpipe", "delete", "parent"], &[]),
-            (&["clickpipe", "start", "parent"], &[]),
-            (&["clickpipe", "stop", "parent"], &[]),
-            (&["clickpipe", "resync", "parent"], &[]),
-            (&["clickpipe", "scale", "parent"], &["--replicas", "2"]),
-            (&["clickpipe", "settings", "get", "parent"], &[]),
-            (
-                &["clickpipe", "settings", "update", "parent"],
-                &["--streaming-max-insert-wait-ms", "1000"],
-            ),
         ];
         for (prefix, suffix) in cases {
             let parse = |selector: &[&str]| {
@@ -1076,43 +1064,6 @@ mod scoped_selector_tests {
                     "{operation} {args:?}"
                 );
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod selector_usage_tests {
-    use crate::cli::Cli;
-    use clap::CommandFactory;
-
-    #[test]
-    fn scoped_child_usage_and_argument_indices_put_service_before_target() {
-        let mut root = Cli::command();
-        root.build();
-        for path in [
-            vec!["cloud", "clickpipe", "get"],
-            vec!["cloud", "clickpipe", "settings", "get"],
-        ] {
-            let mut command = &root;
-            for part in path {
-                command = command.find_subcommand(part).unwrap();
-            }
-            let service = command
-                .get_arguments()
-                .find(|arg| arg.get_id() == "service_id")
-                .unwrap();
-            let target = command
-                .get_arguments()
-                .find(|arg| arg.get_id() == "resource_id")
-                .unwrap();
-            assert_eq!(service.get_index(), Some(1));
-            assert!(service.is_required_set());
-            assert_eq!(target.get_index(), Some(2));
-            let usage = command.clone().render_usage().to_string();
-            assert!(
-                usage.find("<SERVICE_ID>").unwrap() < usage.find("[ID]").unwrap(),
-                "{usage}"
-            );
         }
     }
 }

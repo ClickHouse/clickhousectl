@@ -33,7 +33,7 @@ Cloud JSON follows each endpoint's API shape (usually camelCase, sometimes snake
 | `cloud udf deploy` | `{action, udf, attachment}` |
 | `local client`, `local postgres client` | Native client output and exit code, even in JSON mode |
 
-**Pagination:** `cloud org list`, `cloud clickhouse snapshot list`, `cloud clickpipe list`, and name lookups (`--name`, `--org`, `--clickhouse`, `--postgres`, `--saved-query`, `--endpoint`) drain all pages automatically. Other paginated commands return one page with `nextCursor` (or `pagination.nextCursor` on `cloud query-api-endpoint list`): pass the cursor unchanged (even if empty or starting with `-`) until it is absent.
+**Pagination:** `cloud org list`, `cloud clickhouse snapshot list`, `cloud clickpipe list`, and name lookups (`--name`, `--org`, `--clickhouse`, `--postgres`, `--saved-query`, `--endpoint`, `--clickpipe`) drain all pages automatically. Other paginated commands return one page with `nextCursor` (or `pagination.nextCursor` on `cloud query-api-endpoint list`): pass the cursor unchanged (even if empty or starting with `-`) until it is absent.
 
 **Non-interactive safety:** Destructive `cloud` and `local` commands never prompt for confirmation (there are no `--yes`/`--no-input` flags). Only `skills` (without `--agent`/`--all`/`--detected-only`) and `cloud auth login --interactive` prompt on a TTY and exit 2 without one.
 

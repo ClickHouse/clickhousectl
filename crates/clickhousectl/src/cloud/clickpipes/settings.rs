@@ -133,7 +133,8 @@ fn ensure_clickpipe_has_ingestion_settings(
         "ClickPipe {clickpipe_id} is a {label} pipe; `clickpipe settings get` and \
          `settings update` apply only to streaming (Kafka, Kinesis) and object-storage \
          pipes. CDC pipe settings (sync interval, pull batch size) live on the pipe \
-         itself: see `clickhousectl cloud clickpipe get {service_id} {clickpipe_id}`."
+         itself: see `clickhousectl cloud clickpipe get --clickhouse {service_id} \
+         --clickpipe {clickpipe_id}`."
     )))
 }
 
@@ -253,6 +254,7 @@ mod tests {
                     "object-storage",
                     "--column",
                     "id:Int64",
+                    "--clickhouse",
                     "svc-1",
                     "--name",
                     "pipe-1",
@@ -265,7 +267,14 @@ mod tests {
                     "--table",
                     "events",
                 ],
-                vec!["settings", "update", "svc-1", "pipe-1"],
+                vec![
+                    "settings",
+                    "update",
+                    "--clickhouse",
+                    "svc-1",
+                    "--clickpipe",
+                    "pipe-1",
+                ],
             ] {
                 args.extend(["--object-storage-max-insert-bytes", &size_arg]);
                 let result = Cli::try_parse_from(
@@ -301,29 +310,31 @@ mod tests {
     #[test]
     fn parses_settings_commands_flags_and_defaults() {
         let ClickPipeCommands::Settings {
-            command:
-                ClickPipeSettingsCommands::Get {
-                    service_id,
-                    clickpipe_id,
-                },
-        } = parse_clickpipe(&["settings", "get", "svc-1", "pipe-1", "--org", "org-1"])
+            command: ClickPipeSettingsCommands::Get { target },
+        } = parse_clickpipe(&[
+            "settings",
+            "get",
+            "--clickhouse",
+            "svc-1",
+            "--clickpipe",
+            "pipe-1",
+            "--org",
+            "org-1",
+        ])
         else {
             panic!("expected settings get");
         };
-        assert_eq!(service_id, "svc-1");
-        assert_eq!(clickpipe_id.id.as_deref(), Some("pipe-1"));
+        assert_eq!(target.service.clickhouse.as_deref(), Some("svc-1"));
+        assert_eq!(target.clickpipe, "pipe-1");
 
         let ClickPipeCommands::Settings {
-            command:
-                ClickPipeSettingsCommands::Update {
-                    service_id,
-                    clickpipe_id,
-                    settings,
-                },
+            command: ClickPipeSettingsCommands::Update { target, settings },
         } = parse_clickpipe(&[
             "settings",
             "update",
+            "--clickhouse",
             "svc-1",
+            "--clickpipe",
             "pipe-1",
             "--streaming-max-insert-wait-ms",
             "1000",
@@ -359,8 +370,8 @@ mod tests {
         else {
             panic!("expected settings update");
         };
-        assert_eq!(service_id, "svc-1");
-        assert_eq!(clickpipe_id.id.as_deref(), Some("pipe-1"));
+        assert_eq!(target.service.clickhouse.as_deref(), Some("svc-1"));
+        assert_eq!(target.clickpipe, "pipe-1");
         assert_eq!(settings.streaming_max_insert_wait_ms, Some(1000));
         assert_eq!(settings.object_storage_concurrency, Some(2));
         assert_eq!(settings.object_storage_polling_interval_ms, Some(3000));
@@ -387,7 +398,9 @@ mod tests {
         } = parse_clickpipe(&[
             "settings",
             "update",
+            "--clickhouse",
             "svc-1",
+            "--clickpipe",
             "pipe-1",
             "--object-storage-max-file-count",
             "200",
@@ -415,7 +428,9 @@ mod tests {
         } = parse_clickpipe(&[
             "settings",
             "update",
+            "--clickhouse",
             "svc-1",
+            "--clickpipe",
             "pipe-1",
             "--object-storage-max-file-size",
             "0",
@@ -528,7 +543,9 @@ mod tests {
                 parse_clickpipe(&[
                     "settings",
                     "update",
+                    "--clickhouse",
                     "svc",
+                    "--clickpipe",
                     "pipe",
                     flag,
                     &value.to_string(),
@@ -540,7 +557,9 @@ mod tests {
                 "clickpipe",
                 "settings",
                 "update",
+                "--clickhouse",
                 "svc",
+                "--clickpipe",
                 "pipe",
                 flag,
                 &(maximum + 1).to_string(),
@@ -559,7 +578,9 @@ mod tests {
             "clickpipe",
             "settings",
             "update",
+            "--clickhouse",
             "svc",
+            "--clickpipe",
             "pipe",
         ])
         .err()
@@ -602,7 +623,7 @@ mod tests {
         };
         let error = ensure_clickpipe_has_ingestion_settings(&mysql, "svc-1", "pipe-1")
             .expect_err("a MySQL CDC pipe has no ingestion settings");
-        let suggested = "clickhousectl cloud clickpipe get svc-1 pipe-1";
+        let suggested = "clickhousectl cloud clickpipe get --clickhouse svc-1 --clickpipe pipe-1";
         assert_names(
             &error.message,
             &[

@@ -527,7 +527,15 @@ mod tests {
     #[test]
     fn primary_json_file_argument_contract() {
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickpipe", "update", "svc-1", "pipe-1"],
+            &[
+                "cloud",
+                "clickpipe",
+                "update",
+                "--clickhouse",
+                "svc-1",
+                "--clickpipe",
+                "pipe-1",
+            ],
             "config_file",
             &["config-file"],
         );
@@ -537,12 +545,13 @@ mod tests {
     fn clickpipe_update_parses_file_and_stdin_paths() {
         for config_file in ["patch.json", "-"] {
             let ClickPipeCommands::Update {
-                service_id,
-                clickpipe_id,
+                target,
                 config_file: parsed_file,
             } = parse_clickpipe(&[
                 "update",
+                "--clickhouse",
                 "svc-1",
+                "--clickpipe",
                 "pipe-1",
                 "--file",
                 config_file,
@@ -552,11 +561,11 @@ mod tests {
             else {
                 panic!("expected clickpipe update");
             };
-            assert_eq!(service_id, "svc-1");
-            assert_eq!(clickpipe_id.id.as_deref(), Some("pipe-1"));
+            assert_eq!(target.service.clickhouse.as_deref(), Some("svc-1"));
+            assert_eq!(target.clickpipe, "pipe-1");
             assert_eq!(parsed_file, config_file);
         }
-        assert_rejected(&["update", "svc-1", "pipe-1"]);
+        assert_rejected(&["update", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"]);
     }
 
     #[test]

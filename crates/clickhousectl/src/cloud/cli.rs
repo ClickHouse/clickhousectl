@@ -219,13 +219,13 @@ CONTEXT FOR AGENTS:
         name = "clickpipe",
         after_help = "\
 CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`. ClickPipe ID: `clickpipe list <SERVICE_ID>`.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
+  ClickPipes: `clickpipe list`; --clickpipe takes an ID or exact name.
   Everything except list/get is a write and needs API key auth, schema-discover included.
   Lifecycle requests return immediately; use `get` to observe the resulting transition.
-  Metrics: `cloud clickhouse prometheus <SERVICE_ID>`; filter samples by `clickpipe_id`.
+  Metrics: `cloud clickhouse prometheus --clickhouse <ID_OR_NAME>`; filter samples by `clickpipe_id`.
   Streaming/object-storage errors: query `system.clickpipes_log` with `cloud clickhouse query`.
-  Typical flow: `clickpipe schema-discover <source> <service-id>` -> `clickpipe create <source>`
-    -> `clickpipe get`."
+  Typical flow: `clickpipe schema-discover <source>` -> `clickpipe create <source>` -> `clickpipe get`."
     )]
     ClickPipe {
         #[command(subcommand)]
@@ -556,7 +556,6 @@ pub(crate) mod tests {
     const POSITIONALS_NOT_YET_MIGRATED: &[&str] = &[
         "activity",
         "clickhouse",
-        "clickpipe",
         "invitation",
         "key",
         "member",
@@ -635,7 +634,9 @@ pub(crate) mod tests {
                 "clickpipe",
                 "reverse-private-endpoint",
                 "get",
+                "--clickhouse",
                 "svc-1",
+                "--endpoint-id",
                 "endpoint-1",
             ],
             &["udf", "version", "list", "--udf", "my_udf"],
@@ -677,6 +678,7 @@ pub(crate) mod tests {
                 "clickpipe",
                 "schema-discover",
                 "kafka",
+                "--clickhouse",
                 "svc-1",
                 "--brokers",
                 "broker:9092",
@@ -691,6 +693,7 @@ pub(crate) mod tests {
                 "clickpipe",
                 "schema-discover",
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--stream-name",
                 "events",
@@ -703,6 +706,7 @@ pub(crate) mod tests {
                 "clickpipe",
                 "schema-discover",
                 "object-storage",
+                "--clickhouse",
                 "svc-1",
                 "--source-url",
                 "https://bucket.example/data",
@@ -713,6 +717,7 @@ pub(crate) mod tests {
                 "clickpipe",
                 "schema-discover",
                 "pubsub",
+                "--clickhouse",
                 "svc-1",
                 "--project-id",
                 "project",
@@ -898,18 +903,15 @@ pub(crate) mod tests {
             (&["postgres", "restart", "pg-1"], true),
             (&["postgres", "promote", "pg-1"], true),
             (&["postgres", "switchover", "pg-1"], true),
-            (&["clickpipe", "list", "svc-1"], false),
-            (
-                &["clickpipe", "reverse-private-endpoint", "list", "svc-1"],
-                false,
-            ),
-            (&["clickpipe", "delete", "svc-1", "pipe-1"], true),
+            (&["clickpipe", "list"], false),
+            (&["clickpipe", "reverse-private-endpoint", "list"], false),
+            (&["clickpipe", "delete", "--clickpipe", "pipe-1"], true),
             (
                 &[
                     "clickpipe",
                     "reverse-private-endpoint",
                     "delete",
-                    "svc-1",
+                    "--endpoint-id",
                     "rpe-1",
                 ],
                 true,

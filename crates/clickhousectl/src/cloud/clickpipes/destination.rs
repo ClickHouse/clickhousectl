@@ -342,6 +342,7 @@ mod tests {
         let kinesis = vec![
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -359,6 +360,7 @@ mod tests {
         let mut pubsub = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -421,13 +423,21 @@ mod tests {
 
     #[test]
     fn column_grammar_is_validated_on_every_streaming_create() {
-        let mut pubsub = vec!["create", "pubsub", "svc-1", "--name", "pipe-1"];
+        let mut pubsub = vec![
+            "create",
+            "pubsub",
+            "--clickhouse",
+            "svc-1",
+            "--name",
+            "pipe-1",
+        ];
         pubsub.extend(pubsub_source_flags("./sa-key.json"));
         pubsub.extend(["--database", "db", "--table", "events"]);
         for source_args in [
             vec![
                 "create",
                 "object-storage",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -444,6 +454,7 @@ mod tests {
             vec![
                 "create",
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -715,6 +726,7 @@ mod tests {
         let mut kinesis = vec![
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -733,6 +745,7 @@ mod tests {
         let mut pubsub = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -771,6 +784,7 @@ mod tests {
         let mut kinesis = vec![
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -788,6 +802,7 @@ mod tests {
         let mut pubsub = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -821,6 +836,7 @@ mod tests {
         let mut kinesis = vec![
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -851,6 +867,7 @@ mod tests {
         let mut pubsub = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -1203,7 +1220,14 @@ mod tests {
 
     #[test]
     fn streaming_destination_options_parse_on_every_streaming_create() {
-        let mut pubsub = vec!["create", "pubsub", "svc-1", "--name", "pipe-1"];
+        let mut pubsub = vec![
+            "create",
+            "pubsub",
+            "--clickhouse",
+            "svc-1",
+            "--name",
+            "pipe-1",
+        ];
         pubsub.extend(pubsub_source_flags("./sa-key.json"));
         pubsub.extend([
             "--database",
@@ -1220,6 +1244,7 @@ mod tests {
                 "object-storage",
                 "--column",
                 "id:Int64",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -1236,6 +1261,7 @@ mod tests {
             vec![
                 "create",
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -1435,7 +1461,14 @@ mod tests {
                 flags
             }),
         ] {
-            let mut args = vec!["create", subcommand, "svc-1", "--name", "pipe-1"];
+            let mut args = vec![
+                "create",
+                subcommand,
+                "--clickhouse",
+                "svc-1",
+                "--name",
+                "pipe-1",
+            ];
             args.extend(extra);
             args.extend(["--role", "reader"]);
             parse_clickpipe(&args);

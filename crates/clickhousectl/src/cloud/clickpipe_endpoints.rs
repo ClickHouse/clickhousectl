@@ -1,35 +1,41 @@
 //! `clickhousectl cloud clickpipe reverse-private-endpoint` — CRUD for ClickPipes reverse private endpoints.
 
-use super::permissions::Declaration as Permission;
+use super::permissions::{CLICKHOUSE_BY_NAME, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api(
         "clickpipe reverse-private-endpoint list",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_GET_LIST],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickpipe reverse-private-endpoint get",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_GET],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickpipe reverse-private-endpoint create",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_CREATE],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickpipe reverse-private-endpoint update",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_UPDATE],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickpipe reverse-private-endpoint delete",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_DELETE],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
 ];
 
 use crate::cloud::client::{
     CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult,
 };
 use crate::cloud::output::{ABSENT, NextStep, json_with_next, or_absent, print_human};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{parse_serde_enum, resolve_org_id};
 use clap::builder::NonEmptyStringValueParser;
 use clap::builder::PossibleValuesParser;
@@ -49,19 +55,21 @@ const TYPE_GCP_PSC_SERVICE_ATTACHMENT: &str = "GCP_PSC_SERVICE_ATTACHMENT";
 pub enum ReversePrivateEndpointCommands {
     /// List reverse private endpoints for a service
     List {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
 
     /// Get reverse private endpoint details
     Get {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Reverse private endpoint ID (from `reverse-private-endpoint list`)
+        #[arg(
+            long = "endpoint-id",
+            value_name = "ID",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         endpoint_id: String,
     },
 
@@ -75,12 +83,15 @@ pub enum ReversePrivateEndpointCommands {
             .args(["custom_private_dns_mappings", "clear_custom_private_dns_mappings"])
     ))]
     Update {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Reverse private endpoint ID (from `reverse-private-endpoint list`)
+        #[arg(
+            long = "endpoint-id",
+            value_name = "ID",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         endpoint_id: String,
 
         /// Custom private DNS name (repeatable; replaces the whole list)
@@ -101,21 +112,23 @@ pub enum ReversePrivateEndpointCommands {
 
     /// Delete a reverse private endpoint
     Delete {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Reverse private endpoint ID (from `reverse-private-endpoint list`)
+        #[arg(
+            long = "endpoint-id",
+            value_name = "ID",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         endpoint_id: String,
     },
 }
 
 #[derive(Args, Debug)]
 pub struct ReversePrivateEndpointCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// Endpoint type
     ///
@@ -216,23 +229,23 @@ pub async fn run(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        ReversePrivateEndpointCommands::List { service_id } => {
-            endpoint_list(client, &service_id, json).await
+        ReversePrivateEndpointCommands::List { service } => {
+            endpoint_list(client, &service.resolve(client).await?, json).await
         }
         ReversePrivateEndpointCommands::Get {
-            service_id,
+            service,
             endpoint_id,
-        } => endpoint_get(client, &service_id, &endpoint_id, json).await,
+        } => endpoint_get(client, &service.resolve(client).await?, &endpoint_id, json).await,
         ReversePrivateEndpointCommands::Create(args) => endpoint_create(client, &args, json).await,
         ReversePrivateEndpointCommands::Update {
-            service_id,
+            service,
             endpoint_id,
             custom_private_dns_mappings,
             clear_custom_private_dns_mappings,
         } => {
             endpoint_update(
                 client,
-                &service_id,
+                &service.resolve(client).await?,
                 &endpoint_id,
                 &custom_private_dns_mappings,
                 clear_custom_private_dns_mappings,
@@ -241,9 +254,9 @@ pub async fn run(
             .await
         }
         ReversePrivateEndpointCommands::Delete {
-            service_id,
+            service,
             endpoint_id,
-        } => endpoint_delete(client, &service_id, &endpoint_id, json).await,
+        } => endpoint_delete(client, &service.resolve(client).await?, &endpoint_id, json).await,
     }
 }
 
@@ -330,7 +343,9 @@ fn endpoint_create_next(org_id: &str, service_id: &str, endpoint_id: &str) -> Ne
         "clickpipe",
         "reverse-private-endpoint",
         "get",
+        "--clickhouse",
         service_id,
+        "--endpoint-id",
         endpoint_id,
     ];
     NextStep::poll(&args, org_id, "status")
@@ -345,15 +360,16 @@ async fn endpoint_create(
 ) -> CloudResult<()> {
     // Validate before resolving the org so invalid flag combinations make no network calls.
     let request = build_create_reverse_private_endpoint_request(args)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
     let endpoint = client
-        .create_clickpipe_reverse_private_endpoint(&org_id, &args.service_id, &request)
+        .create_clickpipe_reverse_private_endpoint(&org_id, &service_id, &request)
         .await?;
 
     if json {
         let next = endpoint
             .id
-            .map(|id| endpoint_create_next(&org_id, &args.service_id, &id.to_string()));
+            .map(|id| endpoint_create_next(&org_id, &service_id, &id.to_string()));
         println!("{}", json_with_next(&endpoint, next)?);
     } else {
         println!("Reverse private endpoint created");
@@ -742,7 +758,13 @@ mod tests {
     }
 
     fn create_args(extra: &[&str]) -> Box<ReversePrivateEndpointCreateArgs> {
-        let mut args = vec!["create", "svc-1", "--description", "endpoint"];
+        let mut args = vec![
+            "create",
+            "--clickhouse",
+            "svc-1",
+            "--description",
+            "endpoint",
+        ];
         args.extend_from_slice(extra);
         let ReversePrivateEndpointCommands::Create(args) = parse_endpoint_command(&args) else {
             panic!("expected create command");
@@ -769,13 +791,15 @@ mod tests {
     #[test]
     fn parses_update_with_repeatable_mappings() {
         let ReversePrivateEndpointCommands::Update {
-            service_id,
+            service,
             endpoint_id,
             custom_private_dns_mappings,
             clear_custom_private_dns_mappings,
         } = parse_endpoint_command(&[
             "update",
+            "--clickhouse",
             "svc-1",
+            "--endpoint-id",
             "rpe-1",
             "--custom-private-dns-mapping",
             "db.example.com",
@@ -787,7 +811,7 @@ mod tests {
         else {
             panic!("expected update command");
         };
-        assert_eq!(service_id, "svc-1");
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(endpoint_id, "rpe-1");
         assert_eq!(
             custom_private_dns_mappings,
@@ -800,10 +824,48 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_targets_take_flags_and_fall_back_to_the_service_pin() {
+        for command in ["get", "delete"] {
+            let (ReversePrivateEndpointCommands::Get {
+                service,
+                endpoint_id,
+            }
+            | ReversePrivateEndpointCommands::Delete {
+                service,
+                endpoint_id,
+            }) = parse_endpoint_command(&[command, "--endpoint-id", "rpe-1"])
+            else {
+                panic!("expected {command}");
+            };
+            assert!(service.clickhouse.is_none(), "{command}");
+            assert_eq!(endpoint_id, "rpe-1");
+            for (args, kind) in [
+                (
+                    vec![command],
+                    clap::error::ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    vec![command, "svc-1", "rpe-1"],
+                    clap::error::ErrorKind::UnknownArgument,
+                ),
+            ] {
+                assert_eq!(parse_error(&args).kind(), kind, "{args:?}");
+            }
+        }
+        let ReversePrivateEndpointCommands::List { service } = parse_endpoint_command(&["list"])
+        else {
+            panic!("expected list");
+        };
+        assert!(service.clickhouse.is_none());
+    }
+
+    #[test]
     fn update_rejects_set_and_clear_mappings_together() {
         let error = parse_error(&[
             "update",
+            "--clickhouse",
             "svc-1",
+            "--endpoint-id",
             "rpe-1",
             "--custom-private-dns-mapping",
             "db.example.com",
@@ -814,7 +876,7 @@ mod tests {
 
     #[test]
     fn update_requires_a_mapping_change() {
-        let error = parse_error(&["update", "svc-1", "rpe-1"]);
+        let error = parse_error(&["update", "--clickhouse", "svc-1", "--endpoint-id", "rpe-1"]);
         assert_eq!(
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
@@ -828,7 +890,7 @@ mod tests {
     #[test]
     fn parses_create_flags_for_every_type() {
         let args = minimal_vpc_endpoint_service_args();
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.endpoint_type, TYPE_VPC_ENDPOINT_SERVICE);
         assert_eq!(args.description, "endpoint");
         assert_eq!(
@@ -898,6 +960,7 @@ mod tests {
         for args in [
             vec![
                 "create",
+                "--clickhouse",
                 "svc-1",
                 "--description",
                 "d",
@@ -906,6 +969,7 @@ mod tests {
             ],
             vec![
                 "create",
+                "--clickhouse",
                 "svc-1",
                 "--description",
                 "d",
@@ -929,8 +993,14 @@ mod tests {
     #[test]
     fn create_requires_type_and_description() {
         for args in [
-            vec!["create", "svc-1", "--description", "d"],
-            vec!["create", "svc-1", "--type", TYPE_VPC_RESOURCE],
+            vec!["create", "--clickhouse", "svc-1", "--description", "d"],
+            vec![
+                "create",
+                "--clickhouse",
+                "svc-1",
+                "--type",
+                TYPE_VPC_RESOURCE,
+            ],
         ] {
             assert_eq!(
                 parse_error(&args).kind(),
@@ -1070,7 +1140,7 @@ mod tests {
     #[test]
     fn create_validation_error_is_none_for_other_subcommands() {
         assert_eq!(
-            parse_endpoint_command(&["list", "svc-1"]).create_validation_error(),
+            parse_endpoint_command(&["list", "--clickhouse", "svc-1"]).create_validation_error(),
             None
         );
     }
@@ -1248,7 +1318,9 @@ mod tests {
             ..
         } = parse_endpoint_command(&[
             "update",
+            "--clickhouse",
             "svc-1",
+            "--endpoint-id",
             "rpe-1",
             "--custom-private-dns-mapping",
             "db.example.com",
@@ -1272,7 +1344,9 @@ mod tests {
         for value in ["", "=rcfg-1", "db.example.com="] {
             let error = parse_error(&[
                 "update",
+                "--clickhouse",
                 "svc-1",
+                "--endpoint-id",
                 "rpe-1",
                 "--custom-private-dns-mapping",
                 value,
@@ -1395,21 +1469,29 @@ mod tests {
 
     #[test]
     fn read_and_write_classification() {
-        assert!(!parse_endpoint_command(&["list", "svc-1"]).is_write());
-        assert!(!parse_endpoint_command(&["get", "svc-1", "rpe-1"]).is_write());
+        assert!(!parse_endpoint_command(&["list", "--clickhouse", "svc-1"]).is_write());
+        assert!(
+            !parse_endpoint_command(&["get", "--clickhouse", "svc-1", "--endpoint-id", "rpe-1"])
+                .is_write()
+        );
         assert!(
             ReversePrivateEndpointCommands::Create(minimal_vpc_endpoint_service_args()).is_write()
         );
         assert!(
             parse_endpoint_command(&[
                 "update",
+                "--clickhouse",
                 "svc-1",
+                "--endpoint-id",
                 "rpe-1",
                 "--custom-private-dns-mapping",
                 "db.example.com",
             ])
             .is_write()
         );
-        assert!(parse_endpoint_command(&["delete", "svc-1", "rpe-1"]).is_write());
+        assert!(
+            parse_endpoint_command(&["delete", "--clickhouse", "svc-1", "--endpoint-id", "rpe-1"])
+                .is_write()
+        );
     }
 }

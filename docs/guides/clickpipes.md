@@ -11,16 +11,17 @@ Creation, updates, and schema discovery require [API-key authentication](../refe
 ```bash
 clickhousectl cloud clickhouse list
 clickhousectl cloud clickhouse get <service-id>
+clickhousectl cloud use --org <org> --clickhouse <service>
 ```
 
-The CLI configures ingestion but never grants source IAM permissions or network reachability; set those up first. Existing-pipe commands (`get`, `update`, `delete`, `start`, `stop`, `resync`, `scale`, `settings get|update`) accept `--name <clickpipe-name>` in place of `<clickpipe-id>`. For GCP workload identity on GCP-hosted services, see [source credentials](../reference/clickpipe-configuration.md#source-credentials-and-connectivity).
+Every `clickpipe` command takes the destination service as `--clickhouse <ID_OR_NAME>`; the examples below rely on the `cloud use` pin instead, and an explicit `--clickhouse` overrides it. The CLI configures ingestion but never grants source IAM permissions or network reachability; set those up first. Existing-pipe commands (`get`, `update`, `delete`, `start`, `stop`, `resync`, `scale`, `settings get|update`) select the pipe with `--clickpipe <ID_OR_NAME>` (an ID or exact name from `clickpipe list`). For GCP workload identity on GCP-hosted services, see [source credentials](../reference/clickpipe-configuration.md#source-credentials-and-connectivity).
 
 ## Discover and load object storage
 
 This example loads JSONEachRow files from a private S3 bucket using an IAM role. Keep source secrets out of committed scripts (command-line arguments can appear in process listings).
 
 ```bash
-clickhousectl cloud clickpipe schema-discover object-storage <service-id> \
+clickhousectl cloud clickpipe schema-discover object-storage \
   --storage-type s3 --source-url 'https://example-bucket.s3.amazonaws.com/events/**' \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" --json > discovery.json
 ```
@@ -32,14 +33,14 @@ clickhousectl cloud clickpipe schema-discover object-storage <service-id> \
 - Object storage, Kafka, Kinesis, and Pub/Sub creates require `--columns-from`, at least one `--column name:type`, or both; duplicate column names fail locally.
 
 ```bash
-clickhousectl cloud clickpipe create object-storage <service-id> \
+clickhousectl cloud clickpipe create object-storage \
   --name events-snapshot --storage-type s3 \
   --source-url 'https://example-bucket.s3.amazonaws.com/events/**' \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" \
   --database default --table events \
   --columns-from discovery.json --start-paused
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe start <service-id> <clickpipe-id>
+clickhousectl cloud clickpipe get --clickpipe events-snapshot
+clickhousectl cloud clickpipe start --clickpipe events-snapshot
 ```
 
 `--start-paused` creates the pipe `Stopped` for review (omission starts ingestion immediately). For continuous S3 loads, configure the SQS flags in `create object-storage --help`; for existing ClickHouse tables or extra destination roles, see [create-time ingestion controls](../reference/clickpipe-configuration.md#choose-create-time-ingestion-controls).
@@ -47,7 +48,7 @@ clickhousectl cloud clickpipe start <service-id> <clickpipe-id>
 Verify both the pipe state and destination rows (an accepted create/start does not prove ingestion finished):
 
 ```bash
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
+clickhousectl cloud clickpipe get --clickpipe events-snapshot
 clickhousectl cloud clickhouse query <service-id> --query "SELECT count() FROM default.events"
 ```
 
@@ -63,12 +64,12 @@ Follow the [PostgreSQL source setup guide](https://clickhouse.com/docs/integrati
 
 ```bash
 clickhousectl cloud postgres certs get <postgres-id> --output postgres-ca.pem
-clickhousectl cloud clickpipe create postgres <service-id> \
+clickhousectl cloud clickpipe create postgres \
   --name app-cdc --host <postgres-host> --pg-database postgres \
   --username "$POSTGRES_USERNAME" --password "$POSTGRES_PASSWORD" \
   --ca-certificate postgres-ca.pem --publication-name clickpipes \
   --destination-database default --table-mapping public.orders:orders
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
+clickhousectl cloud clickpipe get --clickpipe app-cdc
 ```
 
 TLS verification is on by default; omit `--ca-certificate` for publicly trusted CAs (see [TLS overrides](../reference/clickpipe-configuration.md#source-credentials-and-connectivity)).
@@ -97,12 +98,12 @@ clickhousectl cloud clickhouse prometheus <service-id> --filtered-metrics true |
 Postgres, MySQL, and MongoDB CDC pipes must be `Paused` before updating. Save a minimal patch such as `{"name":"app-cdc-v2"}` as `patch.json`:
 
 ```bash
-clickhousectl cloud clickpipe stop <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id> --json
+clickhousectl cloud clickpipe stop --clickpipe app-cdc
+clickhousectl cloud clickpipe get --clickpipe app-cdc --json
 # Repeat get until state is Paused, not Pausing.
-clickhousectl cloud clickpipe update <service-id> <clickpipe-id> --file patch.json
-clickhousectl cloud clickpipe start <service-id> <clickpipe-id>
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
+clickhousectl cloud clickpipe update --clickpipe app-cdc --file patch.json
+clickhousectl cloud clickpipe start --clickpipe app-cdc-v2
+clickhousectl cloud clickpipe get --clickpipe app-cdc-v2
 ```
 
 - Sending `start` while `Pausing` (or immediately after reaching `Paused`) is not applied: `start` exits 1 and names the command to retry (`get` while `Pausing`; wait a few seconds and rerun `start` when `Paused`).

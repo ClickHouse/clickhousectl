@@ -483,6 +483,8 @@ impl ResourceKind {
                 | Self::ClickStackSavedSearch
                 | Self::ClickStackApp
                 | Self::QueryApiEndpoint
+                | Self::ClickPipe
+                | Self::ReversePrivateEndpoint
         )
     }
 
@@ -2392,7 +2394,7 @@ mod tests {
             (
                 200,
                 Some(format!(
-                    "clickhousectl cloud clickpipe list {NIL_UUID} --org {ORG_UUID}"
+                    "clickhousectl cloud clickpipe list --clickhouse {NIL_UUID} --org {ORG_UUID}"
                 )),
                 None,
             ),

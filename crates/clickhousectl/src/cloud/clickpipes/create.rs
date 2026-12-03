@@ -227,6 +227,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe",

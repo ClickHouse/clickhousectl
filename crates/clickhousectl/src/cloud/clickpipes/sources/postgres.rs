@@ -14,8 +14,9 @@ use crate::cloud::clickpipes::table_mapping::{
     parse_postgres_table_mapping_parts,
 };
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args};
 use clickhouse_cloud_api::models::{
     ClickPipePostgresPipeTableMapping, ClickPipePostgresPipeTableMappingTableengine,
@@ -45,9 +46,8 @@ pub(in crate::cloud::clickpipes) const POSTGRES_TYPES: &[&str] = &[
         .args(["table_mappings", "table_mappings_json"])
 ))]
 pub struct PostgresCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -397,10 +397,11 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_postgres(
     json: bool,
 ) -> CloudResult<()> {
     let request = build_postgres_request(args)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
 
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await
         .map_err(add_postgres_tls_error_hint)?;
     print_created(&clickpipe, json)?;
@@ -423,6 +424,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -465,7 +467,7 @@ mod tests {
         else {
             panic!("expected postgres create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.host, "postgres.example");
         assert_eq!(args.port, 5433);
@@ -490,6 +492,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -787,6 +790,7 @@ mod tests {
         let mut args = vec![
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -829,6 +833,7 @@ mod tests {
         let args = vec![
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -857,6 +862,7 @@ mod tests {
         let args = vec![
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -896,6 +902,7 @@ mod tests {
             let args: Vec<&str> = [
                 "create",
                 "postgres",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -995,7 +1002,9 @@ mod tests {
 
     fn postgres_builder_args() -> PostgresCreateArgs {
         PostgresCreateArgs {
-            service_id: "svc-1".into(),
+            service: crate::cloud::selectors::ClickHouseSelector {
+                clickhouse: Some("svc-1".into()),
+            },
             name: "pipe-1".into(),
             validation: ClickPipeCreateValidationArgs::default(),
             host: "postgres.example".into(),

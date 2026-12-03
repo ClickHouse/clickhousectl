@@ -149,15 +149,15 @@ Ingest from object storage, streams (Kafka, Kinesis, Pub/Sub), or databases (Pos
 
 ```bash
 S3_URL="https://example-bucket.s3.amazonaws.com/events/**"
-clickhousectl cloud clickpipe schema-discover object-storage <service-id> \
+clickhousectl cloud clickpipe schema-discover object-storage --clickhouse <service> \
   --storage-type s3 --source-url "$S3_URL" --format JSONEachRow \
   --iam-role "$S3_IAM_ROLE_ARN" --json > discovery.json
 
-clickhousectl cloud clickpipe create object-storage <service-id> \
+clickhousectl cloud clickpipe create object-storage --clickhouse <service> \
   --name s3-events --storage-type s3 --source-url "$S3_URL" \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" \
   --database default --table s3_events --columns-from discovery.json
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
+clickhousectl cloud clickpipe get --clickhouse <service> --clickpipe s3-events
 ```
 
 See the [ClickPipes guide](docs/guides/clickpipes.md) for Managed Postgres CDC setup, monitoring, and safe updates, and [ClickPipe configuration](docs/reference/clickpipe-configuration.md) for mappings, credentials, scaling, and private connectivity.

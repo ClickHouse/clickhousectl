@@ -783,7 +783,6 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
     const SERVICE: &str = "11111111-2222-4333-8444-555555555555";
     let org = LOOKUP_ORG_ID;
     let service_list = format!("clickhousectl cloud clickhouse list --org {org}");
-    let in_service = |command: &str| format!("clickhousectl cloud {command} {SERVICE} --org {org}");
     let in_service_flag =
         |command: &str| format!("clickhousectl cloud {command} --clickhouse {SERVICE} --org {org}");
     let cases: Vec<(Vec<&str>, &[&str], String)> = vec![
@@ -804,7 +803,7 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
             service_list.clone(),
         ),
         (
-            vec!["clickpipe", "list", SERVICE],
+            vec!["clickpipe", "list", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
@@ -820,20 +819,41 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
         ),
         // A resource inside a missing service names the service.
         (
-            vec!["clickpipe", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "clickpipe",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--clickpipe",
+                UNKNOWN_UUID,
+            ],
             &[],
             service_list.clone(),
         ),
         // A resource inside an existing service names the resource.
         (
-            vec!["clickpipe", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "clickpipe",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--clickpipe",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("clickpipe list"),
+            in_service_flag("clickpipe list"),
         ),
         (
-            vec!["clickpipe", "delete", SERVICE, UNKNOWN_UUID],
+            vec![
+                "clickpipe",
+                "delete",
+                "--clickhouse",
+                SERVICE,
+                "--clickpipe",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("clickpipe list"),
+            in_service_flag("clickpipe list"),
         ),
         (
             vec![
