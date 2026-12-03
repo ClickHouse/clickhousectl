@@ -63,7 +63,7 @@ Before creating a Postgres CDC pipe:
 Follow the [PostgreSQL source setup guide](https://clickhouse.com/docs/integrations/clickpipes/postgres/source/generic). For ClickHouse Managed Postgres, export its CA first:
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-id> --output postgres-ca.pem
+clickhousectl cloud postgres certs get --postgres <postgres-id> --output postgres-ca.pem
 clickhousectl cloud clickpipe create postgres \
   --name app-cdc --host <postgres-host> --pg-database postgres \
   --username "$POSTGRES_USERNAME" --password "$POSTGRES_PASSWORD" \

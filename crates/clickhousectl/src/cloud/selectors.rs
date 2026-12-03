@@ -263,7 +263,6 @@ pub struct PostgresSelector {
 }
 
 impl PostgresSelector {
-    #[allow(dead_code)] // TODO(#1510): used once the postgres domain migrates.
     pub(crate) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
         ServiceKind::Postgres
             .resolve(client, self.postgres.as_deref(), true)
@@ -286,7 +285,6 @@ pub struct ExplicitPostgresSelector {
 }
 
 impl ExplicitPostgresSelector {
-    #[allow(dead_code)] // TODO(#1510): used once the postgres domain migrates.
     pub(crate) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
         ServiceKind::Postgres
             .resolve(client, Some(&self.postgres), false)

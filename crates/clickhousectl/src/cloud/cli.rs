@@ -560,7 +560,6 @@ pub(crate) mod tests {
         "key",
         "member",
         "org",
-        "postgres",
     ];
 
     #[test]
@@ -619,8 +618,8 @@ pub(crate) mod tests {
                 "--backup-id",
                 "b-1",
             ],
-            &["postgres", "config", "get", "pg-1"],
-            &["postgres", "backup", "list", "pg-1"],
+            &["postgres", "config", "get", "--postgres", "pg-1"],
+            &["postgres", "backup", "list", "--postgres", "pg-1"],
             &[
                 "clickstack",
                 "dashboard",
@@ -845,9 +844,9 @@ pub(crate) mod tests {
             (&["activity", "list"], false),
             (&["activity", "get", "act-1"], false),
             (&["postgres", "list"], false),
-            (&["postgres", "get", "pg-1"], false),
-            (&["postgres", "certs", "get", "pg-1"], false),
-            (&["postgres", "config", "get", "pg-1"], false),
+            (&["postgres", "get", "--postgres", "pg-1"], false),
+            (&["postgres", "certs", "get", "--postgres", "pg-1"], false),
+            (&["postgres", "config", "get"], false),
             // Postgres has no exhaustive classification test of its own, so
             // every write is listed here.
             (
@@ -864,34 +863,49 @@ pub(crate) mod tests {
                 true,
             ),
             (
-                &["postgres", "update", "pg-1", "--size", "c6gd.large"],
+                &[
+                    "postgres",
+                    "update",
+                    "--postgres",
+                    "pg-1",
+                    "--size",
+                    "c6gd.large",
+                ],
                 true,
             ),
-            (&["postgres", "delete", "pg-1"], true),
-            (
-                &["postgres", "config", "replace", "pg-1", "--file", "c.json"],
-                true,
-            ),
+            (&["postgres", "delete", "--postgres", "pg-1"], true),
+            (&["postgres", "config", "replace", "--file", "c.json"], true),
             (
                 &[
                     "postgres",
                     "config",
                     "patch",
+                    "--postgres",
                     "pg-1",
                     "--set",
                     "max_connections=500",
                 ],
                 true,
             ),
-            (&["postgres", "reset-password", "pg-1", "--generate"], true),
             (
-                &["postgres", "read-replica", "create", "pg-1", "--name", "r1"],
+                &[
+                    "postgres",
+                    "reset-password",
+                    "--postgres",
+                    "pg-1",
+                    "--generate",
+                ],
+                true,
+            ),
+            (
+                &["postgres", "read-replica", "create", "--name", "r1"],
                 true,
             ),
             (
                 &[
                     "postgres",
                     "restore",
+                    "--postgres",
                     "pg-1",
                     "--name",
                     "r",
@@ -900,9 +914,9 @@ pub(crate) mod tests {
                 ],
                 true,
             ),
-            (&["postgres", "restart", "pg-1"], true),
-            (&["postgres", "promote", "pg-1"], true),
-            (&["postgres", "switchover", "pg-1"], true),
+            (&["postgres", "restart", "--postgres", "pg-1"], true),
+            (&["postgres", "promote", "--postgres", "pg-1"], true),
+            (&["postgres", "switchover", "--postgres", "pg-1"], true),
             (&["clickpipe", "list"], false),
             (&["clickpipe", "reverse-private-endpoint", "list"], false),
             (&["clickpipe", "delete", "--clickpipe", "pipe-1"], true),

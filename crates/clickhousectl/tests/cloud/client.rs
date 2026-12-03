@@ -528,7 +528,14 @@ async fn by_id_read_not_found_carries_the_resource_not_found_code_in_json_mode()
         (
             format!("/v1/organizations/{LOOKUP_ORG_ID}/postgres/{UNKNOWN_UUID}"),
             "Postgres service",
-            vec!["postgres", "get", UNKNOWN_UUID, "--org", LOOKUP_ORG_ID],
+            vec![
+                "postgres",
+                "get",
+                "--postgres",
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ],
             format!("clickhousectl cloud postgres list --org {LOOKUP_ORG_ID}"),
         ),
         (
@@ -600,7 +607,14 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
             2,
         ),
         (
-            vec!["postgres", "delete", UNKNOWN_UUID, "--org", LOOKUP_ORG_ID],
+            vec![
+                "postgres",
+                "delete",
+                "--postgres",
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ],
             postgres_path,
             1,
         ),
@@ -688,6 +702,15 @@ async fn deleted_resource_404_get_and_delete_have_structured_scope_and_guidance(
         .await;
         let args = if domain == "org" {
             vec![domain, operation, "--org", UNKNOWN_UUID]
+        } else if domain == "postgres" {
+            vec![
+                domain,
+                operation,
+                "--postgres",
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ]
         } else {
             vec![domain, operation, UNKNOWN_UUID, "--org", LOOKUP_ORG_ID]
         };
@@ -932,6 +955,7 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
             vec![
                 "postgres",
                 "metrics",
+                "--postgres",
                 SERVICE,
                 "--from-date",
                 "2026-04-16T12:00:00Z",
@@ -1039,6 +1063,7 @@ async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
             vec![
                 "postgres",
                 "metrics",
+                "--postgres",
                 SERVICE,
                 "--from-date",
                 "2026-04-16T12:00:00Z",
@@ -1078,7 +1103,7 @@ async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
 
 #[tokio::test]
 async fn global_org_id_from_an_ancestor_position_scopes_the_request() {
-    let endpoint = "/v1/organizations/f0000000-0000-4000-8000-00000000000f/postgres/pg-1/config";
+    let endpoint = "/v1/organizations/f0000000-0000-4000-8000-00000000000f/postgres/b0000000-0000-4000-8000-00000000a001/config";
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(endpoint))
@@ -1098,7 +1123,8 @@ async fn global_org_id_from_an_ancestor_position_scopes_the_request() {
             "postgres",
             "config",
             "get",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
         ],
     ));
     let requests = mock.received_requests().await.unwrap();

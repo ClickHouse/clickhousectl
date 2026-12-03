@@ -136,9 +136,9 @@ Provision a managed Postgres service, download its CA certificate for `psql`, or
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
-clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"
+clickhousectl cloud postgres get --postgres <postgres-id>
+clickhousectl cloud postgres certs get --postgres <postgres-id> --output ca.pem
+clickhousectl cloud postgres query --postgres <postgres-id> --query "SELECT version()"
 ```
 
 Manage network access, AWS PrivateLink, Postgres/PgBouncer config, HA standbys, read replicas, logs, metrics, and point-in-time recovery. See the [ClickHouse Managed Postgres guide](docs/guides/managed-postgres.md).

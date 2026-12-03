@@ -164,7 +164,7 @@ pub(super) async fn private_endpoint_create(
     print_endpoint(&endpoint, json)?;
     if !json {
         println!(
-            "Next: clickhousectl cloud postgres private-endpoint get {postgres_id} \
+            "Next: clickhousectl cloud postgres private-endpoint get --postgres {postgres_id} \
              (wait for state=available, about 5 to 10 minutes)"
         );
     }

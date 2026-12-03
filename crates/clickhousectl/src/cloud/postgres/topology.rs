@@ -212,8 +212,8 @@ async fn apply_restored_access_rules(
         message: format!(
             "restored service {restored_id} was created, but its access rules were not fully \
              applied and it may allow all addresses on 5432 and 6432: {}. Read its rules with \
-             `cloud postgres get {restored_id}` and fix them with \
-             `cloud postgres update {restored_id} --remove-ip-allow <rule-id>`",
+             `cloud postgres get --postgres {restored_id}` and fix them with \
+             `cloud postgres update --postgres {restored_id} --remove-ip-allow <rule-id>`",
             error.message
         ),
         ..error
@@ -256,7 +256,7 @@ async fn apply_restored_access_rules(
         .map_err(|error| CloudError {
             message: format!(
                 "access rules were applied to restored service {restored_id}, but reading it \
-                 back failed: {}. Check it with `cloud postgres get {restored_id}`",
+                 back failed: {}. Check it with `cloud postgres get --postgres {restored_id}`",
                 error.message
             ),
             ..error
@@ -290,7 +290,7 @@ fn role_change_notes(cmd: PostgresRoleCommand, postgres_id: &str) -> Vec<String>
         PostgresRoleCommand::Promote => vec![format!(
             "Promotion is asynchronous. Postgres service {postgres_id} becomes an independent \
              primary and its source remains primary; poll `clickhousectl cloud postgres get \
-             {postgres_id} --json` until isPrimary is true."
+             --postgres {postgres_id} --json` until isPrimary is true."
         )],
         PostgresRoleCommand::Switchover => vec![format!(
             "Switchover is asynchronous and may wait for the maintenance window. Postgres service \

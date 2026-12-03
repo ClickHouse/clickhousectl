@@ -14,7 +14,7 @@ async fn background_changes_name_their_progress_check_in_human_output() {
     let postgres_path =
         format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{postgres_id}");
     let postgres_check = format!(
-        "clickhousectl cloud postgres get {postgres_id} --org a0000000-0000-4000-8000-000000000001"
+        "clickhousectl cloud postgres get --postgres {postgres_id} --org a0000000-0000-4000-8000-000000000001"
     );
     let ha_check = "pg_stat_replication";
     // (args, identifiers stderr must name, identifiers it must not)
@@ -37,12 +37,26 @@ async fn background_changes_name_their_progress_check_in_human_output() {
             vec![],
         ),
         (
-            vec!["postgres", "update", postgres_id, "--size", "c6gd.large"],
+            vec![
+                "postgres",
+                "update",
+                "--postgres",
+                postgres_id,
+                "--size",
+                "c6gd.large",
+            ],
             vec![&postgres_check],
             vec![ha_check],
         ),
         (
-            vec!["postgres", "update", postgres_id, "--ha-type", "async"],
+            vec![
+                "postgres",
+                "update",
+                "--postgres",
+                postgres_id,
+                "--ha-type",
+                "async",
+            ],
             vec![ha_check],
             vec![&postgres_check],
         ),
@@ -50,6 +64,7 @@ async fn background_changes_name_their_progress_check_in_human_output() {
             vec![
                 "postgres",
                 "update",
+                "--postgres",
                 postgres_id,
                 "--size",
                 "c6gd.large",
@@ -60,7 +75,14 @@ async fn background_changes_name_their_progress_check_in_human_output() {
             vec![],
         ),
         (
-            vec!["postgres", "update", postgres_id, "--new-name", "renamed"],
+            vec![
+                "postgres",
+                "update",
+                "--postgres",
+                postgres_id,
+                "--new-name",
+                "renamed",
+            ],
             vec![],
             vec![],
         ),
@@ -235,6 +257,8 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
                 .await;
             let selector = if *name_field == "email" {
                 "--email"
+            } else if prefix[0] == "postgres" {
+                "--postgres"
             } else {
                 "--name"
             };
@@ -358,11 +382,10 @@ async fn selectors_rename_body_and_organization_name_scope_are_independent() {
             "--new-name",
             "replacement",
         ];
-        if resource != "org" {
-            args.extend(["--name", "target"]);
-        }
         if resource == "postgres" {
-            args.push("--clear-tags");
+            args.extend(["--postgres", "target", "--clear-tags"]);
+        } else if resource != "org" {
+            args.extend(["--name", "target"]);
         }
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_success(&output);
@@ -579,7 +602,7 @@ async fn selectors_postgres_sources_keep_new_resource_names_in_the_body() {
             .mount(&mock)
             .await;
         let mut args = prefix.clone();
-        args.extend(["--source-name", "source"]);
+        args.extend(["--postgres", "source"]);
         args.extend([
             "--name",
             "created",

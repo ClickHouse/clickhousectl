@@ -999,6 +999,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
                 "cloud",
                 "postgres",
                 "logs",
+                "--postgres",
                 "SECRET-POSTGRES-ID",
                 "--org",
                 "SECRET-ORG-ID",
@@ -1009,8 +1010,8 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
             ],
             "cloud postgres logs",
             "invalid_value",
-            serde_json::json!(["from-date", "org", "to-date"]),
-            serde_json::json!(["resource_id"]),
+            serde_json::json!(["from-date", "org", "postgres", "to-date"]),
+            serde_json::json!([]),
             &["SECRET"],
         ),
         (

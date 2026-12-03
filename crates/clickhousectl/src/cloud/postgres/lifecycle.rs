@@ -325,10 +325,10 @@ pub(super) fn render_postgres_connection_guidance(svc: &PostgresService) {
     println!();
     println!("Connection: host={host} port=5432 database=postgres user={username}");
     println!(
-        "Next: clickhousectl cloud postgres get {postgres_id} (wait for state=running and fill any placeholders)"
+        "Next: clickhousectl cloud postgres get --postgres {postgres_id} (wait for state=running and fill any placeholders)"
     );
     println!(
-        "Verified TLS: clickhousectl cloud postgres certs get {postgres_id} --output ca.pem; see README for psql"
+        "Verified TLS: clickhousectl cloud postgres certs get --postgres {postgres_id} --output ca.pem; see README for psql"
     );
 }
 
@@ -469,7 +469,11 @@ pub async fn postgres_list(
 }
 
 fn postgres_poll(org_id: &str, postgres_id: &str, field: &'static str) -> NextStep {
-    NextStep::poll(&["postgres", "get", postgres_id], org_id, field)
+    NextStep::poll(
+        &["postgres", "get", "--postgres", postgres_id],
+        org_id,
+        field,
+    )
 }
 
 pub(super) fn postgres_provisioning_next(org_id: &str, svc: &PostgresService) -> Option<NextStep> {
@@ -540,13 +544,13 @@ fn postgres_credentials_block(
         (None, None, Some(id)) => format!(
             "WARNING: the API response omitted the one-time password, so it cannot be shown.\n\
              The service was created; reset the password to get a usable credential:\n  \
-             clickhousectl cloud postgres reset-password {} --generate",
+             clickhousectl cloud postgres reset-password --postgres {} --generate",
             id
         ),
         (None, None, None) => "WARNING: the API response omitted the one-time password, so it \
                                cannot be shown.\nThe service was created; once you have its id, \
                                reset the password with `clickhousectl cloud postgres \
-                               reset-password <postgres-id> --generate` to get a usable credential."
+                               reset-password --postgres <postgres-id> --generate` to get a usable credential."
             .to_string(),
     }
 }
@@ -724,7 +728,7 @@ pub async fn postgres_update(
         if resizes {
             eprint_background_change(
                 "The resize",
-                &cloud_command(&["postgres", "get", postgres_id], &org_id),
+                &cloud_command(&["postgres", "get", "--postgres", postgres_id], &org_id),
             );
         }
         if changes_standbys {
@@ -848,7 +852,7 @@ pub async fn postgres_reset_password(
             println!("  {}", password);
         }
         println!();
-        println!("Connection details: clickhousectl cloud postgres get {postgres_id}");
+        println!("Connection details: clickhousectl cloud postgres get --postgres {postgres_id}");
     }
     Ok(())
 }
@@ -889,7 +893,7 @@ pub(super) mod tests {
         let next = postgres_update_next("org-1", "pg-1", Some(&size), false).unwrap();
         assert_eq!(
             next.command,
-            "clickhousectl cloud postgres get pg-1 --org org-1 --json"
+            "clickhousectl cloud postgres get --postgres pg-1 --org org-1 --json"
         );
         assert_eq!(next.field, "size");
         assert_eq!(next.until, [svc[next.field].clone()]);
@@ -1457,13 +1461,13 @@ pub(super) mod tests {
             (
                 None,
                 Some(&id),
-                "clickhousectl cloud postgres reset-password \
+                "clickhousectl cloud postgres reset-password --postgres \
                  a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6 --generate",
             ),
             (
                 None,
                 None,
-                "clickhousectl cloud postgres reset-password <postgres-id> --generate",
+                "clickhousectl cloud postgres reset-password --postgres <postgres-id> --generate",
             ),
         ] {
             let block = postgres_credentials_block(Some("pg_user"), None, connection_string, id);

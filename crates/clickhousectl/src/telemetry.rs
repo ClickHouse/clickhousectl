@@ -1515,14 +1515,14 @@ mod tests {
                 vec![
                     "postgres",
                     "restore",
-                    "--source-name",
+                    "--postgres",
                     "SECRET-SOURCE",
                     "--name",
                     "SECRET-NEW",
                     "--restore-target",
                     "2026-09-01T12:00:00Z",
                 ],
-                vec!["name", "restore-target", "source-name"],
+                vec!["name", "postgres", "restore-target"],
             ),
         ] {
             let mut args = vec!["chctl", "cloud"];
@@ -2094,7 +2094,7 @@ mod tests {
             ),
             (
                 &["postgres", "pg"][..],
-                &["get", "pg-1"][..],
+                &["get", "--postgres", "pg-1"][..],
                 "cloud postgres get",
             ),
         ] {

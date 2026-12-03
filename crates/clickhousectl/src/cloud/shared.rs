@@ -194,6 +194,7 @@ pub(super) fn select_named_id_or<'a, I: std::fmt::Display>(
 #[derive(Clone, Copy)]
 pub(super) enum NamedResource {
     Service,
+    #[allow(dead_code)] // TODO(#1510): unused since postgres moved to --postgres.
     Postgres,
     Key,
     Role,
@@ -275,6 +276,7 @@ impl NameSelector {
 }
 
 impl SourceSelector {
+    #[allow(dead_code)] // TODO(#1510): unused since postgres moved to --postgres.
     pub(super) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
         NameSelector {
             id: self.id.clone(),
@@ -732,42 +734,6 @@ mod selector_tests {
                 &["--weekday", "1", "--start-hour", "0"],
             ),
             (&["clickhouse", "upgrade-window", "delete"], &[]),
-            (&["postgres", "get"], &[]),
-            (
-                &["postgres", "logs"],
-                &[
-                    "--from-date",
-                    "2026-01-01T00:00:00Z",
-                    "--to-date",
-                    "2026-01-02T00:00:00Z",
-                ],
-            ),
-            (&["postgres", "update"], &["--new-name", "replacement"]),
-            (&["postgres", "delete"], &[]),
-            (&["postgres", "certs", "get"], &[]),
-            (&["postgres", "config", "get"], &[]),
-            (
-                &["postgres", "config", "replace"],
-                &["--file", "config.json"],
-            ),
-            (
-                &["postgres", "config", "patch"],
-                &["--set", "max_connections=200"],
-            ),
-            (&["postgres", "reset-password"], &["--generate"]),
-            (
-                &["postgres", "metrics"],
-                &[
-                    "--from-date",
-                    "2026-01-01T00:00:00Z",
-                    "--to-date",
-                    "2026-01-02T00:00:00Z",
-                ],
-            ),
-            (&["postgres", "prometheus", "service"], &[]),
-            (&["postgres", "restart"], &[]),
-            (&["postgres", "promote"], &[]),
-            (&["postgres", "switchover"], &[]),
             (&["key", "get"], &[]),
             (&["key", "update"], &["--new-name", "replacement"]),
             (&["key", "delete"], &[]),
@@ -937,74 +903,8 @@ mod selector_tests {
 
 #[cfg(test)]
 mod scoped_selector_tests {
-    use crate::cli::{Cli, Commands};
-    use crate::cloud::cli::CloudCommands;
-    use crate::cloud::postgres::PostgresCommands;
+    use crate::cli::Cli;
     use clap::Parser;
-
-    #[test]
-    fn source_and_creation_names_are_independent_and_creation_name_stays_required() {
-        for prefix in [
-            vec!["postgres", "restore"],
-            vec!["postgres", "read-replica", "create"],
-        ] {
-            let extra = if prefix.contains(&"restore") {
-                vec!["--restore-target", "2026-09-01T12:00:00Z"]
-            } else {
-                vec![]
-            };
-            let parse = |selection: &[&str]| {
-                Cli::try_parse_from(
-                    ["chctl", "cloud"]
-                        .into_iter()
-                        .chain(prefix.iter().copied())
-                        .chain(selection.iter().copied())
-                        .chain(extra.iter().copied()),
-                )
-            };
-            for selection in [
-                vec!["source-id", "--name", "new"],
-                vec!["--source-name", "source", "--name", "new"],
-            ] {
-                assert!(parse(&selection).is_ok());
-            }
-            for selection in [
-                vec!["--name", "new"],
-                vec!["source-id"],
-                vec!["--source-name", "source"],
-                vec!["source-id", "--source-name", "source", "--name", "new"],
-            ] {
-                assert!(parse(&selection).is_err());
-            }
-        }
-        let cli = Cli::try_parse_from([
-            "chctl",
-            "cloud",
-            "postgres",
-            "restore",
-            "--source-name",
-            "source",
-            "--name",
-            "new",
-            "--restore-target",
-            "2026-09-01T12:00:00Z",
-        ])
-        .unwrap();
-        let Commands::Cloud(args) = cli.command else {
-            panic!()
-        };
-        let CloudCommands::Postgres {
-            command: PostgresCommands::Restore {
-                postgres_id, name, ..
-            },
-        } = args.command
-        else {
-            panic!()
-        };
-        assert_eq!(postgres_id.source_name.as_deref(), Some("source"));
-        assert!(postgres_id.id.is_none());
-        assert_eq!(name, "new");
-    }
 
     #[test]
     fn email_selectors_are_required_exclusive_and_never_use_display_names() {
