@@ -7,9 +7,9 @@ Use an existing Managed ClickStack service with a configured source. Only `list`
 ## Select a source
 
 ```bash
-clickhousectl cloud use --org <org> --clickhouse <service>
+clickhousectl cloud use --org <ID_OR_NAME> --clickhouse <ID_OR_NAME>
 clickhousectl cloud clickstack source list
-clickhousectl cloud clickstack source get --source <source-id>
+clickhousectl cloud clickstack source get --source <ID_OR_NAME>
 ```
 
 - Every command takes the ClickStack service as `--clickhouse <ID_OR_NAME>` (from `cloud clickhouse list`), else the `cloud use` pin; an explicit flag wins. The examples below rely on the pin.
@@ -43,7 +43,7 @@ Save as `dashboard.json`, replacing `<source-id>`:
 ```bash
 clickhousectl cloud clickstack dashboard validate --file dashboard.json
 clickhousectl cloud clickstack dashboard create --file dashboard.json
-clickhousectl cloud clickstack dashboard get --dashboard <dashboard-id>
+clickhousectl cloud clickstack dashboard get --dashboard <ID_OR_NAME>
 ```
 
 - **Chart types:** Omitting `configType` creates a builder chart (`select`); `sql` uses `connectionId` and `sqlTemplate`; `promql` queries `expressions` against a `promql` source. Inline alert charts support the same three kinds.
@@ -55,9 +55,9 @@ clickhousectl cloud clickstack dashboard get --dashboard <dashboard-id>
 **Every ClickStack update replaces the complete resource** (and concurrent updates can overwrite each other). Read the current resource first:
 
 ```bash
-clickhousectl cloud clickstack dashboard get --dashboard <dashboard-id> --json > dashboard-before.json
-clickhousectl cloud clickstack dashboard update --dashboard <dashboard-id> --file dashboard-update.json
-clickhousectl cloud clickstack dashboard get --dashboard <dashboard-id>
+clickhousectl cloud clickstack dashboard get --dashboard <ID_OR_NAME> --json > dashboard-before.json
+clickhousectl cloud clickstack dashboard update --dashboard <ID_OR_NAME> --file dashboard-update.json
+clickhousectl cloud clickstack dashboard get --dashboard <ID_OR_NAME>
 ```
 
 Build the update body from the complete writable fields (do not resubmit raw `get` output or send a partial diff). For dashboards, preserve every existing filter `id` and include every tile, filter, container, tag, `savedQuery`/`savedQueryLanguage`, and `savedFilterValues` to retain. Apply the same rule to sources, roles, saved searches (`name` and `sourceId` required), alerts, and webhooks. Note: `webhook` has no `get` subcommand; inspect current webhooks with `cloud clickstack webhook list --json`.
@@ -97,7 +97,7 @@ Alerts require `threshold`, `thresholdType`, and `interval` (`30s` requires team
 
 ```bash
 clickhousectl cloud clickstack alert create --file alert.json
-clickhousectl cloud clickstack alert get --alert <alert-id>
+clickhousectl cloud clickstack alert get --alert <ID_OR_NAME>
 ```
 
 - Inspect `state` and `executionErrors` after creation.
@@ -129,9 +129,9 @@ clickhousectl cloud clickstack alert get --alert <alert-id>
 - Pause notifications with `alert silence` (Beta; requires API key) using a future RFC 3339 `--until` or a duration `--for` (such as `30m`, `2h`, `1d`), and end early with `alert unsilence`. `alert get` shows `silenced.{until,by,at}`:
 
 ```bash
-clickhousectl cloud clickstack alert silence --alert <alert-id> --for 2h
+clickhousectl cloud clickstack alert silence --alert <ID_OR_NAME> --for 2h
 clickhousectl cloud clickstack alert silence --alert "API errors" --until <RFC3339-future-time>
-clickhousectl cloud clickstack alert unsilence --alert <alert-id>
+clickhousectl cloud clickstack alert unsilence --alert <ID_OR_NAME>
 ```
 
 - `alert list` filters server-side with repeatable `--tag`, `--source`, `--state`, and case-insensitive `--search` (see `alert list --help` for values and limits). Different filter types are ANDed. Note that `--tag` and `--search` match only tags and `displayName` stored directly on the alert, not those inherited from its dashboard or saved search:
@@ -148,7 +148,7 @@ Apps are TSX React components compiled on save. Validate a create body (`name`, 
 clickhousectl cloud clickstack app validate --file app.json
 clickhousectl cloud clickstack app create --file app.json
 clickhousectl cloud clickstack app list
-clickhousectl cloud clickstack app get --app <app-id>
-clickhousectl cloud clickstack app update --app <app-id> --file app-update.json
-clickhousectl cloud clickstack app delete --app <app-id>
+clickhousectl cloud clickstack app get --app <ID_OR_NAME>
+clickhousectl cloud clickstack app update --app <ID_OR_NAME> --file app-update.json
+clickhousectl cloud clickstack app delete --app <ID_OR_NAME>
 ```

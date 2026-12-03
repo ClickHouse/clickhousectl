@@ -16,7 +16,7 @@ Use `cloud clickpipe create <source> --help` for full flag bounds and defaults. 
 | BigQuery | Snapshot loads need a pre-created GCS staging bucket with read/export/staging permissions; CDC also needs a replication method and per-table CDC fields. |
 | Pub/Sub | Service-account key or workload identity (limited preview); choose `earliest`, `latest`, or `timestamp` explicitly. |
 
-- **GCP service accounts and workload identity:** `--service-account-file` reads a file (`-` reads stdin) and encodes its contents. On GCP-hosted Cloud services with workload identity enabled (private preview), run `clickhousectl cloud clickpipe context get --clickhouse <service>` to get the service principal, grant that principal source access, and pass `--auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY` without credential flags (supported for GCS, GCMK Kafka, Pub/Sub, and BigQuery).
+- **GCP service accounts and workload identity:** `--service-account-file` reads a file (`-` reads stdin) and encodes its contents. On GCP-hosted Cloud services with workload identity enabled (private preview), run `clickhousectl cloud clickpipe context get --clickhouse <ID_OR_NAME>` to get the service principal, grant that principal source access, and pass `--auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY` without credential flags (supported for GCS, GCMK Kafka, Pub/Sub, and BigQuery).
 - **Database TLS:** Verification is enabled by default. `--ca-certificate` reads PEM contents; `--tls-host` overrides the verified hostname; `--skip-cert-verification` is for diagnosis only; `--disable-tls` removes encryption and conflicts with certificate/TLS flags.
 
 ## Choose table mappings
@@ -51,7 +51,7 @@ Database creates require at least one mapping (repeat or combine `--table-mappin
 - **Destination table and roles:** All 8 create sources accept repeatable `--role` to grant extra ClickHouse roles to the ClickPipes user (`clickpipes` and `clickpipes_system` are rejected). Streaming/object-storage pipes can target an existing table with `--managed-table false` or supply a custom table schema with `--table-definition-file <PATH|->`.
 - **Initial pause and scaling:** Kafka, Kinesis, object storage, and Pub/Sub accept `--start-paused`, repeatable JSON `--field-mapping`, and initial scaling (all three of `--replicas`, `--cpu-millicores`, and `--memory-gb` must be supplied together at create time).
 - **Post-create scaling:**
-  - Streaming/object-storage pipes: `cloud clickpipe scale --clickpipe <pipe>` accepts any 1 to 3 of `--replicas`, `--cpu-millicores`, and `--memory-gb`.
+  - Streaming/object-storage pipes: `cloud clickpipe scale --clickpipe <ID_OR_NAME>` accepts any 1 to 3 of `--replicas`, `--cpu-millicores`, and `--memory-gb`.
   - Database CDC pipes: scaling is service-wide via `cloud clickpipe cdc-scaling get|update`. `update` requires both `--cpu-millicores` and `--memory-gb` with `memory_gb == cpu_millicores / 250` (for example `2000` and `8`), returns the old allocation, and applies asynchronously (poll `cdc-scaling get`; concurrent updates conflict).
 - **Database create-time choices:**
   - Postgres: snapshot workers/partitions, nullability, failover slots, and delete-on-merge are create-only; only `syncIntervalSeconds` and `pullBatchSize` can be patched later (MySQL also allows patching `useCompression`; MongoDB matches Postgres). `--replication-slot-name` requires `--replication-mode cdc_only`; PG17+ failover slots apply only when ClickPipes creates the slot.
@@ -62,7 +62,7 @@ Database creates require at least one mapping (repeat or combine `--table-mappin
 
 ## Update a pipe
 
-Use `cloud clickpipe update --clickpipe <pipe> --file patch.json` (`--file -` reads stdin). For CDC pipes, [stop and wait for `Paused`](../guides/clickpipes.md#pause-update-and-resume-cdc) first. Omitted and `null` top-level fields are not sent (neither resets a value); explicit `false`, `0`, `""`, and `[]` are sent. Empty `{}`, unknown keys, and multiple source arms fail locally.
+Use `cloud clickpipe update --clickpipe <ID_OR_NAME> --file patch.json` (`--file -` reads stdin). For CDC pipes, [stop and wait for `Paused`](../guides/clickpipes.md#pause-update-and-resume-cdc) first. Omitted and `null` top-level fields are not sent (neither resets a value); explicit `false`, `0`, `""`, and `[]` are sent. Empty `{}`, unknown keys, and multiple source arms fail locally.
 
 | Object | Writable fields (`*` = required locally whenever that source arm is present) |
 | --- | --- |
@@ -85,10 +85,10 @@ TLS fields are `tlsHost`, `caCertificate`, `disableTls`, and `skipCertVerificati
 ## Connect a private source
 
 ```bash
-clickhousectl cloud clickpipe reverse-private-endpoint create --clickhouse <service> \
+clickhousectl cloud clickpipe reverse-private-endpoint create --clickhouse <ID_OR_NAME> \
   --type VPC_ENDPOINT_SERVICE --description 'analytics source' \
   --vpc-endpoint-service-name com.amazonaws.vpce.us-east-1.vpce-svc-12345678901234567
-clickhousectl cloud clickpipe reverse-private-endpoint get --clickhouse <service> --endpoint-id <endpoint-id>
+clickhousectl cloud clickpipe reverse-private-endpoint get --clickhouse <ID_OR_NAME> --endpoint-id <ID>
 ```
 
 - Wait for `Ready` (AWS `PendingAcceptance` requires accepting the connection in the source account). Pass `--reverse-private-endpoint-id` (repeatable) for Kafka, or use the endpoint DNS name as `--host` for Postgres/MySQL.
@@ -96,7 +96,7 @@ clickhousectl cloud clickpipe reverse-private-endpoint get --clickhouse <service
 - Custom private DNS mappings (`NAME` or `NAME=TARGET_ID`; unsupported for MSK, support-enabled for AWS PrivateLink) are replaced wholesale on `update`: repeat every mapping to retain, or pass `--clear-custom-private-dns-mappings`. Inspect valid `TARGET_ID` values (resource-config ID for `VPC_RESOURCE`; AZ ID such as `use1-az1` for same-region `VPC_ENDPOINT_SERVICE`) in `get`'s `dnsTargets` and provider names in `privateDnsMappings`:
 
 ```bash
-clickhousectl cloud clickpipe reverse-private-endpoint update --clickhouse <service> --endpoint-id <endpoint-id> \
+clickhousectl cloud clickpipe reverse-private-endpoint update --clickhouse <ID_OR_NAME> --endpoint-id <ID> \
   --custom-private-dns-mapping 'db.example.com=rcfg-097648d8068504966' \
   --custom-private-dns-mapping '*.example.com'
 ```

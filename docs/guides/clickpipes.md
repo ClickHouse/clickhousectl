@@ -10,8 +10,8 @@ Creation, updates, and schema discovery require [API-key authentication](../refe
 
 ```bash
 clickhousectl cloud clickhouse list
-clickhousectl cloud clickhouse get --clickhouse <ID>
-clickhousectl cloud use --org <org> --clickhouse <service>
+clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
+clickhousectl cloud use --org <ID_OR_NAME> --clickhouse <ID_OR_NAME>
 ```
 
 Every `clickpipe` command takes the destination service as `--clickhouse <ID_OR_NAME>`; the examples below rely on the `cloud use` pin instead, and an explicit `--clickhouse` overrides it. The CLI configures ingestion but never grants source IAM permissions or network reachability; set those up first. Existing-pipe commands (`get`, `update`, `delete`, `start`, `stop`, `resync`, `scale`, `settings get|update`) select the pipe with `--clickpipe <ID_OR_NAME>` (an ID or exact name from `clickpipe list`). For GCP workload identity on GCP-hosted services, see [source credentials](../reference/clickpipe-configuration.md#source-credentials-and-connectivity).
@@ -49,7 +49,7 @@ Verify both the pipe state and destination rows (an accepted create/start does n
 
 ```bash
 clickhousectl cloud clickpipe get --clickpipe events-snapshot
-clickhousectl cloud clickhouse query --clickhouse <ID> --query "SELECT count() FROM default.events"
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT count() FROM default.events"
 ```
 
 ## Replicate Postgres changes
@@ -63,7 +63,7 @@ Before creating a Postgres CDC pipe:
 Follow the [PostgreSQL source setup guide](https://clickhouse.com/docs/integrations/clickpipes/postgres/source/generic). For ClickHouse Managed Postgres, export its CA first:
 
 ```bash
-clickhousectl cloud postgres certs get --postgres <postgres-id> --output postgres-ca.pem
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output postgres-ca.pem
 clickhousectl cloud clickpipe create postgres \
   --name app-cdc --host <postgres-host> --pg-database postgres \
   --username "$POSTGRES_USERNAME" --password "$POSTGRES_PASSWORD" \
@@ -77,7 +77,7 @@ TLS verification is on by default; omit `--ca-certificate` for publicly trusted 
 Simple Postgres mappings use `ReplacingMergeTree`, so raw counts include versions and delete markers. Query current state with `FINAL`:
 
 ```bash
-clickhousectl cloud clickhouse query --clickhouse <ID> \
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> \
   --query "SELECT count() FROM default.orders FINAL WHERE _peerdb_is_deleted = 0"
 ```
 
@@ -86,7 +86,7 @@ See [table mappings](../reference/clickpipe-configuration.md#choose-table-mappin
 ## Monitor and diagnose
 
 ```bash
-clickhousectl cloud clickhouse prometheus --clickhouse <ID> --filtered-metrics true | \
+clickhousectl cloud clickhouse prometheus --clickhouse <ID_OR_NAME> --filtered-metrics true | \
   grep 'clickpipe_id="<clickpipe-id>"'
 ```
 
