@@ -46,6 +46,6 @@ Keep a domain's clap definitions, `PERMISSIONS`, dispatch, `CloudClient` wrapper
    ```
 
    - Single resources use `print_human` (hides deprecated fields, summarizes certs/keys); lists use `tabled`; short confirmations use `println!`.
-   - For async state changes or structured remediations, use `NextStep` / `json_with_next` and `CloudError::with_details` (`CloudErrorDetail`) in `src/cloud/output.rs`.
+   - For async state changes or structured remediations, use `NextStep` / `json_with_next` and `CloudError::with_details` (`CloudErrorDetail`) in `src/cloud/output.rs`. Give an async command `--wait` by flattening `WaitArgs` and settling on its `NextStep`, as the module docs of `src/cloud/wait.rs` describe.
    - Response fields are all `Option`; never `unwrap()` them. Render absent values with `output::or_absent` (`-`), and treat absent values as non-matching in `--filter`.
 8. **Tests:** Follow the one-layer rule in root `AGENTS.md` (`## Tests`): parse tests for validation, builder tests for body fields, and `tests/cloud/<domain>.rs` only for wiring (once per command family), multi-call / read-modify-write flows, distinct error paths, or handler-owned output contracts.

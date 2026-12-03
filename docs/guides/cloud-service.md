@@ -20,7 +20,7 @@ clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
 - **Initial password:** Returned only once at creation. If you lose it, rotate with `clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>` (omit `--new-password-hash` to generate a new password, also printed once).
 - **Filtering and read replicas:** Filter `list` with `--filter tag:KEY=VALUE`. Create a read-only replica in an existing warehouse with `create --data-warehouse-id <DATA_WAREHOUSE_ID> --readonly`.
 
-Creation returns before provisioning finishes. Poll `get` until `state=running`, then query:
+Creation returns before provisioning finishes. Pass `--wait` to block until `state=running` (the password is printed, or written by `--dotenv`, before the wait begins), or poll `get` yourself, then query:
 
 ```bash
 clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT version()"
@@ -137,10 +137,10 @@ clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
 clickhousectl cloud clickhouse delete --clickhouse <ID_OR_NAME>
 ```
 
-- `start`, `wake` (for idle services), and `stop` return when accepted; poll `get` for the target state.
+- `start`, `wake` (for idle services), `stop` and `delete` return when accepted; poll `get` for the target state, or pass `--wait` to block until it is reached (`running`; `stopped` or `idle`; gone, `terminated` or `softdeleted`). `--wait-timeout <SECONDS>` bounds the wait (600 s by default). If the wait times out or the service reaches a failure state, the command prints what it would have printed without `--wait` (including `next`) and exits 1 with error code `timeout` or `operation_failed`. See [waiting for asynchronous operations](../reference/automation.md#asynchronous-operations).
 - **Deletion permanently removes the service and its data.** Services must be stopped first unless `--force` is passed.
 - `delete`, `stop` and `reset-password` require `--clickhouse` and ignore the `cloud use` pin ([full list](../reference/authentication.md#select-an-organization-and-services)).
-- `delete --force` stops a running service and waits up to 10 minutes before deleting; if the wait times out or the service enters `failed`/`softdeleted`, nothing is deleted (check `get` and rerun). A rate-limited (429) status check, or a brief run of network or 5xx failures, backs off and keeps waiting; five such failures in a row end the wait.
+- `delete --force` stops a running service and waits for the stop before deleting, for up to `--wait-timeout` (600 s by default; with `--wait`, the same deadline also covers the deletion); if the wait times out or the service enters `failed`/`softdeleted`, nothing is deleted (check `get` and rerun). A rate-limited (429) status check, or a brief run of network or 5xx failures, backs off and keeps waiting; five such failures in a row end the wait.
 - If an earlier CLI version stored a legacy per-service Query API key locally, deletion removes the local record and prints the `cloud key delete` command to remove the key from the organization. See [Query API keys from earlier versions](../reference/query-api.md#keys-stored-by-earlier-versions).
 
 ### Deletion protection
