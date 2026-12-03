@@ -960,7 +960,7 @@ fn classify_wake_state(state: Option<&ServiceState>) -> CloudResult<Outcome> {
             };
             Ok(Outcome::Failed(
                 format!(
-                    "the service is {state}; start it with `cloud clickhouse start --clickhouse <id>` before attaching"
+                    "the service is {state}; start it with `cloud clickhouse start --clickhouse <ID>` before attaching"
                 ),
                 code,
             ))
@@ -2330,7 +2330,7 @@ mod tests {
         assert!(stopped.starts_with("failed:"), "{stopped}");
         assert!(stopped.contains("stopped"), "{stopped}");
         assert!(
-            stopped.contains("`cloud clickhouse start --clickhouse <id>`"),
+            stopped.contains("`cloud clickhouse start --clickhouse <ID>`"),
             "{stopped}"
         );
         assert!(outcome(classify_wake_state(None)).starts_with("error:"));

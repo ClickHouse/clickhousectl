@@ -187,8 +187,9 @@ pub(crate) fn bound_caller_key_rejected_error(
     caller_uuid: &str,
     waited: Duration,
 ) -> CloudError {
-    let inspect =
-        format!("clickhousectl cloud clickhouse query-endpoint get {service_id} --org {org_id}");
+    let inspect = format!(
+        "clickhousectl cloud clickhouse query-endpoint get --clickhouse {service_id} --org {org_id}"
+    );
     let message = format!(
         "the authenticated API key {caller_uuid} is already bound to the Query API endpoint of \
          service {service_id}, yet the Query API still rejected it after waiting {}s. Nothing \
@@ -219,13 +220,14 @@ fn bind_forbidden_or(
     if error.failure.and_then(|failure| failure.http_status) != Some(403) {
         return error;
     }
-    let inspect =
-        format!("clickhousectl cloud clickhouse query-endpoint get {service_id} --org {org_id}");
+    let inspect = format!(
+        "clickhousectl cloud clickhouse query-endpoint get --clickhouse {service_id} --org {org_id}"
+    );
     let message = format!(
         "the authenticated API key {caller_uuid} must be bound to the Query API endpoint of \
          service {service_id} before it can query it, and the Cloud API refused the binding \
          ({}). Nothing was changed. Binding needs write access, so bind this key with an API \
-         key that has it:\n  clickhousectl cloud clickhouse query-endpoint create {service_id} \
+         key that has it:\n  clickhousectl cloud clickhouse query-endpoint create --clickhouse {service_id} \
          --role <role> --open-api-key {caller_uuid} --org {org_id}\n(add \
          --allowed-origins '*' when the service has no endpoint yet). --role replaces the \
          endpoint's roles for every bound key; read them first with\n  {inspect}",
@@ -740,7 +742,7 @@ mod tests {
         for needle in [
             "key-uuid-1",
             "after waiting 120s",
-            "cloud clickhouse query-endpoint get svc-1 --org org-1",
+            "cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1",
             "cloud key get --key key-uuid-1 --org org-1",
         ] {
             assert!(
@@ -754,7 +756,9 @@ mod tests {
         assert_eq!(details.api_key_id.as_deref(), Some("key-uuid-1"));
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse query-endpoint get svc-1 --org org-1")
+            Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1"
+            )
         );
         assert_eq!(error.failure.unwrap().kind, FailureKind::Timeout);
     }
@@ -778,7 +782,7 @@ mod tests {
         for needle in [
             "key-uuid-1",
             "API error (403): FORBIDDEN",
-            "cloud clickhouse query-endpoint create svc-1",
+            "cloud clickhouse query-endpoint create --clickhouse svc-1",
             "--open-api-key key-uuid-1 --org org-1",
         ] {
             assert!(
@@ -793,7 +797,9 @@ mod tests {
         assert_eq!(details.api_key_id.as_deref(), Some("key-uuid-1"));
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse query-endpoint get svc-1 --org org-1")
+            Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1"
+            )
         );
     }
 

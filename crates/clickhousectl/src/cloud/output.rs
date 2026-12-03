@@ -932,7 +932,9 @@ mod tests {
             message: "rejected".into(),
             host: None,
             port: None,
-            command: Some("clickhousectl cloud clickhouse query-endpoint get svc-1".into()),
+            command: Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1".into(),
+            ),
             api_key_id: Some("key-1".into()),
         };
         let value = serde_json::to_value(CloudErrorOutput { error: &detail }).unwrap();
@@ -942,7 +944,7 @@ mod tests {
                 "error": {
                     "code": "query_key_bound_rejected",
                     "message": "rejected",
-                    "command": "clickhousectl cloud clickhouse query-endpoint get svc-1",
+                    "command": "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1",
                     "api_key_id": "key-1",
                 }
             })
@@ -951,13 +953,17 @@ mod tests {
 
     #[test]
     fn next_step_serializes_a_runnable_poll() {
-        let next = NextStep::poll(&["clickhouse", "get", "svc 1"], "org-1", "state")
-            .until(&["running"])
-            .every(5);
+        let next = NextStep::poll(
+            &["clickhouse", "get", "--clickhouse", "svc 1"],
+            "org-1",
+            "state",
+        )
+        .until(&["running"])
+        .every(5);
         assert_eq!(
             serde_json::to_value(&next).unwrap(),
             json!({
-                "command": "clickhousectl cloud clickhouse get 'svc 1' --org org-1 --json",
+                "command": "clickhousectl cloud clickhouse get --clickhouse 'svc 1' --org org-1 --json",
                 "field": "state",
                 "until": ["running"],
                 "fail_on": [],
@@ -973,7 +979,11 @@ mod tests {
 
     #[test]
     fn json_with_next_adds_next_to_objects_only() {
-        let next = NextStep::poll(&["clickhouse", "get", "svc-1"], "org-1", "state");
+        let next = NextStep::poll(
+            &["clickhouse", "get", "--clickhouse", "svc-1"],
+            "org-1",
+            "state",
+        );
         let with: Value = serde_json::from_str(
             &json_with_next(&json!({"id": "svc-1"}), Some(next.clone())).unwrap(),
         )

@@ -10,8 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const MANUAL_QUERY_ENDPOINT_PATH: &str =
-    "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/serviceQueryEndpoint";
+const MANUAL_QUERY_ENDPOINT_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/serviceQueryEndpoint";
 
 async fn manual_query_endpoint_mock(get_response: ResponseTemplate) -> MockServer {
     let mock = MockServer::start().await;
@@ -38,7 +37,8 @@ fn manual_query_endpoint_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
         "clickhouse",
         "query-endpoint",
         "create",
-        "svc-1",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
         "--org",
         "a0000000-0000-4000-8000-000000000001",
         "--role",

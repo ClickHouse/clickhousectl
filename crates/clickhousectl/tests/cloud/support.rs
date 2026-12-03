@@ -447,7 +447,7 @@ pub(crate) fn service_query_process_in_org(
             &control.uri(),
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--org",
             org_id,

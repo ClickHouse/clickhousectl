@@ -529,7 +529,7 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
                 "update",
                 "--new-name",
                 "new",
-                "--name",
+                "--clickhouse",
                 "target",
                 "--org",
                 "production",

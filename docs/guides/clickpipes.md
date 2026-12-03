@@ -10,7 +10,7 @@ Creation, updates, and schema discovery require [API-key authentication](../refe
 
 ```bash
 clickhousectl cloud clickhouse list
-clickhousectl cloud clickhouse get <service-id>
+clickhousectl cloud clickhouse get --clickhouse <ID>
 clickhousectl cloud use --org <org> --clickhouse <service>
 ```
 
@@ -49,7 +49,7 @@ Verify both the pipe state and destination rows (an accepted create/start does n
 
 ```bash
 clickhousectl cloud clickpipe get --clickpipe events-snapshot
-clickhousectl cloud clickhouse query <service-id> --query "SELECT count() FROM default.events"
+clickhousectl cloud clickhouse query --clickhouse <ID> --query "SELECT count() FROM default.events"
 ```
 
 ## Replicate Postgres changes
@@ -77,7 +77,7 @@ TLS verification is on by default; omit `--ca-certificate` for publicly trusted 
 Simple Postgres mappings use `ReplacingMergeTree`, so raw counts include versions and delete markers. Query current state with `FINAL`:
 
 ```bash
-clickhousectl cloud clickhouse query <service-id> \
+clickhousectl cloud clickhouse query --clickhouse <ID> \
   --query "SELECT count() FROM default.orders FINAL WHERE _peerdb_is_deleted = 0"
 ```
 
@@ -86,7 +86,7 @@ See [table mappings](../reference/clickpipe-configuration.md#choose-table-mappin
 ## Monitor and diagnose
 
 ```bash
-clickhousectl cloud clickhouse prometheus <service-id> --filtered-metrics true | \
+clickhousectl cloud clickhouse prometheus --clickhouse <ID> --filtered-metrics true | \
   grep 'clickpipe_id="<clickpipe-id>"'
 ```
 

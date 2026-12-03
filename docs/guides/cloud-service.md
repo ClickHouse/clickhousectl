@@ -12,18 +12,18 @@ Aliases: `cloud ch` (`cloud clickhouse`), `cloud pg` (`cloud postgres`), and leg
 clickhousectl cloud clickhouse list
 clickhousectl cloud clickhouse create --name analytics \
   --provider aws --region us-east-1 --ip-allow 203.0.113.10/32
-clickhousectl cloud clickhouse get <service-id>
+clickhousectl cloud clickhouse get --clickhouse <ID>
 ```
 
 - **Defaults:** Omitting `--provider` selects `aws`, omitting `--region` selects `us-east-1`, and **omitting `--ip-allow` allows all IPs (`0.0.0.0/0`)**. Entries accept `IP_OR_CIDR=DESCRIPTION` (quote descriptions with spaces).
 - **Regions:** `--region` accepts any region ID (including private regions) and Cloud validates it; typos close to a known region suggest the match.
-- **Initial password:** Returned only once at creation. If you lose it, rotate with `clickhousectl cloud clickhouse reset-password <service-id>` (omit `--new-password-hash` to generate a new password, also printed once).
+- **Initial password:** Returned only once at creation. If you lose it, rotate with `clickhousectl cloud clickhouse reset-password --clickhouse <ID>` (omit `--new-password-hash` to generate a new password, also printed once).
 - **Filtering and read replicas:** Filter `list` with `--filter tag:KEY=VALUE`. Create a read-only replica in an existing warehouse with `create --data-warehouse-id <id> --readonly`.
 
 Creation returns before provisioning finishes. Poll `get` until `state=running`, then query:
 
 ```bash
-clickhousectl cloud clickhouse query <service-id> --query "SELECT version()"
+clickhousectl cloud clickhouse query --clickhouse <ID> --query "SELECT version()"
 ```
 
 OAuth gives read-only SQL; API-key queries can bind the caller's key to the service's Query API endpoint on first use (`--no-auto-enable` requires an existing binding). See [SQL and Query API behavior](../reference/query-api.md) before automating writes or retrying timeouts.
@@ -34,8 +34,8 @@ OAuth gives read-only SQL; API-key queries can bind the caller's key to the serv
 
 ```bash
 clickhousectl local install latest
-clickhousectl cloud clickhouse client <service-id>
-clickhousectl cloud clickhouse client --name analytics -q "SELECT version()" -- --format CSV
+clickhousectl cloud clickhouse client --clickhouse <ID>
+clickhousectl cloud clickhouse client --clickhouse analytics -q "SELECT version()" -- --format CSV
 ```
 
 Requires an installed ClickHouse `25.12` or newer (`--version`, default, or sole installed version). CLI credentials only look up the service host and port; arguments after `--` go to `clickhouse client` unchanged. Direct connections must satisfy the service IP allowlist.
@@ -47,7 +47,7 @@ Write the initial password straight to a dotenv file at creation (the password i
 ```bash
 clickhousectl cloud clickhouse create --name analytics \
   --ip-allow 203.0.113.10/32 --dotenv .env.local
-clickhousectl cloud clickhouse dotenv <service-id> --local
+clickhousectl cloud clickhouse dotenv --clickhouse <ID> --local
 ```
 
 Both write `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT` (native TLS), `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_USER` (`default`), and `CLICKHOUSE_SECURE=true`; `create --dotenv` adds `CLICKHOUSE_PASSWORD`. Existing files are edited in place so a saved password survives a later `clickhouse dotenv`. Keep `.env` files out of version control.
@@ -57,9 +57,9 @@ Both write `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT` (native TLS), `CLICKHOUSE_HTTP_P
 Update IP allowlists, name, tags, or endpoints on an existing service:
 
 ```bash
-clickhousectl cloud clickhouse update <service-id> \
+clickhousectl cloud clickhouse update --clickhouse <ID> \
   --add-ip-allow '198.51.100.7/32=CI' --remove-ip-allow '203.0.113.10/32'
-clickhousectl cloud clickhouse update <service-id> --add-tag env=prod
+clickhousectl cloud clickhouse update --clickhouse <ID> --add-tag env=prod
 ```
 
 Add and remove tags in separate calls; unmatched removals exit 0 with a warning, so inspect `get` afterward.
@@ -68,9 +68,9 @@ Add and remove tags in separate calls; unmatched removals exit 0 with a warning,
 
 ```bash
 clickhousectl cloud clickhouse profile list --region us-east-1
-clickhousectl cloud clickhouse scale <service-id> \
+clickhousectl cloud clickhouse scale --clickhouse <ID> \
   --min-replica-memory-gb 8 --max-replica-memory-gb 32 --num-replicas 2
-clickhousectl cloud clickhouse scale <service-id> --profile v1-highmem-s
+clickhousectl cloud clickhouse scale --clickhouse <ID> --profile v1-highmem-s
 ```
 
 - Horizontal autoscaling requires its organization feature (see `scale --help`).
@@ -80,14 +80,14 @@ clickhousectl cloud clickhouse scale <service-id> --profile v1-highmem-s
 ### Settings, upgrade windows, routing, and endpoints
 
 ```bash
-clickhousectl cloud clickhouse settings schema <service-id>
-clickhousectl cloud clickhouse settings set <service-id> --setting 'enable_analyzer=1'
-clickhousectl cloud clickhouse settings get <service-id> enable_analyzer
-clickhousectl cloud clickhouse upgrade-window set <service-id> --weekday 0 --start-hour 6
-clickhousectl cloud clickhouse replica-aware-routing update <service-id> --native-enabled true
-clickhousectl cloud clickhouse private-endpoint get-config <service-id>
-clickhousectl cloud clickhouse private-endpoint create <service-id> --endpoint-id <endpoint-id>
-clickhousectl cloud clickhouse prometheus <service-id>
+clickhousectl cloud clickhouse settings schema --clickhouse <ID>
+clickhousectl cloud clickhouse settings set --clickhouse <ID> --setting 'enable_analyzer=1'
+clickhousectl cloud clickhouse settings get --clickhouse <ID> --setting enable_analyzer
+clickhousectl cloud clickhouse upgrade-window set --clickhouse <ID> --weekday 0 --start-hour 6
+clickhousectl cloud clickhouse replica-aware-routing update --clickhouse <ID> --native-enabled true
+clickhousectl cloud clickhouse private-endpoint get-config --clickhouse <ID>
+clickhousectl cloud clickhouse private-endpoint create --clickhouse <ID> --endpoint-id <endpoint-id>
+clickhousectl cloud clickhouse prometheus --clickhouse <ID>
 ```
 
 - **Settings:** `--setting NAME=JSON_VALUE` requires JSON quotes for strings and integers for numeric literals; `--file` (`-` for stdin) accepts the settings map directly without a `settings` wrapper. Pass repeatable `--reset NAME` on `settings set` (alone or alongside updates) or use `settings unset` to restore platform defaults.
@@ -100,7 +100,7 @@ clickhousectl cloud clickhouse prometheus <service-id>
 Enterprise tier only; up to five providers per service. Token holders sign in as `default` with the roles in their roles claim. Cloud validates the public `https://` JWKS URL (RS256, or ES256/ES384/ES512 on ClickHouse 26.8+) on create and update:
 
 ```bash
-clickhousectl cloud clickhouse jwt-provider create <service-id> corp-sso \
+clickhousectl cloud clickhouse jwt-provider create --clickhouse <ID> --name corp-sso \
   --issuer https://auth.example.com --audience analytics \
   --jwks-url https://auth.example.com/.well-known/jwks.json --roles-claim clickhouse:roles
 ```
@@ -132,9 +132,9 @@ Only send `iamRoleExternalId` if your organization has the external-ID feature e
 ## Stop, wake, and delete
 
 ```bash
-clickhousectl cloud clickhouse stop <service-id>
-clickhousectl cloud clickhouse get <service-id>
-clickhousectl cloud clickhouse delete <service-id>
+clickhousectl cloud clickhouse stop --clickhouse <ID>
+clickhousectl cloud clickhouse get --clickhouse <ID>
+clickhousectl cloud clickhouse delete --clickhouse <ID>
 ```
 
 - `start`, `wake` (for idle services), and `stop` return when accepted; poll `get` for the target state.
@@ -146,8 +146,8 @@ clickhousectl cloud clickhouse delete <service-id>
 
 ```bash
 clickhousectl cloud clickhouse create --name prod --deletion-protection
-clickhousectl cloud clickhouse update <service-id> --deletion-protection false
-clickhousectl cloud clickhouse delete <service-id>
+clickhousectl cloud clickhouse update --clickhouse <ID> --deletion-protection false
+clickhousectl cloud clickhouse delete --clickhouse <ID>
 ```
 
 Turning deletion protection on at create requires `control-plane:service:delete` across all services in the organization in addition to the service-create permissions; changing it on an existing service requires `control-plane:service:delete` on that service. Protected services reject `delete` (including `--force`, before stopping) with error code `deletion_protected`. ClickStack services must change deletion protection in the Cloud console.

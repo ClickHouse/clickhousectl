@@ -122,9 +122,9 @@ Provision a ClickHouse Cloud service, run SQL directly over the Query API, or op
 
 ```bash
 clickhousectl cloud clickhouse create --name analytics --provider aws --region us-east-1
-clickhousectl cloud clickhouse get <service-id>
-clickhousectl cloud clickhouse query <service-id> --query "SELECT version()"
-clickhousectl cloud clickhouse client <service-id>
+clickhousectl cloud clickhouse get --clickhouse <ID>
+clickhousectl cloud clickhouse query --clickhouse <ID> --query "SELECT version()"
+clickhousectl cloud clickhouse client --clickhouse <ID>
 ```
 
 From there you can scale replicas and profiles, tune settings, manage IP allowlists and backups, or write connection details to `.env` with `cloud clickhouse dotenv`. See [Cloud services](docs/guides/cloud-service.md) and [SQL and Query API behavior](docs/reference/query-api.md).

@@ -194,6 +194,7 @@ pub(super) fn select_named_id_or<'a, I: std::fmt::Display>(
 #[derive(Clone, Copy)]
 #[allow(dead_code)] // TODO(#1510): the organization domain no longer names keys, roles or BYOC.
 pub(super) enum NamedResource {
+    #[allow(dead_code)] // TODO(#1510): removed with `NameSelector`.
     Service,
     #[allow(dead_code)] // TODO(#1510): unused since postgres moved to --postgres.
     Postgres,
@@ -688,164 +689,6 @@ mod tests {
 #[cfg(test)]
 mod selector_tests {
     use super::*;
-    use crate::cli::{Cli, Commands};
-    use crate::cloud::cli::CloudCommands;
-    use crate::cloud::services::{ServiceCommands, ServiceSettingsCommands};
-    use clap::{CommandFactory, Parser, error::ErrorKind};
-
-    #[test]
-    fn named_target_operations_require_one_selector() {
-        // Each row is a leaf with an existing named target. Required options
-        // follow the selector; child parent IDs are part of the prefix.
-        let cases: &[(&[&str], &[&str])] = &[
-            (&["clickhouse", "get"], &[]),
-            (&["clickhouse", "delete"], &[]),
-            (&["clickhouse", "start"], &[]),
-            (&["clickhouse", "wake"], &[]),
-            (&["clickhouse", "stop"], &[]),
-            (&["clickhouse", "update"], &["--new-name", "replacement"]),
-            (&["clickhouse", "scale"], &[]),
-            (&["clickhouse", "reset-password"], &[]),
-            (&["clickhouse", "prometheus"], &[]),
-            (&["clickhouse", "settings", "list"], &[]),
-            (&["clickhouse", "settings", "schema"], &[]),
-            (
-                &["clickhouse", "settings", "set"],
-                &["--setting", "max_threads=4"],
-            ),
-            (&["clickhouse", "scaling-schedule", "get"], &[]),
-            (
-                &["clickhouse", "scaling-schedule", "set"],
-                &["--file", "schedule.json"],
-            ),
-            (&["clickhouse", "scaling-schedule", "delete"], &[]),
-            (&["clickhouse", "query-endpoint", "get"], &[]),
-            (
-                &["clickhouse", "query-endpoint", "create"],
-                &["--role", "sql_console_read_only"],
-            ),
-            (&["clickhouse", "query-endpoint", "delete"], &[]),
-            (&["clickhouse", "private-endpoint", "get-config"], &[]),
-            (
-                &["clickhouse", "private-endpoint", "create"],
-                &["--endpoint-id", "endpoint"],
-            ),
-            (&["clickhouse", "upgrade-window", "get"], &[]),
-            (
-                &["clickhouse", "upgrade-window", "set"],
-                &["--weekday", "1", "--start-hour", "0"],
-            ),
-            (&["clickhouse", "upgrade-window", "delete"], &[]),
-        ];
-        for (prefix, suffix) in cases {
-            let parse = |selector: &[&str]| {
-                Cli::try_parse_from(
-                    ["chctl", "cloud"]
-                        .into_iter()
-                        .chain(prefix.iter().copied())
-                        .chain(selector.iter().copied())
-                        .chain(suffix.iter().copied()),
-                )
-            };
-            assert!(
-                parse(&["opaque-not-a-uuid"]).is_ok(),
-                "ID {prefix:?}: {:?}",
-                parse(&["opaque-not-a-uuid"]).err()
-            );
-            assert!(
-                parse(&["--name", "Exact Name"]).is_ok(),
-                "name {prefix:?}: {:?}",
-                parse(&["--name", "Exact Name"]).err()
-            );
-            assert_eq!(
-                parse(&[]).err().unwrap().kind(),
-                ErrorKind::MissingRequiredArgument,
-                "{prefix:?}"
-            );
-            assert_eq!(
-                parse(&["id", "--name", "Exact Name"]).err().unwrap().kind(),
-                ErrorKind::ArgumentConflict,
-                "{prefix:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn setting_natural_key_cannot_be_consumed_as_service_id() {
-        for operation in ["get", "unset"] {
-            let prefix = ["chctl", "cloud", "clickhouse", "settings", operation];
-            let cli = Cli::try_parse_from(prefix.into_iter().chain([
-                "--name",
-                "analytics",
-                "max_threads",
-            ]))
-            .unwrap();
-            let Commands::Cloud(args) = cli.command else {
-                panic!()
-            };
-            let CloudCommands::Service {
-                command: ServiceCommands::Settings { command },
-            } = args.command
-            else {
-                panic!()
-            };
-            let (selector, key) = match command {
-                ServiceSettingsCommands::Get { target }
-                | ServiceSettingsCommands::Unset { target } => {
-                    let (selector, key) = target.parts();
-                    (selector, key.to_string())
-                }
-                _ => panic!(),
-            };
-            assert_eq!(selector.name.as_deref(), Some("analytics"));
-            assert!(selector.id.is_none());
-            assert_eq!(key, "max_threads");
-            assert!(Cli::try_parse_from(prefix.into_iter().chain(["id", "max_threads"])).is_ok());
-            for suffix in [
-                vec!["max_threads"],
-                vec!["--name", "analytics"],
-                vec!["id", "max_threads", "--name", "analytics"],
-            ] {
-                assert!(Cli::try_parse_from(prefix.into_iter().chain(suffix)).is_err());
-            }
-        }
-    }
-
-    #[test]
-    fn query_positional_id_and_legacy_id_are_exclusive_and_legacy_is_hidden() {
-        let prefix = ["chctl", "cloud", "clickhouse", "query"];
-        for selector in [
-            vec!["opaque-id"],
-            vec!["--id", "opaque-id"],
-            vec!["--name", "analytics"],
-        ] {
-            assert!(Cli::try_parse_from(prefix.into_iter().chain(selector)).is_ok());
-        }
-        for selector in [
-            vec![],
-            vec!["id", "--id", "id"],
-            vec!["id", "--name", "name"],
-            vec!["--id", "id", "--name", "name"],
-        ] {
-            assert!(Cli::try_parse_from(prefix.into_iter().chain(selector)).is_err());
-        }
-        let mut root = Cli::command();
-        root.build();
-        let query = root
-            .find_subcommand("cloud")
-            .unwrap()
-            .find_subcommand("clickhouse")
-            .unwrap()
-            .find_subcommand("query")
-            .unwrap();
-        assert!(
-            query
-                .get_arguments()
-                .find(|arg| arg.get_id() == "id")
-                .unwrap()
-                .is_hide_set()
-        );
-    }
 
     #[test]
     fn exact_resolution_rejects_incomplete_or_ambiguous_collections() {
@@ -886,44 +729,6 @@ mod selector_tests {
                 assert_eq!(
                     detail.unwrap().command.as_deref(),
                     Some("clickhousectl cloud clickhouse list --org org-1")
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod scoped_selector_tests {
-    use crate::cli::Cli;
-    use clap::Parser;
-
-    #[test]
-    fn settings_keep_both_keys_across_options_and_reject_incomplete_forms() {
-        for operation in ["get", "unset"] {
-            let prefix = ["chctl", "cloud", "clickhouse", "settings", operation];
-            for args in [
-                vec!["id", "--org", "org", "key"],
-                vec!["id", "--json", "key"],
-                vec!["--name", "analytics", "key"],
-                vec!["key", "--name", "analytics"],
-                vec!["id", "--", "-key"],
-            ] {
-                assert!(
-                    Cli::try_parse_from(prefix.into_iter().chain(args.iter().copied())).is_ok(),
-                    "{operation} {args:?}"
-                );
-            }
-            for args in [
-                vec![],
-                vec!["id"],
-                vec!["--name", "analytics"],
-                vec!["id", "key", "extra"],
-                vec!["analytics", "key", "--name", "analytics"],
-                vec!["--name", "analytics", "-key"],
-            ] {
-                assert!(
-                    Cli::try_parse_from(prefix.into_iter().chain(args.iter().copied())).is_err(),
-                    "{operation} {args:?}"
                 );
             }
         }
@@ -976,7 +781,7 @@ mod wait_tests {
             Wait {
                 what: "the test wait",
                 timeout,
-                hint: "check `clickhousectl cloud clickhouse get svc-1`",
+                hint: "check `clickhousectl cloud clickhouse get --clickhouse svc-1`",
                 interval: Duration::ZERO,
                 settle_first: false,
             },
@@ -1027,7 +832,7 @@ mod wait_tests {
         assert!(
             error
                 .message
-                .ends_with("`clickhousectl cloud clickhouse get svc-1`"),
+                .ends_with("`clickhousectl cloud clickhouse get --clickhouse svc-1`"),
             "{error}"
         );
     }

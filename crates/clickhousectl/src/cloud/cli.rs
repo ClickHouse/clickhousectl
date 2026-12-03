@@ -223,7 +223,7 @@ CONTEXT FOR AGENTS:
   ClickPipes: `clickpipe list`; --clickpipe takes an ID or exact name.
   Everything except list/get is a write and needs API key auth, schema-discover included.
   Lifecycle requests return immediately; use `get` to observe the resulting transition.
-  Metrics: `cloud clickhouse prometheus --clickhouse <ID_OR_NAME>`; filter samples by `clickpipe_id`.
+  Metrics: `cloud clickhouse prometheus --clickhouse <ID>`; filter samples by `clickpipe_id`.
   Streaming/object-storage errors: query `system.clickpipes_log` with `cloud clickhouse query`.
   Typical flow: `clickpipe schema-discover <source>` -> `clickpipe create <source>` -> `clickpipe get`."
     )]
@@ -557,7 +557,7 @@ pub(crate) mod tests {
     /// Command paths (below `cloud`) that still take positional selectors.
     /// TODO(#1510): delete each entry as its domain moves to flag selectors; only
     /// `clickhouse client`'s trailing native arguments stay.
-    const POSITIONALS_NOT_YET_MIGRATED: &[&str] = &["clickhouse"];
+    const POSITIONALS_NOT_YET_MIGRATED: &[&str] = &[];
 
     #[test]
     fn no_cloud_command_takes_a_positional_argument() {
@@ -594,7 +594,7 @@ pub(crate) mod tests {
     #[test]
     fn org_reaches_cloud_args_at_every_command_and_positional_boundary() {
         let cases: &[&[&str]] = &[
-            &["clickhouse", "get", "svc-1"],
+            &["clickhouse", "get", "--clickhouse", "svc-1"],
             &[
                 "clickhouse",
                 "backup-config",
@@ -602,7 +602,7 @@ pub(crate) mod tests {
                 "--clickhouse",
                 "svc-1",
             ],
-            &["clickhouse", "settings", "get", "svc-1", "setting"],
+            &["clickhouse", "settings", "get", "--setting", "setting"],
             &["member", "get", "--user-id", "user-1"],
             &["invitation", "get", "--email", "invitee@example.com"],
             &["key", "get", "--key", "key-1"],
@@ -805,13 +805,16 @@ pub(crate) mod tests {
             (&["org", "role", "delete", "--role", "role-1"], true),
             (&["org", "byoc", "delete", "--byoc", "byoc-1"], true),
             (&["clickhouse", "list"], false),
+            (&["clickhouse", "query", "--query", "SELECT 1"], false),
+            (&["clickhouse", "delete", "--clickhouse", "svc-1"], true),
             (
-                &["clickhouse", "query", "svc-1", "--query", "SELECT 1"],
-                false,
-            ),
-            (&["clickhouse", "delete", "svc-1"], true),
-            (
-                &["clickhouse", "settings", "unset", "svc-1", "max_threads"],
+                &[
+                    "clickhouse",
+                    "settings",
+                    "unset",
+                    "--setting",
+                    "max_threads",
+                ],
                 true,
             ),
             (&["backup", "list"], false),
@@ -1076,16 +1079,16 @@ pub(crate) mod tests {
             );
             assert!(
                 matches!(
-                    cloud_command(&[spelling, "get", "svc-1"]),
+                    cloud_command(&[spelling, "get", "--clickhouse", "svc-1"]),
                     CloudCommands::Service {
-                        command: ServiceCommands::Get { service_id }
-                    } if service_id.id.as_deref() == Some("svc-1")
+                        command: ServiceCommands::Get { service }
+                    } if service.clickhouse.as_deref() == Some("svc-1")
                 ),
                 "{spelling}"
             );
             assert!(
                 matches!(
-                    cloud_command(&[spelling, "delete", "svc-1", "--force"]),
+                    cloud_command(&[spelling, "delete", "--clickhouse", "svc-1", "--force"]),
                     CloudCommands::Service {
                         command: ServiceCommands::Delete { force: true, .. }
                     }

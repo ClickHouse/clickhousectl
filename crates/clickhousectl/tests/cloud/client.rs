@@ -541,7 +541,14 @@ async fn by_id_read_not_found_carries_the_resource_not_found_code_in_json_mode()
         (
             format!("/v1/organizations/{LOOKUP_ORG_ID}/services/{UNKNOWN_UUID}"),
             "service",
-            vec!["clickhouse", "get", UNKNOWN_UUID, "--org", LOOKUP_ORG_ID],
+            vec![
+                "clickhouse",
+                "get",
+                "--clickhouse",
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ],
             format!("clickhousectl cloud clickhouse list --org {LOOKUP_ORG_ID}"),
         ),
         (
@@ -590,7 +597,14 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
     let postgres_path = unknown_postgres_path("");
     for (args, resource_path, reads) in [
         (
-            vec!["clickhouse", "delete", UNKNOWN_UUID, "--org", LOOKUP_ORG_ID],
+            vec![
+                "clickhouse",
+                "delete",
+                "--clickhouse",
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ],
             service_path.clone(),
             1,
         ),
@@ -598,6 +612,7 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
             vec![
                 "clickhouse",
                 "delete",
+                "--clickhouse",
                 UNKNOWN_UUID,
                 "--org",
                 LOOKUP_ORG_ID,
@@ -702,17 +717,20 @@ async fn deleted_resource_404_get_and_delete_have_structured_scope_and_guidance(
         .await;
         let args = if domain == "org" {
             vec![domain, operation, "--org", UNKNOWN_UUID]
-        } else if domain == "postgres" {
+        } else {
+            let flag = if domain == "postgres" {
+                "--postgres"
+            } else {
+                "--clickhouse"
+            };
             vec![
                 domain,
                 operation,
-                "--postgres",
+                flag,
                 UNKNOWN_UUID,
                 "--org",
                 LOOKUP_ORG_ID,
             ]
-        } else {
-            vec![domain, operation, UNKNOWN_UUID, "--org", LOOKUP_ORG_ID]
         };
         let output = if human {
             invoke_cli_human(&mock, &args)
@@ -769,6 +787,7 @@ async fn deleted_resource_404_query_endpoint_checks_parent_before_naming_missing
                 "clickhouse",
                 "query-endpoint",
                 "get",
+                "--clickhouse",
                 UNKNOWN_UUID,
                 "--org",
                 LOOKUP_ORG_ID,
@@ -811,12 +830,12 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
     let cases: Vec<(Vec<&str>, &[&str], String)> = vec![
         // The service itself is missing.
         (
-            vec!["clickhouse", "stop", SERVICE],
+            vec!["clickhouse", "stop", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "settings", "list", SERVICE],
+            vec!["clickhouse", "settings", "list", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
@@ -904,22 +923,46 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
         ),
         // Service singletons and Postgres observability name the missing parent.
         (
-            vec!["clickhouse", "upgrade-window", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "upgrade-window",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "replica-aware-routing", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "replica-aware-routing",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "scaling-schedule", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "scaling-schedule",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "private-endpoint", "get-config", SERVICE],
+            vec![
+                "clickhouse",
+                "private-endpoint",
+                "get-config",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
@@ -996,7 +1039,7 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
         ),
         // A name or email that matches nothing.
         (
-            vec!["clickhouse", "delete", "--name", "ghost"],
+            vec!["clickhouse", "delete", "--clickhouse", "ghost"],
             &["services"],
             service_list.clone(),
         ),
@@ -1055,7 +1098,13 @@ async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
     let postgres_path = format!("/v1/organizations/{org}/postgres/{SERVICE}");
     for (args, parent_path, leaf_path) in [
         (
-            vec!["clickhouse", "upgrade-window", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "upgrade-window",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             service_path.clone(),
             format!("{service_path}/upgradeWindow"),
         ),

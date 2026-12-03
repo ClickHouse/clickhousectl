@@ -11,7 +11,7 @@
 - **Read-only keys and role errors:**
   - Binding is a write: an unbound read-only key exits 1 with `query_key_bind_forbidden` (carrying `api_key_id` and `command`) without changing anything. Bind it once with a write-capable key (adding `--allowed-origins '*'` if no endpoint exists):
     ```bash
-    clickhousectl cloud clickhouse query-endpoint create <service-id> --role <role> --open-api-key <key-id>
+    clickhousectl cloud clickhouse query-endpoint create --clickhouse <ID> --role <role> --open-api-key <key-id>
     ```
   - A key already listed in the endpoint is not rebound; if still rejected after the readiness window, the command exits 1 with `query_key_bound_rejected`.
   - If a statement returns HTTP 403 while a `SELECT 1` probe succeeds, the endpoint role lacks SQL grants; the CLI reports the failure (exit 1) without rebinding or retrying.
@@ -22,7 +22,7 @@
 
 | Flag | Meaning |
 | --- | --- |
-| `<service-id>` or `--name <name>` | Target ClickHouse Cloud service |
+| `--clickhouse <ID_OR_NAME>` | Target ClickHouse Cloud service (else the `cloud use` pin) |
 | `--query` / `-q <SQL>` | Inline UTF-8 SQL statement (conflicts with `--queries-file`; never reads stdin) |
 | `--queries-file <PATH\|->` | Read SQL from file or `-` for stdin |
 | `--database <NAME>` | Target database |
@@ -35,7 +35,7 @@
 - Because `--query` never reads stdin, stream `INSERT` plus data together:
   ```bash
   printf 'INSERT INTO trips FORMAT CSV\n' | cat - data.csv | \
-    clickhousectl cloud clickhouse query <service-id>
+    clickhousectl cloud clickhouse query --clickhouse <ID>
   ```
 - Format defaults: `PrettyCompact` (TTY), `TabSeparated` (piped), `JSONEachRow` (`--json` or auto-JSON). Statements returning 0 bytes (such as `CREATE TABLE`, `INSERT`, or empty `SELECT`) print `OK` to **stderr** (including in `--json` mode).
 
@@ -45,7 +45,7 @@
 - Idle services are woken automatically in either auth mode (stopped services fail with `service_stopped`; start with `cloud clickhouse start`). Always check the exit status even if stdout contains partial rows.
 - For bulk loads, binary formats (`RowBinary`/`Native`), multi-statement scripts, or long queries, use `cloud clickhouse client` (ClickHouse 25.12+, browser login, requires service IP allowlist):
   ```bash
-  clickhousectl cloud clickhouse client <service-id> -- --queries-file backfill.sql
+  clickhousectl cloud clickhouse client --clickhouse <ID> -- --queries-file backfill.sql
   ```
 
 Common JSON error codes: `query_timeout`, `query_key_bind_forbidden`, `query_key_bound_rejected`, `service_stopped`, `sql_error`.

@@ -74,6 +74,7 @@ async fn permission_help_covers_force_delete_calls() {
             "a0000000-0000-4000-8000-000000000001",
             "clickhouse",
             "delete",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--force",
         ])

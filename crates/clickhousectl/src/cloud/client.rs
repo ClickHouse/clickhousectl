@@ -485,6 +485,8 @@ impl ResourceKind {
                 | Self::QueryApiEndpoint
                 | Self::ClickPipe
                 | Self::ReversePrivateEndpoint
+                | Self::ClickHouseSetting
+                | Self::JwtProvider
         )
     }
 

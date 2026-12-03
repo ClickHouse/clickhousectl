@@ -14,8 +14,7 @@ use crate::support::*;
 
 const SERVICE_PROFILES_PATH: &str =
     "/v1/organizations/a0000000-0000-4000-8000-000000000001/serviceProfiles";
-const SCALING_SCHEDULE_PATH: &str =
-    "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/scalingSchedule";
+const SCALING_SCHEDULE_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/scalingSchedule";
 
 fn invoke_service_wake(mock: &MockServer, json: bool) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
@@ -28,7 +27,8 @@ fn invoke_service_wake(mock: &MockServer, json: bool) -> std::process::Output {
         &url,
         "clickhouse",
         "wake",
-        "svc-1",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
         "--org",
         "a0000000-0000-4000-8000-000000000001",
     ];
@@ -52,7 +52,7 @@ fn invoke_service_wake(mock: &MockServer, json: bool) -> std::process::Output {
 async fn service_wake_sends_awake_with_basic_auth_and_prints_json() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
-        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/state"))
+        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state"))
         .and(wiremock::matchers::basic_auth(
             "wake-test-key",
             "wake-test-secret",
@@ -75,7 +75,7 @@ async fn service_wake_sends_awake_with_basic_auth_and_prints_json() {
     assert_eq!(service["state"], "awaking");
     assert_eq!(
         service["next"]["command"],
-        "clickhousectl cloud clickhouse get svc-1 --org a0000000-0000-4000-8000-000000000001 --json"
+        "clickhousectl cloud clickhouse get --clickhouse b0000000-0000-4000-8000-00000000000b --org a0000000-0000-4000-8000-000000000001 --json"
     );
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }
@@ -85,7 +85,7 @@ async fn service_wake_handles_a_sparse_response_in_human_output() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/state",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
         ))
         .and(body_json(serde_json::json!({"command": "awake"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -115,7 +115,7 @@ async fn service_start_and_stop_human_output_reports_acceptance_and_returned_sta
         }
         Mock::given(method("PATCH"))
             .and(path(
-                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/state",
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
             ))
             .and(body_json(serde_json::json!({"command": request_command})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -132,7 +132,8 @@ async fn service_start_and_stop_human_output_reports_acceptance_and_returned_sta
             &[
                 "clickhouse",
                 command,
-                "svc-1",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
             ],
@@ -160,7 +161,7 @@ async fn service_scale_sends_the_builder_body_to_the_replica_scaling_route() {
     });
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/replicaScaling",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/replicaScaling",
         ))
         .and(wiremock::matchers::basic_auth(
             "fake-key-for-tests",
@@ -177,7 +178,8 @@ async fn service_scale_sends_the_builder_body_to_the_replica_scaling_route() {
         &[
             "clickhouse",
             "scale",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--autoscaling-mode",
             "vertical",
             "--min-replica-memory-gb",
@@ -224,7 +226,7 @@ async fn service_start_and_stop_preserve_json_responses_and_name_the_poll() {
         let result = serde_json::json!({"name": "demo", "state": returned_state});
         Mock::given(method("PATCH"))
             .and(path(
-                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/state",
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
             ))
             .and(body_json(serde_json::json!({"command": command})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -241,7 +243,8 @@ async fn service_start_and_stop_preserve_json_responses_and_name_the_poll() {
             &[
                 "clickhouse",
                 command,
-                "svc-1",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
             ],
@@ -254,7 +257,7 @@ async fn service_start_and_stop_preserve_json_responses_and_name_the_poll() {
         let next = next.expect("an accepted state change names its poll");
         assert_eq!(
             next["command"],
-            "clickhousectl cloud clickhouse get svc-1 --org a0000000-0000-4000-8000-000000000001 --json"
+            "clickhousectl cloud clickhouse get --clickhouse b0000000-0000-4000-8000-00000000000b --org a0000000-0000-4000-8000-000000000001 --json"
         );
         assert_eq!(next["field"], "state");
         assert_eq!(next["until"], until, "{command}");
@@ -321,7 +324,8 @@ async fn scaling_schedule_get_uses_oauth_and_preserves_the_full_response() {
             "clickhouse",
             "scaling-schedule",
             "get",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ])
@@ -398,7 +402,8 @@ async fn scaling_schedule_set_reads_stdin_and_sends_the_exact_complete_body() {
             "clickhouse",
             "scaling-schedule",
             "set",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--file",
             "-",
             "--org",
@@ -448,7 +453,8 @@ async fn scaling_schedule_delete_uses_the_exact_route_and_preserves_metadata() {
             "clickhouse",
             "scaling-schedule",
             "delete",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -468,7 +474,7 @@ async fn service_delete_conflict_suggests_force_without_inspecting_prose() {
     let mock = MockServer::start().await;
     Mock::given(method("DELETE"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
             "status": 409,
@@ -483,7 +489,8 @@ async fn service_delete_conflict_suggests_force_without_inspecting_prose() {
         &[
             "clickhouse",
             "delete",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -495,7 +502,7 @@ async fn service_delete_conflict_suggests_force_without_inspecting_prose() {
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("--force"), "{message}");
     assert!(
-        message.contains("`clickhousectl cloud clickhouse stop svc-1`"),
+        message.contains("`clickhousectl cloud clickhouse stop --clickhouse b0000000-0000-4000-8000-00000000000b`"),
         "{message}"
     );
     assert!(message.ends_with("opaque conflict response"), "{message}");
@@ -534,6 +541,7 @@ fn assert_deletion_protected(output: &std::process::Output) {
             "cloud",
             "clickhouse",
             "update",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--deletion-protection",
             "false",
@@ -654,6 +662,7 @@ fn spawn_service_delete_with_env(
         "--json",
         "clickhouse",
         "delete",
+        "--clickhouse",
         TEST_SERVICE_ID,
         "--org",
         "a0000000-0000-4000-8000-000000000001",
@@ -756,7 +765,7 @@ async fn service_delete_without_a_stored_query_key_only_deletes_the_service() {
     assert_eq!(
         next["command"],
         format!(
-            "clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 --json"
+            "clickhousectl cloud clickhouse get --clickhouse {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 --json"
         )
     );
     assert_eq!(next["until_error_code"], "resource_not_found");
@@ -1004,7 +1013,9 @@ async fn forced_service_delete_times_out_waiting_for_the_stop() {
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("stopping"), "{message}");
     assert!(
-        message.contains(&format!("cloud clickhouse get {TEST_SERVICE_ID}")),
+        message.contains(&format!(
+            "cloud clickhouse get --clickhouse {TEST_SERVICE_ID}"
+        )),
         "{message}"
     );
 }
@@ -1198,7 +1209,8 @@ async fn run_service_reset_password(
         &url,
         "clickhouse",
         "reset-password",
-        "svc-id",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
         "--org",
         "a0000000-0000-4000-8000-000000000001",
     ];
@@ -1244,7 +1256,7 @@ async fn service_reset_password_sends_both_hashes_and_accepts_no_password() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/password",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/password",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": {}, "status": 200, "requestId": "stub-reset-password",
@@ -1257,7 +1269,8 @@ async fn service_reset_password_sends_both_hashes_and_accepts_no_password() {
         &[
             "clickhouse",
             "reset-password",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--new-password-hash",
             "e3b0c442",
             "--new-double-sha1-hash",
@@ -1281,7 +1294,7 @@ async fn service_reset_password_sends_both_hashes_and_accepts_no_password() {
 async fn mount_service_update_round_trip(mock: &MockServer, current: serde_json::Value) {
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": current,
@@ -1293,7 +1306,7 @@ async fn mount_service_update_round_trip(mock: &MockServer, current: serde_json:
         .await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": current,
@@ -1324,7 +1337,8 @@ async fn service_update_warns_on_unmatched_private_endpoint_and_tag_removal() {
         &[
             "clickhouse",
             "update",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
             "--remove-private-endpoint-id",
@@ -1363,7 +1377,7 @@ async fn service_update_skips_get_when_no_removals_requested() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(500))
         .expect(0)
@@ -1371,7 +1385,7 @@ async fn service_update_skips_get_when_no_removals_requested() {
         .await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": { "id": "22222222-3333-4444-5555-666666666666", "name": "renamed" },
@@ -1387,7 +1401,8 @@ async fn service_update_skips_get_when_no_removals_requested() {
         &[
             "clickhouse",
             "update",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
             "--new-name",
@@ -1423,7 +1438,7 @@ async fn private_endpoint_create_sends_well_formed_endpoint_id() {
     let mock = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/privateEndpoint",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/privateEndpoint",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": { "id": "vpce-0123456789abcdef0", "description": "prod" },
@@ -1440,7 +1455,8 @@ async fn private_endpoint_create_sends_well_formed_endpoint_id() {
             "clickhouse",
             "private-endpoint",
             "create",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
             "--endpoint-id",
@@ -1460,7 +1476,14 @@ async fn private_endpoint_create_sends_well_formed_endpoint_id() {
 
 /// Uses UUIDs for both service and org so the 400-to-not-found refinement triggers.
 fn invoke_unknown_service_delete(mock: &MockServer, force: bool) -> std::process::Output {
-    let mut args = vec!["clickhouse", "delete", UNKNOWN_UUID, "--org", LOOKUP_ORG_ID];
+    let mut args = vec![
+        "clickhouse",
+        "delete",
+        "--clickhouse",
+        UNKNOWN_UUID,
+        "--org",
+        LOOKUP_ORG_ID,
+    ];
     if force {
         args.push("--force");
     }
@@ -1887,8 +1910,7 @@ fn invoke_service_settings_with_oauth(
 #[tokio::test]
 async fn service_settings_read_routes_support_oauth_and_sparse_responses() {
     let mock = MockServer::start().await;
-    let collection =
-        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickhouseSettings";
+    let collection = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickhouseSettings";
     let item = format!("{collection}/compatibility");
     let schema = format!("{collection}/schema");
 
@@ -1934,7 +1956,8 @@ async fn service_settings_read_routes_support_oauth_and_sparse_responses() {
         &mock,
         &[
             "list",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1951,7 +1974,9 @@ async fn service_settings_read_routes_support_oauth_and_sparse_responses() {
         &mock,
         &[
             "get",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--setting",
             "compatibility",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -1967,7 +1992,8 @@ async fn service_settings_read_routes_support_oauth_and_sparse_responses() {
         &mock,
         &[
             "schema",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -1988,7 +2014,7 @@ async fn service_settings_get_renders_the_setting_in_human_mode() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickhouseSettings/compatibility",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickhouseSettings/compatibility",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": {"name": "compatibility", "value": "26.2"}, "status": 200
@@ -2002,7 +2028,9 @@ async fn service_settings_get_renders_the_setting_in_human_mode() {
             "clickhouse",
             "settings",
             "get",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--setting",
             "compatibility",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2023,8 +2051,7 @@ async fn service_settings_get_renders_the_setting_in_human_mode() {
 #[tokio::test]
 async fn service_settings_set_and_unset_send_exact_requests_with_api_key_auth() {
     let mock = MockServer::start().await;
-    let collection =
-        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickhouseSettings";
+    let collection = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickhouseSettings";
     let item = format!("{collection}/compatibility");
     Mock::given(method("PATCH"))
         .and(path(collection))
@@ -2067,7 +2094,8 @@ async fn service_settings_set_and_unset_send_exact_requests_with_api_key_auth() 
             "clickhouse",
             "settings",
             "set",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--setting",
             "compatibility=\"24.8\"",
             "--setting",
@@ -2091,7 +2119,9 @@ async fn service_settings_set_and_unset_send_exact_requests_with_api_key_auth() 
             "clickhouse",
             "settings",
             "unset",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--setting",
             "compatibility",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2107,8 +2137,7 @@ async fn service_settings_set_and_unset_send_exact_requests_with_api_key_auth() 
 #[tokio::test]
 async fn service_settings_set_reads_a_map_from_stdin() {
     let mock = MockServer::start().await;
-    let collection =
-        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickhouseSettings";
+    let collection = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickhouseSettings";
     Mock::given(method("PATCH"))
         .and(path(collection))
         .and(body_json(serde_json::json!({
@@ -2140,7 +2169,8 @@ async fn service_settings_set_reads_a_map_from_stdin() {
             "clickhouse",
             "settings",
             "set",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--file",
             "-",
             "--org",
@@ -2161,8 +2191,7 @@ async fn service_settings_set_reads_a_map_from_stdin() {
     assert_success(&valid);
 }
 
-const JWT_PROVIDERS_PATH: &str =
-    "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/jwtProviders";
+const JWT_PROVIDERS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/jwtProviders";
 
 #[tokio::test]
 async fn service_jwt_provider_commands_send_exact_requests_and_print_json() {
@@ -2242,7 +2271,9 @@ async fn service_jwt_provider_commands_send_exact_requests_and_print_json() {
     assert_eq!(
         run(&[
             "create",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--name",
             "okta",
             "--issuer",
             "https://auth.example.com",
@@ -2256,14 +2287,29 @@ async fn service_jwt_provider_commands_send_exact_requests_and_print_json() {
         provider
     );
     assert_eq!(
-        run(&["list", "svc-1"]),
+        run(&[
+            "list",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b"
+        ]),
         serde_json::json!([provider, {"name": "sparse"}])
     );
-    assert_eq!(run(&["get", "svc-1", "okta"]), provider);
+    assert_eq!(
+        run(&[
+            "get",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--jwt-provider",
+            "okta"
+        ]),
+        provider
+    );
     assert_eq!(
         run(&[
             "update",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--jwt-provider",
             "okta",
             "--issuer",
             "https://auth2.example.com",
@@ -2275,7 +2321,13 @@ async fn service_jwt_provider_commands_send_exact_requests_and_print_json() {
         serde_json::json!({"name": "okta", "issuer": "https://auth2.example.com"})
     );
     assert_eq!(
-        run(&["delete", "svc-1", "okta"]),
+        run(&[
+            "delete",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--jwt-provider",
+            "okta"
+        ]),
         serde_json::json!({"status": 200, "requestId": "stub-jwt-delete"})
     );
 }
@@ -2302,7 +2354,8 @@ async fn service_jwt_provider_list_renders_a_table_with_absent_fields() {
             "clickhouse",
             "jwt-provider",
             "list",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -2326,8 +2379,7 @@ async fn service_jwt_provider_list_renders_a_table_with_absent_fields() {
     );
 }
 
-const UPGRADE_WINDOW_PATH: &str =
-    "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/upgradeWindow";
+const UPGRADE_WINDOW_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/upgradeWindow";
 
 #[tokio::test]
 async fn upgrade_window_get_supports_oauth_and_preserves_sparse_json() {
@@ -2366,7 +2418,8 @@ async fn upgrade_window_get_supports_oauth_and_preserves_sparse_json() {
             "clickhouse",
             "upgrade-window",
             "get",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ])
@@ -2400,7 +2453,8 @@ async fn upgrade_window_get_human_output_names_weekday_and_labels_duration() {
             "clickhouse",
             "upgrade-window",
             "get",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -2440,7 +2494,8 @@ async fn upgrade_window_set_sends_exact_body_with_basic_auth() {
             "clickhouse",
             "upgrade-window",
             "set",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--weekday",
             "1",
             "--start-hour",
@@ -2479,7 +2534,8 @@ async fn upgrade_window_delete_uses_basic_auth_and_prints_delete_envelope() {
             "clickhouse",
             "upgrade-window",
             "delete",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],
@@ -2503,7 +2559,8 @@ async fn service_settings_set_rejects_malformed_inputs_before_organization_disco
             "clickhouse",
             "settings",
             "set",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--setting",
             "value=1e3",
         ],
@@ -2533,7 +2590,7 @@ async fn service_settings_list_renders_mixed_json_types_and_sparse_rows() {
     ]);
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickhouseSettings",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickhouseSettings",
         ))
         .and(wiremock::matchers::basic_auth(
             "fake-key-for-tests",
@@ -2549,7 +2606,8 @@ async fn service_settings_list_renders_mixed_json_types_and_sparse_rows() {
         "clickhouse",
         "settings",
         "list",
-        "svc-1",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
         "--org",
         "a0000000-0000-4000-8000-000000000001",
     ];
@@ -2719,6 +2777,7 @@ async fn replica_aware_routing_get_supports_oauth_and_human_output() {
             "clickhouse",
             "replica-aware-routing",
             "get",
+            "--clickhouse",
             "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2737,6 +2796,7 @@ async fn replica_aware_routing_get_supports_oauth_and_human_output() {
             "clickhouse",
             "replica-aware-routing",
             "get",
+            "--clickhouse",
             "b0000000-0000-4000-8000-00000000000b",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2771,6 +2831,7 @@ async fn replica_aware_routing_update_sends_each_flag_to_its_field_with_basic_au
         "clickhouse",
         "replica-aware-routing",
         "update",
+        "--clickhouse",
         "b0000000-0000-4000-8000-00000000000b",
         "--org",
         "a0000000-0000-4000-8000-000000000001",
@@ -2904,6 +2965,7 @@ async fn service_dotenv_edits_env_in_place_without_a_password() {
         &[
             "clickhouse",
             "dotenv",
+            "--clickhouse",
             DOTENV_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2943,6 +3005,7 @@ async fn service_dotenv_edits_env_in_place_without_a_password() {
         &[
             "clickhouse",
             "dotenv",
+            "--clickhouse",
             DOTENV_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2971,6 +3034,7 @@ async fn service_dotenv_without_endpoints_fails_and_writes_nothing() {
         &[
             "clickhouse",
             "dotenv",
+            "--clickhouse",
             DOTENV_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -3066,7 +3130,7 @@ async fn service_create_without_dotenv_still_prints_the_password() {
     assert_eq!(
         result["next"]["command"],
         format!(
-            "clickhousectl cloud clickhouse get {DOTENV_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 --json"
+            "clickhousectl cloud clickhouse get --clickhouse {DOTENV_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 --json"
         )
     );
     assert!(!dir.path().join(".env").exists());
@@ -3096,4 +3160,77 @@ async fn service_create_dotenv_rejects_an_unwritable_target_before_creating() {
         assert_eq!(output.status.code(), Some(2), "{target}");
     }
     assert!(mock.received_requests().await.unwrap().is_empty());
+}
+
+/// A missing `--clickhouse` comes from the `cloud use` pin, beside a natural-key flag too.
+#[tokio::test]
+async fn service_pin_fills_the_service_beside_a_natural_key() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const PINNED: &str = "b0000000-0000-4000-8000-00000000000b";
+    let mock = MockServer::start().await;
+    let service = format!("/v1/organizations/{ORG}/services/{PINNED}");
+    for (suffix, result) in [
+        (
+            "clickhouseSettings/max_threads",
+            serde_json::json!({"name": "max_threads", "value": "4"}),
+        ),
+        ("jwtProviders/okta", serde_json::json!({"name": "okta"})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("{service}/{suffix}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"result": result, "status": 200})),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let state = project.path().join(".clickhouse");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("context.json"),
+        serde_json::json!({
+            "version": 1,
+            "api_url": format!("{}/v1", mock.uri()),
+            "org": {"id": ORG},
+            "clickhouse": {"id": PINNED},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        cloud_runtime_error_command(project.path(), &mock.uri(), "explicit")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    for (args, name) in [
+        (
+            &["clickhouse", "settings", "get", "--setting", "max_threads"][..],
+            "max_threads",
+        ),
+        (
+            &[
+                "clickhouse",
+                "jwt-provider",
+                "get",
+                "--jwt-provider",
+                "okta",
+            ],
+            "okta",
+        ),
+    ] {
+        let output = run(args);
+        assert_success(&output);
+        let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(printed["name"], name, "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(PINNED), "{stderr}");
+        assert!(stderr.contains("context.json"), "{stderr}");
+    }
+
+    assert_eq!(mock.received_requests().await.unwrap().len(), 2);
 }

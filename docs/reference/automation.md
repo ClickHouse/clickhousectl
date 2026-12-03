@@ -66,7 +66,7 @@ Async Cloud commands return upon acceptance and include a `next` object in `--js
 
 ```json
 "next": {
-  "command": "clickhousectl cloud clickhouse get 1234-... --org 5678-... --json",
+  "command": "clickhousectl cloud clickhouse get --clickhouse 1234-... --org 5678-... --json",
   "field": "state",
   "until": ["running"],
   "fail_on": ["failed"],

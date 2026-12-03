@@ -48,7 +48,7 @@ async fn invoke_oauth_service_query_response(
         url,
         "clickhouse".to_string(),
         "query".to_string(),
-        "--id".to_string(),
+        "--clickhouse".to_string(),
         TEST_SERVICE_ID.to_string(),
         "--org".to_string(),
         "a0000000-0000-4000-8000-000000000001".to_string(),
@@ -112,7 +112,7 @@ async fn invoke_oauth_service_query_with_stdin(
         control.uri(),
         "clickhouse".to_string(),
         "query".to_string(),
-        "--id".to_string(),
+        "--clickhouse".to_string(),
         TEST_SERVICE_ID.to_string(),
         "--org".to_string(),
         "a0000000-0000-4000-8000-000000000001".to_string(),
@@ -259,7 +259,7 @@ fn assert_invalid_utf8_query_input(output: &std::process::Output) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     for expected in [
         "clickhousectl local use latest",
-        "clickhousectl cloud clickhouse client <service-id> --query",
+        "clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME> --query",
     ] {
         assert!(
             stderr.contains(expected),
@@ -399,11 +399,27 @@ async fn service_query_runs_with_each_selector_form() {
     std::fs::create_dir(&home_dir).unwrap();
     let url = control.uri();
 
+    // A name is listed, an ID is fetched, and without the flag the pin supplies the ID.
     for selector in [
-        vec!["--name", "demo"],
-        vec!["--id", TEST_SERVICE_ID],
-        vec![TEST_SERVICE_ID],
+        vec!["--clickhouse", "demo"],
+        vec!["--clickhouse", TEST_SERVICE_ID],
+        vec![],
     ] {
+        if selector.is_empty() {
+            let state = dir.path().join(".clickhouse");
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::write(
+                state.join("context.json"),
+                serde_json::json!({
+                    "version": 1,
+                    "api_url": format!("{url}/v1"),
+                    "org": {"id": "a0000000-0000-4000-8000-000000000001"},
+                    "clickhouse": {"id": TEST_SERVICE_ID},
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
         let mut args = vec![
             "cloud",
             "--url",
@@ -431,9 +447,28 @@ async fn service_query_runs_with_each_selector_form() {
             .expect("failed to spawn clickhousectl");
         assert_success(&output);
         assert_eq!(output.stdout, b"1\n");
+        let pinned = String::from_utf8_lossy(&output.stderr).contains("context.json");
+        assert_eq!(pinned, selector.is_empty(), "{selector:?}");
     }
 
-    assert_eq!(control.received_requests().await.unwrap().len(), 3);
+    let paths: Vec<String> = control
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.path().to_string())
+        .collect();
+    let service = format!(
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/{TEST_SERVICE_ID}"
+    );
+    assert_eq!(
+        paths,
+        [
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services".to_string(),
+            service.clone(),
+            service,
+        ]
+    );
     assert_eq!(query_host.received_requests().await.unwrap().len(), 3);
 }
 
@@ -464,7 +499,7 @@ async fn service_query_accepts_independent_sql_sources_and_stdin_fallback() {
                 control_url.as_str(),
                 "clickhouse",
                 "query",
-                "--id",
+                "--clickhouse",
                 TEST_SERVICE_ID,
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
@@ -545,7 +580,7 @@ async fn readonly_sql_error_on_oauth_names_the_directory_searched() {
                 &control.uri(),
                 "clickhouse",
                 "query",
-                "--id",
+                "--clickhouse",
                 TEST_SERVICE_ID,
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
@@ -617,7 +652,7 @@ async fn service_query_with_oauth_sends_bearer_and_never_provisions() {
             &url,
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -683,7 +718,7 @@ async fn service_query_uses_an_already_authorized_api_key_without_provisioning()
             &control.uri(),
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -1590,7 +1625,7 @@ async fn a_forbidden_first_use_bind_exits_1_with_its_own_code() {
     assert_eq!(
         error["command"],
         format!(
-            "clickhousectl cloud clickhouse query-endpoint get {TEST_SERVICE_ID} --org \
+            "clickhousectl cloud clickhouse query-endpoint get --clickhouse {TEST_SERVICE_ID} --org \
              {FIRST_USE_ORG_ID}"
         )
     );
@@ -1650,7 +1685,7 @@ async fn first_use_query_from_a_read_only_directory_writes_nothing_locally() {
             "fake-secret-for-tests",
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--org",
             FIRST_USE_ORG_ID,
@@ -1973,7 +2008,7 @@ async fn first_use_query_fails_immediately_when_the_service_is_stopped() {
     assert!(lines[1].starts_with("Error: "), "{stderr}");
     assert!(
         lines[1].contains(&format!(
-            "`clickhousectl cloud clickhouse start {TEST_SERVICE_ID} --org {FIRST_USE_ORG_ID}`"
+            "`clickhousectl cloud clickhouse start --clickhouse {TEST_SERVICE_ID} --org {FIRST_USE_ORG_ID}`"
         )),
         "{stderr}"
     );
@@ -2004,7 +2039,7 @@ async fn invoke_oauth_service_query_error(body: &str) -> std::process::Output {
             &url,
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2097,7 +2132,7 @@ async fn service_query_resends_with_wake_header_when_service_is_idle() {
             &url,
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2157,7 +2192,7 @@ async fn service_query_fails_with_start_hint_when_service_is_stopped() {
             &url,
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             TEST_SERVICE_ID,
             "--org",
             "a0000000-0000-4000-8000-000000000001",
@@ -2183,7 +2218,7 @@ async fn service_query_fails_with_start_hint_when_service_is_stopped() {
     );
     assert!(
         stderr.contains(&format!(
-            "`clickhousectl cloud clickhouse start {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001`"
+            "`clickhousectl cloud clickhouse start --clickhouse {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001`"
         )),
         "{stderr}"
     );
@@ -2268,7 +2303,7 @@ async fn query_gateway_timeout_hints_the_native_client_without_retrying() {
     );
     assert!(
         stderr.contains(&format!(
-            "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 \
+            "clickhousectl cloud clickhouse client --clickhouse {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 \
              --query '<your SQL>'"
         )),
         "{stderr}"
@@ -2310,7 +2345,7 @@ async fn query_gateway_timeout_json_emits_a_structured_error() {
     assert_eq!(
         error["error"]["command"],
         format!(
-            "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 \
+            "clickhousectl cloud clickhouse client --clickhouse {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 \
              --query '<your SQL>'"
         )
     );
@@ -2347,7 +2382,14 @@ async fn service_client_execs_the_installed_client_against_the_native_endpoint()
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ])
-        .args(["clickhouse", "client", TEST_SERVICE_ID, "-q", "SELECT 1"])
+        .args([
+            "clickhouse",
+            "client",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "-q",
+            "SELECT 1",
+        ])
         .args(["--", "--format", "CSV"])
         .stdin(Stdio::null())
         .output()
@@ -2409,7 +2451,7 @@ async fn service_client_too_old_build_reports_a_typed_json_error() {
             "a0000000-0000-4000-8000-000000000001",
             "--json",
         ])
-        .args(["clickhouse", "client", TEST_SERVICE_ID])
+        .args(["clickhouse", "client", "--clickhouse", TEST_SERVICE_ID])
         .stdin(Stdio::null())
         .output()
         .expect("failed to spawn clickhousectl");
@@ -2476,7 +2518,9 @@ fn assert_query_wake_timeout_in_org(output: &std::process::Output, json: bool, o
         assert_eq!(error["code"], "query_timeout");
         assert_eq!(
             error["command"],
-            format!("clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org {org_id}")
+            format!(
+                "clickhousectl cloud clickhouse get --clickhouse {TEST_SERVICE_ID} --org {org_id}"
+            )
         );
         assert!(error.get("host").is_none());
         assert!(error.get("port").is_none());
@@ -2486,7 +2530,7 @@ fn assert_query_wake_timeout_in_org(output: &std::process::Output, json: bool, o
     };
     assert!(
         message.contains(&format!(
-            "`clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org {org_id}`"
+            "`clickhousectl cloud clickhouse get --clickhouse {TEST_SERVICE_ID} --org {org_id}`"
         )),
         "{message}"
     );

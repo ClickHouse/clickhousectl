@@ -152,30 +152,21 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
             "id",
         ),
     ];
-    // Every resource's name lookup (its list route and name field) once. A
-    // positional ID skips the list in `NameSelector::resolve` for all of them,
-    // so only the first case also runs by ID.
+    // Each service kind's name lookup (its list route and name field) once. An
+    // ID skips the list for both, so only the first case also runs by ID.
     for (index, (prefix, list_suffix, target_suffix, verb, name_field, id_field)) in
         cases.iter().enumerate()
     {
         let forms: &[bool] = if index == 0 { &[false, true] } else { &[true] };
         for &named in forms {
             let mock = MockServer::start().await;
-            let list_path = if list_suffix.is_empty() {
-                "/v1/organizations/a0000000-0000-4000-8000-000000000001".to_owned()
-            } else {
-                format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/{list_suffix}")
-            };
+            let list_path =
+                format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/{list_suffix}");
             let row = serde_json::json!({*name_field: "Exact", *id_field: ID});
             let mut other = row.clone();
             other[*name_field] = "exact".into();
             other[*id_field] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into();
-            let rows = serde_json::json!([other, row]);
-            let result = if list_suffix.is_empty() {
-                serde_json::json!({"byocConfig": rows})
-            } else {
-                rows
-            };
+            let result = serde_json::json!([other, row]);
             Mock::given(method("GET"))
                 .and(path(&list_path))
                 .respond_with(if named {
@@ -198,19 +189,13 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
                 .expect(1)
                 .mount(&mock)
                 .await;
-            let selector = if *name_field == "email" {
-                "--email"
-            } else if prefix[0] == "postgres" {
+            let selector = if prefix[0] == "postgres" {
                 "--postgres"
             } else {
-                "--name"
+                "--clickhouse"
             };
             let mut args = prefix.to_vec();
-            if named {
-                args.extend([selector, "Exact"]);
-            } else {
-                args.push(ID);
-            }
+            args.extend([selector, if named { "Exact" } else { ID }]);
             args.extend(["--org", "a0000000-0000-4000-8000-000000000001"]);
             let output = invoke_cli_with_cloud_credentials(&mock, &args);
             assert!(
@@ -250,7 +235,7 @@ async fn selectors_refuse_bad_lists_before_mutation_and_preserve_list_errors() {
             &[
                 "clickhouse",
                 "update",
-                "--name",
+                "--clickhouse",
                 "target",
                 "--new-name",
                 "replacement",
@@ -324,10 +309,10 @@ async fn selectors_rename_body_and_organization_name_scope_are_independent() {
             "--new-name",
             "replacement",
         ];
-        if resource == "postgres" {
-            args.extend(["--postgres", "target", "--clear-tags"]);
-        } else if resource != "org" {
-            args.extend(["--name", "target"]);
+        match resource {
+            "clickhouse" => args.extend(["--clickhouse", "target"]),
+            "postgres" => args.extend(["--postgres", "target", "--clear-tags"]),
+            _ => {}
         }
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_success(&output);

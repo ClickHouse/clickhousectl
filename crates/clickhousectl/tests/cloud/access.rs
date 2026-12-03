@@ -1473,7 +1473,7 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     let server = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/svc-1",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(
             ResponseTemplate::new(403)
@@ -1520,7 +1520,14 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
             .unwrap()
     };
     for json in [false, true] {
-        let mut args = vec!["clickhouse", "update", "svc-1", "--new-name", "renamed"];
+        let mut args = vec![
+            "clickhouse",
+            "update",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--new-name",
+            "renamed",
+        ];
         if json {
             args.push("--json");
         }

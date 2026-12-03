@@ -1,5 +1,6 @@
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file_bytes};
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, or_absent};
+use crate::cloud::selectors::{CLICKHOUSE, ClickHouseSelector};
 use crate::cloud::services::query_key::CallerKeyBinding;
 use crate::cloud::shared::resolve_org_id;
 use crate::failure::{self, ApiFailure, FailureKind, FailureStage, ProvisioningState};
@@ -31,46 +32,45 @@ fn query_endpoint_readiness() -> QueryEndpointReadiness {
     }
 }
 
+/// The service `selector` names and its ID: a name is matched in the service list,
+/// so it needs no GET; an ID (from the flag or the pin) is fetched.
 pub(super) async fn resolve_service(
     client: &CloudClient,
     org_id: &str,
-    name: Option<&str>,
-    id: Option<&str>,
-) -> CloudResult<Service> {
-    match (name, id) {
-        (Some(name), None) => {
-            let services = client.list_services(org_id).await?;
-            let id = crate::cloud::shared::select_named_id(
-                crate::cloud::client::ResourceKind::Service,
-                crate::cloud::client::Scope::Organization(org_id),
-                name,
-                services
-                    .iter()
-                    .map(|service| (service.name.as_deref(), service.id.as_ref())),
-            )?;
+    selector: &ClickHouseSelector,
+) -> CloudResult<(String, Service)> {
+    if let Some(name) = selector
+        .clickhouse
+        .as_deref()
+        .filter(|value| !CLICKHOUSE.is_id(value))
+    {
+        let services = client.list_services(org_id).await?;
+        let id = CLICKHOUSE.select(
+            crate::cloud::client::Scope::Organization(org_id),
+            name,
             services
-                .into_iter()
-                .find(|service| {
-                    service
-                        .id
-                        .as_ref()
-                        .is_some_and(|candidate| candidate.to_string() == id)
-                })
-                .ok_or_else(|| CloudError::new("resolved service is missing from the list"))
-        }
-        (None, Some(id)) => Ok(client.get_service(org_id, id).await?),
-        (Some(_), Some(_)) => Err(CloudError::usage(
-            "supply either a positional service ID or --name",
-        )),
-        (None, None) => Err(CloudError::usage(
-            "supply a positional service ID or --name to identify the service",
-        )),
+                .iter()
+                .map(|service| (service.name.as_deref(), service.id.as_ref())),
+        )?;
+        let service = services
+            .into_iter()
+            .find(|service| {
+                service
+                    .id
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.to_string() == id)
+            })
+            .ok_or_else(|| CloudError::new("resolved service is missing from the list"))?;
+        return Ok((id, service));
     }
+    let id = selector.resolve(client).await?;
+    let service = client.get_service(org_id, &id).await?;
+    let id = service.id.map_or(id, |id| id.to_string());
+    Ok((id, service))
 }
 
 pub(super) struct ServiceQueryOptions {
-    pub(super) name: Option<String>,
-    pub(super) id: Option<String>,
+    pub(super) service: ClickHouseSelector,
     pub(super) query: Option<String>,
     pub(super) queries_file: Option<String>,
     pub(super) database: Option<String>,
@@ -335,21 +335,9 @@ pub(super) async fn service_query(
     let org_id = resolve_org_id(client)
         .await
         .map_err(|error| error.at_stage(FailureStage::OrgResolution))?;
-    let service = resolve_service(
-        client,
-        &org_id,
-        options.name.as_deref(),
-        options.id.as_deref(),
-    )
-    .await
-    .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
-    let service_id = match service.id {
-        Some(id) => id.to_string(),
-        None => options.id.clone().ok_or_else(|| {
-            CloudError::new("the API response is missing the service id")
-                .at_stage(FailureStage::ServiceResolution)
-        })?,
-    };
+    let (service_id, service) = resolve_service(client, &org_id, &options.service)
+        .await
+        .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let service_name = or_absent(service.name.as_deref());
     let native = native_secure_endpoint(service.endpoints.as_deref());
     let target = QueryTarget {
@@ -594,7 +582,7 @@ pub(super) fn native_secure_endpoint(
 /// Keep `--query` a literal placeholder so user SQL is never echoed into errors.
 fn native_client_command(target: QueryTarget<'_>) -> String {
     format!(
-        "clickhousectl cloud clickhouse client {} --org {} --query '<your SQL>'",
+        "clickhousectl cloud clickhouse client --clickhouse {} --org {} --query '<your SQL>'",
         target.service_id, target.org_id
     )
 }
@@ -602,7 +590,7 @@ fn native_client_command(target: QueryTarget<'_>) -> String {
 fn query_timeout_error(target: QueryTarget<'_>) -> CloudError {
     let details = if target.may_be_waking {
         let command = format!(
-            "clickhousectl cloud clickhouse get {} --org {}",
+            "clickhousectl cloud clickhouse get --clickhouse {} --org {}",
             target.service_id, target.org_id
         );
         let message = format!(
@@ -652,7 +640,7 @@ fn convert_query_error(
 ) -> CloudError {
     match error {
         clickhouse_cloud_api::Error::ServiceStopped => CloudError::new(format!(
-            "service '{}' is stopped; start it with `clickhousectl cloud clickhouse start {} --org {}` and retry",
+            "service '{}' is stopped; start it with `clickhousectl cloud clickhouse start --clickhouse {} --org {}` and retry",
             target.service_name, target.service_id, target.org_id
         ))
         .with_failure(ApiFailure::new(FailureKind::ServiceStopped)),
@@ -705,7 +693,7 @@ const INLINE_QUERY_WITH_STDIN_ERROR: &str = "--query cannot be combined with SQL
      The Query API sends one request body, so redirected data is never read. Pipe the statement \
      and its data together on stdin instead: \
      printf 'INSERT INTO t FORMAT CSV\\n' | cat - data.csv | clickhousectl cloud clickhouse query \
-     <service-id>. Or read a whole statement from stdin with --queries-file -.";
+     --clickhouse <ID_OR_NAME>. Or read a whole statement from stdin with --queries-file -.";
 
 fn inline_query_conflicts_with_stdin(inline: Option<&str>, stdin: StdinInput) -> bool {
     inline.is_some() && matches!(stdin, StdinInput::Pending)
@@ -747,7 +735,7 @@ fn fd_becomes_readable(fd: libc::c_int, timeout_ms: libc::c_int) -> bool {
     ready > 0 && poll_fd.revents & libc::POLLIN != 0
 }
 
-/// Runs before service lookup, so the native-client fallback uses a `<service-id>` placeholder.
+/// Runs before service lookup, so the native-client fallback uses a `<ID_OR_NAME>` placeholder.
 fn decode_query_sql(bytes: Vec<u8>, source: &str) -> CloudResult<String> {
     String::from_utf8(bytes).map_err(|_| {
         CloudError::new(format!(
@@ -756,7 +744,7 @@ fn decode_query_sql(bytes: Vec<u8>, source: &str) -> CloudResult<String> {
                 "and text-format data; use the native protocol for binary formats such as ",
                 "RowBinary or Native, and for bulk input. Install ClickHouse 25.12 or newer ",
                 "with `clickhousectl local use latest`, then stream the data with:\n  ",
-                "clickhousectl cloud clickhouse client <service-id> --query ",
+                "clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME> --query ",
                 "'INSERT INTO <table> FORMAT RowBinary' < <data-file>\n",
                 "It signs in as your Cloud user through a browser; no password is needed."
             ),
@@ -1125,7 +1113,7 @@ mod tests {
             else {
                 panic!("expected `cloud clickhouse client`: {command}");
             };
-            assert_eq!(args.service_id.id.as_deref(), Some("svc-1"));
+            assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
             assert_eq!(args.query, ["<your SQL>"]);
             assert!(args.args.is_empty());
         }
@@ -1154,7 +1142,7 @@ mod tests {
         assert_eq!(details.message, error.message);
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse get svc-1 --org org-1")
+            Some("clickhousectl cloud clickhouse get --clickhouse svc-1 --org org-1")
         );
         assert!(details.host.is_none());
         assert!(details.port.is_none());
@@ -1197,7 +1185,7 @@ mod tests {
         assert!(
             stopped
                 .message
-                .contains("`clickhousectl cloud clickhouse start svc-1 --org org-1`"),
+                .contains("`clickhousectl cloud clickhouse start --clickhouse svc-1 --org org-1`"),
             "{stopped}"
         );
         assert_eq!(
