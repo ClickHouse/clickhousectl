@@ -935,12 +935,12 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
         ),
         // An attachment names whichever of the UDF and the service is missing.
         (
-            vec!["udf", "attach", "my_udf", SERVICE],
+            vec!["udf", "attach", "--udf", "my_udf", "--clickhouse", SERVICE],
             &[],
             format!("clickhousectl cloud udf list --org {org}"),
         ),
         (
-            vec!["udf", "attach", "my_udf", SERVICE],
+            vec!["udf", "attach", "--udf", "my_udf", "--clickhouse", SERVICE],
             &["udf"],
             service_list.clone(),
         ),

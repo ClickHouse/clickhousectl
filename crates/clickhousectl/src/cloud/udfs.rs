@@ -1,4 +1,4 @@
-use super::permissions::{Conditional, Declaration as Permission};
+use super::permissions::{CLICKHOUSE_BY_NAME, Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
 pub(super) const PERMISSIONS: &[Permission] = &[
@@ -26,15 +26,16 @@ pub(super) const PERMISSIONS: &[Permission] = &[
             &[&op::UDF_VERSION_LIST],
         ),
         Conditional::new("Without --no-wake", &[&op::INSTANCE_STATE_UPDATE]),
+        CLICKHOUSE_BY_NAME,
     ]),
     Permission::api("udf delete", &[&op::UDF_DELETE]),
-    Permission::api("udf attach", &[&op::UDF_ATTACH]).when(&[Conditional::flag(
-        "wake",
-        &[&op::INSTANCE_STATE_UPDATE, &op::INSTANCE_GET],
-    )]),
-    Permission::api("udf detach", &[&op::UDF_DETACH]),
+    Permission::api("udf attach", &[&op::UDF_ATTACH]).when(&[
+        Conditional::flag("wake", &[&op::INSTANCE_STATE_UPDATE, &op::INSTANCE_GET]),
+        CLICKHOUSE_BY_NAME,
+    ]),
+    Permission::api("udf detach", &[&op::UDF_DETACH]).when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("udf attachment list", &[&op::UDF_ATTACHMENT_LIST]),
-    Permission::api("udf attachment get", &[&op::UDF_ATTACHMENT_GET]),
+    Permission::api("udf attachment get", &[&op::UDF_ATTACHMENT_GET]).when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("udf version list", &[&op::UDF_VERSION_LIST]),
     Permission::api(
         "udf version create",
@@ -48,11 +49,11 @@ use crate::cloud::client::{
 };
 use crate::cloud::config::{deserialize_strict_config, read_config_value};
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, or_absent, print_human};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{Outcome, POLL_INTERVAL, PollProgress, Wait, resolve_org_id, wait_for};
 use crate::cloud::types::DeleteResponse;
 use crate::failure::{ApiFailure, FailureKind};
 use crate::udf::{self, DEFINITION_FILE, SourceEntry, UdfDirArg, UdfInputError, UdfRuntimeKind};
-use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Subcommand};
 use clickhouse_cloud_api::models::*;
 use serde::Serialize;
@@ -71,8 +72,8 @@ pub struct UdfArgs {
 }
 
 /// Both `cloud udf create` forms; clap would otherwise derive one line that
-/// puts NAME after the `--file`/`--artifact` flags it conflicts with.
-const CREATE_USAGE: &str = "clickhousectl cloud udf create [OPTIONS] <NAME>
+/// puts --name after the `--file`/`--artifact` flags it conflicts with.
+const CREATE_USAGE: &str = "clickhousectl cloud udf create [OPTIONS] --name <NAME>
        clickhousectl cloud udf create [OPTIONS] --file <PATH> --artifact <PATH>";
 
 #[derive(Subcommand)]
@@ -84,12 +85,12 @@ pub enum UdfCommands {
     /// Create a UDF
     #[command(
         override_usage = CREATE_USAGE,
-        after_help = "CONTEXT FOR AGENTS:\n  NAME/ must hold udf.json, the definition; symbolic links are rejected before any upload.\n  python3.11 archives need main.py at the root; native ones ship only amd64/main and arm64/main.\n  Returns while the build runs: poll `cloud udf get <name>` until status is `ready` or `error`."
+        after_help = "CONTEXT FOR AGENTS:\n  NAME/ must hold udf.json, the definition; symbolic links are rejected before any upload.\n  python3.11 archives need main.py at the root; native ones ship only amd64/main and arm64/main.\n  Returns while the build runs: poll `cloud udf get --udf NAME` until status is `ready` or `error`."
     )]
     Create(UdfCreateArgs),
     /// Deploy a UDF directory and attach it to a service
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy NAME --service <id>`."
+        after_help = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy --udf NAME --clickhouse <svc>`."
     )]
     Deploy(UdfDeployArgs),
     /// Delete a UDF
@@ -99,7 +100,7 @@ pub enum UdfCommands {
     Delete(UdfNameArgs),
     /// Attach a UDF to a service
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Replaces the service's attached version; omission selects the latest ready version.\n  Fails on an idle service unless --wake; a stopped service must be started first.\n  Returns while it provisions: poll `cloud udf attachment get <name> <service-id>` until status is `deployed`."
+        after_help = "CONTEXT FOR AGENTS:\n  Replaces the service's attached version; omission selects the latest ready version.\n  Fails on an idle service unless --wake; a stopped service must be started first.\n  Returns while it provisions: poll `cloud udf attachment get --udf NAME --clickhouse <svc>` until status is `deployed`."
     )]
     Attach {
         #[command(flatten)]
@@ -149,7 +150,7 @@ pub enum UdfVersionCommands {
     },
     /// Create a UDF version
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Supply the complete definition; omitted options use defaults, not previous values.\n  Without --artifact, archives NAME/ under --dir; its udf.json must name NAME.\n  Returns while the build runs: poll `cloud udf get <name>` until status is `ready` or `error`."
+        after_help = "CONTEXT FOR AGENTS:\n  Supply the complete definition; omitted options use defaults, not previous values.\n  Without --artifact, archives NAME/ under --dir; its udf.json must name NAME.\n  Returns while the build runs: poll `cloud udf get --udf NAME` until status is `ready` or `error`."
     )]
     Create {
         #[command(flatten)]
@@ -165,15 +166,15 @@ pub enum UdfVersionCommands {
         #[command(flatten)]
         name: UdfNameArgs,
         /// UDF version number
-        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         version: i64,
     },
 }
 
 #[derive(Args)]
 pub struct UdfNameArgs {
-    /// UDF function name
-    #[arg(value_parser = parse_udf_name)]
+    /// UDF function name (from `cloud udf list`)
+    #[arg(long = "udf", value_name = "NAME", value_parser = parse_udf_name)]
     function_name: String,
 }
 
@@ -181,9 +182,8 @@ pub struct UdfNameArgs {
 pub struct UdfAttachmentArgs {
     #[command(flatten)]
     name: UdfNameArgs,
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    service_id: String,
+    #[command(flatten)]
+    service: ClickHouseSelector,
 }
 
 #[derive(Args)]
@@ -196,12 +196,13 @@ pub struct UdfPageArgs {
     limit: Option<i64>,
 }
 
-/// `create NAME [--dir PATH]` archives a directory holding `udf.json`;
+/// `create --name NAME [--dir PATH]` archives a directory holding `udf.json`;
 /// `create --file PATH --artifact PATH` uploads a ZIP as is.
 #[derive(Args)]
 pub struct UdfCreateArgs {
     /// Function name; archives NAME/ under --dir instead of --artifact
     #[arg(
+        long,
         value_name = "NAME",
         value_parser = parse_udf_name,
         required_unless_present_any = ["config", "artifact"],
@@ -229,7 +230,7 @@ pub struct UdfCreateArgs {
     artifact: Option<PathBuf>,
 }
 
-/// `version create NAME [--dir PATH]` archives the directory holding `udf.json`;
+/// `version create --udf NAME [--dir PATH]` archives the directory holding `udf.json`;
 /// `--file PATH --artifact PATH` uploads a ZIP as is.
 #[derive(Args)]
 pub struct UdfVersionInputArgs {
@@ -251,11 +252,10 @@ pub struct UdfVersionInputArgs {
 #[derive(Args)]
 pub struct UdfDeployArgs {
     /// Function name; its sources are NAME/ under --dir
-    #[arg(value_name = "NAME", value_parser = parse_udf_name)]
+    #[arg(long = "udf", value_name = "NAME", value_parser = parse_udf_name)]
     name: String,
-    /// Service ID to attach the deployed version to
-    #[arg(long, value_name = "ID")]
-    service: String,
+    #[command(flatten)]
+    service: ClickHouseSelector,
     #[command(flatten)]
     dir: UdfDirArg,
     /// Seconds (1-86400) to wait for each of the build, wake and deployment
@@ -379,6 +379,15 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
         }
         UdfCommands::Deploy(args) => deploy(client, args, json).await,
         command => {
+            // Like the inputs above, a missing service fails before the org is resolved.
+            let service = match &command {
+                UdfCommands::Attach { target, .. }
+                | UdfCommands::Detach(target)
+                | UdfCommands::Attachment {
+                    command: UdfAttachmentCommands::Get(target),
+                } => target.service.resolve(client).await?,
+                _ => String::new(),
+            };
             let org = resolve_org_id(client).await?;
             match command {
                 UdfCommands::List(page) => {
@@ -412,7 +421,7 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
                         client,
                         &org,
                         &target.name.function_name,
-                        &target.service_id,
+                        &service,
                         version,
                         WakePolicy {
                             wake,
@@ -426,18 +435,14 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
                 ),
                 UdfCommands::Detach(target) => output(
                     &client
-                        .detach_udf(&org, &target.name.function_name, &target.service_id)
+                        .detach_udf(&org, &target.name.function_name, &service)
                         .await?,
                     json,
                 ),
                 UdfCommands::Attachment { command } => match command {
                     UdfAttachmentCommands::Get(target) => output(
                         &client
-                            .get_udf_attachment(
-                                &org,
-                                &target.name.function_name,
-                                &target.service_id,
-                            )
+                            .get_udf_attachment(&org, &target.name.function_name, &service)
                             .await?,
                         json,
                     ),
@@ -599,7 +604,7 @@ fn definition_source(config: Option<&str>, source: Option<&Path>) -> CloudResult
     match (config, source) {
         (Some(config), _) => read_config_value(config),
         (None, Some(dir)) => udf::load_definition_from_dir(dir).map_err(input_error),
-        (None, None) => Err(CloudError::usage("Pass NAME, or --file with --artifact")),
+        (None, None) => Err(CloudError::usage("Pass --name, or --file with --artifact")),
     }
 }
 
@@ -773,7 +778,7 @@ fn resolve_artifact(
     match (artifact, source) {
         (Some(path), _) => Ok(Artifact::File(path.to_path_buf())),
         (None, Some(dir)) => package_source_dir(dir, runtime).map(Artifact::Packaged),
-        (None, None) => Err(CloudError::usage("Pass NAME, or --file with --artifact")),
+        (None, None) => Err(CloudError::usage("Pass --name, or --file with --artifact")),
     }
 }
 
@@ -955,7 +960,7 @@ fn classify_wake_state(state: Option<&ServiceState>) -> CloudResult<Outcome> {
             };
             Ok(Outcome::Failed(
                 format!(
-                    "the service is {state}; start it with `cloud clickhouse start <id>` before attaching"
+                    "the service is {state}; start it with `cloud clickhouse start --clickhouse <id>` before attaching"
                 ),
                 code,
             ))
@@ -976,7 +981,7 @@ async fn wait_for_service_running(
         format!("the wake of service {service}"),
         timeout,
         verbose,
-        &format!("clickhousectl cloud clickhouse get {service}"),
+        &format!("clickhousectl cloud clickhouse get --clickhouse {service}"),
         || client.get_service(org, service),
         |service| classify_wake_state(service.state.as_ref()),
     )
@@ -1075,7 +1080,7 @@ async fn wait_for_udf_version(
         format!("the build of UDF {name} version {version}"),
         timeout,
         verbose,
-        &format!("clickhousectl cloud udf get {name}"),
+        &format!("clickhousectl cloud udf get --udf {name}"),
         || fetch_udf_version(client, org, name, version),
         classify_build_status,
     )
@@ -1094,7 +1099,7 @@ async fn wait_for_attachment(
         format!("the deployment of UDF {name} to service {service}"),
         timeout,
         verbose,
-        &format!("clickhousectl cloud udf attachment get {name} {service}"),
+        &format!("clickhousectl cloud udf attachment get --udf {name} --clickhouse {service}"),
         || client.get_udf_attachment(org, name, service),
         classify_attachment_status,
     )
@@ -1113,7 +1118,6 @@ struct UdfDeployResult {
 async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudResult<()> {
     let verbose = !json;
     let name = args.name.as_str();
-    let service = args.service.as_str();
     let source = resolve_source(&args.dir, name)?;
     let definition = definition_source(None, Some(&source))?;
     check_definition_name(&definition, None, Some(&source), name)?;
@@ -1129,6 +1133,8 @@ async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudR
     let artifact = Artifact::Packaged(package_source_dir(&source, runtime)?);
     let timeout = Duration::from_secs(args.timeout);
 
+    let service = args.service.resolve(client).await?;
+    let service = service.as_str();
     let org = resolve_org_id(client).await?;
     check_deploy_target(client, &org, service, !args.no_wake).await?;
     let existing = client.get_udf_if_exists(&org, name).await?;
@@ -1219,7 +1225,7 @@ async fn check_deploy_target(
         return Ok(());
     };
     if !wake && state == ServiceState::Idle {
-        let command = format!("clickhousectl cloud clickhouse wake {service}");
+        let command = format!("clickhousectl cloud clickhouse wake --clickhouse {service}");
         return Err(deploy_target_error(
             format!(
                 "Service {service} is idle; rerun without --no-wake, or run `{command}` and retry once it is running."
@@ -1232,7 +1238,7 @@ async fn check_deploy_target(
         return Ok(());
     };
     if code == CloudErrorCode::ServiceStopped {
-        let command = format!("clickhousectl cloud clickhouse start {service}");
+        let command = format!("clickhousectl cloud clickhouse start --clickhouse {service}");
         return Err(deploy_target_error(
             format!("Service {service} is {state}; start it with `{command}` and retry."),
             code,
@@ -1274,7 +1280,9 @@ impl DeployResume<'_> {
             version,
         } = self;
         let wake = if wake { " --wake" } else { "" };
-        format!("clickhousectl cloud udf attach {name} {service} --version {version}{wake}")
+        format!(
+            "clickhousectl cloud udf attach --udf {name} --clickhouse {service} --version {version}{wake}"
+        )
     }
 
     fn after_build_wait(&self, error: CloudError) -> CloudError {
@@ -1398,8 +1406,8 @@ fn attach_unavailable_error(
     if !context.is_empty() {
         message.push_str(&format!(" ({})", context.join(", ")));
     }
-    let wake_command = format!("clickhousectl cloud clickhouse wake {service}");
-    let start_command = format!("clickhousectl cloud clickhouse start {service}");
+    let wake_command = format!("clickhousectl cloud clickhouse wake --clickhouse {service}");
+    let start_command = format!("clickhousectl cloud clickhouse start --clickhouse {service}");
     let (hint, command) = match wake_action(response) {
         // Deploy appends the attach that resumes it, `--wake` included.
         WakeAction::Wake | WakeAction::WaitOnly if caller == AttachCaller::Deploy => (None, None),
@@ -1756,6 +1764,7 @@ mod tests {
                 "udf",
                 "version",
                 "create",
+                "--udf",
                 "my_udf",
                 "--artifact",
                 "source.zip",
@@ -2321,7 +2330,7 @@ mod tests {
         assert!(stopped.starts_with("failed:"), "{stopped}");
         assert!(stopped.contains("stopped"), "{stopped}");
         assert!(
-            stopped.contains("`cloud clickhouse start <id>`"),
+            stopped.contains("`cloud clickhouse start --clickhouse <id>`"),
             "{stopped}"
         );
         assert!(outcome(classify_wake_state(None)).starts_with("error:"));
@@ -2330,7 +2339,7 @@ mod tests {
             "the wake of service svc-1",
             Duration::from_secs(7),
             "awaking",
-            &check_hint("clickhousectl cloud clickhouse get svc-1"),
+            &check_hint("clickhousectl cloud clickhouse get --clickhouse svc-1"),
         );
         assert!(
             timeout.message.starts_with("the wake of service svc-1"),
@@ -2340,7 +2349,7 @@ mod tests {
         assert!(
             timeout
                 .message
-                .ends_with("`clickhousectl cloud clickhouse get svc-1`"),
+                .ends_with("`clickhousectl cloud clickhouse get --clickhouse svc-1`"),
             "{timeout}"
         );
         assert_eq!(timeout.failure.unwrap().kind, FailureKind::Timeout);
@@ -2372,14 +2381,14 @@ mod tests {
         assert_eq!(first, "service is idle (SERVICE_IDLE)");
         assert!(hint.contains("--wake"), "{hint}");
         assert!(
-            hint.contains("`clickhousectl cloud clickhouse wake svc-1`"),
+            hint.contains("`clickhousectl cloud clickhouse wake --clickhouse svc-1`"),
             "{hint}"
         );
         assert_eq!(
             detail(&error),
             Some((
                 CloudErrorCode::ServiceIdle,
-                Some("clickhousectl cloud clickhouse wake svc-1".into())
+                Some("clickhousectl cloud clickhouse wake --clickhouse svc-1".into())
             ))
         );
         assert_eq!(error.details.as_deref().unwrap().message, error.message);
@@ -2430,7 +2439,7 @@ mod tests {
         let (first, hint) = error.message.split_once('\n').expect("a hint line");
         assert_eq!(first, "stopped (SERVICE_STOPPED)");
         assert!(
-            hint.contains("`clickhousectl cloud clickhouse start svc-1`"),
+            hint.contains("`clickhousectl cloud clickhouse start --clickhouse svc-1`"),
             "{hint}"
         );
         assert!(!hint.contains("--wake"), "{hint}");
@@ -2438,7 +2447,7 @@ mod tests {
             detail(&error),
             Some((
                 CloudErrorCode::ServiceStopped,
-                Some("clickhousectl cloud clickhouse start svc-1".into())
+                Some("clickhousectl cloud clickhouse start --clickhouse svc-1".into())
             ))
         );
 
@@ -2519,12 +2528,14 @@ mod tests {
             let (_, command) = detail(&error);
             assert_eq!(
                 command.as_deref(),
-                Some("clickhousectl cloud udf attach my_udf svc-1 --version 5 --wake")
+                Some(
+                    "clickhousectl cloud udf attach --udf my_udf --clickhouse svc-1 --version 5 --wake"
+                )
             );
             assert!(
                 error
                     .message
-                    .ends_with("`clickhousectl cloud udf attach my_udf svc-1 --version 5 --wake`"),
+                    .ends_with("`clickhousectl cloud udf attach --udf my_udf --clickhouse svc-1 --version 5 --wake`"),
                 "{error}"
             );
         }
@@ -2539,18 +2550,18 @@ mod tests {
             detail(&error),
             (
                 CloudErrorCode::ServiceStopped,
-                Some("clickhousectl cloud clickhouse start svc-1".into())
+                Some("clickhousectl cloud clickhouse start --clickhouse svc-1".into())
             )
         );
         assert!(
             error
                 .message
-                .contains("`clickhousectl cloud clickhouse start svc-1`")
+                .contains("`clickhousectl cloud clickhouse start --clickhouse svc-1`")
         );
         assert!(
-            error
-                .message
-                .ends_with("`clickhousectl cloud udf attach my_udf svc-1 --version 5`"),
+            error.message.ends_with(
+                "`clickhousectl cloud udf attach --udf my_udf --clickhouse svc-1 --version 5`"
+            ),
             "{error}"
         );
 
@@ -2559,7 +2570,9 @@ mod tests {
         let (first, resume_line) = error.message.split_once('\n').expect("a resume line");
         assert_eq!(first, "boom");
         assert!(
-            resume_line.ends_with("`clickhousectl cloud udf attach my_udf svc-1 --version 5`"),
+            resume_line.ends_with(
+                "`clickhousectl cloud udf attach --udf my_udf --clickhouse svc-1 --version 5`"
+            ),
             "{error}"
         );
     }
@@ -2575,7 +2588,7 @@ mod tests {
             "the build of UDF my_udf version 5",
             Duration::from_secs(1),
             "building",
-            &check_hint("clickhousectl cloud udf get my_udf"),
+            &check_hint("clickhousectl cloud udf get --udf my_udf"),
         ));
         let (first, resume_line) = timeout.message.split_once('\n').expect("a resume line");
         assert!(
@@ -2583,7 +2596,9 @@ mod tests {
             "{first}"
         );
         assert!(
-            resume_line.ends_with("`clickhousectl cloud udf attach my_udf svc-1 --version 5`"),
+            resume_line.ends_with(
+                "`clickhousectl cloud udf attach --udf my_udf --clickhouse svc-1 --version 5`"
+            ),
             "{resume_line}"
         );
         assert_eq!(timeout.failure.unwrap().kind, FailureKind::Timeout);
@@ -2724,24 +2739,23 @@ mod tests {
     }
 
     #[test]
-    fn udf_deploy_parses_its_flags_and_requires_a_service() {
+    fn udf_deploy_parses_its_flags_and_takes_the_service_from_the_flag_or_pin() {
         use clap::error::ErrorKind;
         let UdfCommands::Deploy(args) =
-            parse_udf(&["deploy", "my_udf", "--service", "svc-1"]).command
+            parse_udf(&["deploy", "--udf", "my_udf", "--clickhouse", "svc-1"]).command
         else {
             panic!("deploy");
         };
         assert_eq!(args.name, "my_udf");
-        assert_eq!(args.service, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.dir.dir, None);
         assert_eq!(args.timeout, 1800);
         assert!(!args.no_wake);
 
         let UdfCommands::Deploy(args) = parse_udf(&[
             "deploy",
+            "--udf",
             "my_udf",
-            "--service",
-            "svc-1",
             "--dir",
             "funcs",
             "--timeout",
@@ -2752,47 +2766,35 @@ mod tests {
         else {
             panic!("deploy");
         };
+        assert!(args.service.clickhouse.is_none());
         assert_eq!(args.dir.dir, Some(PathBuf::from("funcs")));
         assert_eq!(args.timeout, 30);
         assert!(args.no_wake);
 
-        let UdfCommands::Deploy(args) = parse_udf(&[
-            "deploy",
-            "my_udf",
-            "--service",
-            "svc-1",
-            "--timeout",
-            "86400",
-        ])
-        .command
+        let UdfCommands::Deploy(args) =
+            parse_udf(&["deploy", "--udf", "my_udf", "--timeout", "86400"]).command
         else {
             panic!("deploy");
         };
         assert_eq!(args.timeout, 86400);
 
         for (args, kind) in [
-            (vec!["deploy", "my_udf"], ErrorKind::MissingRequiredArgument),
             (
-                vec!["deploy", "--service", "svc-1"],
+                vec!["deploy", "--clickhouse", "svc-1"],
                 ErrorKind::MissingRequiredArgument,
             ),
+            (vec!["deploy", "my_udf"], ErrorKind::UnknownArgument),
             (
-                vec!["deploy", "../x", "--service", "s"],
+                vec!["deploy", "--udf", "my_udf", "--service", "svc-1"],
+                ErrorKind::UnknownArgument,
+            ),
+            (vec!["deploy", "--udf", "../x"], ErrorKind::ValueValidation),
+            (
+                vec!["deploy", "--udf", "my_udf", "--timeout", "0"],
                 ErrorKind::ValueValidation,
             ),
             (
-                vec!["deploy", "my_udf", "--service", "svc-1", "--timeout", "0"],
-                ErrorKind::ValueValidation,
-            ),
-            (
-                vec![
-                    "deploy",
-                    "my_udf",
-                    "--service",
-                    "svc-1",
-                    "--timeout",
-                    "86401",
-                ],
+                vec!["deploy", "--udf", "my_udf", "--timeout", "86401"],
                 ErrorKind::ValueValidation,
             ),
         ] {
@@ -2823,7 +2825,7 @@ mod tests {
     #[test]
     fn udf_name_dir_and_wake_flags_parse_and_conflict() {
         use clap::error::ErrorKind;
-        let UdfCommands::Create(input) = parse_udf(&["create", "my_udf"]).command else {
+        let UdfCommands::Create(input) = parse_udf(&["create", "--name", "my_udf"]).command else {
             panic!("create");
         };
         assert_eq!(input.name.as_deref(), Some("my_udf"));
@@ -2832,7 +2834,7 @@ mod tests {
         assert!(input.artifact.is_none());
 
         let UdfCommands::Create(input) =
-            parse_udf(&["create", "my_udf", "--dir", "../shared/udfs"]).command
+            parse_udf(&["create", "--name", "my_udf", "--dir", "../shared/udfs"]).command
         else {
             panic!("create");
         };
@@ -2849,7 +2851,7 @@ mod tests {
 
         let UdfCommands::Version {
             command: UdfVersionCommands::Create { input, name },
-        } = parse_udf(&["version", "create", "my_udf", "--dir", "funcs"]).command
+        } = parse_udf(&["version", "create", "--udf", "my_udf", "--dir", "funcs"]).command
         else {
             panic!("version create");
         };
@@ -2857,22 +2859,37 @@ mod tests {
         assert_eq!(input.dir.dir, Some(PathBuf::from("funcs")));
         assert!(input.artifact.is_none());
 
-        let UdfCommands::Attach { wake, version, .. } =
-            parse_udf(&["attach", "my_udf", "svc-1", "--wake"]).command
+        let UdfCommands::Attach {
+            target,
+            wake,
+            version,
+        } = parse_udf(&[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "svc-1",
+            "--wake",
+        ])
+        .command
         else {
             panic!("attach");
         };
+        assert_eq!(target.name.function_name, "my_udf");
+        assert_eq!(target.service.clickhouse.as_deref(), Some("svc-1"));
         assert!(wake);
         assert_eq!(version, None);
-        let UdfCommands::Attach { wake, .. } = parse_udf(&["attach", "my_udf", "svc-1"]).command
+        let UdfCommands::Attach { target, wake, .. } =
+            parse_udf(&["attach", "--udf", "my_udf"]).command
         else {
             panic!("attach");
         };
+        assert!(target.service.clickhouse.is_none());
         assert!(!wake);
 
         for (args, kind) in [
             (
-                vec!["create", "my_udf", "--artifact", "z.zip"],
+                vec!["create", "--name", "my_udf", "--artifact", "z.zip"],
                 ErrorKind::ArgumentConflict,
             ),
             (
@@ -2888,15 +2905,24 @@ mod tests {
                 ErrorKind::MissingRequiredArgument,
             ),
             (vec!["create"], ErrorKind::MissingRequiredArgument),
-            (vec!["create", "../x"], ErrorKind::ValueValidation),
+            (vec!["create", "my_udf"], ErrorKind::UnknownArgument),
+            (vec!["create", "--name", "../x"], ErrorKind::ValueValidation),
             (
-                vec!["version", "create", "my_udf", "--artifact", "z.zip"],
+                vec![
+                    "version",
+                    "create",
+                    "--udf",
+                    "my_udf",
+                    "--artifact",
+                    "z.zip",
+                ],
                 ErrorKind::MissingRequiredArgument,
             ),
             (
                 vec![
                     "version",
                     "create",
+                    "--udf",
                     "my_udf",
                     "--dir",
                     "d",
@@ -2908,11 +2934,19 @@ mod tests {
                 ErrorKind::ArgumentConflict,
             ),
             (
-                vec!["create", "my_udf", "--file", "f.json"],
+                vec!["create", "--name", "my_udf", "--file", "f.json"],
                 ErrorKind::ArgumentConflict,
             ),
             (
-                vec!["version", "create", "my_udf", "--file", "f.json"],
+                vec!["version", "create", "--udf", "my_udf", "--file", "f.json"],
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec!["attach", "my_udf", "svc-1"],
+                ErrorKind::UnknownArgument,
+            ),
+            (
+                vec!["attach", "--clickhouse", "svc-1"],
                 ErrorKind::MissingRequiredArgument,
             ),
         ] {
@@ -2939,7 +2973,10 @@ mod tests {
         let usage = create.render_usage().to_string();
         let forms: Vec<&str> = usage.lines().collect();
         assert_eq!(forms.len(), 2, "{usage}");
-        assert!(forms[0].ends_with("create [OPTIONS] <NAME>"), "{usage}");
+        assert!(
+            forms[0].ends_with("create [OPTIONS] --name <NAME>"),
+            "{usage}"
+        );
         assert!(!forms[1].contains("NAME"), "{usage}");
         assert!(
             forms[1].contains("--file <PATH>") && forms[1].contains("--artifact <PATH>"),
@@ -2957,28 +2994,47 @@ mod tests {
         let Some(ContextValue::Strings(missing)) = error.get(ContextKind::InvalidArg) else {
             panic!("missing arguments");
         };
-        assert_eq!(missing, &["<NAME>".to_string()]);
+        assert_eq!(missing, &["--name <NAME>".to_string()]);
     }
 
     #[test]
     fn udf_clap_auth_classification_and_values() {
         for (args, write) in [
             (vec!["list", "--cursor", "-next", "--limit", "2"], false),
-            (vec!["get", "my_udf"], false),
-            (vec!["delete", "my_udf"], true),
+            (vec!["get", "--udf", "my_udf"], false),
+            (vec!["delete", "--udf", "my_udf"], true),
             (
                 vec!["create", "--file", "-", "--artifact", "code.zip"],
                 true,
             ),
-            (vec!["create", "my_udf"], true),
-            (vec!["deploy", "my_udf", "--service", "svc-1"], true),
-            (vec!["attach", "my_udf", "svc-1", "--version", "2"], true),
-            (vec!["attach", "my_udf", "svc-1", "--wake"], true),
-            (vec!["detach", "my_udf", "svc-1"], true),
+            (vec!["create", "--name", "my_udf"], true),
+            (
+                vec!["deploy", "--udf", "my_udf", "--clickhouse", "svc-1"],
+                true,
+            ),
+            (
+                vec![
+                    "attach",
+                    "--udf",
+                    "my_udf",
+                    "--clickhouse",
+                    "svc-1",
+                    "--version",
+                    "2",
+                ],
+                true,
+            ),
+            (vec!["attach", "--udf", "my_udf", "--wake"], true),
+            (
+                vec!["detach", "--udf", "my_udf", "--clickhouse", "svc-1"],
+                true,
+            ),
+            (vec!["detach", "--udf", "my_udf"], true),
             (
                 vec![
                     "attachment",
                     "list",
+                    "--udf",
                     "my_udf",
                     "--cursor",
                     "next",
@@ -2987,12 +3043,24 @@ mod tests {
                 ],
                 false,
             ),
-            (vec!["attachment", "get", "my_udf", "svc-1"], false),
-            (vec!["version", "list", "my_udf"], false),
+            (
+                vec![
+                    "attachment",
+                    "get",
+                    "--udf",
+                    "my_udf",
+                    "--clickhouse",
+                    "svc-1",
+                ],
+                false,
+            ),
+            (vec!["attachment", "get", "--udf", "my_udf"], false),
+            (vec!["version", "list", "--udf", "my_udf"], false),
             (
                 vec![
                     "version",
                     "create",
+                    "--udf",
                     "my_udf",
                     "--file",
                     "file.json",
@@ -3001,8 +3069,11 @@ mod tests {
                 ],
                 true,
             ),
-            (vec!["version", "create", "my_udf"], true),
-            (vec!["version", "delete", "my_udf", "3"], true),
+            (vec!["version", "create", "--udf", "my_udf"], true),
+            (
+                vec!["version", "delete", "--udf", "my_udf", "--version", "3"],
+                true,
+            ),
         ] {
             let mut all = vec!["chctl", "cloud", "udf"];
             all.extend(args);
@@ -3035,15 +3106,25 @@ mod tests {
                     assert_eq!(input.config.as_deref(), Some("file.json"));
                     assert_eq!(input.artifact, Some(PathBuf::from("code.zip")));
                 }
+                UdfCommands::Version {
+                    command: UdfVersionCommands::Delete { name, version },
+                } => {
+                    assert_eq!(name.function_name, "my_udf");
+                    assert_eq!(version, 3);
+                }
                 _ => {}
             }
         }
         for args in [
             vec!["list", "--limit", "0"],
             vec!["list", "--limit", "101"],
-            vec!["attach", "my_udf", "svc-1", "--version", "0"],
-            vec!["version", "delete", "my_udf", "0"],
-            vec!["get", "../oops"],
+            vec!["list", "--udf", "my_udf"],
+            vec!["attach", "--udf", "my_udf", "--version", "0"],
+            vec!["version", "delete", "--udf", "my_udf", "--version", "0"],
+            vec!["version", "delete", "--udf", "my_udf"],
+            vec!["version", "delete", "--udf", "my_udf", "3"],
+            vec!["get", "--udf", "../oops"],
+            vec!["get", "my_udf"],
             vec!["create", "--file", "config.json"],
         ] {
             assert!(

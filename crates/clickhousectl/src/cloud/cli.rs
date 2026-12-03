@@ -251,9 +251,9 @@ CONTEXT FOR AGENTS:
     /// Manage user-defined functions
     #[command(after_help = "CONTEXT FOR AGENTS:
   Writes require API key authentication; list/get support OAuth.
-  Function names: `cloud udf list`; service IDs: `cloud clickhouse list`.
+  UDFs: --udf <NAME> (from `cloud udf list`); service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
   Create uploads a ZIP archive and starts an asynchronous build.
-  Typical flow: deploy NAME --service <id>, or create -> get until ready -> attach -> attachment get.")]
+  Typical flow: deploy --udf NAME, or create -> get until ready -> attach -> attachment get.")]
     Udf(UdfArgs),
 
     /// Manage API keys
@@ -562,7 +562,6 @@ pub(crate) mod tests {
         "member",
         "org",
         "postgres",
-        "udf",
     ];
 
     #[test]
@@ -639,9 +638,17 @@ pub(crate) mod tests {
                 "svc-1",
                 "endpoint-1",
             ],
-            &["udf", "version", "list", "my_udf"],
-            &["udf", "attachment", "get", "my_udf", "svc-1"],
-            &["udf", "deploy", "my_udf", "--service", "svc-1"],
+            &["udf", "version", "list", "--udf", "my_udf"],
+            &[
+                "udf",
+                "attachment",
+                "get",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "svc-1",
+            ],
+            &["udf", "deploy", "--udf", "my_udf", "--clickhouse", "svc-1"],
             &[
                 "query-api-endpoint",
                 "get",
@@ -822,7 +829,7 @@ pub(crate) mod tests {
             (&["key", "update", "key-1", "--new-name", "new"], true),
             (&["key", "delete", "key-1"], true),
             (&["udf", "list"], false),
-            (&["udf", "delete", "my_udf"], true),
+            (&["udf", "delete", "--udf", "my_udf"], true),
             (&["query-api-endpoint", "list"], false),
             (
                 &["query-api-endpoint", "delete", "--endpoint", "ep-1"],
