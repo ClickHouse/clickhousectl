@@ -922,15 +922,14 @@ async fn forced_service_delete_reports_only_poll_state_transitions_when_redirect
     let dir = tempfile::tempdir().unwrap();
     let output = invoke_service_delete(&mock, dir.path(), true);
     assert_success(&output);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let lines: Vec<&str> = stderr.lines().collect();
-    let (notice, polls) = lines.split_first().expect("a stop notice on stderr");
-    assert!(notice.contains(TEST_SERVICE_ID), "{stderr}");
-    let states: Vec<&str> = polls
-        .iter()
-        .map(|line| line.trim().strip_prefix("state: ").unwrap_or(line))
-        .collect();
-    assert_eq!(states, ["stopping", "stopped"], "{stderr}");
+    let (events, error) = wait_events_and_error(&output.stderr);
+    assert!(error.is_none());
+    let (start, polls) = events.split_first().expect("a wait_start event on stderr");
+    assert_eq!(start["event"], "wait_start");
+    assert_eq!(start["id"], TEST_SERVICE_ID);
+    assert_eq!(start["operation"], "stop");
+    let states: Vec<&Value> = polls.iter().map(|event| &event["state"]).collect();
+    assert_eq!(states, ["stopping", "stopped"], "{events:?}");
 }
 
 #[tokio::test]
@@ -1041,14 +1040,11 @@ async fn forced_service_delete_fails_when_the_service_leaves_the_stop_path() {
     let output = invoke_service_delete(&mock, dir.path(), true);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    // Progress lines precede the error object.
-    let start = stderr
-        .find("\n{")
-        .expect("a JSON error after the progress lines");
-    let error: Value = serde_json::from_str(&stderr[start..]).expect("JSON error");
-    assert_eq!(error["error"]["code"], "other", "{stderr}");
-    let message = error["error"]["message"].as_str().unwrap();
+    // Progress events precede the error object.
+    let (_, error) = wait_events_and_error(&output.stderr);
+    let error = error.expect("a JSON error after the progress events");
+    assert_eq!(error["code"], "other", "{error}");
+    let message = error["message"].as_str().unwrap();
     assert!(message.contains("softdeleted"), "{message}");
 }
 
@@ -1071,14 +1067,11 @@ async fn forced_service_delete_times_out_waiting_for_the_stop() {
     .expect("failed to run clickhousectl");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    // Progress lines precede the error object.
-    let start = stderr
-        .find("\n{")
-        .expect("a JSON error after the progress lines");
-    let error: Value = serde_json::from_str(&stderr[start..]).expect("JSON error");
-    assert_eq!(error["error"]["code"], "timeout", "{stderr}");
-    let message = error["error"]["message"].as_str().unwrap();
+    // Progress events precede the error object.
+    let (_, error) = wait_events_and_error(&output.stderr);
+    let error = error.expect("a JSON error after the progress events");
+    assert_eq!(error["code"], "timeout", "{error}");
+    let message = error["message"].as_str().unwrap();
     assert!(message.contains("stopping"), "{message}");
     assert!(
         message.contains(&format!(
@@ -3301,4 +3294,309 @@ async fn service_pin_fills_the_service_beside_a_natural_key() {
     }
 
     assert_eq!(mock.received_requests().await.unwrap().len(), 2);
+}
+
+// `--wait` on the lifecycle commands. The engine's classifier, deadline and
+// `settle` contract are unit-tested in `src/cloud/wait.rs`; these cover what
+// needs the binary: stdout, stderr and the exit code.
+
+const WAIT_ORG_ID: &str = "a0000000-0000-4000-8000-000000000001";
+
+fn wait_service_path() -> String {
+    format!("/v1/organizations/{WAIT_ORG_ID}/services/{TEST_SERVICE_ID}")
+}
+
+fn service_state(state: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "result": {"id": TEST_SERVICE_ID, "name": "demo", "state": state},
+        "status": 200,
+        "requestId": "stub-service",
+    }))
+}
+
+fn service_not_found() -> ResponseTemplate {
+    ResponseTemplate::new(404).set_body_json(serde_json::json!({
+        "status": 404,
+        "error": "NOT_FOUND",
+    }))
+}
+
+/// Answers `clickhouse get` with `responses` in order, repeating the last.
+async fn mount_service_reads(mock: &MockServer, responses: Vec<ResponseTemplate>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let index = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path(wait_service_path()))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = index.fetch_add(1, Ordering::SeqCst);
+            responses[at.min(responses.len() - 1)].clone()
+        })
+        .mount(mock)
+        .await;
+}
+
+async fn mount_state_change(mock: &MockServer, command: &str, state: &str) {
+    Mock::given(method("PATCH"))
+        .and(path(format!("{}/state", wait_service_path())))
+        .and(body_json(serde_json::json!({"command": command})))
+        .respond_with(service_state(state))
+        .expect(1)
+        .mount(mock)
+        .await;
+}
+
+/// Runs `cloud <args> --org <ORG>` with 50 ms polls and `env` (JSON mode
+/// unless `human`).
+fn invoke_wait(
+    mock: &MockServer,
+    args: &[&str],
+    env: &[(&str, &str)],
+    human: bool,
+) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    let url = mock.uri();
+    let mut argv = vec!["cloud", "--url", &url];
+    if !human {
+        argv.push("--json");
+    }
+    argv.extend(args);
+    argv.extend(["--org", WAIT_ORG_ID]);
+    Command::new(clickhousectl_binary())
+        .isolated_env()
+        .env("DO_NOT_TRACK", "1")
+        .env("HOME", dir.path())
+        .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
+        .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
+        .env("CHCTL_WAIT_POLL_INTERVAL_MS", "50")
+        .envs(env.iter().copied())
+        .current_dir(dir.path())
+        .args(argv)
+        .output()
+        .expect("failed to run clickhousectl")
+}
+
+#[tokio::test]
+async fn service_start_wait_prints_the_final_service_and_ndjson_progress() {
+    let mock = MockServer::start().await;
+    mount_state_change(&mock, "start", "starting").await;
+    mount_service_reads(
+        &mock,
+        vec![service_state("starting"), service_state("running")],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "start",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--wait",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&output);
+    let (service, next) = take_next(&output.stdout);
+    assert_eq!(service["state"], "running", "the final polled service");
+    assert!(next.is_none(), "a finished wait has nothing to poll");
+
+    let (events, error) = wait_events_and_error(&output.stderr);
+    assert!(error.is_none());
+    let (start, states) = events.split_first().expect("progress on stderr");
+    assert_eq!(start["event"], "wait_start");
+    assert_eq!(start["resource"], "clickhouse");
+    assert_eq!(start["id"], TEST_SERVICE_ID);
+    assert_eq!(start["operation"], "start");
+    assert_eq!(
+        start["next"]["command"],
+        format!(
+            "clickhousectl cloud clickhouse get --clickhouse {TEST_SERVICE_ID} --org {WAIT_ORG_ID} --json"
+        )
+    );
+    let states: Vec<&Value> = states
+        .iter()
+        .inspect(|event| assert_eq!(event["event"], "wait_state"))
+        .map(|event| &event["state"])
+        .collect();
+    assert_eq!(states, ["starting", "running"], "one event per transition");
+}
+
+#[tokio::test]
+async fn a_failed_wait_prints_the_accepted_service_with_next_then_exits_1() {
+    for (state, env, code) in [
+        (
+            "starting",
+            &[("CHCTL_WAIT_TIMEOUT_MS", "200")][..],
+            "timeout",
+        ),
+        ("failed", &[][..], "operation_failed"),
+    ] {
+        let mock = MockServer::start().await;
+        mount_state_change(&mock, "start", "starting").await;
+        mount_service_reads(&mock, vec![service_state(state)]).await;
+
+        let output = invoke_wait(
+            &mock,
+            &[
+                "clickhouse",
+                "start",
+                "--clickhouse",
+                TEST_SERVICE_ID,
+                "--wait",
+            ],
+            env,
+            false,
+        );
+        assert_eq!(output.status.code(), Some(1), "{state}: {output:?}");
+        let (service, next) = take_next(&output.stdout);
+        assert_eq!(
+            service["state"], "starting",
+            "{state}: the accepted service"
+        );
+        let next = next.expect("the caller can keep polling");
+        assert_eq!(next["until"], serde_json::json!(["running"]));
+        let (events, error) = wait_events_and_error(&output.stderr);
+        assert_eq!(events[0]["event"], "wait_start", "{state}");
+        let error = error.expect("the wait's error follows the progress");
+        assert_eq!(error["code"], code, "{state}: {error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(TEST_SERVICE_ID),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn service_delete_wait_finishes_when_the_service_is_gone() {
+    let mock = MockServer::start().await;
+    mount_forced_delete_call(&mock, 1).await;
+    mount_service_reads(
+        &mock,
+        vec![service_state("terminating"), service_not_found()],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "delete",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--wait",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&output);
+    let (response, next) = take_next(&output.stdout);
+    assert_eq!(
+        response["requestId"], "stub-service-delete",
+        "the delete response"
+    );
+    assert!(next.is_none());
+    let (events, error) = wait_events_and_error(&output.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["operation"], "delete");
+    assert_eq!(events.last().unwrap()["state"], "terminating");
+}
+
+#[tokio::test]
+async fn forced_delete_with_wait_runs_the_stop_and_the_deletion_under_one_deadline() {
+    let mock = MockServer::start().await;
+    mount_state_change(&mock, "stop", "stopping").await;
+    mount_forced_delete_call(&mock, 1).await;
+    // The pre-stop read, a stop that takes over a second, then the deletion.
+    let mut reads = vec![service_state("running")];
+    reads.extend(std::iter::repeat_n(service_state("stopping"), 25));
+    reads.extend([service_state("stopped"), service_not_found()]);
+    mount_service_reads(&mock, reads).await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "delete",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--force",
+            "--wait",
+            "--wait-timeout",
+            "30",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&output);
+    let (_, next) = take_next(&output.stdout);
+    assert!(next.is_none());
+    let (events, _) = wait_events_and_error(&output.stderr);
+    let phases: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["event"] == "wait_start")
+        .collect();
+    assert_eq!(phases.len(), 2, "{events:?}");
+    assert_eq!(phases[0]["operation"], "stop");
+    assert_eq!(phases[1]["operation"], "delete");
+    assert_eq!(
+        phases[0]["timeout_seconds"], 30,
+        "--wait-timeout bounds the stop"
+    );
+    assert!(
+        phases[1]["timeout_seconds"].as_u64().unwrap() < 30,
+        "the deletion gets what the stop left of one deadline: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn service_create_wait_keeps_the_one_time_password() {
+    let created = || {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "service": {"id": TEST_SERVICE_ID, "name": "demo", "state": "provisioning"},
+                "password": "one-time-secret",
+            },
+            "status": 200,
+            "requestId": "stub-service-create",
+        }))
+    };
+    let create = ["clickhouse", "create", "--name", "demo", "--wait"];
+
+    // JSON: one object when the wait ends, password beside the final service.
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/organizations/{WAIT_ORG_ID}/services")))
+        .respond_with(created())
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_service_reads(
+        &mock,
+        vec![service_state("provisioning"), service_state("running")],
+    )
+    .await;
+    let output = invoke_wait(&mock, &create, &[], false);
+    assert_success(&output);
+    let (response, next) = take_next(&output.stdout);
+    assert_eq!(response["password"], "one-time-secret");
+    assert_eq!(response["service"]["state"], "running");
+    assert!(next.is_none());
+
+    // Human: the password is printed before the wait, so a timeout keeps it.
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/organizations/{WAIT_ORG_ID}/services")))
+        .respond_with(created())
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_service_reads(&mock, vec![service_state("provisioning")]).await;
+    let output = invoke_wait(&mock, &create, &[("CHCTL_WAIT_TIMEOUT_MS", "200")], true);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("one-time-secret"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(TEST_SERVICE_ID), "{stderr}");
 }

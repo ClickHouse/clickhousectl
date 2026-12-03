@@ -52,7 +52,7 @@ use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, or_absent, print_hu
 use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
 use crate::cloud::types::DeleteResponse;
-use crate::cloud::wait::{Outcome, PollProgress, Wait, WaitTimeout, wait_for};
+use crate::cloud::wait::{Deadline, Outcome, PollProgress, Wait, WaitTimeout, wait_for};
 use crate::failure::{ApiFailure, FailureKind};
 use crate::udf::{self, DEFINITION_FILE, SourceEntry, UdfDirArg, UdfInputError, UdfRuntimeKind};
 use clap::{Args, Subcommand};
@@ -923,7 +923,8 @@ where
     let mut progress = PollProgress::default();
     let wait = Wait {
         what: &what,
-        timeout,
+        // Each phase has its own bound until `udf deploy` moves onto one deadline.
+        deadline: Deadline::start(timeout),
         hint: &check_hint(follow_up),
         settle_first: false,
     };

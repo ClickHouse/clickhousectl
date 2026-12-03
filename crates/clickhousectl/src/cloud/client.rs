@@ -66,6 +66,18 @@ impl CloudError {
         self
     }
 
+    /// The `error.code` this error prints in JSON mode.
+    pub(crate) fn code(&self) -> CloudErrorCode {
+        match (self.kind, &self.details) {
+            (CloudErrorKind::Auth, _) => CloudErrorCode::AuthRequired,
+            (_, Some(details)) => details.code,
+            (_, None) => CloudErrorCode::from_failure(
+                self.failure
+                    .map_or(FailureKind::Other, |failure| failure.kind),
+            ),
+        }
+    }
+
     /// Record this error's failure classification against `stage` and return it unchanged.
     /// Recording is first-write-wins, so outer boundaries can safely wrap already-classified errors.
     pub fn at_stage(self, stage: FailureStage) -> Self {
