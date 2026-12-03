@@ -28,7 +28,6 @@ impl IdPattern {
     pub(crate) const UUID: Self = Self(is_uuid);
 
     /// A resource whose IDs have another consistent shape.
-    #[allow(dead_code)] // TODO(#1510): first used by a domain whose IDs are not UUIDs.
     pub(crate) const fn new(matches: fn(&str) -> bool) -> Self {
         Self(matches)
     }

@@ -167,9 +167,9 @@ See the [ClickPipes guide](docs/guides/clickpipes.md) for Managed Postgres CDC s
 Manage sources, roles, saved searches, dashboards, alerts, and webhooks for an existing Managed ClickStack service:
 
 ```bash
-clickhousectl cloud clickstack source list <service-id>
-clickhousectl cloud clickstack dashboard validate <service-id> --file dashboard.json
-clickhousectl cloud clickstack dashboard create <service-id> --file dashboard.json
+clickhousectl cloud clickstack source list --clickhouse <service>
+clickhousectl cloud clickstack dashboard validate --clickhouse <service> --file dashboard.json
+clickhousectl cloud clickstack dashboard create --clickhouse <service> --file dashboard.json
 ```
 
 See the [ClickStack guide](docs/guides/clickstack.md) for JSON templates, webhooks, alerting, silencing, and safe updates.

@@ -1099,12 +1099,6 @@ mod selector_usage_tests {
             vec!["cloud", "clickpipe", "get"],
             vec!["cloud", "clickpipe", "settings", "get"],
             vec!["cloud", "query-api-endpoint", "get"],
-            vec!["cloud", "clickstack", "alert", "delete"],
-            vec!["cloud", "clickstack", "webhook", "delete"],
-            vec!["cloud", "clickstack", "source", "get"],
-            vec!["cloud", "clickstack", "role", "get"],
-            vec!["cloud", "clickstack", "dashboard", "get"],
-            vec!["cloud", "clickstack", "saved-search", "get"],
         ] {
             let mut command = &root;
             for part in path {

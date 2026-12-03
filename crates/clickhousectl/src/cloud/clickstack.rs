@@ -1,152 +1,166 @@
-use super::permissions::{Conditional, Declaration as Permission};
+use super::permissions::{CLICKHOUSE_BY_NAME, Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
+/// The list each `--<kind> <ID_OR_NAME>` lookup reads when the value is a name.
+const SOURCE_BY_NAME: Conditional =
+    Conditional::name_lookup("source", &[&op::CLICK_STACK_LIST_SOURCES]);
+const ROLE_BY_NAME: Conditional = Conditional::name_lookup("role", &[&op::CLICK_STACK_LIST_ROLES]);
+const DASHBOARD_BY_NAME: Conditional =
+    Conditional::name_lookup("dashboard", &[&op::CLICK_STACK_LIST_DASHBOARDS]);
+const ALERT_BY_NAME: Conditional =
+    Conditional::name_lookup("alert", &[&op::CLICK_STACK_LIST_ALERTS]);
+const WEBHOOK_BY_NAME: Conditional =
+    Conditional::name_lookup("webhook", &[&op::CLICK_STACK_LIST_WEBHOOKS]);
+const SAVED_SEARCH_BY_NAME: Conditional =
+    Conditional::name_lookup("saved-search", &[&op::CLICK_STACK_LIST_SAVED_SEARCHES]);
+const APP_BY_NAME: Conditional = Conditional::name_lookup("app", &[&op::CLICK_STACK_LIST_APPS]);
+
 pub(super) const PERMISSIONS: &[Permission] = &[
-    Permission::api("clickstack source list", &[&op::CLICK_STACK_LIST_SOURCES]),
+    Permission::api("clickstack source list", &[&op::CLICK_STACK_LIST_SOURCES])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickstack source get", &[&op::CLICK_STACK_GET_SOURCE])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_SOURCES])]),
+        .when(&[CLICKHOUSE_BY_NAME, SOURCE_BY_NAME]),
     Permission::api(
         "clickstack source create",
         &[&op::CLICK_STACK_CREATE_SOURCE],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack source update",
         &[&op::CLICK_STACK_UPDATE_SOURCE],
     )
-    .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_SOURCES])]),
+    .when(&[CLICKHOUSE_BY_NAME, SOURCE_BY_NAME]),
     Permission::api(
         "clickstack source delete",
         &[&op::CLICK_STACK_DELETE_SOURCE],
     )
-    .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_SOURCES])]),
-    Permission::api("clickstack role list", &[&op::CLICK_STACK_LIST_ROLES]),
+    .when(&[CLICKHOUSE_BY_NAME, SOURCE_BY_NAME]),
+    Permission::api("clickstack role list", &[&op::CLICK_STACK_LIST_ROLES])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickstack role get", &[&op::CLICK_STACK_GET_ROLE])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ROLES])]),
-    Permission::api("clickstack role create", &[&op::CLICK_STACK_CREATE_ROLE]),
+        .when(&[CLICKHOUSE_BY_NAME, ROLE_BY_NAME]),
+    Permission::api("clickstack role create", &[&op::CLICK_STACK_CREATE_ROLE])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickstack role update", &[&op::CLICK_STACK_UPDATE_ROLE])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ROLES])]),
+        .when(&[CLICKHOUSE_BY_NAME, ROLE_BY_NAME]),
     Permission::api("clickstack role delete", &[&op::CLICK_STACK_DELETE_ROLE])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ROLES])]),
+        .when(&[CLICKHOUSE_BY_NAME, ROLE_BY_NAME]),
     Permission::api(
         "clickstack dashboard list",
         &[&op::CLICK_STACK_LIST_DASHBOARDS],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack dashboard get",
         &[&op::CLICK_STACK_GET_DASHBOARD],
     )
-    .when(&[Conditional::flag(
-        "name",
-        &[&op::CLICK_STACK_LIST_DASHBOARDS],
-    )]),
+    .when(&[CLICKHOUSE_BY_NAME, DASHBOARD_BY_NAME]),
     Permission::api(
         "clickstack dashboard create",
         &[&op::CLICK_STACK_CREATE_DASHBOARD],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack dashboard update",
         &[&op::CLICK_STACK_UPDATE_DASHBOARD],
     )
-    .when(&[Conditional::flag(
-        "name",
-        &[&op::CLICK_STACK_LIST_DASHBOARDS],
-    )]),
+    .when(&[CLICKHOUSE_BY_NAME, DASHBOARD_BY_NAME]),
     Permission::api(
         "clickstack dashboard delete",
         &[&op::CLICK_STACK_DELETE_DASHBOARD],
     )
-    .when(&[Conditional::flag(
-        "name",
-        &[&op::CLICK_STACK_LIST_DASHBOARDS],
-    )]),
-    Permission::api("clickstack alert list", &[&op::CLICK_STACK_LIST_ALERTS]),
+    .when(&[CLICKHOUSE_BY_NAME, DASHBOARD_BY_NAME]),
+    Permission::api("clickstack alert list", &[&op::CLICK_STACK_LIST_ALERTS])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickstack alert get", &[&op::CLICK_STACK_GET_ALERT])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ALERTS])]),
-    Permission::api("clickstack alert create", &[&op::CLICK_STACK_CREATE_ALERT]),
+        .when(&[CLICKHOUSE_BY_NAME, ALERT_BY_NAME]),
+    Permission::api("clickstack alert create", &[&op::CLICK_STACK_CREATE_ALERT])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickstack alert update", &[&op::CLICK_STACK_UPDATE_ALERT])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ALERTS])]),
+        .when(&[CLICKHOUSE_BY_NAME, ALERT_BY_NAME]),
     Permission::api("clickstack alert delete", &[&op::CLICK_STACK_DELETE_ALERT])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ALERTS])]),
+        .when(&[CLICKHOUSE_BY_NAME, ALERT_BY_NAME]),
     Permission::api(
         "clickstack alert silence",
         &[&op::CLICK_STACK_SILENCE_ALERT],
     )
-    .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ALERTS])]),
+    .when(&[CLICKHOUSE_BY_NAME, ALERT_BY_NAME]),
     Permission::api(
         "clickstack alert unsilence",
         &[&op::CLICK_STACK_UNSILENCE_ALERT],
     )
-    .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_ALERTS])]),
-    Permission::api("clickstack webhook list", &[&op::CLICK_STACK_LIST_WEBHOOKS]),
+    .when(&[CLICKHOUSE_BY_NAME, ALERT_BY_NAME]),
+    Permission::api("clickstack webhook list", &[&op::CLICK_STACK_LIST_WEBHOOKS])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack webhook create",
         &[&op::CLICK_STACK_CREATE_WEBHOOK],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack webhook update",
         &[&op::CLICK_STACK_UPDATE_WEBHOOK],
     )
-    .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_WEBHOOKS])]),
+    .when(&[CLICKHOUSE_BY_NAME, WEBHOOK_BY_NAME]),
     Permission::api(
         "clickstack webhook delete",
         &[&op::CLICK_STACK_DELETE_WEBHOOK],
     )
-    .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_WEBHOOKS])]),
+    .when(&[CLICKHOUSE_BY_NAME, WEBHOOK_BY_NAME]),
     Permission::api(
         "clickstack webhook validate",
         &[&op::CLICK_STACK_VALIDATE_WEBHOOK],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack saved-search list",
         &[&op::CLICK_STACK_LIST_SAVED_SEARCHES],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack saved-search get",
         &[&op::CLICK_STACK_GET_SAVED_SEARCH],
     )
-    .when(&[Conditional::flag(
-        "name",
-        &[&op::CLICK_STACK_LIST_SAVED_SEARCHES],
-    )]),
+    .when(&[CLICKHOUSE_BY_NAME, SAVED_SEARCH_BY_NAME]),
     Permission::api(
         "clickstack saved-search create",
         &[&op::CLICK_STACK_CREATE_SAVED_SEARCH],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickstack saved-search update",
         &[&op::CLICK_STACK_UPDATE_SAVED_SEARCH],
     )
-    .when(&[Conditional::flag(
-        "name",
-        &[&op::CLICK_STACK_LIST_SAVED_SEARCHES],
-    )]),
+    .when(&[CLICKHOUSE_BY_NAME, SAVED_SEARCH_BY_NAME]),
     Permission::api(
         "clickstack saved-search delete",
         &[&op::CLICK_STACK_DELETE_SAVED_SEARCH],
     )
-    .when(&[Conditional::flag(
-        "name",
-        &[&op::CLICK_STACK_LIST_SAVED_SEARCHES],
-    )]),
+    .when(&[CLICKHOUSE_BY_NAME, SAVED_SEARCH_BY_NAME]),
     Permission::api(
         "clickstack dashboard validate",
         &[&op::CLICK_STACK_VALIDATE_DASHBOARD],
-    ),
-    Permission::api("clickstack app list", &[&op::CLICK_STACK_LIST_APPS]),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
+    Permission::api("clickstack app list", &[&op::CLICK_STACK_LIST_APPS])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickstack app get", &[&op::CLICK_STACK_GET_APP])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_APPS])]),
-    Permission::api("clickstack app create", &[&op::CLICK_STACK_CREATE_APP]),
+        .when(&[CLICKHOUSE_BY_NAME, APP_BY_NAME]),
+    Permission::api("clickstack app create", &[&op::CLICK_STACK_CREATE_APP])
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickstack app update", &[&op::CLICK_STACK_UPDATE_APP])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_APPS])]),
+        .when(&[CLICKHOUSE_BY_NAME, APP_BY_NAME]),
     Permission::api("clickstack app delete", &[&op::CLICK_STACK_DELETE_APP])
-        .when(&[Conditional::flag("name", &[&op::CLICK_STACK_LIST_APPS])]),
-    Permission::api("clickstack app validate", &[&op::CLICK_STACK_VALIDATE_APP]),
+        .when(&[CLICKHOUSE_BY_NAME, APP_BY_NAME]),
+    Permission::api("clickstack app validate", &[&op::CLICK_STACK_VALIDATE_APP])
+        .when(&[CLICKHOUSE_BY_NAME]),
 ];
 
 use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
 use crate::cloud::config::read_lossless_config;
 use crate::cloud::output::{or_absent, print_human};
-use crate::cloud::shared::{NameSelector, parse_rfc3339, resolve_org_id, select_named_id};
+use crate::cloud::selectors::{ClickHouseSelector, IdPattern, ResourceFlag};
+use crate::cloud::shared::{parse_rfc3339, resolve_org_id};
 use clap::Subcommand;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clickhouse_cloud_api::models::{
@@ -205,7 +219,7 @@ pub enum ClickStackCommands {
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   `list` shows each alert's displayName; `name` is the notification title template.
-  `--name` selects the one alert whose displayName or name template equals the value.")]
+  `--alert` takes an ID or the one alert whose displayName or name template equals the value.")]
     Alert {
         #[command(subcommand)]
         command: AlertCommands,
@@ -242,32 +256,87 @@ impl ClickStackCommands {
     }
 }
 
-/// An existing alert is selected by its positional ID or exact name.
-#[derive(clap::Args, Debug, Clone)]
-#[group(skip)]
-pub struct AlertSelector {
-    /// Existing alert ID
-    #[arg(
-        id = "resource_id",
-        value_name = "ID",
-        required_unless_present = "name",
-        conflicts_with = "name",
-        value_parser = NonEmptyStringValueParser::new(),
-    )]
-    pub id: Option<String>,
-    /// Exact alert displayName or name template
-    #[arg(long)]
-    pub name: Option<String>,
+/// ClickStack IDs are 24-hex-digit object IDs; any other value is a name.
+fn is_object_id(value: &str) -> bool {
+    value.len() == 24 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-impl From<AlertSelector> for NameSelector {
-    fn from(selector: AlertSelector) -> Self {
-        Self {
-            id: selector.id,
-            name: selector.name,
+const OBJECT_ID: IdPattern = IdPattern::new(is_object_id);
+
+/// Declares the `--clickhouse` plus `--<kind> <ID_OR_NAME>` target of one ClickStack kind.
+macro_rules! clickstack_target {
+    ($name:ident, $field:ident, $flag:literal, $resource:expr, $help:literal) => {
+        #[derive(clap::Args, Debug, Clone)]
+        pub struct $name {
+            #[command(flatten)]
+            service: ClickHouseSelector,
+            #[doc = $help]
+            #[arg(
+                                        long = $flag,
+                                        value_name = "ID_OR_NAME",
+                                        value_parser = NonEmptyStringValueParser::new()
+                                    )]
+            $field: String,
         }
-    }
+
+        impl $name {
+            /// The organization, service and resource IDs this target names.
+            async fn resolve(&self, client: &CloudClient) -> CloudResult<(String, String, String)> {
+                $resource.resolve(client, &self.service, &self.$field).await
+            }
+        }
+    };
 }
+
+clickstack_target!(
+    SourceTarget,
+    source,
+    "source",
+    ClickStackResource::Source,
+    "Source ID or exact name (from `clickstack source list`)"
+);
+clickstack_target!(
+    RoleTarget,
+    role,
+    "role",
+    ClickStackResource::Role,
+    "Role ID or exact name (from `clickstack role list`)"
+);
+clickstack_target!(
+    DashboardTarget,
+    dashboard,
+    "dashboard",
+    ClickStackResource::Dashboard,
+    "Dashboard ID or exact name (from `clickstack dashboard list`)"
+);
+clickstack_target!(
+    AlertTarget,
+    alert,
+    "alert",
+    ClickStackResource::Alert,
+    "Alert ID, or exact displayName or name template"
+);
+clickstack_target!(
+    WebhookTarget,
+    webhook,
+    "webhook",
+    ClickStackResource::Webhook,
+    "Webhook ID or exact name (from `clickstack webhook list`)"
+);
+clickstack_target!(
+    SavedSearchTarget,
+    saved_search,
+    "saved-search",
+    ClickStackResource::SavedSearch,
+    "Saved search ID or exact name (from `clickstack saved-search list`)"
+);
+clickstack_target!(
+    AppTarget,
+    app,
+    "app",
+    ClickStackResource::App,
+    "App ID or exact name (from `clickstack app list`)"
+);
 
 #[derive(Subcommand)]
 pub enum AlertCommands {
@@ -278,19 +347,15 @@ CONTEXT FOR AGENTS:
   --tag and --search match only the tags and displayName stored on the alert, not those
   inherited from its saved search or dashboard.")]
     List {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         #[command(flatten)]
         filters: AlertListFilters,
     },
     /// Get ClickStack alert details
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: AlertSelector,
+        target: AlertTarget,
     },
     /// Create a ClickStack alert
     #[command(after_help = "\
@@ -302,9 +367,8 @@ CONTEXT FOR AGENTS:
   or dashboard's (inline alerts default to none).
   The 30s interval requires that feature to be enabled for your ClickStack team.")]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -324,11 +388,8 @@ CONTEXT FOR AGENTS:
   or dashboard's (inline alerts default to none).
   The 30s interval requires that feature to be enabled for your ClickStack team.")]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: AlertSelector,
+        target: AlertTarget,
         /// Complete JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -340,32 +401,23 @@ CONTEXT FOR AGENTS:
     },
     /// Delete a ClickStack alert
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: AlertSelector,
+        target: AlertTarget,
     },
     /// Silence a ClickStack alert (Beta)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Notifications stop until the end time passes or `clickstack alert unsilence` clears it.")]
     Silence {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: AlertSelector,
+        target: AlertTarget,
         #[command(flatten)]
         end: SilenceEnd,
     },
     /// Unsilence a ClickStack alert (Beta)
     Unsilence {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: AlertSelector,
+        target: AlertTarget,
     },
 }
 
@@ -537,16 +589,14 @@ impl AlertCommands {
 pub enum WebhookCommands {
     /// List ClickStack webhooks
     List {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
     /// Create a ClickStack webhook
     #[command(after_help = WEBHOOK_BODY_CONTEXT)]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -559,11 +609,8 @@ pub enum WebhookCommands {
     /// Replace a ClickStack webhook
     #[command(after_help = WEBHOOK_BODY_CONTEXT)]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: WebhookTarget,
         /// Complete JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -575,11 +622,8 @@ pub enum WebhookCommands {
     },
     /// Delete a ClickStack webhook
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: WebhookTarget,
     },
     /// Validate a webhook body without saving it
     #[command(after_help = "\
@@ -587,9 +631,8 @@ CONTEXT FOR AGENTS:
   Validation never persists the webhook and does not check name uniqueness.
   Uses API key authentication under the CLI's write-command policy.")]
     Validate {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// Webhook JSON body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -619,17 +662,13 @@ impl WebhookCommands {
 pub enum DashboardCommands {
     /// List ClickStack dashboards
     List {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
     /// Get ClickStack dashboard details
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: DashboardTarget,
     },
     /// Create a ClickStack dashboard
     #[command(after_help = "\
@@ -637,9 +676,8 @@ CONTEXT FOR AGENTS:
   Requires name and tiles; each tile needs name, x, y, w and h, and its config holds the chart.
   Check a body first with `clickstack dashboard validate`.")]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -656,11 +694,8 @@ CONTEXT FOR AGENTS:
   Every existing filter must retain its `id` in the request body.
   Serialize edits to one dashboard; concurrent updates can overwrite each other.")]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: DashboardTarget,
         /// Complete update JSON body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -672,11 +707,8 @@ CONTEXT FOR AGENTS:
     },
     /// Delete a ClickStack dashboard
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: DashboardTarget,
     },
     /// Validate a dashboard create body without saving it
     #[command(after_help = "\
@@ -685,9 +717,8 @@ CONTEXT FOR AGENTS:
   Validation never persists the dashboard.
   Uses API key authentication under the CLI's write-command policy.")]
     Validate {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// Dashboard create JSON body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -717,24 +748,19 @@ impl DashboardCommands {
 pub enum SavedSearchCommands {
     /// List ClickStack saved searches
     List {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
     /// Get ClickStack saved search details
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: SavedSearchTarget,
     },
     /// Create a ClickStack saved search
     #[command(after_help = SAVED_SEARCH_BODY_CONTEXT)]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -747,11 +773,8 @@ pub enum SavedSearchCommands {
     /// Replace a ClickStack saved search
     #[command(after_help = SAVED_SEARCH_BODY_CONTEXT)]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: SavedSearchTarget,
         /// Complete JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -763,11 +786,8 @@ pub enum SavedSearchCommands {
     },
     /// Delete a ClickStack saved search
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: SavedSearchTarget,
     },
 }
 
@@ -784,24 +804,19 @@ impl SavedSearchCommands {
 pub enum SourceCommands {
     /// List ClickStack sources
     List {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
     /// Get ClickStack source details
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: SourceTarget,
     },
     /// Create a ClickStack source
     #[command(after_help = SOURCE_BODY_CONTEXT)]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -814,11 +829,8 @@ pub enum SourceCommands {
     /// Replace a ClickStack source
     #[command(after_help = SOURCE_BODY_CONTEXT)]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: SourceTarget,
         /// Complete JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -830,11 +842,8 @@ pub enum SourceCommands {
     },
     /// Delete a ClickStack source
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: SourceTarget,
     },
 }
 
@@ -851,17 +860,13 @@ impl SourceCommands {
 pub enum RoleCommands {
     /// List ClickStack roles
     List {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
     /// Get ClickStack role details
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: RoleTarget,
     },
     /// Create a ClickStack role
     #[command(after_help = "\
@@ -869,9 +874,8 @@ CONTEXT FOR AGENTS:
   Requires name and permissions (description optional). Each permission needs action, subject
   and integration (clickhouse or mongodb); conditions, fields and inverted are optional.")]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -887,11 +891,8 @@ CONTEXT FOR AGENTS:
   Requires permissions, shaped as for `role create`; name and description are optional.
   `permissions` is the complete role permission set.")]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: RoleTarget,
         /// Complete JSON request body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -903,11 +904,8 @@ CONTEXT FOR AGENTS:
     },
     /// Delete a ClickStack role
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: RoleTarget,
     },
 }
 
@@ -928,17 +926,13 @@ fn field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
 pub enum AppCommands {
     /// List ClickStack apps (Beta)
     List {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
     /// Get ClickStack app details (Beta)
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: AppTarget,
     },
     /// Create a ClickStack app (Beta)
     #[command(after_help = "\
@@ -946,9 +940,8 @@ CONTEXT FOR AGENTS:
   Requires name and code (TSX source); optional isShared (default true) and purpose.
   Check a body first with `clickstack app validate`.")]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// App JSON body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -964,11 +957,8 @@ CONTEXT FOR AGENTS:
   Requires name, isShared, and code (TSX source); omitting purpose resets it to empty.
   Only the creator can change isShared; concurrent app-builder builds can overwrite.")]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: AppTarget,
         /// Complete app update JSON body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -980,11 +970,8 @@ CONTEXT FOR AGENTS:
     },
     /// Delete a ClickStack app (Beta)
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
         #[command(flatten)]
-        target: NameSelector,
+        target: AppTarget,
     },
     /// Validate an app create body without saving it (Beta)
     #[command(after_help = "\
@@ -992,9 +979,8 @@ CONTEXT FOR AGENTS:
   Accepts the create schema only; validates fields and compiles TSX code without saving.
   Uses API key authentication under the CLI's write-command policy.")]
     Validate {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// App create JSON body path, or `-` for stdin
         #[arg(
             long = "file",
@@ -1018,7 +1004,7 @@ impl AppCommands {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum ClickStackResource {
     Source,
     Role,
@@ -1030,20 +1016,131 @@ enum ClickStackResource {
 }
 
 impl ClickStackResource {
-    fn resource_kind(self) -> ResourceKind {
-        match self {
-            Self::Source => ResourceKind::ClickStackSource,
-            Self::Role => ResourceKind::ClickStackRole,
-            Self::Dashboard => ResourceKind::ClickStackDashboard,
-            Self::Alert => ResourceKind::ClickStackAlert,
-            Self::Webhook => ResourceKind::ClickStackWebhook,
-            Self::SavedSearch => ResourceKind::ClickStackSavedSearch,
-            Self::App => ResourceKind::ClickStackApp,
-        }
+    /// The `--<kind> <ID_OR_NAME>` flag that selects one resource of this kind.
+    const fn flag(self) -> ResourceFlag {
+        let (flag, kind) = match self {
+            Self::Source => ("source", ResourceKind::ClickStackSource),
+            Self::Role => ("role", ResourceKind::ClickStackRole),
+            Self::Dashboard => ("dashboard", ResourceKind::ClickStackDashboard),
+            Self::Alert => ("alert", ResourceKind::ClickStackAlert),
+            Self::Webhook => ("webhook", ResourceKind::ClickStackWebhook),
+            Self::SavedSearch => ("saved-search", ResourceKind::ClickStackSavedSearch),
+            Self::App => ("app", ResourceKind::ClickStackApp),
+        };
+        ResourceFlag::new(flag, kind, OBJECT_ID)
     }
 
-    fn kind(self) -> &'static str {
-        self.resource_kind().noun()
+    /// Resolve the service (flag, else pin), the organization, then `value`: an
+    /// object ID as is, anything else by exact name in that service's list.
+    async fn resolve(
+        self,
+        client: &CloudClient,
+        service: &ClickHouseSelector,
+        value: &str,
+    ) -> CloudResult<(String, String, String)> {
+        let service_id = service.resolve(client).await?;
+        let org_id = resolve_org_id(client).await?;
+        let id = self.resolve_in(client, &org_id, &service_id, value).await?;
+        Ok((org_id, service_id, id))
+    }
+
+    async fn resolve_in(
+        self,
+        client: &CloudClient,
+        org_id: &str,
+        service_id: &str,
+        value: &str,
+    ) -> CloudResult<String> {
+        let flag = self.flag();
+        let scope = Scope::Service { org_id, service_id };
+        flag.resolve(scope, value, || async move {
+            Ok(match self {
+                Self::Source => client
+                    .click_stack_list_sources(org_id, service_id)
+                    .await?
+                    .into_iter()
+                    .map(source_name_record)
+                    .collect::<CloudResult<Vec<_>>>()?,
+                Self::Role => client
+                    .click_stack_list_roles(org_id, service_id)
+                    .await?
+                    .into_iter()
+                    .map(|role| (role.name, role.id))
+                    .collect(),
+                Self::Dashboard => client
+                    .click_stack_list_dashboards(org_id, service_id)
+                    .await?
+                    .into_iter()
+                    .map(|dashboard| (dashboard.name, dashboard.id))
+                    .collect(),
+                Self::Alert => {
+                    collect_name_pages(flag, |offset| async move {
+                        Ok(client
+                            .click_stack_list_alerts_page(
+                                org_id,
+                                service_id,
+                                Some(NAME_LOOKUP_PAGE_SIZE),
+                                Some(offset),
+                                &AlertListFilters::default(),
+                            )
+                            .await?
+                            .into_iter()
+                            .map(|alert| alert_name_record(alert, value))
+                            .collect())
+                    })
+                    .await?
+                }
+                Self::Webhook => {
+                    collect_name_pages(flag, |offset| async move {
+                        client
+                            .click_stack_list_webhooks_page(
+                                org_id,
+                                service_id,
+                                Some(NAME_LOOKUP_PAGE_SIZE),
+                                Some(offset),
+                            )
+                            .await?
+                            .into_iter()
+                            .map(webhook_name_record)
+                            .collect()
+                    })
+                    .await?
+                }
+                Self::SavedSearch => {
+                    collect_name_pages(flag, |offset| async move {
+                        Ok(client
+                            .click_stack_list_saved_searches_page(
+                                org_id,
+                                service_id,
+                                Some(NAME_LOOKUP_PAGE_SIZE),
+                                Some(offset),
+                            )
+                            .await?
+                            .into_iter()
+                            .map(|search| (search.name, search.id))
+                            .collect())
+                    })
+                    .await?
+                }
+                Self::App => {
+                    collect_name_pages(flag, |offset| async move {
+                        Ok(client
+                            .click_stack_list_apps_page(
+                                org_id,
+                                service_id,
+                                Some(NAME_LOOKUP_PAGE_SIZE),
+                                Some(offset),
+                            )
+                            .await?
+                            .into_iter()
+                            .map(|app| (app.name, app.id))
+                            .collect())
+                    })
+                    .await?
+                }
+            })
+        })
+        .await
     }
 }
 
@@ -1059,7 +1156,7 @@ fn source_name_record(source: ClickStackSourceResponse) -> CloudResult<NamedReco
         ClickStackSourceResponse::ClickStackPromqlSource(source) => (source.name, source.id),
         ClickStackSourceResponse::Unknown(_) => {
             return Err(CloudError::new(
-                "Cannot resolve a ClickStack source name from an unknown source variant; use its positional ID",
+                "Cannot resolve a ClickStack source name from an unknown source variant; pass its ID to --source",
             ));
         }
     })
@@ -1086,42 +1183,46 @@ fn webhook_name_record(webhook: ClickStackWebhook) -> CloudResult<NamedRecord> {
         ClickStackWebhook::ClickStackPagerDutyAPIWebhook(webhook) => (webhook.name, webhook.id),
         ClickStackWebhook::Unknown(_) => {
             return Err(CloudError::new(
-                "Cannot resolve a ClickStack webhook name from an unknown webhook variant; use its positional ID",
+                "Cannot resolve a ClickStack webhook name from an unknown webhook variant; pass its ID to --webhook",
             ));
         }
     })
 }
 
+/// Every page of a name lookup's list, refusing any page that cannot support a
+/// uniqueness claim; each refusal tells the user to pass the ID to `flag`.
 async fn collect_name_pages<F, Fut>(
-    kind: &'static str,
+    flag: ResourceFlag,
     mut fetch_page: F,
 ) -> CloudResult<Vec<NamedRecord>>
 where
     F: FnMut(i64) -> Fut,
     Fut: Future<Output = CloudResult<Vec<NamedRecord>>>,
 {
+    let kind = flag.kind.noun();
+    let refuse = |reason: &str| {
+        CloudError::new(format!(
+            "Cannot resolve a {kind} name: {reason}; pass its ID to --{}",
+            flag.flag
+        ))
+    };
     let mut records = Vec::new();
     let mut seen_ids = HashSet::new();
     let mut offset = 0_i64;
     loop {
         let page = fetch_page(offset).await?;
         if page.len() > NAME_LOOKUP_PAGE_SIZE as usize {
-            return Err(CloudError::new(format!(
-                "Cannot resolve a {kind} name: the list exceeded its requested page size; use its positional ID"
-            )));
+            return Err(refuse("the list exceeded its requested page size"));
         }
         // Repeated IDs can signal an ignored offset or a changing list. Neither
         // permits a reliable uniqueness claim, even when the final page is short.
         for (_, id) in &page {
-            let id = id.as_deref().filter(|id| !id.trim().is_empty()).ok_or_else(|| {
-                CloudError::new(format!(
-                    "Cannot resolve a {kind} name: the paginated list contains a missing ID; use its positional ID"
-                ))
-            })?;
+            let id = id
+                .as_deref()
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| refuse("the paginated list contains a missing ID"))?;
             if !seen_ids.insert(id.to_owned()) {
-                return Err(CloudError::new(format!(
-                    "Cannot resolve a {kind} name: pagination repeated a resource ID; use its positional ID"
-                )));
+                return Err(refuse("pagination repeated a resource ID"));
             }
         }
         let complete = page.len() < NAME_LOOKUP_PAGE_SIZE as usize;
@@ -1129,125 +1230,10 @@ where
         if complete {
             return Ok(records);
         }
-        offset = offset.checked_add(NAME_LOOKUP_PAGE_SIZE).ok_or_else(|| {
-            CloudError::new(format!(
-                "Cannot resolve a {kind} name: pagination offset overflow; use its positional ID"
-            ))
-        })?;
+        offset = offset
+            .checked_add(NAME_LOOKUP_PAGE_SIZE)
+            .ok_or_else(|| refuse("pagination offset overflow"))?;
     }
-}
-
-async fn resolve_clickstack_target(
-    client: &CloudClient,
-    org_id: &str,
-    service_id: &str,
-    target: NameSelector,
-    resource: ClickStackResource,
-) -> CloudResult<String> {
-    let name = match (target.id, target.name) {
-        (Some(id), None) => return Ok(id),
-        (None, Some(name)) => name,
-        _ => {
-            return Err(CloudError::usage(
-                "Specify exactly one positional ID or --name",
-            ));
-        }
-    };
-    let kind = resource.kind();
-    let wanted = name.as_str();
-    let records = match resource {
-        ClickStackResource::Source => client
-            .click_stack_list_sources(org_id, service_id)
-            .await?
-            .into_iter()
-            .map(source_name_record)
-            .collect::<CloudResult<Vec<_>>>()?,
-        ClickStackResource::Role => client
-            .click_stack_list_roles(org_id, service_id)
-            .await?
-            .into_iter()
-            .map(|role| (role.name, role.id))
-            .collect(),
-        ClickStackResource::Dashboard => client
-            .click_stack_list_dashboards(org_id, service_id)
-            .await?
-            .into_iter()
-            .map(|dashboard| (dashboard.name, dashboard.id))
-            .collect(),
-        ClickStackResource::Alert => {
-            collect_name_pages(kind, |offset| async move {
-                Ok(client
-                    .click_stack_list_alerts_page(
-                        org_id,
-                        service_id,
-                        Some(NAME_LOOKUP_PAGE_SIZE),
-                        Some(offset),
-                        &AlertListFilters::default(),
-                    )
-                    .await?
-                    .into_iter()
-                    .map(|alert| alert_name_record(alert, wanted))
-                    .collect())
-            })
-            .await?
-        }
-        ClickStackResource::Webhook => {
-            collect_name_pages(kind, |offset| async move {
-                client
-                    .click_stack_list_webhooks_page(
-                        org_id,
-                        service_id,
-                        Some(NAME_LOOKUP_PAGE_SIZE),
-                        Some(offset),
-                    )
-                    .await?
-                    .into_iter()
-                    .map(webhook_name_record)
-                    .collect()
-            })
-            .await?
-        }
-        ClickStackResource::SavedSearch => {
-            collect_name_pages(kind, |offset| async move {
-                Ok(client
-                    .click_stack_list_saved_searches_page(
-                        org_id,
-                        service_id,
-                        Some(NAME_LOOKUP_PAGE_SIZE),
-                        Some(offset),
-                    )
-                    .await?
-                    .into_iter()
-                    .map(|search| (search.name, search.id))
-                    .collect())
-            })
-            .await?
-        }
-        ClickStackResource::App => {
-            collect_name_pages(kind, |offset| async move {
-                Ok(client
-                    .click_stack_list_apps_page(
-                        org_id,
-                        service_id,
-                        Some(NAME_LOOKUP_PAGE_SIZE),
-                        Some(offset),
-                    )
-                    .await?
-                    .into_iter()
-                    .map(|app| (app.name, app.id))
-                    .collect())
-            })
-            .await?
-        }
-    };
-    select_named_id(
-        resource.resource_kind(),
-        Scope::Service { org_id, service_id },
-        &name,
-        records
-            .iter()
-            .map(|(name, id)| (name.as_deref(), id.as_deref())),
-    )
 }
 
 pub async fn run(client: &CloudClient, command: ClickStackCommands, json: bool) -> CloudResult<()> {
@@ -1266,31 +1252,25 @@ pub async fn run(client: &CloudClient, command: ClickStackCommands, json: bool) 
 
 async fn run_app(client: &CloudClient, command: AppCommands, json: bool) -> CloudResult<()> {
     match command {
-        AppCommands::List { service_id } => {
+        AppCommands::List { service } => {
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let apps = client.click_stack_list_apps(&org_id, &service_id).await?;
             print_app_list(&apps, json)
         }
-        AppCommands::Get { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let app_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::App,
-            )
-            .await?;
+        AppCommands::Get { target } => {
+            let (org_id, service_id, app_id) = target.resolve(client).await?;
             let app = client
                 .click_stack_get_app(&org_id, &service_id, &app_id)
                 .await?;
             print_detail(&app, json)
         }
         AppCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request: ClickStackAppInput = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let app = client
                 .click_stack_create_app(&org_id, &service_id, &request)
@@ -1298,35 +1278,18 @@ async fn run_app(client: &CloudClient, command: AppCommands, json: bool) -> Clou
             print_detail(&app, json)
         }
         AppCommands::Update {
-            service_id,
             target,
             config_file,
         } => {
             let request: ClickStackAppUpdateInput = read_lossless_config(&config_file)?;
-            let org_id = resolve_org_id(client).await?;
-            let app_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::App,
-            )
-            .await?;
+            let (org_id, service_id, app_id) = target.resolve(client).await?;
             let app = client
                 .click_stack_update_app(&org_id, &service_id, &app_id, &request)
                 .await?;
             print_detail(&app, json)
         }
-        AppCommands::Delete { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let app_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::App,
-            )
-            .await?;
+        AppCommands::Delete { target } => {
+            let (org_id, service_id, app_id) = target.resolve(client).await?;
             client
                 .click_stack_delete_app(&org_id, &service_id, &app_id)
                 .await?;
@@ -1334,10 +1297,11 @@ async fn run_app(client: &CloudClient, command: AppCommands, json: bool) -> Clou
             Ok(())
         }
         AppCommands::Validate {
-            service_id,
+            service,
             config_file,
         } => {
             let request: ClickStackAppInput = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let validation = client
                 .click_stack_validate_app(&org_id, &service_id, &request)
@@ -1349,36 +1313,27 @@ async fn run_app(client: &CloudClient, command: AppCommands, json: bool) -> Clou
 
 async fn run_alert(client: &CloudClient, command: AlertCommands, json: bool) -> CloudResult<()> {
     match command {
-        AlertCommands::List {
-            service_id,
-            filters,
-        } => {
+        AlertCommands::List { service, filters } => {
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let alerts = client
                 .click_stack_list_alerts(&org_id, &service_id, &filters)
                 .await?;
             print_alert_list(&alerts, json)
         }
-        AlertCommands::Get { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let alert_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target.into(),
-                ClickStackResource::Alert,
-            )
-            .await?;
+        AlertCommands::Get { target } => {
+            let (org_id, service_id, alert_id) = target.resolve(client).await?;
             let alert = client
                 .click_stack_get_alert(&org_id, &service_id, &alert_id)
                 .await?;
             print_detail(&alert, json)
         }
         AlertCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let alert = client
                 .click_stack_create_alert(&org_id, &service_id, &request)
@@ -1386,71 +1341,34 @@ async fn run_alert(client: &CloudClient, command: AlertCommands, json: bool) -> 
             print_detail(&alert, json)
         }
         AlertCommands::Update {
-            service_id,
             target,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
-            let org_id = resolve_org_id(client).await?;
-            let alert_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target.into(),
-                ClickStackResource::Alert,
-            )
-            .await?;
+            let (org_id, service_id, alert_id) = target.resolve(client).await?;
             let alert = client
                 .click_stack_update_alert(&org_id, &service_id, &alert_id, &request)
                 .await?;
             print_detail(&alert, json)
         }
-        AlertCommands::Delete { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let alert_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target.into(),
-                ClickStackResource::Alert,
-            )
-            .await?;
+        AlertCommands::Delete { target } => {
+            let (org_id, service_id, alert_id) = target.resolve(client).await?;
             client
                 .click_stack_delete_alert(&org_id, &service_id, &alert_id)
                 .await?;
             print_deleted("ClickStack alert", &alert_id, json);
             Ok(())
         }
-        AlertCommands::Silence {
-            service_id,
-            target,
-            end,
-        } => {
+        AlertCommands::Silence { target, end } => {
             let request = build_silence_alert_request(&end, jiff::Timestamp::now())?;
-            let org_id = resolve_org_id(client).await?;
-            let alert_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target.into(),
-                ClickStackResource::Alert,
-            )
-            .await?;
+            let (org_id, service_id, alert_id) = target.resolve(client).await?;
             let alert = client
                 .click_stack_silence_alert(&org_id, &service_id, &alert_id, &request)
                 .await?;
             print_silenced(&alert_id, &alert, json)
         }
-        AlertCommands::Unsilence { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let alert_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target.into(),
-                ClickStackResource::Alert,
-            )
-            .await?;
+        AlertCommands::Unsilence { target } => {
+            let (org_id, service_id, alert_id) = target.resolve(client).await?;
             client
                 .click_stack_unsilence_alert(&org_id, &service_id, &alert_id)
                 .await?;
@@ -1489,7 +1407,8 @@ async fn run_webhook(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        WebhookCommands::List { service_id } => {
+        WebhookCommands::List { service } => {
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let webhooks = client
                 .click_stack_list_webhooks(&org_id, &service_id)
@@ -1497,10 +1416,11 @@ async fn run_webhook(
             print_webhook_list(&webhooks, json)
         }
         WebhookCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let webhook = client
                 .click_stack_create_webhook(&org_id, &service_id, &request)
@@ -1508,35 +1428,18 @@ async fn run_webhook(
             print_detail(&webhook, json)
         }
         WebhookCommands::Update {
-            service_id,
             target,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
-            let org_id = resolve_org_id(client).await?;
-            let webhook_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Webhook,
-            )
-            .await?;
+            let (org_id, service_id, webhook_id) = target.resolve(client).await?;
             let webhook = client
                 .click_stack_update_webhook(&org_id, &service_id, &webhook_id, &request)
                 .await?;
             print_detail(&webhook, json)
         }
-        WebhookCommands::Delete { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let webhook_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Webhook,
-            )
-            .await?;
+        WebhookCommands::Delete { target } => {
+            let (org_id, service_id, webhook_id) = target.resolve(client).await?;
             client
                 .click_stack_delete_webhook(&org_id, &service_id, &webhook_id)
                 .await?;
@@ -1544,10 +1447,11 @@ async fn run_webhook(
             Ok(())
         }
         WebhookCommands::Validate {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let validation = client
                 .click_stack_validate_webhook(&org_id, &service_id, &request)
@@ -1563,33 +1467,27 @@ async fn run_dashboard(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        DashboardCommands::List { service_id } => {
+        DashboardCommands::List { service } => {
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let dashboards = client
                 .click_stack_list_dashboards(&org_id, &service_id)
                 .await?;
             print_dashboard_list(&dashboards, json)
         }
-        DashboardCommands::Get { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let dashboard_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Dashboard,
-            )
-            .await?;
+        DashboardCommands::Get { target } => {
+            let (org_id, service_id, dashboard_id) = target.resolve(client).await?;
             let dashboard = client
                 .click_stack_get_dashboard(&org_id, &service_id, &dashboard_id)
                 .await?;
             print_detail(&dashboard, json)
         }
         DashboardCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let dashboard = client
                 .click_stack_create_dashboard(&org_id, &service_id, &request)
@@ -1597,35 +1495,18 @@ async fn run_dashboard(
             print_detail(&dashboard, json)
         }
         DashboardCommands::Update {
-            service_id,
             target,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
-            let org_id = resolve_org_id(client).await?;
-            let dashboard_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Dashboard,
-            )
-            .await?;
+            let (org_id, service_id, dashboard_id) = target.resolve(client).await?;
             let dashboard = client
                 .click_stack_update_dashboard(&org_id, &service_id, &dashboard_id, &request)
                 .await?;
             print_detail(&dashboard, json)
         }
-        DashboardCommands::Delete { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let dashboard_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Dashboard,
-            )
-            .await?;
+        DashboardCommands::Delete { target } => {
+            let (org_id, service_id, dashboard_id) = target.resolve(client).await?;
             client
                 .click_stack_delete_dashboard(&org_id, &service_id, &dashboard_id)
                 .await?;
@@ -1633,10 +1514,11 @@ async fn run_dashboard(
             Ok(())
         }
         DashboardCommands::Validate {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let validation = client
                 .click_stack_validate_dashboard(&org_id, &service_id, &request)
@@ -1652,33 +1534,27 @@ async fn run_saved_search(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        SavedSearchCommands::List { service_id } => {
+        SavedSearchCommands::List { service } => {
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let searches = client
                 .click_stack_list_saved_searches(&org_id, &service_id)
                 .await?;
             print_saved_search_list(&searches, json)
         }
-        SavedSearchCommands::Get { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let saved_search_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::SavedSearch,
-            )
-            .await?;
+        SavedSearchCommands::Get { target } => {
+            let (org_id, service_id, saved_search_id) = target.resolve(client).await?;
             let search = client
                 .click_stack_get_saved_search(&org_id, &service_id, &saved_search_id)
                 .await?;
             print_detail(&search, json)
         }
         SavedSearchCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let search = client
                 .click_stack_create_saved_search(&org_id, &service_id, &request)
@@ -1686,35 +1562,18 @@ async fn run_saved_search(
             print_detail(&search, json)
         }
         SavedSearchCommands::Update {
-            service_id,
             target,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
-            let org_id = resolve_org_id(client).await?;
-            let saved_search_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::SavedSearch,
-            )
-            .await?;
+            let (org_id, service_id, saved_search_id) = target.resolve(client).await?;
             let search = client
                 .click_stack_update_saved_search(&org_id, &service_id, &saved_search_id, &request)
                 .await?;
             print_detail(&search, json)
         }
-        SavedSearchCommands::Delete { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let saved_search_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::SavedSearch,
-            )
-            .await?;
+        SavedSearchCommands::Delete { target } => {
+            let (org_id, service_id, saved_search_id) = target.resolve(client).await?;
             client
                 .click_stack_delete_saved_search(&org_id, &service_id, &saved_search_id)
                 .await?;
@@ -1726,33 +1585,27 @@ async fn run_saved_search(
 
 async fn run_source(client: &CloudClient, command: SourceCommands, json: bool) -> CloudResult<()> {
     match command {
-        SourceCommands::List { service_id } => {
+        SourceCommands::List { service } => {
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let sources = client
                 .click_stack_list_sources(&org_id, &service_id)
                 .await?;
             print_source_list(&sources, json)
         }
-        SourceCommands::Get { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let source_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Source,
-            )
-            .await?;
+        SourceCommands::Get { target } => {
+            let (org_id, service_id, source_id) = target.resolve(client).await?;
             let source = client
                 .click_stack_get_source(&org_id, &service_id, &source_id)
                 .await?;
             print_detail(&source, json)
         }
         SourceCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let source = client
                 .click_stack_create_source(&org_id, &service_id, &request)
@@ -1760,35 +1613,18 @@ async fn run_source(client: &CloudClient, command: SourceCommands, json: bool) -
             print_detail(&source, json)
         }
         SourceCommands::Update {
-            service_id,
             target,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
-            let org_id = resolve_org_id(client).await?;
-            let source_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Source,
-            )
-            .await?;
+            let (org_id, service_id, source_id) = target.resolve(client).await?;
             let source = client
                 .click_stack_update_source(&org_id, &service_id, &source_id, &request)
                 .await?;
             print_detail(&source, json)
         }
-        SourceCommands::Delete { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let source_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Source,
-            )
-            .await?;
+        SourceCommands::Delete { target } => {
+            let (org_id, service_id, source_id) = target.resolve(client).await?;
             client
                 .click_stack_delete_source(&org_id, &service_id, &source_id)
                 .await?;
@@ -1800,31 +1636,25 @@ async fn run_source(client: &CloudClient, command: SourceCommands, json: bool) -
 
 async fn run_role(client: &CloudClient, command: RoleCommands, json: bool) -> CloudResult<()> {
     match command {
-        RoleCommands::List { service_id } => {
+        RoleCommands::List { service } => {
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let roles = client.click_stack_list_roles(&org_id, &service_id).await?;
             print_role_list(&roles, json)
         }
-        RoleCommands::Get { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let role_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Role,
-            )
-            .await?;
+        RoleCommands::Get { target } => {
+            let (org_id, service_id, role_id) = target.resolve(client).await?;
             let role = client
                 .click_stack_get_role(&org_id, &service_id, &role_id)
                 .await?;
             print_detail(&role, json)
         }
         RoleCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
+            let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
             let role = client
                 .click_stack_create_role(&org_id, &service_id, &request)
@@ -1832,35 +1662,18 @@ async fn run_role(client: &CloudClient, command: RoleCommands, json: bool) -> Cl
             print_detail(&role, json)
         }
         RoleCommands::Update {
-            service_id,
             target,
             config_file,
         } => {
             let request = read_lossless_config(&config_file)?;
-            let org_id = resolve_org_id(client).await?;
-            let role_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Role,
-            )
-            .await?;
+            let (org_id, service_id, role_id) = target.resolve(client).await?;
             let role = client
                 .click_stack_update_role(&org_id, &service_id, &role_id, &request)
                 .await?;
             print_detail(&role, json)
         }
-        RoleCommands::Delete { service_id, target } => {
-            let org_id = resolve_org_id(client).await?;
-            let role_id = resolve_clickstack_target(
-                client,
-                &org_id,
-                &service_id,
-                target,
-                ClickStackResource::Role,
-            )
-            .await?;
+        RoleCommands::Delete { target } => {
+            let (org_id, service_id, role_id) = target.resolve(client).await?;
             client
                 .click_stack_delete_role(&org_id, &service_id, &role_id)
                 .await?;
@@ -2790,104 +2603,38 @@ impl CloudClient {
 mod tests {
     #[test]
     fn primary_json_file_argument_contract() {
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "source", "create", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &[
+        for (family, operation, target) in [
+            ("source", "create", None),
+            ("source", "update", Some("--source")),
+            ("role", "create", None),
+            ("role", "update", Some("--role")),
+            ("dashboard", "create", None),
+            ("dashboard", "update", Some("--dashboard")),
+            ("dashboard", "validate", None),
+            ("alert", "create", None),
+            ("alert", "update", Some("--alert")),
+            ("webhook", "create", None),
+            ("webhook", "update", Some("--webhook")),
+            ("webhook", "validate", None),
+            ("saved-search", "create", None),
+            ("saved-search", "update", Some("--saved-search")),
+            ("app", "create", None),
+            ("app", "update", Some("--app")),
+            ("app", "validate", None),
+        ] {
+            let mut args = vec![
                 "cloud",
                 "clickstack",
-                "source",
-                "update",
+                family,
+                operation,
+                "--clickhouse",
                 "svc-1",
-                "source-1",
-            ],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "role", "create", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "role", "update", "svc-1", "role-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "dashboard", "create", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &[
-                "cloud",
-                "clickstack",
-                "dashboard",
-                "update",
-                "svc-1",
-                "dashboard-1",
-            ],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "alert", "create", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "alert", "update", "svc-1", "alert-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "webhook", "create", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &[
-                "cloud",
-                "clickstack",
-                "webhook",
-                "update",
-                "svc-1",
-                "webhook-1",
-            ],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "saved-search", "create", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &[
-                "cloud",
-                "clickstack",
-                "saved-search",
-                "update",
-                "svc-1",
-                "saved-search-1",
-            ],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "dashboard", "validate", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
-        crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickstack", "webhook", "validate", "svc-1"],
-            "config_file",
-            &["config-file"],
-        );
+            ];
+            if let Some(flag) = target {
+                args.extend([flag, "child-1"]);
+            }
+            crate::cloud::config::assert_primary_json_input(&args, "config_file", &["config-file"]);
+        }
     }
 
     use super::*;
@@ -2907,70 +2654,104 @@ mod tests {
         command
     }
 
+    /// Every command that acts on one existing ClickStack resource, with its selector flag.
+    const TARGET_COMMANDS: &[(&str, &str, &str)] = &[
+        ("source", "get", "source"),
+        ("source", "update", "source"),
+        ("source", "delete", "source"),
+        ("role", "get", "role"),
+        ("role", "update", "role"),
+        ("role", "delete", "role"),
+        ("dashboard", "get", "dashboard"),
+        ("dashboard", "update", "dashboard"),
+        ("dashboard", "delete", "dashboard"),
+        ("alert", "get", "alert"),
+        ("alert", "update", "alert"),
+        ("alert", "delete", "alert"),
+        ("alert", "silence", "alert"),
+        ("alert", "unsilence", "alert"),
+        ("webhook", "update", "webhook"),
+        ("webhook", "delete", "webhook"),
+        ("saved-search", "get", "saved-search"),
+        ("saved-search", "update", "saved-search"),
+        ("saved-search", "delete", "saved-search"),
+        ("app", "get", "app"),
+        ("app", "update", "app"),
+        ("app", "delete", "app"),
+    ];
+
     #[test]
-    fn target_commands_require_service_and_one_child_selector() {
+    fn target_commands_take_the_service_and_child_as_flags_only() {
         use clap::{CommandFactory, error::ErrorKind};
-        for family in [
-            "source",
-            "role",
-            "dashboard",
-            "alert",
-            "webhook",
-            "saved-search",
-        ] {
-            for operation in ["get", "update", "delete"] {
-                if family == "webhook" && operation == "get" {
-                    continue;
-                }
-                let mut base = vec!["clickhousectl", "cloud", "clickstack", family, operation];
-                if operation == "update" {
-                    base.extend(["--file", "-"]);
-                }
-                for selector in [vec!["opaque-child-id"], vec!["--name", "exact child name"]] {
-                    let mut args = base.clone();
-                    args.push("parent-service-id");
-                    args.extend(selector);
-                    let matches = Cli::command().try_get_matches_from(&args).unwrap();
-                    let (_, cloud) = matches.subcommand().unwrap();
-                    let (_, clickstack) = cloud.subcommand().unwrap();
-                    let (_, resource) = clickstack.subcommand().unwrap();
-                    let (_, target) = resource.subcommand().unwrap();
-                    assert_eq!(
-                        target.get_one::<String>("service_id").map(String::as_str),
-                        Some("parent-service-id")
-                    );
-                    let by_name = args.contains(&"--name");
-                    assert_eq!(
-                        target.get_one::<String>("resource_id").map(String::as_str),
-                        (!by_name).then_some("opaque-child-id")
-                    );
-                    assert_eq!(
-                        target.get_one::<String>("name").map(String::as_str),
-                        by_name.then_some("exact child name")
-                    );
-                    let parsed = parse_clickstack(&args);
-                    assert_eq!(parsed.is_write(), operation != "get");
-                }
-                for (suffix, expected) in [
-                    (
-                        vec!["parent-service-id"],
-                        ErrorKind::MissingRequiredArgument,
-                    ),
-                    (vec!["--name", "child"], ErrorKind::MissingRequiredArgument),
-                    (
-                        vec!["parent-service-id", "child-id", "--name", "child"],
-                        ErrorKind::ArgumentConflict,
-                    ),
-                ] {
-                    let mut args = base.clone();
-                    args.extend(suffix);
-                    assert_eq!(
-                        Cli::try_parse_from(args).err().unwrap().kind(),
-                        expected,
-                        "{family} {operation}"
-                    );
-                }
+        for &(family, operation, flag) in TARGET_COMMANDS {
+            let mut base = vec!["clickhousectl", "cloud", "clickstack", family, operation];
+            match operation {
+                "update" => base.extend(["--file", "-"]),
+                "silence" => base.extend(["--for", "1h"]),
+                _ => {}
             }
+            let child = format!("--{flag}");
+            // The child flag comes before or after the service; the service may be the pin.
+            for selection in [
+                vec!["--clickhouse", "parent", child.as_str(), "child name"],
+                vec![child.as_str(), "child name", "--clickhouse", "parent"],
+                vec![child.as_str(), "child name"],
+            ] {
+                let mut args = base.clone();
+                args.extend(&selection);
+                let matches = Cli::command().try_get_matches_from(&args).unwrap();
+                let (_, cloud) = matches.subcommand().unwrap();
+                let (_, clickstack) = cloud.subcommand().unwrap();
+                let (_, resource) = clickstack.subcommand().unwrap();
+                let (_, target) = resource.subcommand().unwrap();
+                assert_eq!(
+                    target.get_one::<String>("clickhouse").map(String::as_str),
+                    selection.contains(&"parent").then_some("parent"),
+                    "{args:?}"
+                );
+                assert_eq!(
+                    target
+                        .get_one::<String>(&flag.replace('-', "_"))
+                        .map(String::as_str),
+                    Some("child name"),
+                    "{args:?}"
+                );
+                assert_eq!(parse_clickstack(&args).is_write(), operation != "get");
+            }
+            for (suffix, expected) in [
+                (
+                    vec!["--clickhouse", "parent"],
+                    ErrorKind::MissingRequiredArgument,
+                ),
+                (vec!["parent", "child"], ErrorKind::UnknownArgument),
+                (vec!["--name", "child"], ErrorKind::UnknownArgument),
+            ] {
+                let mut args = base.clone();
+                args.extend(suffix);
+                assert_eq!(
+                    Cli::try_parse_from(args).err().unwrap().kind(),
+                    expected,
+                    "{family} {operation}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_24_hex_digit_values_are_clickstack_ids() {
+        for id in ["65f5e4a3b9e77c001a123456", "507F1F77BCF86CD799439011"] {
+            assert!(is_object_id(id), "{id}");
+        }
+        for name in [
+            "",
+            "Checkout errors",
+            "65f5e4a3b9e77c001a12345",
+            "65f5e4a3b9e77c001a1234567",
+            "65f5e4a3b9e77c001a12345g",
+            " 65f5e4a3b9e77c001a12345",
+            "00000000-0000-4000-8000-0000000000c1",
+        ] {
+            assert!(!is_object_id(name), "{name}");
         }
     }
 
@@ -2987,7 +2768,7 @@ mod tests {
     #[tokio::test]
     async fn name_pagination_reads_every_page_before_selecting() {
         let mut offsets = Vec::new();
-        let records = collect_name_pages("ClickStack alert", |offset| {
+        let records = collect_name_pages(ClickStackResource::Alert.flag(), |offset| {
             offsets.push(offset);
             std::future::ready(Ok(if offset == 0 {
                 full_name_page()
@@ -2999,25 +2780,26 @@ mod tests {
         .unwrap();
         assert_eq!(offsets, [0, NAME_LOOKUP_PAGE_SIZE]);
         assert_eq!(
-            select_named_id(
-                ResourceKind::ClickStackAlert,
-                Scope::Service {
-                    org_id: "org-1",
-                    service_id: "service-1",
-                },
-                "last-page-target",
-                records
-                    .iter()
-                    .map(|(name, id)| (name.as_deref(), id.as_deref()))
-            )
-            .unwrap(),
+            ClickStackResource::Alert
+                .flag()
+                .select(
+                    Scope::Service {
+                        org_id: "org-1",
+                        service_id: "service-1",
+                    },
+                    "last-page-target",
+                    records
+                        .iter()
+                        .map(|(name, id)| (name.as_deref(), id.as_deref()))
+                )
+                .unwrap(),
             "last-id"
         );
     }
 
     #[tokio::test]
     async fn name_pagination_rejects_duplicates_on_later_pages() {
-        let records = collect_name_pages("ClickStack alert", |offset| {
+        let records = collect_name_pages(ClickStackResource::Alert.flag(), |offset| {
             std::future::ready(Ok(if offset == 0 {
                 full_name_page()
             } else {
@@ -3027,25 +2809,26 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            select_named_id(
-                ResourceKind::ClickStackAlert,
-                Scope::Service {
-                    org_id: "org-1",
-                    service_id: "service-1",
-                },
-                "name-0",
-                records
-                    .iter()
-                    .map(|(name, id)| (name.as_deref(), id.as_deref()))
-            )
-            .is_err()
+            ClickStackResource::Alert
+                .flag()
+                .select(
+                    Scope::Service {
+                        org_id: "org-1",
+                        service_id: "service-1",
+                    },
+                    "name-0",
+                    records
+                        .iter()
+                        .map(|(name, id)| (name.as_deref(), id.as_deref()))
+                )
+                .is_err()
         );
     }
 
     #[tokio::test]
     async fn name_pagination_checks_for_completion_after_full_page() {
         let mut offsets = Vec::new();
-        let records = collect_name_pages("ClickStack alert", |offset| {
+        let records = collect_name_pages(ClickStackResource::Alert.flag(), |offset| {
             offsets.push(offset);
             std::future::ready(Ok(if offset == 0 {
                 full_name_page()
@@ -3066,7 +2849,7 @@ mod tests {
     #[tokio::test]
     async fn name_pagination_rejects_repeated_missing_and_oversized_pages() {
         let mut offsets = Vec::new();
-        let error = collect_name_pages("ClickStack alert", |offset| {
+        let error = collect_name_pages(ClickStackResource::Alert.flag(), |offset| {
             offsets.push(offset);
             // Guard against infinite pagination on regression.
             assert!(offsets.len() <= 2, "paged past a repeat: {offsets:?}");
@@ -3079,7 +2862,7 @@ mod tests {
         let mut messages = vec![error.message];
 
         for id in [None, Some(String::new()), Some(" ".to_owned())] {
-            let error = collect_name_pages("ClickStack alert", |_| {
+            let error = collect_name_pages(ClickStackResource::Alert.flag(), |_| {
                 std::future::ready(Ok(vec![(Some("target".to_owned()), id.clone())]))
             })
             .await
@@ -3090,7 +2873,7 @@ mod tests {
             }
         }
         let mut fetches = 0;
-        let error = collect_name_pages("ClickStack alert", |_| {
+        let error = collect_name_pages(ClickStackResource::Alert.flag(), |_| {
             fetches += 1;
             let mut page = full_name_page();
             page.push(named_record("extra", "extra-id"));
@@ -3102,6 +2885,7 @@ mod tests {
         assert!(error.message.contains("ClickStack alert"), "{error}");
         messages.push(error.message);
         for (index, message) in messages.iter().enumerate() {
+            assert!(message.contains("--alert"), "{message}");
             assert!(!messages[index + 1..].contains(message), "{messages:?}");
         }
     }
@@ -3109,7 +2893,7 @@ mod tests {
     #[tokio::test]
     async fn name_pagination_preserves_list_failures() {
         let failure = crate::failure::ApiFailure::new(crate::failure::FailureKind::Http4xx);
-        let error = collect_name_pages("ClickStack alert", |offset| {
+        let error = collect_name_pages(ClickStackResource::Alert.flag(), |offset| {
             std::future::ready(if offset == 0 {
                 Ok(full_name_page())
             } else {
@@ -3173,8 +2957,7 @@ mod tests {
             .into_iter()
             .map(|alert| alert_name_record(alert, wanted))
             .collect::<Vec<_>>();
-        select_named_id(
-            ResourceKind::ClickStackAlert,
+        ClickStackResource::Alert.flag().select(
             Scope::Service {
                 org_id: "org-1",
                 service_id: "service-1",
@@ -3235,6 +3018,7 @@ mod tests {
             "clickstack",
             "alert",
             "list",
+            "--clickhouse",
             "svc-1",
         ];
         args.extend(extra);
@@ -3306,6 +3090,7 @@ mod tests {
                 "clickstack",
                 "alert",
                 "list",
+                "--clickhouse",
                 "svc-1",
                 flag,
                 value,
@@ -3336,6 +3121,7 @@ mod tests {
                 "clickstack",
                 "alert",
                 "list",
+                "--clickhouse",
                 "svc-1",
                 flag,
                 &value,
@@ -3362,6 +3148,7 @@ mod tests {
             "clickstack",
             "alert",
             "list",
+            "--clickhouse",
             "svc-1",
         ];
         args.extend(&at_limit);
@@ -3375,6 +3162,7 @@ mod tests {
             "clickstack",
             "alert",
             "list",
+            "--clickhouse",
             "svc-1",
         ];
         args.extend(&over);
@@ -3402,29 +3190,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn positional_clickstack_ids_skip_name_lookups() {
-        let client = CloudClient::for_tests("http://127.0.0.1:1", None);
-        for resource in [
-            ClickStackResource::Source,
-            ClickStackResource::Role,
-            ClickStackResource::Dashboard,
-            ClickStackResource::Alert,
-            ClickStackResource::Webhook,
-            ClickStackResource::SavedSearch,
+    async fn each_kind_uses_an_object_id_as_is_and_resolves_a_name_from_its_list() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        const ORG: &str = "00000000-0000-4000-8000-0000000000a1";
+        const SERVICE: &str = "00000000-0000-4000-8000-0000000000b1";
+        const NAMED: &str = "65f5e4a3b9e77c001a123456";
+        const GIVEN: &str = "507f1f77bcf86cd799439011";
+        for (resource, route, record) in [
+            (
+                ClickStackResource::Source,
+                "sources",
+                serde_json::json!({"kind": "log", "name": "Logs", "id": NAMED}),
+            ),
+            (
+                ClickStackResource::Role,
+                "roles",
+                serde_json::json!({"name": "Logs", "id": NAMED}),
+            ),
+            (
+                ClickStackResource::Dashboard,
+                "dashboards",
+                serde_json::json!({"name": "Logs", "id": NAMED}),
+            ),
+            (
+                ClickStackResource::Alert,
+                "alerts",
+                serde_json::json!({"displayName": "Logs", "id": NAMED}),
+            ),
+            (
+                ClickStackResource::Webhook,
+                "webhooks",
+                serde_json::json!({"service": "generic", "name": "Logs", "id": NAMED}),
+            ),
+            (
+                ClickStackResource::SavedSearch,
+                "saved-searches",
+                serde_json::json!({"name": "Logs", "id": NAMED}),
+            ),
+            (
+                ClickStackResource::App,
+                "apps",
+                serde_json::json!({"name": "Logs", "id": NAMED}),
+            ),
         ] {
-            let id = resolve_clickstack_target(
-                &client,
-                "org-id",
-                "service-id",
-                NameSelector {
-                    id: Some("opaque-id".to_owned()),
-                    name: None,
-                },
-                resource,
-            )
-            .await
-            .unwrap();
-            assert_eq!(id, "opaque-id");
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/v1/organizations/{ORG}/services/{SERVICE}/clickstack/{route}"
+                )))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"result": [record]})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let client = CloudClient::for_tests(&server.uri(), None);
+            let resolve = |value| resource.resolve_in(&client, ORG, SERVICE, value);
+            assert_eq!(resolve(GIVEN).await.unwrap(), GIVEN, "{resource:?}");
+            assert!(server.received_requests().await.unwrap().is_empty());
+            assert_eq!(resolve("Logs").await.unwrap(), NAMED, "{resource:?}");
         }
     }
 
@@ -3444,12 +3270,14 @@ mod tests {
             ("webhook", "delete", true),
             ("webhook", "validate", true),
         ] {
+            let flag = format!("--{resource}");
             let mut args = vec![
                 "clickhousectl",
                 "cloud",
                 "clickstack",
                 resource,
                 operation,
+                "--clickhouse",
                 "svc-1",
             ];
             if matches!(
@@ -3459,7 +3287,7 @@ mod tests {
                     "get" | "update" | "delete" | "silence" | "unsilence"
                 ) | ("webhook", "update" | "delete")
             ) {
-                args.push("resource-1");
+                args.extend([flag.as_str(), "resource-1"]);
             }
             if operation == "silence" {
                 args.extend(["--for", "1h"]);
@@ -3658,16 +3486,18 @@ mod tests {
             ("saved-search", "update", true),
             ("saved-search", "delete", true),
         ] {
+            let flag = format!("--{resource}");
             let mut args = vec![
                 "clickhousectl",
                 "cloud",
                 "clickstack",
                 resource,
                 operation,
+                "--clickhouse",
                 "svc-1",
             ];
             if matches!(operation, "get" | "update" | "delete") {
-                args.push("resource-1");
+                args.extend([flag.as_str(), "resource-1"]);
             }
             if matches!(operation, "create" | "update") {
                 args.extend(["--file", "body.json"]);
@@ -3693,10 +3523,11 @@ mod tests {
                 "clickstack",
                 "dashboard",
                 operation,
+                "--clickhouse",
                 "svc-1",
             ];
             if matches!(operation, "get" | "update" | "delete") {
-                args.push("dash-1");
+                args.extend(["--dashboard", "dash-1"]);
             }
             if matches!(operation, "create" | "update" | "validate") {
                 args.extend(["--file", "dashboard.json"]);
@@ -4402,13 +4233,14 @@ mod tests {
             "clickstack",
             "alert",
             "silence",
+            "--clickhouse",
             "svc-1",
         ];
         args.extend_from_slice(extra);
         args
     }
 
-    fn parse_silence(extra: &[&str]) -> (AlertSelector, SilenceEnd) {
+    fn parse_silence(extra: &[&str]) -> (AlertTarget, SilenceEnd) {
         let ClickStackCommands::Alert {
             command: AlertCommands::Silence { target, end, .. },
         } = parse_clickstack(&silence_args(extra))
@@ -4421,8 +4253,9 @@ mod tests {
     #[test]
     fn alert_silence_takes_exactly_one_of_until_or_for() {
         use clap::error::ErrorKind;
-        let (target, end) = parse_silence(&["alert-1", "--until", "2999-01-01T02:00:00+02:00"]);
-        assert_eq!(target.id.as_deref(), Some("alert-1"));
+        let (target, end) =
+            parse_silence(&["--alert", "alert-1", "--until", "2999-01-01T02:00:00+02:00"]);
+        assert_eq!(target.alert, "alert-1");
         assert_eq!(
             end.until,
             Some("2999-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap())
@@ -4430,8 +4263,8 @@ mod tests {
         assert_eq!(end.duration, None);
 
         for (value, seconds) in [("30m", 30 * 60), ("2h", 2 * 3600), ("1d", 86_400)] {
-            let (target, end) = parse_silence(&["--name", "Checkout errors", "--for", value]);
-            assert_eq!(target.name.as_deref(), Some("Checkout errors"));
+            let (target, end) = parse_silence(&["--alert", "Checkout errors", "--for", value]);
+            assert_eq!(target.alert, "Checkout errors");
             assert_eq!(end.until, None);
             assert_eq!(
                 end.duration,
@@ -4441,9 +4274,19 @@ mod tests {
         }
 
         for (extra, expected) in [
-            (vec!["alert-1"], ErrorKind::MissingRequiredArgument),
             (
-                vec!["alert-1", "--until", "2999-01-01T00:00:00Z", "--for", "1h"],
+                vec!["--alert", "alert-1"],
+                ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec![
+                    "--alert",
+                    "alert-1",
+                    "--until",
+                    "2999-01-01T00:00:00Z",
+                    "--for",
+                    "1h",
+                ],
                 ErrorKind::ArgumentConflict,
             ),
             (vec!["--for", "1h"], ErrorKind::MissingRequiredArgument),
@@ -4482,7 +4325,7 @@ mod tests {
         ] {
             // The `=` form keeps a value such as `-5m` from reading as a flag.
             let arg = format!("{flag}={value}");
-            let error = Cli::try_parse_from(silence_args(&["alert-1", &arg]))
+            let error = Cli::try_parse_from(silence_args(&["--alert", "alert-1", &arg]))
                 .err()
                 .unwrap();
             assert_eq!(error.kind(), ErrorKind::ValueValidation, "{flag} {value}");
@@ -4492,29 +4335,20 @@ mod tests {
 
     #[test]
     fn alert_unsilence_selects_one_alert() {
-        use clap::error::ErrorKind;
         let base = ["clickhousectl", "cloud", "clickstack", "alert", "unsilence"];
-        let args = [&base[..], &["svc-1", "--name", "Checkout errors"]].concat();
+        let args = [
+            &base[..],
+            &["--clickhouse", "svc-1", "--alert", "Checkout errors"],
+        ]
+        .concat();
         let ClickStackCommands::Alert {
-            command: AlertCommands::Unsilence { service_id, target },
+            command: AlertCommands::Unsilence { target },
         } = parse_clickstack(&args)
         else {
             panic!("expected alert unsilence")
         };
-        assert_eq!(service_id, "svc-1");
-        assert_eq!(target.name.as_deref(), Some("Checkout errors"));
-        for (suffix, expected) in [
-            (&["svc-1"][..], ErrorKind::MissingRequiredArgument),
-            (
-                &["svc-1", "alert-1", "--name", "x"][..],
-                ErrorKind::ArgumentConflict,
-            ),
-        ] {
-            let error = Cli::try_parse_from([&base[..], suffix].concat())
-                .err()
-                .unwrap();
-            assert_eq!(error.kind(), expected, "{suffix:?}");
-        }
+        assert_eq!(target.service.clickhouse.as_deref(), Some("svc-1"));
+        assert_eq!(target.alert, "Checkout errors");
     }
 
     #[test]
@@ -4715,6 +4549,7 @@ mod tests {
                     "clickstack",
                     "app",
                     "list",
+                    "--clickhouse",
                     "svc-1",
                 ][..],
                 false,
@@ -4726,7 +4561,9 @@ mod tests {
                     "clickstack",
                     "app",
                     "get",
+                    "--clickhouse",
                     "svc-1",
+                    "--app",
                     "app-1",
                 ][..],
                 false,
@@ -4738,8 +4575,7 @@ mod tests {
                     "clickstack",
                     "app",
                     "get",
-                    "svc-1",
-                    "--name",
+                    "--app",
                     "Checkout",
                 ][..],
                 false,
@@ -4751,6 +4587,7 @@ mod tests {
                     "clickstack",
                     "app",
                     "create",
+                    "--clickhouse",
                     "svc-1",
                     "--file",
                     "-",
@@ -4764,6 +4601,7 @@ mod tests {
                     "clickstack",
                     "app",
                     "validate",
+                    "--clickhouse",
                     "svc-1",
                     "--file",
                     "-",
@@ -4777,7 +4615,9 @@ mod tests {
                     "clickstack",
                     "app",
                     "update",
+                    "--clickhouse",
                     "svc-1",
+                    "--app",
                     "app-1",
                     "--file",
                     "-",
@@ -4791,7 +4631,9 @@ mod tests {
                     "clickstack",
                     "app",
                     "delete",
+                    "--clickhouse",
                     "svc-1",
+                    "--app",
                     "app-1",
                 ][..],
                 true,

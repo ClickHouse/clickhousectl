@@ -470,7 +470,19 @@ impl ResourceKind {
     /// Whether this kind's commands take the parent service as `--clickhouse` (#1510).
     // TODO(#1510): delete once every service-scoped domain uses flag selectors.
     const fn selects_service_by_flag(self) -> bool {
-        matches!(self, Self::Backup | Self::Snapshot | Self::SavedQuery)
+        matches!(
+            self,
+            Self::Backup
+                | Self::Snapshot
+                | Self::SavedQuery
+                | Self::ClickStackSource
+                | Self::ClickStackRole
+                | Self::ClickStackDashboard
+                | Self::ClickStackAlert
+                | Self::ClickStackWebhook
+                | Self::ClickStackSavedSearch
+                | Self::ClickStackApp
+        )
     }
 
     pub fn list_command(self, scope: Scope<'_>) -> String {

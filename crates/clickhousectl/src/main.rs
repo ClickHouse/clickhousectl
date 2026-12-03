@@ -680,6 +680,7 @@ mod tests {
             "clickstack".to_owned(),
             "alert".to_owned(),
             "list".to_owned(),
+            "--clickhouse".to_owned(),
             "svc-1".to_owned(),
         ];
         for index in 0..51 {

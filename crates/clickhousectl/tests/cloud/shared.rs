@@ -193,54 +193,6 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
             "displayName",
             "id",
         ),
-        (
-            &["clickstack", "source", "delete", "parent-service"],
-            "services/parent-service/clickstack/sources",
-            "services/parent-service/clickstack/sources",
-            "DELETE",
-            "name",
-            "id",
-        ),
-        (
-            &["clickstack", "role", "delete", "parent-service"],
-            "services/parent-service/clickstack/roles",
-            "services/parent-service/clickstack/roles",
-            "DELETE",
-            "name",
-            "id",
-        ),
-        (
-            &["clickstack", "dashboard", "delete", "parent-service"],
-            "services/parent-service/clickstack/dashboards",
-            "services/parent-service/clickstack/dashboards",
-            "DELETE",
-            "name",
-            "id",
-        ),
-        (
-            &["clickstack", "alert", "delete", "parent-service"],
-            "services/parent-service/clickstack/alerts",
-            "services/parent-service/clickstack/alerts",
-            "DELETE",
-            "name",
-            "id",
-        ),
-        (
-            &["clickstack", "webhook", "delete", "parent-service"],
-            "services/parent-service/clickstack/webhooks",
-            "services/parent-service/clickstack/webhooks",
-            "DELETE",
-            "name",
-            "id",
-        ),
-        (
-            &["clickstack", "saved-search", "delete", "parent-service"],
-            "services/parent-service/clickstack/saved-searches",
-            "services/parent-service/clickstack/saved-searches",
-            "DELETE",
-            "name",
-            "id",
-        ),
     ];
     // Every resource's name lookup (its list route and name field) once. A
     // positional ID skips the list in `NameSelector::resolve` for all of them,
@@ -256,13 +208,7 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
             } else {
                 format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/{list_suffix}")
             };
-            let mut row = serde_json::json!({*name_field: "Exact", *id_field: ID});
-            if prefix.get(1) == Some(&"source") {
-                row["kind"] = "promql".into();
-            }
-            if prefix.get(1) == Some(&"webhook") {
-                row["service"] = "slack".into();
-            }
+            let row = serde_json::json!({*name_field: "Exact", *id_field: ID});
             let mut other = row.clone();
             other[*name_field] = "exact".into();
             other[*id_field] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into();
@@ -512,7 +458,7 @@ async fn selectors_clickstack_exhaust_offset_pages_before_mutating() {
     ] {
         let mock = MockServer::start().await;
         let list_path = format!(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/clickstack/{resource}"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickstack/{resource}"
         );
         let first: Vec<Value> = (0..1000)
             .map(|index| {
@@ -551,14 +497,16 @@ async fn selectors_clickstack_exhaust_offset_pages_before_mutating() {
             .expect(1)
             .mount(&mock)
             .await;
+        let flag = format!("--{command}");
         let output = invoke_cli_with_cloud_credentials(
             &mock,
             &[
                 "clickstack",
                 command,
                 "delete",
-                "parent",
-                "--name",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+                &flag,
                 "target",
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
@@ -578,7 +526,7 @@ async fn selectors_unknown_clickstack_variants_never_mutate() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/clickstack/sources",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickstack/sources",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({"result": [{"id": "id", "name": "target", "kind": "future-variant"}]}),
@@ -592,8 +540,9 @@ async fn selectors_unknown_clickstack_variants_never_mutate() {
             "clickstack",
             "source",
             "delete",
-            "parent",
-            "--name",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--source",
             "target",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
