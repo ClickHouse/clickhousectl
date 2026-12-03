@@ -13,29 +13,15 @@ pub(crate) mod help_order {
     pub const DEBUG: usize = 905;
 }
 
-// The root agent context, shared by builds with and without `feedback`.
-macro_rules! root_agent_context {
-    () => {
-        "\
+const ROOT_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Use Postgres for transactional workloads (`local postgres`, `cloud postgres`).
   Use ClickHouse for analytical workloads (`local clickhouse`, `cloud clickhouse`).
   Cloud auth: OAuth is read-only. For writes, run `cloud access request`
   (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list` -> `cloud use --org <ID_OR_NAME>`
-  Find a command or flag by keyword: `clickhousectl search <words>`
-  Install the ClickHouse agent skills: `clickhousectl skills --agent claude`"
-    };
-}
-
-#[cfg(feature = "feedback")]
-const ROOT_AFTER_HELP: &str = concat!(
-    root_agent_context!(),
-    "
-  CLI lacked something you needed, or help misled you? `clickhousectl feedback \"<the gap>\"`"
-);
-#[cfg(not(feature = "feedback"))]
-const ROOT_AFTER_HELP: &str = root_agent_context!();
+  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list`
+    -> `cloud use --org <ID_OR_NAME>` -> `cloud access request`
+  Find a command or flag by keyword: `clickhousectl search <words>`";
 
 const CLOUD_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
