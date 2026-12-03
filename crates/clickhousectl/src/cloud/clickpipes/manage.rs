@@ -421,7 +421,7 @@ mod tests {
             "500",
             "--memory-gb",
             "1.5",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
@@ -645,7 +645,7 @@ mod tests {
 
     #[test]
     fn context_get_parses_and_is_read_only() {
-        let command = parse_clickpipe(&["context", "get", "svc-1", "--org-id", "org-1"]);
+        let command = parse_clickpipe(&["context", "get", "svc-1", "--org", "org-1"]);
         assert!(!command.is_write());
         let ClickPipeCommands::Context {
             command: ClickPipeContextCommands::Get { service_id },

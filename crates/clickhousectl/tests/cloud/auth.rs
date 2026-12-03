@@ -518,8 +518,8 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
                 "missing",
                 "--artifact",
                 "missing",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             false,
         ),
@@ -531,7 +531,7 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
                 "new",
                 "--name",
                 "target",
-                "--org-name",
+                "--org",
                 "production",
             ],
             true,
@@ -600,8 +600,8 @@ async fn oauth_write_block_names_no_directory_inside_a_project() {
             "missing",
             "--artifact",
             "missing",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .unwrap();
@@ -845,7 +845,12 @@ async fn unusable_oauth_login_is_distinct_from_missing_credentials() {
             );
         }
         let output = command()
-            .args(["clickhouse", "list", "--org-id", "org-1"])
+            .args([
+                "clickhouse",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(4), "{output:?}");

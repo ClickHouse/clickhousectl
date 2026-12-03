@@ -1000,7 +1000,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
                 "postgres",
                 "logs",
                 "SECRET-POSTGRES-ID",
-                "--org-id",
+                "--org",
                 "SECRET-ORG-ID",
                 "--from-date",
                 "SECRET-FROM-DATE",
@@ -1009,7 +1009,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
             ],
             "cloud postgres logs",
             "invalid_value",
-            serde_json::json!(["from-date", "org-id", "to-date"]),
+            serde_json::json!(["from-date", "org", "to-date"]),
             serde_json::json!(["resource_id"]),
             &["SECRET"],
         ),
@@ -1467,7 +1467,7 @@ async fn start_control_plane(service_status: u16) -> MockServer {
     };
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v1/organizations/org-1/services/{QUERY_SERVICE_ID}"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/{QUERY_SERVICE_ID}"
         )))
         .respond_with(response)
         .mount(&mock)
@@ -1527,8 +1527,8 @@ fn run_query(
         "query",
         "--id",
         QUERY_SERVICE_ID,
-        "--org-id",
-        "org-1",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
     ];
     argv.extend_from_slice(args);
     let mut command = sandbox.command(&argv);
@@ -1595,7 +1595,7 @@ async fn a_sql_error_is_classified_without_the_sql_reaching_the_payload() {
         "SELECT",
         "Syntax error",
         QUERY_SERVICE_ID,
-        "org-1",
+        "a0000000-0000-4000-8000-000000000001",
     ] {
         assert!(!raw.contains(secret), "payload leaked {secret}: {raw}");
     }
@@ -1612,7 +1612,7 @@ async fn query_timeouts_retain_classification_with_or_without_wake_context() {
         let control = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(format!(
-                "/v1/organizations/org-1/services/{QUERY_SERVICE_ID}"
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/{QUERY_SERVICE_ID}"
             )))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": { "id": QUERY_SERVICE_ID, "name": "demo", "state": state },
@@ -1845,7 +1845,7 @@ fn run_api_key_query(
             "query",
             "--id",
             QUERY_SERVICE_ID,
-            "--org-id",
+            "--org",
             org_id,
             "--query",
             sql,
@@ -1886,7 +1886,13 @@ async fn a_failed_caller_identification_names_the_whoami_stage() {
 
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
-    let output = run_api_key_query(&sandbox, &control, &query_host, "org-1", "SELECT 1");
+    let output = run_api_key_query(
+        &sandbox,
+        &control,
+        &query_host,
+        "a0000000-0000-4000-8000-000000000001",
+        "SELECT 1",
+    );
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
 
     let event = debug_payload(&output);
@@ -2009,8 +2015,8 @@ async fn closed_stdout_query_stream_is_quiet_and_records_success() {
             "query",
             "--id",
             QUERY_SERVICE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 1",
         ]);
@@ -2036,7 +2042,9 @@ async fn closed_stdout_large_list_records_success_in_human_and_json_modes() {
         .map(|id| serde_json::json!({"id": format!("00000000-0000-0000-0000-{id:012x}"), "name": "x".repeat(4096)}))
         .collect();
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": services})),
         )
@@ -2057,8 +2065,8 @@ async fn closed_stdout_large_list_records_success_in_human_and_json_modes() {
             "test-secret",
             "clickhouse",
             "list",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ]);
         command.current_dir(sandbox.home.path()).stdout(writer);
         if json {
@@ -2139,8 +2147,8 @@ async fn closed_stdout_does_not_hide_a_later_response_stream_failure() {
             "query",
             "--id",
             QUERY_SERVICE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 1",
             "--json",

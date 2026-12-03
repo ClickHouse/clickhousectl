@@ -189,7 +189,7 @@ fn entry(command: &Command, path: Vec<String>) -> Entry {
     let context = context.trim_start().trim_start_matches(CONTEXT_HEADER);
     let flags = command
         .get_arguments()
-        .filter(|arg| !arg.is_hide_set() && arg.get_display_order() < help_order::ORG_ID)
+        .filter(|arg| !arg.is_hide_set() && arg.get_display_order() < help_order::ORG)
         .filter_map(|arg| {
             let long = arg.get_long()?;
             let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
@@ -371,8 +371,7 @@ mod tests {
         }
 
         let shared = [
-            "--org-id",
-            "--org-name",
+            "--org",
             "--api-key",
             "--api-secret",
             "--url",

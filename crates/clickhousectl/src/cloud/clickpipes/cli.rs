@@ -992,7 +992,7 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "kafka",
-            "--org-id",
+            "--org",
             "org-kafka",
             "svc-kafka",
             "--brokers",
@@ -1021,7 +1021,7 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "kinesis",
-            "--org-id",
+            "--org",
             "org-kinesis",
             "svc-kinesis",
             "--stream-name",
@@ -1106,20 +1106,20 @@ mod tests {
                 ] {
                     let mut args = vec!["schema-discover"];
                     if org_position == "before-source" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
                     args.push(source);
                     args.extend_from_slice(&source_args[..service_position]);
                     if org_position == "before-service" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
                     args.push("svc-1");
                     if org_position == "after-service" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
                     args.extend_from_slice(&source_args[service_position..]);
                     if org_position == "after-options" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
 
                     let ClickPipeCommands::SchemaDiscover { command } = parse_clickpipe(&args)
@@ -1171,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn every_schema_discovery_source_exposes_org_id() {
+    fn every_schema_discovery_source_exposes_org() {
         use clap::CommandFactory;
 
         let mut command = Cli::command();
@@ -1189,8 +1189,8 @@ mod tests {
             assert!(
                 command
                     .get_arguments()
-                    .any(|argument| argument.get_id() == "org_id" && argument.is_global_set()),
-                "clickpipe schema-discover {source} is missing global --org-id"
+                    .any(|argument| argument.get_id() == "org" && argument.is_global_set()),
+                "clickpipe schema-discover {source} is missing global --org"
             );
             let positionals: Vec<_> = command.get_positionals().collect();
             assert_eq!(positionals.len(), 1, "{source}");

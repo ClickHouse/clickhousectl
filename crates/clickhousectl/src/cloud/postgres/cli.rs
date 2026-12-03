@@ -957,7 +957,7 @@ mod tests {
                 "-next+/=",
                 "--limit",
                 limit_value,
-                "--org-id",
+                "--org",
                 "org-1",
             ]);
             assert!(!cmd.is_write());
@@ -1198,7 +1198,7 @@ mod tests {
             "2000",
             "--offset",
             "0",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let PostgresCommands::Logs {
@@ -2008,7 +2008,7 @@ mod tests {
             "2026-04-16T13:00:00+01:00",
             "--bucket-size-seconds",
             "60",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
@@ -2129,7 +2129,7 @@ mod tests {
             "500",
             "--offset",
             "0",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
@@ -2365,7 +2365,7 @@ mod tests {
             "2000",
             "--offset",
             "0",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
@@ -2484,7 +2484,7 @@ mod tests {
             "reporter",
             "--timestamp",
             "2026-04-16T12:30:00Z",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
@@ -2676,7 +2676,7 @@ mod tests {
             "prometheus",
             "service",
             "pg-1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!service.is_write());
@@ -2692,7 +2692,7 @@ mod tests {
             "postgres",
             "prometheus",
             "org",
-            "--org-id",
+            "--org",
             "org-2",
         ]);
         assert!(!org.is_write());

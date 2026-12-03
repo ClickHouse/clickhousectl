@@ -546,7 +546,7 @@ mod tests {
                 "pipe-1",
                 "--file",
                 config_file,
-                "--org-id",
+                "--org",
                 "org-1",
             ])
             else {

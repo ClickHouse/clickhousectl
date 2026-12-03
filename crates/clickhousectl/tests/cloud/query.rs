@@ -50,8 +50,8 @@ async fn invoke_oauth_service_query_response(
         "query".to_string(),
         "--id".to_string(),
         TEST_SERVICE_ID.to_string(),
-        "--org-id".to_string(),
-        "org-1".to_string(),
+        "--org".to_string(),
+        "a0000000-0000-4000-8000-000000000001".to_string(),
         "--query".to_string(),
         "SELECT 1".to_string(),
     ];
@@ -114,8 +114,8 @@ async fn invoke_oauth_service_query_with_stdin(
         "query".to_string(),
         "--id".to_string(),
         TEST_SERVICE_ID.to_string(),
-        "--org-id".to_string(),
-        "org-1".to_string(),
+        "--org".to_string(),
+        "a0000000-0000-4000-8000-000000000001".to_string(),
     ];
     args.extend(sql_args.iter().map(|arg| (*arg).to_string()));
 
@@ -410,8 +410,8 @@ async fn service_query_runs_with_each_selector_form() {
             url.as_str(),
             "clickhouse",
             "query",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 1",
         ];
@@ -466,8 +466,8 @@ async fn service_query_accepts_independent_sql_sources_and_stdin_fallback() {
                 "query",
                 "--id",
                 TEST_SERVICE_ID,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ]);
         command
     };
@@ -547,8 +547,8 @@ async fn readonly_sql_error_on_oauth_names_the_directory_searched() {
                 "query",
                 "--id",
                 TEST_SERVICE_ID,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
                 "--query",
                 "INSERT INTO t VALUES (1)",
             ])
@@ -619,8 +619,8 @@ async fn service_query_with_oauth_sends_bearer_and_never_provisions() {
             "query",
             "--id",
             TEST_SERVICE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 1",
         ])
@@ -685,8 +685,8 @@ async fn service_query_uses_an_already_authorized_api_key_without_provisioning()
             "query",
             "--id",
             TEST_SERVICE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 1",
         ])
@@ -740,7 +740,7 @@ async fn a_stored_query_key_record_is_ignored_dropped_and_reported() {
     let preserved = write_preserved_query_credentials(dir.path());
     let mut creds = preserved.clone();
     creds["service_query_keys"][TEST_SERVICE_ID] = serde_json::json!({
-        "organization_id": "org-1",
+        "organization_id": "a0000000-0000-4000-8000-000000000001",
         "api_key_id": "stored-api-key-uuid",
         "pending_cleanup_api_key_ids": ["retired-api-key-uuid"],
         "key_id": "stored-key-id",
@@ -781,7 +781,7 @@ async fn a_stored_query_key_record_is_ignored_dropped_and_reported() {
     for id in ["stored-api-key-uuid", "retired-api-key-uuid"] {
         assert!(
             stderr.contains(&format!(
-                "clickhousectl cloud key delete {id} --org-id org-1"
+                "clickhousectl cloud key delete {id} --org a0000000-0000-4000-8000-000000000001"
             )),
             "{stderr}"
         );
@@ -882,7 +882,7 @@ fn write_preserved_query_credentials(project_dir: &Path) -> Value {
     let credentials = serde_json::json!({
         "service_query_keys": {
             PRESERVED_QUERY_SERVICE_ID: {
-                "organization_id": "org-1",
+                "organization_id": "a0000000-0000-4000-8000-000000000001",
                 "api_key_id": "preserved-api-key-uuid",
                 "key_id": "preserved-key-id",
                 "key_secret": "preserved-key-secret",
@@ -1590,7 +1590,7 @@ async fn a_forbidden_first_use_bind_exits_1_with_its_own_code() {
     assert_eq!(
         error["command"],
         format!(
-            "clickhousectl cloud clickhouse query-endpoint get {TEST_SERVICE_ID} --org-id \
+            "clickhousectl cloud clickhouse query-endpoint get {TEST_SERVICE_ID} --org \
              {FIRST_USE_ORG_ID}"
         )
     );
@@ -1652,7 +1652,7 @@ async fn first_use_query_from_a_read_only_directory_writes_nothing_locally() {
             "query",
             "--id",
             TEST_SERVICE_ID,
-            "--org-id",
+            "--org",
             FIRST_USE_ORG_ID,
             "--query",
             "SELECT 1",
@@ -1973,7 +1973,7 @@ async fn first_use_query_fails_immediately_when_the_service_is_stopped() {
     assert!(lines[1].starts_with("Error: "), "{stderr}");
     assert!(
         lines[1].contains(&format!(
-            "`clickhousectl cloud clickhouse start {TEST_SERVICE_ID} --org-id {FIRST_USE_ORG_ID}`"
+            "`clickhousectl cloud clickhouse start {TEST_SERVICE_ID} --org {FIRST_USE_ORG_ID}`"
         )),
         "{stderr}"
     );
@@ -2006,8 +2006,8 @@ async fn invoke_oauth_service_query_error(body: &str) -> std::process::Output {
             "query",
             "--id",
             TEST_SERVICE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT broken FROM",
         ])
@@ -2099,8 +2099,8 @@ async fn service_query_resends_with_wake_header_when_service_is_idle() {
             "query",
             "--id",
             TEST_SERVICE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 1",
         ])
@@ -2159,8 +2159,8 @@ async fn service_query_fails_with_start_hint_when_service_is_stopped() {
             "query",
             "--id",
             TEST_SERVICE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 1",
         ])
@@ -2183,7 +2183,7 @@ async fn service_query_fails_with_start_hint_when_service_is_stopped() {
     );
     assert!(
         stderr.contains(&format!(
-            "`clickhousectl cloud clickhouse start {TEST_SERVICE_ID} --org-id org-1`"
+            "`clickhousectl cloud clickhouse start {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001`"
         )),
         "{stderr}"
     );
@@ -2233,7 +2233,7 @@ async fn start_mock_control_plane_with_query_state(state: Option<&str>) -> MockS
         "status": 200,
         "requestId": "stub-service-get",
     });
-    for org_id in ["org-1", FIRST_USE_ORG_ID] {
+    for org_id in ["a0000000-0000-4000-8000-000000000001", FIRST_USE_ORG_ID] {
         Mock::given(method("GET"))
             .and(path(format!(
                 "/v1/organizations/{org_id}/services/{TEST_SERVICE_ID}"
@@ -2268,7 +2268,7 @@ async fn query_gateway_timeout_hints_the_native_client_without_retrying() {
     );
     assert!(
         stderr.contains(&format!(
-            "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org-id org-1 \
+            "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 \
              --query '<your SQL>'"
         )),
         "{stderr}"
@@ -2310,7 +2310,7 @@ async fn query_gateway_timeout_json_emits_a_structured_error() {
     assert_eq!(
         error["error"]["command"],
         format!(
-            "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org-id org-1 \
+            "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org a0000000-0000-4000-8000-000000000001 \
              --query '<your SQL>'"
         )
     );
@@ -2340,7 +2340,13 @@ async fn service_client_execs_the_installed_client_against_the_native_endpoint()
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())
-        .args(["cloud", "--url", &control.uri(), "--org-id", "org-1"])
+        .args([
+            "cloud",
+            "--url",
+            &control.uri(),
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ])
         .args(["clickhouse", "client", TEST_SERVICE_ID, "-q", "SELECT 1"])
         .args(["--", "--format", "CSV"])
         .stdin(Stdio::null())
@@ -2399,8 +2405,8 @@ async fn service_client_too_old_build_reports_a_typed_json_error() {
             "cloud",
             "--url",
             &control.uri(),
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--json",
         ])
         .args(["clickhouse", "client", TEST_SERVICE_ID])
@@ -2456,7 +2462,7 @@ async fn invoke_service_query_for_timeout_test(
 }
 
 fn assert_query_wake_timeout(output: &std::process::Output, json: bool) {
-    assert_query_wake_timeout_in_org(output, json, "org-1");
+    assert_query_wake_timeout_in_org(output, json, "a0000000-0000-4000-8000-000000000001");
 }
 
 fn assert_query_wake_timeout_in_org(output: &std::process::Output, json: bool, org_id: &str) {
@@ -2470,7 +2476,7 @@ fn assert_query_wake_timeout_in_org(output: &std::process::Output, json: bool, o
         assert_eq!(error["code"], "query_timeout");
         assert_eq!(
             error["command"],
-            format!("clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org-id {org_id}")
+            format!("clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org {org_id}")
         );
         assert!(error.get("host").is_none());
         assert!(error.get("port").is_none());
@@ -2480,7 +2486,7 @@ fn assert_query_wake_timeout_in_org(output: &std::process::Output, json: bool, o
     };
     assert!(
         message.contains(&format!(
-            "`clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org-id {org_id}`"
+            "`clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org {org_id}`"
         )),
         "{message}"
     );

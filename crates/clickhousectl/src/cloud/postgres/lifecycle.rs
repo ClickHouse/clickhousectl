@@ -889,7 +889,7 @@ pub(super) mod tests {
         let next = postgres_update_next("org-1", "pg-1", Some(&size), false).unwrap();
         assert_eq!(
             next.command,
-            "clickhousectl cloud postgres get pg-1 --org-id org-1 --json"
+            "clickhousectl cloud postgres get pg-1 --org org-1 --json"
         );
         assert_eq!(next.field, "size");
         assert_eq!(next.until, [svc[next.field].clone()]);

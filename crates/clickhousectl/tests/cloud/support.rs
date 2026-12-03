@@ -360,8 +360,8 @@ pub(crate) fn postgres_args_minimal() -> Vec<String> {
         "public.t:t",
         "--replication-mode",
         "cdc",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -380,8 +380,8 @@ pub(crate) async fn start_mock_control_plane_with_service() -> MockServer {
         "status": 200,
         "requestId": "stub-service-list",
     });
-    // Mount both `org-1` and a UUID org because `whoami`-based bind tests resolve a UUID org.
-    for org_id in ["org-1", FIRST_USE_ORG_ID] {
+    // Mount both `a0000000-0000-4000-8000-000000000001` and a UUID org because `whoami`-based bind tests resolve a UUID org.
+    for org_id in ["a0000000-0000-4000-8000-000000000001", FIRST_USE_ORG_ID] {
         Mock::given(method("GET"))
             .and(path(format!(
                 "/v1/organizations/{org_id}/services/{TEST_SERVICE_ID}"
@@ -391,7 +391,9 @@ pub(crate) async fn start_mock_control_plane_with_service() -> MockServer {
             .await;
     }
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(stub_services))
         .mount(&mock)
         .await;
@@ -412,7 +414,13 @@ pub(crate) fn service_query_process_with_sql(
     query_host: &MockServer,
     sql: &str,
 ) -> tokio::process::Command {
-    service_query_process_in_org(project_dir, control, query_host, "org-1", sql)
+    service_query_process_in_org(
+        project_dir,
+        control,
+        query_host,
+        "a0000000-0000-4000-8000-000000000001",
+        sql,
+    )
 }
 
 pub(crate) fn service_query_process_in_org(
@@ -440,7 +448,7 @@ pub(crate) fn service_query_process_in_org(
             "query",
             "--id",
             TEST_SERVICE_ID,
-            "--org-id",
+            "--org",
             org_id,
             "--query",
             sql,
@@ -517,7 +525,7 @@ pub(crate) fn saved_access_token(token_path: &Path) -> String {
 }
 
 pub(crate) const CDC_SCALING_PATH: &str =
-    "/v1/organizations/org-1/services/svc-1/clickpipesCdcScaling";
+    "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickpipesCdcScaling";
 
 pub(crate) fn cdc_scaling_envelope(result: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(serde_json::json!({

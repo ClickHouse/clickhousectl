@@ -781,7 +781,7 @@ mod tests {
             "db.example.com",
             "--custom-private-dns-mapping",
             "*.example.com",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
@@ -877,7 +877,7 @@ mod tests {
             "db.example.com",
             "--custom-private-dns-mapping",
             "*.example.com",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert_eq!(

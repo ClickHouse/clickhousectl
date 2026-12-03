@@ -262,7 +262,7 @@ impl Cli {
             "query",
             "--id",
             service_id,
-            "--org-id",
+            "--org",
             &self.org_id,
             "--query",
             "SELECT 1",

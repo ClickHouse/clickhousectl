@@ -5,13 +5,12 @@ pub use crate::local::cli::LocalArgs;
 
 // Keep command options below this block; clap's generated --help uses rank 999.
 pub(crate) mod help_order {
-    pub const ORG_ID: usize = 900;
-    pub const ORG_NAME: usize = 901;
-    pub const API_KEY: usize = 902;
-    pub const API_SECRET: usize = 903;
-    pub const URL: usize = 904;
-    pub const JSON: usize = 905;
-    pub const DEBUG: usize = 906;
+    pub const ORG: usize = 900;
+    pub const API_KEY: usize = 901;
+    pub const API_SECRET: usize = 902;
+    pub const URL: usize = 903;
+    pub const JSON: usize = 904;
+    pub const DEBUG: usize = 905;
 }
 
 // The root agent context, shared by builds with and without `feedback`.
@@ -556,15 +555,7 @@ mod tests {
 
     #[test]
     fn shared_flags_have_identical_help_at_every_declaration() {
-        let shared = [
-            "api-key",
-            "api-secret",
-            "url",
-            "org-id",
-            "org-name",
-            "json",
-            "debug",
-        ];
+        let shared = ["api-key", "api-secret", "url", "org", "json", "debug"];
         let mut declarations = BTreeMap::new();
         let mut failures = Vec::new();
         // Inspect declarations before build() propagates global flags to descendants.
@@ -635,8 +626,7 @@ mod tests {
     #[test]
     fn built_help_tree_keeps_shared_options_in_a_final_ordered_block() {
         let shared = [
-            "org-id",
-            "org-name",
+            "org",
             "api-key",
             "api-secret",
             "url",
@@ -672,7 +662,7 @@ mod tests {
                         assert!(actual.iter().any(|item| item == flag), "{path}: --{flag}");
                         if !shared.contains(&flag) {
                             assert!(
-                                arg.get_display_order() < help_order::ORG_ID,
+                                arg.get_display_order() < help_order::ORG,
                                 "{path}: domain option --{flag} overlaps shared display ranks"
                             );
                         }
@@ -711,15 +701,7 @@ mod tests {
                 return;
             }
             let required: &[&str] = if path.starts_with("clickhousectl cloud") {
-                &[
-                    "org-id",
-                    "org-name",
-                    "api-key",
-                    "api-secret",
-                    "url",
-                    "json",
-                    "debug",
-                ]
+                &["org", "api-key", "api-secret", "url", "json", "debug"]
             } else if path.starts_with("clickhousectl local") {
                 &["json"]
             } else {

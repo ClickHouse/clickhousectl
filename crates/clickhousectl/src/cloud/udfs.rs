@@ -2809,7 +2809,7 @@ mod tests {
     fn parse_udf(args: &[&str]) -> UdfArgs {
         let mut all = vec!["chctl", "cloud", "udf"];
         all.extend_from_slice(args);
-        all.extend(["--org-id", "org-1"]);
+        all.extend(["--org", "org-1"]);
         let cli = Cli::try_parse_from(all).unwrap();
         let Commands::Cloud(cloud) = cli.command else {
             panic!("cloud");
@@ -3006,12 +3006,12 @@ mod tests {
         ] {
             let mut all = vec!["chctl", "cloud", "udf"];
             all.extend(args);
-            all.extend(["--org-id", "org-1"]);
+            all.extend(["--org", "org-1"]);
             let cli = Cli::try_parse_from(all).unwrap();
             let Commands::Cloud(cloud) = cli.command else {
                 panic!("cloud");
             };
-            assert_eq!(cloud.org_id.as_deref(), Some("org-1"));
+            assert_eq!(cloud.org.as_deref(), Some("org-1"));
             assert_eq!(cloud.command.is_write_command(), write);
             let CloudCommands::Udf(udf) = cloud.command else {
                 panic!("udf");

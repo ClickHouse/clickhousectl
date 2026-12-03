@@ -1681,7 +1681,7 @@ mod tests {
                     "svc-1",
                     "--deletion-protection",
                     "false",
-                    "--org-id"
+                    "--org"
                 ]
             );
             assert_eq!(args[8], "org-1");

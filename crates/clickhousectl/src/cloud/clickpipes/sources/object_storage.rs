@@ -523,7 +523,7 @@ mod tests {
             "path/*.csv",
             "--service-account-file",
             "/tmp/account.json",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
@@ -671,7 +671,7 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "object-storage",
-            "--org-id",
+            "--org",
             "org-object-storage",
             "svc-object-storage",
             "--source-url",

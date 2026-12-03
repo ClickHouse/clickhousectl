@@ -216,7 +216,7 @@ pub fn print_error(error: &crate::error::Error) {
 /// commands (shape documented in `docs/reference/automation.md`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct NextStep {
-    /// Poll command with resolved IDs, `--org-id`, and `--json`.
+    /// Poll command with resolved IDs, `--org`, and `--json`.
     pub(crate) command: String,
     pub(crate) field: &'static str,
     pub(crate) until: Vec<Value>,
@@ -275,7 +275,7 @@ pub(crate) fn cloud_command(args: &[&str], org_id: &str) -> String {
             .unwrap_or_else(|_| arg.to_string())
     };
     let mut command = String::from("clickhousectl cloud");
-    for arg in args.iter().copied().chain(["--org-id", org_id]) {
+    for arg in args.iter().copied().chain(["--org", org_id]) {
         command.push(' ');
         command.push_str(&quote(arg));
     }
@@ -957,7 +957,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&next).unwrap(),
             json!({
-                "command": "clickhousectl cloud clickhouse get 'svc 1' --org-id org-1 --json",
+                "command": "clickhousectl cloud clickhouse get 'svc 1' --org org-1 --json",
                 "field": "state",
                 "until": ["running"],
                 "fail_on": [],

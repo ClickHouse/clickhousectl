@@ -11,8 +11,11 @@ use crate::support::*;
 #[tokio::test]
 async fn background_changes_name_their_progress_check_in_human_output() {
     let postgres_id = "11111111-2222-3333-4444-555555555555";
-    let postgres_path = format!("/v1/organizations/org-1/postgres/{postgres_id}");
-    let postgres_check = format!("clickhousectl cloud postgres get {postgres_id} --org-id org-1");
+    let postgres_path =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{postgres_id}");
+    let postgres_check = format!(
+        "clickhousectl cloud postgres get {postgres_id} --org a0000000-0000-4000-8000-000000000001"
+    );
     let ha_check = "pg_stat_replication";
     // (args, identifiers stderr must name, identifiers it must not)
     let cases: [(Vec<&str>, Vec<&str>, Vec<&str>); 5] = [
@@ -27,7 +30,9 @@ async fn background_changes_name_their_progress_check_in_human_output() {
                 "--memory-gb",
                 "8",
             ],
-            vec!["clickhousectl cloud clickpipe cdc-scaling get svc-1 --org-id org-1"],
+            vec![
+                "clickhousectl cloud clickpipe cdc-scaling get svc-1 --org a0000000-0000-4000-8000-000000000001",
+            ],
             vec![],
         ),
         (
@@ -76,7 +81,7 @@ async fn background_changes_name_their_progress_check_in_human_output() {
                 .mount(&mock)
                 .await;
         }
-        args.extend(["--org-id", "org-1"]);
+        args.extend(["--org", "a0000000-0000-4000-8000-000000000001"]);
 
         let output = invoke_cli_with_cloud_credentials_human(&mock, &args);
 
@@ -247,9 +252,9 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
         for &named in forms {
             let mock = MockServer::start().await;
             let list_path = if list_suffix.is_empty() {
-                "/v1/organizations/org-1".to_owned()
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001".to_owned()
             } else {
-                format!("/v1/organizations/org-1/{list_suffix}")
+                format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/{list_suffix}")
             };
             let mut row = serde_json::json!({*name_field: "Exact", *id_field: ID});
             if prefix.get(1) == Some(&"source") {
@@ -277,7 +282,9 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
                 .expect(if named { 1 } else { 0 })
                 .mount(&mock)
                 .await;
-            let target_path = format!("/v1/organizations/org-1/{target_suffix}/{ID}");
+            let target_path = format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/{target_suffix}/{ID}"
+            );
             Mock::given(method(*verb))
                 .and(path(&target_path))
                 .respond_with(
@@ -298,7 +305,7 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
             } else {
                 args.push(ID);
             }
-            args.extend(["--org-id", "org-1"]);
+            args.extend(["--org", "a0000000-0000-4000-8000-000000000001"]);
             let output = invoke_cli_with_cloud_credentials(&mock, &args);
             assert!(
                 output.status.success(),
@@ -325,7 +332,9 @@ async fn selectors_refuse_bad_lists_before_mutation_and_preserve_list_errors() {
     ] {
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/services"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+            ))
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .expect(1)
             .mount(&mock)
@@ -339,8 +348,8 @@ async fn selectors_refuse_bad_lists_before_mutation_and_preserve_list_errors() {
                 "target",
                 "--new-name",
                 "replacement",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
         );
         assert_eq!(
@@ -405,7 +414,7 @@ async fn selectors_rename_body_and_organization_name_scope_are_independent() {
         let mut args = vec![
             resource,
             "update",
-            "--org-name",
+            "--org",
             "Production",
             "--new-name",
             "replacement",
@@ -440,7 +449,7 @@ async fn selectors_query_endpoints_read_all_cursor_pages_before_mutating() {
         let unique = second["nextCursor"].is_null()
             && second["result"].as_array().is_some_and(Vec::is_empty);
         let mock = MockServer::start().await;
-        let list_path = "/v1/organizations/org-1/services/parent/query-api-endpoints";
+        let list_path = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/query-api-endpoints";
         Mock::given(method("GET"))
             .and(path(list_path))
             .and(query_param("limit", "100"))
@@ -477,8 +486,8 @@ async fn selectors_query_endpoints_read_all_cursor_pages_before_mutating() {
                 "parent",
                 "--name",
                 "target",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
         );
         assert_eq!(
@@ -502,7 +511,9 @@ async fn selectors_clickstack_exhaust_offset_pages_before_mutating() {
         ("saved-search", "saved-searches"),
     ] {
         let mock = MockServer::start().await;
-        let list_path = format!("/v1/organizations/org-1/services/parent/clickstack/{resource}");
+        let list_path = format!(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/clickstack/{resource}"
+        );
         let first: Vec<Value> = (0..1000)
             .map(|index| {
                 serde_json::json!({
@@ -549,8 +560,8 @@ async fn selectors_clickstack_exhaust_offset_pages_before_mutating() {
                 "parent",
                 "--name",
                 "target",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
         );
         assert_success(&output);
@@ -567,7 +578,7 @@ async fn selectors_unknown_clickstack_variants_never_mutate() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org-1/services/parent/clickstack/sources",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/clickstack/sources",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({"result": [{"id": "id", "name": "target", "kind": "future-variant"}]}),
@@ -584,8 +595,8 @@ async fn selectors_unknown_clickstack_variants_never_mutate() {
             "parent",
             "--name",
             "target",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_eq!(output.status.code(), Some(1));
@@ -601,7 +612,9 @@ async fn selectors_postgres_sources_keep_new_resource_names_in_the_body() {
     ] {
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/postgres"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
+            ))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({"result": [{"id": id, "name": "source"}]})),
@@ -611,7 +624,7 @@ async fn selectors_postgres_sources_keep_new_resource_names_in_the_body() {
             .await;
         Mock::given(method("POST"))
             .and(path(format!(
-                "/v1/organizations/org-1/postgres/{id}/{endpoint}"
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{id}/{endpoint}"
             )))
             .respond_with(ResponseTemplate::new(200).set_body_json(
                 serde_json::json!({"result": restored_service_response(
@@ -624,7 +637,12 @@ async fn selectors_postgres_sources_keep_new_resource_names_in_the_body() {
             .await;
         let mut args = prefix.clone();
         args.extend(["--source-name", "source"]);
-        args.extend(["--name", "created", "--org-id", "org-1"]);
+        args.extend([
+            "--name",
+            "created",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ]);
         if endpoint == "restoredService" {
             args.extend([
                 "--restore-target",
@@ -661,7 +679,7 @@ async fn selectors_ambiguous_organization_name_fails_without_mutation() {
         &[
             "org",
             "update",
-            "--org-name",
+            "--org",
             "production",
             "--new-name",
             "replacement",
@@ -694,7 +712,7 @@ async fn selectors_endpoint_pagination_integrity_and_later_errors_block_mutation
         (401, serde_json::json!({"error": "later page forbidden"}), 4),
     ] {
         let mock = MockServer::start().await;
-        let list_path = "/v1/organizations/org-1/services/parent/query-api-endpoints";
+        let list_path = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/parent/query-api-endpoints";
         Mock::given(method("GET")).and(path(list_path)).and(wiremock::matchers::query_param_is_missing("cursor"))
             .respond_with(query_api_endpoint_list_page(serde_json::json!([{"id": target_id, "name": "target"}, {"id": other_id, "name": "other"}]), Some("page-2"), Some(3), Some(100)))
             .expect(1).mount(&mock).await;
@@ -713,8 +731,8 @@ async fn selectors_endpoint_pagination_integrity_and_later_errors_block_mutation
                 "parent",
                 "--name",
                 "target",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
         );
         assert_eq!(

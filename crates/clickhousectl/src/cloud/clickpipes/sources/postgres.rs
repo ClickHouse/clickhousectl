@@ -459,7 +459,7 @@ mod tests {
             "slot",
             "--destination-database",
             "analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {

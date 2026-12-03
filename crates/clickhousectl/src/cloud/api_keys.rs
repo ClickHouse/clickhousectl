@@ -437,7 +437,7 @@ async fn key_list(
                     .map(|value| format!(" --limit={value}"))
                     .unwrap_or_default();
                 println!(
-                    "More API keys are available. Rerun this command with --org-id={org}{limit} --cursor={cursor} to continue, or use --all."
+                    "More API keys are available. Rerun this command with --org={org}{limit} --cursor={cursor} to continue, or use --all."
                 );
             } else {
                 println!(
@@ -1004,7 +1004,7 @@ mod tests {
             "2025-12-31T23:59:59Z",
             "--state",
             "disabled",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
 
@@ -1091,7 +1091,7 @@ mod tests {
             "10.0.0.0/8=office",
             "--ip-allow",
             "2001:db8::/32=\u{6771}\u{4eac}",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
 

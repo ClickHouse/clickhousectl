@@ -155,7 +155,7 @@ CONTEXT FOR AGENTS:
         ip_allow: Vec<String>,
 
         /// Backup ID to restore from
-        #[arg(long)]
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
         backup_id: Option<String>,
 
         /// Backup's encryption_config.json file, or - for stdin (private preview)
@@ -1366,7 +1366,7 @@ mod tests {
             "--enable-core-dumps",
             "false",
             "--deletion-protection",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Create {
@@ -1519,7 +1519,7 @@ mod tests {
             "tag:env=prod",
             "--filter",
             "tag:team=analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::List { filter } = command else {
@@ -1575,7 +1575,7 @@ mod tests {
             "clickhouse",
             "dotenv",
             "svc-1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!command.is_write());
@@ -1608,7 +1608,7 @@ mod tests {
             (vec!["--dotenv"], ".env"),
             (vec!["--dotenv", ".env.local"], ".env.local"),
             (vec!["--dotenv=config/app.env"], "config/app.env"),
-            (vec!["--dotenv", "--org-id", "org-1"], ".env"),
+            (vec!["--dotenv", "--org", "org-1"], ".env"),
         ] {
             let mut args = vec![
                 "clickhousectl",
@@ -1700,7 +1700,7 @@ mod tests {
             "https://auth.example.com/jwks.json",
             "--roles-claim",
             "clickhouse:roles",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(command.is_write());
@@ -1881,7 +1881,7 @@ mod tests {
             "svc-1",
             "--file",
             "-",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::ScalingSchedule {
@@ -1951,7 +1951,7 @@ mod tests {
             "3",
             "--start-hour",
             "12",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::UpgradeWindow {
@@ -2398,7 +2398,7 @@ mod tests {
             "false",
             "--deletion-protection",
             "false",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Update {
@@ -2572,7 +2572,7 @@ mod tests {
             "15",
             "--profile",
             "v1-highmem-s",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::Scale {
@@ -2649,7 +2649,7 @@ mod tests {
             "SELECT 1",
             "--query",
             "SELECT 2",
-            "--org-id",
+            "--org",
             "org-1",
             "--",
             "--format",
@@ -2723,7 +2723,7 @@ mod tests {
             "default",
             "--format",
             "CSV",
-            "--org-id",
+            "--org",
             "org-1",
             "--no-auto-enable",
         ]);
@@ -2836,7 +2836,7 @@ mod tests {
             "--replace-open-api-keys",
             "--allowed-origins",
             "https://example.com",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::QueryEndpoint { command } = command else {
@@ -2866,7 +2866,7 @@ mod tests {
                 "query-endpoint",
                 action,
                 "svc-1",
-                "--org-id",
+                "--org",
                 "org-1",
             ]);
             let crate::cloud::cli::ServiceCommands::QueryEndpoint { command } = command else {
@@ -2949,7 +2949,7 @@ mod tests {
             "vpce-0123456789abcdef0",
             "--description",
             "production",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::PrivateEndpoint { command } = command else {
@@ -3118,7 +3118,7 @@ mod tests {
             "clickhouse",
             "get",
             "svc-1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Get { service_id } = command else {
@@ -3133,7 +3133,7 @@ mod tests {
                 "clickhouse",
                 action,
                 "svc-1",
-                "--org-id",
+                "--org",
                 "org-1",
             ]);
             match command {
@@ -3170,7 +3170,7 @@ mod tests {
             "svc-1",
             "--filtered-metrics",
             "true",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Prometheus {
@@ -3358,7 +3358,6 @@ mod tests {
                 "clickhouse",
                 "backup-config",
                 "get",
-                "svc-1",
             ],
             false,
         );
@@ -3369,7 +3368,6 @@ mod tests {
                 "clickhouse",
                 "backup-config",
                 "update",
-                "svc-1",
                 "--backup-period-hours",
                 "24",
             ],
@@ -3410,7 +3408,7 @@ mod tests {
             "compatibility=\"24.8\"",
             "--setting",
             "enable_analyzer=1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::Settings {

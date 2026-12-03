@@ -39,7 +39,9 @@ async fn permission_help_covers_force_delete_calls() {
     let mock = MockServer::start().await;
     let help = permission_help(&mock, &["clickhouse", "delete"], "--help");
     assert!(mock.received_requests().await.unwrap().is_empty());
-    let service_path = format!("/v1/organizations/org-1/services/{TEST_SERVICE_ID}");
+    let service_path = format!(
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/{TEST_SERVICE_ID}"
+    );
     Mock::given(method("GET"))
         .and(path(&service_path))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -68,8 +70,8 @@ async fn permission_help_covers_force_delete_calls() {
             "--url",
             &mock.uri(),
             "--json",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "clickhouse",
             "delete",
             TEST_SERVICE_ID,

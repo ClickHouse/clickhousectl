@@ -552,7 +552,7 @@ impl PostgresCliCreate<'_> {
             PUBLICATION.into(),
             "--table-mapping".into(),
             format!("{SOURCE_SCHEMA}.{SOURCE_TABLE}:{TARGET_TABLE}").into(),
-            "--org-id".into(),
+            "--org".into(),
             self.org_id.into(),
         ];
         if let Some(path) = ca_certificate {
@@ -636,7 +636,7 @@ fn postgres_cli_args_only_pass_the_ca_path_when_requested() {
             PUBLICATION,
             "--table-mapping",
             "public.cdc_users:cdc_users",
-            "--org-id",
+            "--org",
             "org-id",
         ]
         .into_iter()

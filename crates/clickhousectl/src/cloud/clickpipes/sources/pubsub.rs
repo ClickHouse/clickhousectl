@@ -347,7 +347,7 @@ mod tests {
             "name:String",
             "--role",
             "analytics_reader",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
 
@@ -573,7 +573,7 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "pubsub",
-            "--org-id",
+            "--org",
             "org-pubsub",
             "svc-pubsub",
             "--topic",

@@ -493,7 +493,7 @@ mod tests {
             "3",
             "--destination-database",
             "analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {

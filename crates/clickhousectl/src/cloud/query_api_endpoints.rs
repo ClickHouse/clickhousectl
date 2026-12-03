@@ -565,23 +565,14 @@ mod tests {
 
     #[test]
     fn query_api_endpoint_clap_parses_config_targets_and_org_placement() {
-        let args = parse(&[
-            "--org-id",
-            "org",
-            "create",
-            "svc",
-            "--file",
-            "definition.json",
-        ]);
+        let args = parse(&["--org", "org", "create", "svc", "--file", "definition.json"]);
 
         let QueryApiEndpointCommands::Create(input) = args.command else {
             panic!("create")
         };
         assert_eq!(input.service_id, "svc");
         assert_eq!(input.input.config_file, "definition.json");
-        let args = parse(&[
-            "update", "svc", "endpoint", "--file", "-", "--org-id", "org",
-        ]);
+        let args = parse(&["update", "svc", "endpoint", "--file", "-", "--org", "org"]);
 
         let QueryApiEndpointCommands::Update { target, input } = args.command else {
             panic!("update")

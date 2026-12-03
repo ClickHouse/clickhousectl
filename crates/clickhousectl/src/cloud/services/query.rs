@@ -594,7 +594,7 @@ pub(super) fn native_secure_endpoint(
 /// Keep `--query` a literal placeholder so user SQL is never echoed into errors.
 fn native_client_command(target: QueryTarget<'_>) -> String {
     format!(
-        "clickhousectl cloud clickhouse client {} --org-id {} --query '<your SQL>'",
+        "clickhousectl cloud clickhouse client {} --org {} --query '<your SQL>'",
         target.service_id, target.org_id
     )
 }
@@ -602,7 +602,7 @@ fn native_client_command(target: QueryTarget<'_>) -> String {
 fn query_timeout_error(target: QueryTarget<'_>) -> CloudError {
     let details = if target.may_be_waking {
         let command = format!(
-            "clickhousectl cloud clickhouse get {} --org-id {}",
+            "clickhousectl cloud clickhouse get {} --org {}",
             target.service_id, target.org_id
         );
         let message = format!(
@@ -652,7 +652,7 @@ fn convert_query_error(
 ) -> CloudError {
     match error {
         clickhouse_cloud_api::Error::ServiceStopped => CloudError::new(format!(
-            "service '{}' is stopped; start it with `clickhousectl cloud clickhouse start {} --org-id {}` and retry",
+            "service '{}' is stopped; start it with `clickhousectl cloud clickhouse start {} --org {}` and retry",
             target.service_name, target.service_id, target.org_id
         ))
         .with_failure(ApiFailure::new(FailureKind::ServiceStopped)),
@@ -1118,7 +1118,7 @@ mod tests {
                 panic!("expected a cloud command: {command}");
             };
             let cloud = *cloud;
-            assert_eq!(cloud.org_id.as_deref(), Some("org-1"));
+            assert_eq!(cloud.org.as_deref(), Some("org-1"));
             let crate::cloud::cli::CloudCommands::Service {
                 command: crate::cloud::cli::ServiceCommands::Client(args),
             } = cloud.command
@@ -1154,7 +1154,7 @@ mod tests {
         assert_eq!(details.message, error.message);
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse get svc-1 --org-id org-1")
+            Some("clickhousectl cloud clickhouse get svc-1 --org org-1")
         );
         assert!(details.host.is_none());
         assert!(details.port.is_none());
@@ -1197,7 +1197,7 @@ mod tests {
         assert!(
             stopped
                 .message
-                .contains("`clickhousectl cloud clickhouse start svc-1 --org-id org-1`"),
+                .contains("`clickhousectl cloud clickhouse start svc-1 --org org-1`"),
             "{stopped}"
         );
         assert_eq!(

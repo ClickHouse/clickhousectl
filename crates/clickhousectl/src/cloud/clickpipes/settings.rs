@@ -306,7 +306,7 @@ mod tests {
                     service_id,
                     clickpipe_id,
                 },
-        } = parse_clickpipe(&["settings", "get", "svc-1", "pipe-1", "--org-id", "org-1"])
+        } = parse_clickpipe(&["settings", "get", "svc-1", "pipe-1", "--org", "org-1"])
         else {
             panic!("expected settings get");
         };
@@ -353,7 +353,7 @@ mod tests {
             "true",
             "--clickhouse-parallel-view-processing",
             "false",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {

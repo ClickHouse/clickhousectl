@@ -972,14 +972,9 @@ mod tests {
 
     #[test]
     fn parses_organization_body_command_defaults() {
-        let CloudCommands::Org { command } = parse_cloud_command(&[
-            "clickhousectl",
-            "cloud",
-            "org",
-            "update",
-            "--org-id",
-            "org-1",
-        ]) else {
+        let CloudCommands::Org { command } =
+            parse_cloud_command(&["clickhousectl", "cloud", "org", "update", "--org", "org-1"])
+        else {
             panic!("expected org command");
         };
         let OrgCommands::Update {
@@ -1037,7 +1032,7 @@ mod tests {
             "cloud",
             "org",
             "update",
-            "--org-id",
+            "--org",
             "org-1",
             "--new-name",
             "Updated Org",
@@ -1080,7 +1075,7 @@ mod tests {
             "role-1",
             "--role-id",
             "role-2",
-            "--org-id",
+            "--org",
             "org-1",
         ]) else {
             panic!("expected member command");
@@ -1108,7 +1103,7 @@ mod tests {
             "role-1",
             "--role-id",
             "role-2",
-            "--org-id",
+            "--org",
             "org-1",
         ]) else {
             panic!("expected invitation command");
@@ -1127,7 +1122,7 @@ mod tests {
             "cloud",
             "org",
             "update",
-            "--org-id",
+            "--org",
             "org-1",
             "--remove-private-endpoint",
             "pe-1,cloud-provider=aws,region=us-east-1",
@@ -1165,7 +1160,7 @@ mod tests {
                 "cloud",
                 "org",
                 "update",
-                "--org-id",
+                "--org",
                 "org-1",
                 "--remove-private-endpoint",
                 value,
@@ -1256,7 +1251,7 @@ mod tests {
             "org",
             "prometheus",
             "discovery",
-            "--org-id",
+            "--org",
             "org-1",
             "--filtered-metrics",
             "false",
@@ -1587,7 +1582,7 @@ mod tests {
     fn top_level_write_classification_covers_every_organization_access_command() {
         assert_write(&["clickhousectl", "cloud", "org", "list"], false);
         assert_write(
-            &["clickhousectl", "cloud", "org", "get", "--org-id", "org-1"],
+            &["clickhousectl", "cloud", "org", "get", "--org", "org-1"],
             false,
         );
         assert_write(&["clickhousectl", "cloud", "org", "quota", "list"], false);
@@ -1626,14 +1621,7 @@ mod tests {
             false,
         );
         assert_write(
-            &[
-                "clickhousectl",
-                "cloud",
-                "org",
-                "update",
-                "--org-id",
-                "org-1",
-            ],
+            &["clickhousectl", "cloud", "org", "update", "--org", "org-1"],
             true,
         );
 
@@ -1737,7 +1725,7 @@ mod tests {
             "10.0.0.0/16",
             "--display-name",
             "production",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
@@ -1777,7 +1765,7 @@ mod tests {
                 "byoc",
                 "delete",
                 "byoc-1",
-                "--org-id",
+                "--org",
                 "org-1",
             ],
             true,
@@ -2121,7 +2109,7 @@ mod tests {
             "create",
             "--file",
             "role.json",
-            "--org-id",
+            "--org",
             "org-1",
         ]) else {
             panic!("expected org command");

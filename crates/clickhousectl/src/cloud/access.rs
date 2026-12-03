@@ -287,18 +287,13 @@ impl CloudClient {
         Ok(roles)
     }
 
-    async fn resolve_access_organization_id(
-        &self,
-        org_id: Option<String>,
-        org_name: Option<String>,
-    ) -> CloudResult<String> {
-        if org_id.is_some() && org_name.is_some() {
-            return Err(CloudError::usage(
-                "Organization ID conflicts with --org-name",
-            ));
-        }
-        if let Some(id) = org_id {
-            return Ok(id);
+    /// `--org` (an ID as is, else an exact name), or the user's only organization.
+    async fn resolve_access_organization_id(&self, org: Option<String>) -> CloudResult<String> {
+        if let Some(id) = org
+            .as_deref()
+            .filter(|value| crate::cloud::selectors::ORG.is_id(value))
+        {
+            return Ok(id.to_string());
         }
         let mut organizations = Vec::new();
         let mut cursor = None;
@@ -334,15 +329,13 @@ impl CloudClient {
                 }
             }
         }
-        if let Some(name) = org_name {
-            return crate::cloud::shared::select_named_id_or(
-                crate::cloud::client::ResourceKind::Organization,
+        if let Some(name) = org {
+            return crate::cloud::selectors::ORG.select(
                 crate::cloud::client::Scope::Account,
                 &name,
                 organizations
                     .iter()
                     .map(|(id, org)| (org.name.as_deref(), Some(id))),
-                |ids| format!("choose one with --org-id <ID>: {}", ids.join(", ")),
             );
         }
         match organizations.as_slice() {
@@ -351,7 +344,7 @@ impl CloudClient {
             )),
             [(id, _)] => Ok(id.to_string()),
             _ => Err(CloudError::new(
-                "Your OAuth user belongs to multiple organizations. Run `clickhousectl cloud org list --json` and select an ID with --org (or --org-id).",
+                "Your OAuth user belongs to multiple organizations. Run `clickhousectl cloud org list --json` and pass its ID or exact name to --org.",
             )),
         }
     }
@@ -360,18 +353,13 @@ impl CloudClient {
 pub async fn run(
     command: AccessCommands,
     url_override: Option<&str>,
-    org_id: Option<String>,
-    org_name: Option<String>,
+    org: Option<String>,
     debug: bool,
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        AccessCommands::Request(args) => {
-            request(args, url_override, org_id, org_name, debug, json).await
-        }
-        AccessCommands::Roles(args) => {
-            roles(args, url_override, org_id, org_name, debug, json).await
-        }
+        AccessCommands::Request(args) => request(args, url_override, org, debug, json).await,
+        AccessCommands::Roles(args) => roles(args, url_override, org, debug, json).await,
     }
 }
 
@@ -408,8 +396,7 @@ fn validate_assignable_roles(roles: &[AssignableRole]) -> CloudResult<()> {
 async fn roles(
     args: AccessRolesArgs,
     url_override: Option<&str>,
-    org_id: Option<String>,
-    org_name: Option<String>,
+    org: Option<String>,
     debug: bool,
     json: bool,
 ) -> CloudResult<()> {
@@ -417,9 +404,7 @@ async fn roles(
     if debug {
         super::print_client_diagnostics(&client);
     }
-    let org_id = client
-        .resolve_access_organization_id(org_id, org_name)
-        .await?;
+    let org_id = client.resolve_access_organization_id(org).await?;
     let roles = client.list_assignable_roles(&org_id).await?;
     match (args.policies, json) {
         (true, true) => println!("{}", serde_json::to_string_pretty(&roles)?),
@@ -670,8 +655,7 @@ fn handshake_client() -> CloudResult<reqwest::Client> {
 async fn request(
     args: AccessRequestArgs,
     url_override: Option<&str>,
-    org_id: Option<String>,
-    org_name: Option<String>,
+    org: Option<String>,
     debug: bool,
     json: bool,
 ) -> CloudResult<()> {
@@ -681,9 +665,7 @@ async fn request(
     if debug {
         super::print_client_diagnostics(&client);
     }
-    let org_id = client
-        .resolve_access_organization_id(org_id, org_name)
-        .await?;
+    let org_id = client.resolve_access_organization_id(org).await?;
     let auth = client.request_auth();
     let base_url = client.base_url().to_string();
     let file_url = access_request_url(&base_url, &org_id, &["authorizationCode"])?;
@@ -1661,13 +1643,13 @@ mod tests {
             .await;
         let client = CloudClient::new(Some("key"), Some("secret"), Some(&server.uri())).unwrap();
         let error = client
-            .resolve_access_organization_id(None, Some("shared".into()))
+            .resolve_access_organization_id(Some("shared".into()))
             .await
             .unwrap_err();
-        let selector = format!("--org-id={FIRST}");
+        let selector = format!("--org={FIRST}");
         crate::cli::Cli::try_parse_from(["clickhousectl", "cloud", "access", "roles", &selector])
             .unwrap();
-        for token in ["--org-id", FIRST, SECOND] {
+        for token in ["--org", FIRST, SECOND] {
             assert!(
                 error.message.contains(token),
                 "missing {token}: {}",
@@ -2705,48 +2687,26 @@ mod tests {
     }
 
     #[test]
-    fn roles_selectors_and_help_preserve_command_grammar() {
-        use clap::{CommandFactory, FromArgMatches};
-        for (selectors, conflict) in [
-            (vec!["--org-id=one", "access", "roles", "--org=one"], false),
-            (vec!["--org-id=one", "access", "roles", "--org=two"], true),
-            (
-                vec!["--org-name=name", "access", "roles", "--org-name=name"],
-                false,
-            ),
-            (vec!["--org-name=name", "access", "roles", "--org=id"], true),
-            (vec!["access", "--org=one", "roles", "--org=two"], true),
-            (
-                vec![
-                    "--json",
-                    "access",
-                    "roles",
-                    "--url=http://localhost:1/v1",
-                    "--",
-                ],
-                false,
-            ),
+    fn access_takes_the_global_org_selector_at_any_depth() {
+        for selectors in [
+            vec!["--org=one", "access", "roles"],
+            vec!["access", "--org=one", "roles"],
+            vec!["access", "roles", "--org=one"],
+            vec![
+                "--org=other",
+                "access",
+                "request",
+                "--purpose=p",
+                "--org=one",
+            ],
+            vec!["access", "request", "--purpose=--org=other", "--org=one"],
         ] {
-            let argv: Vec<std::ffi::OsString> = ["chctl", "cloud"]
-                .into_iter()
-                .chain(selectors)
-                .map(Into::into)
-                .collect();
-            let mut cmd = Cli::command();
-            let matches = cmd.try_get_matches_from_mut(&argv).unwrap();
-            let cli = Cli::from_arg_matches(&matches).unwrap();
+            let argv: Vec<_> = ["chctl", "cloud"].into_iter().chain(selectors).collect();
+            let cli = Cli::try_parse_from(&argv).unwrap();
             let Commands::Cloud(args) = cli.command else {
                 panic!("cloud expected")
             };
-            let result = args.validate_access_selectors(&argv);
-            if conflict {
-                assert_eq!(
-                    result.unwrap_err().kind(),
-                    clap::error::ErrorKind::ArgumentConflict
-                );
-            } else {
-                result.unwrap();
-            }
+            assert_eq!(args.org.as_deref(), Some("one"), "{argv:?}");
             assert!(!args.command.is_write_command());
         }
         for args in [
@@ -2758,160 +2718,19 @@ mod tests {
                 clap::error::ErrorKind::DisplayHelp
             );
         }
-        assert!(Cli::try_parse_from(["chctl", "cloud", "org", "list", "--org=id"]).is_err());
+        let trailing = [
+            "chctl",
+            "cloud",
+            "access",
+            "request",
+            "--purpose=p",
+            "--",
+            "--org=id",
+        ];
+        assert!(Cli::try_parse_from(trailing).is_err());
         assert!(
             Cli::try_parse_from(["chctl", "cloud", "access", "roles", "--purpose=test"]).is_err()
         );
-    }
-
-    #[test]
-    fn access_organization_selectors_validate_original_command_depths() {
-        use clap::{CommandFactory, FromArgMatches};
-        fn validate(args: &[&str]) -> Result<(), clap::Error> {
-            let argv: Vec<std::ffi::OsString> = std::iter::once("chctl")
-                .chain(with_purpose(args))
-                .map(Into::into)
-                .collect();
-            let mut command = Cli::command();
-            let matches = command.try_get_matches_from_mut(&argv)?;
-            let cli = Cli::from_arg_matches(&matches)?;
-            let Commands::Cloud(args) = cli.command else {
-                panic!("cloud expected")
-            };
-            args.validate_access_selectors(&argv)
-        }
-        for args in [
-            vec!["cloud", "access", "request", "--org", "id"],
-            vec!["cloud", "access", "request", "--org=id", "--org-id=id"],
-            vec!["cloud", "access", "--org=id", "request", "--org=id"],
-            vec!["cloud", "access", "--org=id", "request"],
-            vec!["cloud", "--org-id=id", "access", "request", "--org=id"],
-            vec!["cloud", "--org-id=id", "access", "request", "--org-id=id"],
-            vec![
-                "cloud",
-                "--org-name=name",
-                "access",
-                "request",
-                "--org-name=name",
-            ],
-            vec![
-                "cloud",
-                "access",
-                "request",
-                "--purpose=--org=other",
-                "--org=id",
-            ],
-            vec![
-                "cloud",
-                "access",
-                "request",
-                "--purpose",
-                "text --org=other",
-                "--org=id",
-            ],
-            vec!["cloud", "access", "request", "--org=id", "--"],
-            vec![
-                "cloud",
-                "--json",
-                "--url=http://localhost:1/v1",
-                "--org-id=id",
-                "access",
-                "request",
-                "--org=id",
-            ],
-            vec![
-                "cloud",
-                "access",
-                "request",
-                "--json",
-                "--url=http://localhost:1/v1",
-                "--org=id",
-            ],
-            vec!["cloud", "--org-id=first", "org", "list", "--org-id=second"],
-        ] {
-            validate(&args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
-        }
-        for args in [
-            vec![
-                "cloud",
-                "access",
-                "request",
-                "--org=first",
-                "--org-id=second",
-            ],
-            vec!["cloud", "access", "request", "--org=first", "--org=first"],
-            vec![
-                "cloud",
-                "--org-id=first",
-                "access",
-                "request",
-                "--org-id=second",
-            ],
-            vec![
-                "cloud", "access", "--org", "first", "request", "--org", "second",
-            ],
-            vec![
-                "cloud",
-                "--org-id=first",
-                "access",
-                "request",
-                "--org=second",
-            ],
-            vec![
-                "cloud",
-                "access",
-                "--org=first",
-                "request",
-                "--org-id=second",
-            ],
-            vec![
-                "cloud",
-                "--org-name=first",
-                "access",
-                "request",
-                "--org-name=second",
-            ],
-            vec![
-                "cloud",
-                "--org-name=same",
-                "access",
-                "request",
-                "--org=same",
-            ],
-            vec![
-                "cloud",
-                "--org-id=same",
-                "access",
-                "request",
-                "--org-name=same",
-            ],
-            vec![
-                "cloud",
-                "access",
-                "--org=same",
-                "request",
-                "--org-name=same",
-            ],
-        ] {
-            let error = validate(&args).expect_err("conflict");
-            assert_eq!(
-                error.kind(),
-                clap::error::ErrorKind::ArgumentConflict,
-                "{args:?}: {error}"
-            );
-            assert_eq!(error.exit_code(), 2);
-        }
-        for args in [
-            vec!["cloud", "access", "--help"],
-            vec!["cloud", "access", "request", "--help"],
-        ] {
-            assert_eq!(
-                validate(&args).unwrap_err().kind(),
-                clap::error::ErrorKind::DisplayHelp
-            );
-        }
-        assert!(validate(&["cloud", "access", "request", "--", "--org=id"]).is_err());
-        assert!(validate(&["cloud", "org", "list", "--org=id"]).is_err());
     }
 
     #[test]

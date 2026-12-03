@@ -280,7 +280,7 @@ mod tests {
             "id:UInt64",
             "--column",
             "name:String",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {

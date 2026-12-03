@@ -1450,7 +1450,7 @@ mod tests {
     fn primary_json_file_aliases_capture_only_canonical_argument_names() {
         for (command, aliases) in [
             (
-                vec!["backup", "bucket", "create", "SECRET-SERVICE"],
+                vec!["backup", "bucket", "create"],
                 vec!["file", "config-file", "config"],
             ),
             (
@@ -1468,7 +1468,7 @@ mod tests {
                 assert_eq!(
                     inv.positionals,
                     if command[0] == "backup" {
-                        vec!["service_id"]
+                        vec![]
                     } else {
                         vec!["resource_id"]
                     }
@@ -1496,7 +1496,7 @@ mod tests {
         for (tail, flags) in [
             (
                 vec![
-                    "--org-name",
+                    "--org",
                     "SECRET-ORG",
                     "clickhouse",
                     "update",
@@ -1505,7 +1505,7 @@ mod tests {
                     "--new-name",
                     "SECRET-REPLACEMENT",
                 ],
-                vec!["name", "new-name", "org-name"],
+                vec!["name", "new-name", "org"],
             ),
             (
                 vec!["member", "get", "--email", "SECRET-EMAIL"],
@@ -1545,10 +1545,10 @@ mod tests {
                 "get",
                 "SECRET-SERVICE-ID",
             ];
-            args.splice(position..position, ["--org-id", "SECRET-ORG"]);
+            args.splice(position..position, ["--org", "SECRET-ORG"]);
             let inv = capture_from(&args);
             assert_eq!(inv.command, "cloud clickhouse get");
-            assert_eq!(inv.flags, ["json", "org-id"]);
+            assert_eq!(inv.flags, ["json", "org"]);
             assert_eq!(inv.positionals, ["resource_id"]);
             let json = serde_json::to_string(&build_payload(&inv, 0, &env_of(&[]), None)).unwrap();
             assert!(!json.contains("SECRET"), "payload leaked a value: {json}");
@@ -2031,11 +2031,11 @@ mod tests {
             "cloud",
             "clickhouse",
             "get",
-            "--org-id",
+            "--org",
             "list",
         ]);
         assert_eq!(inv.command, "cloud clickhouse get");
-        assert_eq!(inv.flags, ["org-id"]);
+        assert_eq!(inv.flags, ["org"]);
         assert_eq!(inv.outcome, Some(Outcome::MissingRequired));
     }
 
@@ -2046,11 +2046,11 @@ mod tests {
             "cloud",
             "clickhouse",
             "list",
-            "--org-id=SECRET-ORG",
+            "--org=SECRET-ORG",
             "junk-token",
         ]);
         assert_eq!(inv.command, "cloud clickhouse list");
-        assert_eq!(inv.flags, ["org-id"]);
+        assert_eq!(inv.flags, ["org"]);
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
         assert!(!json.contains("SECRET"), "inline value leaked: {json}");
     }
@@ -2185,7 +2185,7 @@ mod tests {
             "clickhouse",
             "list",
             "-Z",
-            "--org-id",
+            "--org",
             "SECRET-ORG",
         ]);
         assert_eq!(inv.command, "cloud clickhouse list");
@@ -2241,7 +2241,7 @@ mod tests {
             "clickhouse",
             "get",
             "SECRET-SERVICE-ID",
-            "--org-id",
+            "--org",
             "SECRET-ORG",
             "--wat",
             "SECRET-TRAILING",

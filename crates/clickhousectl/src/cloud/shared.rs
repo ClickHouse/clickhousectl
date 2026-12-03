@@ -99,6 +99,7 @@ pub(super) fn wait_timeout_error(
     .with_failure(ApiFailure::new(FailureKind::Timeout))
 }
 
+// TODO(#1510): remove once every domain uses flag selectors
 /// An existing resource is selected by its opaque positional ID or exact name.
 #[derive(clap::Args, Debug, Clone)]
 #[group(skip)]
@@ -117,6 +118,7 @@ pub struct NameSelector {
     pub name: Option<String>,
 }
 
+// TODO(#1510): remove once every domain uses flag selectors
 #[derive(clap::Args, Debug, Clone)]
 #[group(id = "source_selector", required = true, multiple = false)]
 pub struct SourceSelector {
@@ -128,6 +130,7 @@ pub struct SourceSelector {
     pub source_name: Option<String>,
 }
 
+// TODO(#1510): remove once every domain uses flag selectors
 #[derive(clap::Args, Debug, Clone)]
 #[group(id = "email_selector", required = true, multiple = false)]
 pub struct EmailSelector {
@@ -139,6 +142,7 @@ pub struct EmailSelector {
     pub email: Option<String>,
 }
 
+// TODO(#1510): remove once every domain uses flag selectors
 /// Callers must pass all pages; an incomplete list could hide a duplicate name.
 pub(super) fn select_named_id<'a, I: std::fmt::Display>(
     kind: ResourceKind,
@@ -151,6 +155,7 @@ pub(super) fn select_named_id<'a, I: std::fmt::Display>(
     })
 }
 
+// TODO(#1510): remove once every domain uses flag selectors
 /// Like [`select_named_id`], with custom disambiguation advice for duplicate matches.
 pub(super) fn select_named_id_or<'a, I: std::fmt::Display>(
     kind: ResourceKind,
@@ -185,6 +190,7 @@ pub(super) fn select_named_id_or<'a, I: std::fmt::Display>(
     }
 }
 
+// TODO(#1510): remove once every domain uses flag selectors
 #[derive(Clone, Copy)]
 pub(super) enum NamedResource {
     Service,
@@ -720,11 +726,6 @@ mod selector_tests {
                 &["clickhouse", "private-endpoint", "create"],
                 &["--endpoint-id", "endpoint"],
             ),
-            (&["clickhouse", "backup-config", "get"], &[]),
-            (
-                &["clickhouse", "backup-config", "update"],
-                &["--backup-period-hours", "24"],
-            ),
             (&["clickhouse", "upgrade-window", "get"], &[]),
             (
                 &["clickhouse", "upgrade-window", "set"],
@@ -796,19 +797,6 @@ mod selector_tests {
                 &["--file", "endpoint.json"],
             ),
             (&["query-api-endpoint", "delete", "parent"], &[]),
-            (&["saved-query", "get", "parent"], &[]),
-            (
-                &["saved-query", "update", "parent"],
-                &[
-                    "--new-name",
-                    "q",
-                    "--sql",
-                    "SELECT 1",
-                    "--database",
-                    "default",
-                ],
-            ),
-            (&["saved-query", "delete", "parent"], &[]),
         ];
         for (prefix, suffix) in cases {
             let parse = |selector: &[&str]| {
@@ -958,7 +946,7 @@ mod selector_tests {
             if missing {
                 assert_eq!(
                     detail.unwrap().command.as_deref(),
-                    Some("clickhousectl cloud clickhouse list --org-id org-1")
+                    Some("clickhousectl cloud clickhouse list --org org-1")
                 );
             }
         }
@@ -970,45 +958,7 @@ mod scoped_selector_tests {
     use crate::cli::{Cli, Commands};
     use crate::cloud::cli::CloudCommands;
     use crate::cloud::postgres::PostgresCommands;
-    use clap::{Parser, error::ErrorKind};
-
-    #[test]
-    fn organization_selector_conflicts_across_every_command_depth() {
-        let path = ["clickhouse", "settings", "get", "service-id", "setting"];
-        for org_id_at in 0..=path.len() {
-            for org_name_at in 0..=path.len() {
-                let mut args = vec!["chctl", "cloud"];
-                for i in 0..=path.len() {
-                    if i == org_id_at {
-                        args.extend(["--org-id", "org-id"]);
-                    }
-                    if i == org_name_at {
-                        args.extend(["--org-name", "production"]);
-                    }
-                    if let Some(token) = path.get(i) {
-                        args.push(token);
-                    }
-                }
-                let mut command = <Cli as clap::CommandFactory>::command();
-                let error = match Cli::try_parse_from(&args) {
-                    Err(error) => error,
-                    Ok(cli) => crate::validate_post_parse(&cli, &mut command)
-                        .expect_err("global selectors must conflict after propagation"),
-                };
-                assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
-            }
-        }
-        for position in 0..=path.len() {
-            let mut args = vec!["chctl", "cloud"];
-            args.extend_from_slice(&path[..position]);
-            args.extend(["--org-name", "production"]);
-            args.extend_from_slice(&path[position..]);
-            let Commands::Cloud(cloud) = Cli::try_parse_from(&args).unwrap().command else {
-                panic!()
-            };
-            assert_eq!(cloud.org_name.as_deref(), Some("production"));
-        }
-    }
+    use clap::Parser;
 
     #[test]
     fn source_and_creation_names_are_independent_and_creation_name_stays_required() {
@@ -1108,7 +1058,7 @@ mod scoped_selector_tests {
         for operation in ["get", "unset"] {
             let prefix = ["chctl", "cloud", "clickhouse", "settings", operation];
             for args in [
-                vec!["id", "--org-id", "org", "key"],
+                vec!["id", "--org", "org", "key"],
                 vec!["id", "--json", "key"],
                 vec!["--name", "analytics", "key"],
                 vec!["key", "--name", "analytics"],
@@ -1149,7 +1099,6 @@ mod selector_usage_tests {
             vec!["cloud", "clickpipe", "get"],
             vec!["cloud", "clickpipe", "settings", "get"],
             vec!["cloud", "query-api-endpoint", "get"],
-            vec!["cloud", "saved-query", "get"],
             vec!["cloud", "clickstack", "alert", "delete"],
             vec!["cloud", "clickstack", "webhook", "delete"],
             vec!["cloud", "clickstack", "source", "get"],

@@ -53,8 +53,10 @@ fn invoke_clickstack_cli(
 }
 
 async fn mount_clickstack_success_routes(mock: &MockServer) {
-    let sources = "/v1/organizations/org-1/services/svc-1/clickstack/sources";
-    let roles = "/v1/organizations/org-1/services/svc-1/clickstack/roles";
+    let sources =
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/sources";
+    let roles =
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/roles";
     Mock::given(method("GET"))
         .and(path(sources))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -170,7 +172,14 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
     let role_stdin = role.to_string();
     let commands: Vec<(Vec<&str>, Option<&str>)> = vec![
         (
-            vec!["clickstack", "source", "list", "svc-1", "--org-id", "org-1"],
+            vec![
+                "clickstack",
+                "source",
+                "list",
+                "svc-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ],
             None,
         ),
         (
@@ -180,8 +189,8 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "get",
                 "svc-1",
                 "source-get",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -193,8 +202,8 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "svc-1",
                 file_flag,
                 source_path,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -207,8 +216,8 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "source-update",
                 file_flag,
                 source_path,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -219,13 +228,20 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "delete",
                 "svc-1",
                 "source-delete",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
         (
-            vec!["clickstack", "role", "list", "svc-1", "--org-id", "org-1"],
+            vec![
+                "clickstack",
+                "role",
+                "list",
+                "svc-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ],
             None,
         ),
         (
@@ -235,8 +251,8 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "get",
                 "svc-1",
                 "role-get",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -248,8 +264,8 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "svc-1",
                 file_flag,
                 role_path,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -262,8 +278,8 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "role-update",
                 file_flag,
                 "-",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             Some(role_stdin.as_str()),
         ),
@@ -274,8 +290,8 @@ async fn clickstack_all_ten_routes_use_service_org_auth_and_full_bodies() {
                 "delete",
                 "svc-1",
                 "role-delete",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -388,7 +404,7 @@ async fn clickstack_human_lists_render_every_resource_table() {
         let mock = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(format!(
-                "/v1/organizations/org-1/services/svc-1/clickstack/{route}"
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/{route}"
             )))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": result})),
@@ -398,7 +414,14 @@ async fn clickstack_human_lists_render_every_resource_table() {
             .await;
         let output = invoke_clickstack_cli(
             &mock,
-            &["clickstack", resource, "list", "svc-1", "--org-id", "org-1"],
+            &[
+                "clickstack",
+                resource,
+                "list",
+                "svc-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ],
             None,
             false,
         );
@@ -424,7 +447,7 @@ async fn clickstack_human_lists_render_every_resource_table() {
 async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output() {
     let file_flag = "--file";
     let mock = MockServer::start().await;
-    let searches = "/v1/organizations/org-1/services/svc-1/clickstack/saved-searches";
+    let searches = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/saved-searches";
     Mock::given(method("GET"))
         .and(path(searches))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -485,8 +508,8 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
                 "saved-search",
                 "list",
                 "svc-1",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -497,8 +520,8 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
                 "get",
                 "svc-1",
                 "search-get",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -510,8 +533,8 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
                 "svc-1",
                 file_flag,
                 file.to_str().unwrap(),
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -524,8 +547,8 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
                 "search-update",
                 file_flag,
                 "-",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             Some(body_stdin.as_str()),
         ),
@@ -536,8 +559,8 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
                 "delete",
                 "svc-1",
                 "search-delete",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -587,7 +610,7 @@ async fn clickstack_saved_search_all_five_routes_preserve_bodies_and_json_output
 async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
     let file_flag = "--file";
     let mock = MockServer::start().await;
-    let dashboards = "/v1/organizations/org-1/services/svc-1/clickstack/dashboards";
+    let dashboards = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/dashboards";
     Mock::given(method("GET"))
         .and(path(dashboards))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result":[{}]})))
@@ -656,8 +679,8 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
                 "dashboard",
                 "list",
                 "svc-1",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -668,8 +691,8 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
                 "get",
                 "svc-1",
                 "dash-get",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -681,8 +704,8 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
                 "svc-1",
                 file_flag,
                 create_path,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -695,8 +718,8 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
                 "dash-update",
                 file_flag,
                 "-",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             Some(update_stdin.as_str()),
         ),
@@ -707,8 +730,8 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
                 "delete",
                 "svc-1",
                 "dash-delete",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -720,8 +743,8 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
                 "svc-1",
                 file_flag,
                 create_path,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -779,8 +802,10 @@ async fn clickstack_dashboard_all_six_routes_preserve_typed_bodies_and_auth() {
 async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth() {
     let file_flag = "--file";
     let mock = MockServer::start().await;
-    let alerts = "/v1/organizations/org-1/services/svc-1/clickstack/alerts";
-    let webhooks = "/v1/organizations/org-1/services/svc-1/clickstack/webhooks";
+    let alerts =
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/alerts";
+    let webhooks =
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/webhooks";
     for (method_name, route, result) in [
         ("GET", alerts.to_owned(), serde_json::json!([{}])),
         ("GET", format!("{alerts}/alert-get"), serde_json::json!({})),
@@ -861,7 +886,14 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
     let webhook_stdin = webhook.to_string();
     let commands: Vec<(Vec<&str>, Option<&str>)> = vec![
         (
-            vec!["clickstack", "alert", "list", "svc-1", "--org-id", "org-1"],
+            vec![
+                "clickstack",
+                "alert",
+                "list",
+                "svc-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ],
             None,
         ),
         (
@@ -871,8 +903,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "get",
                 "svc-1",
                 "alert-get",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -884,8 +916,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "svc-1",
                 file_flag,
                 alert_path,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -898,8 +930,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "alert-update",
                 file_flag,
                 "-",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             Some(alert_stdin.as_str()),
         ),
@@ -910,8 +942,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "delete",
                 "svc-1",
                 "alert-delete",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -921,8 +953,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "webhook",
                 "list",
                 "svc-1",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -934,8 +966,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "svc-1",
                 file_flag,
                 webhook_path,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -948,8 +980,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "hook-update",
                 file_flag,
                 "-",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             Some(webhook_stdin.as_str()),
         ),
@@ -960,8 +992,8 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
                 "delete",
                 "svc-1",
                 "hook-delete",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
         ),
@@ -1000,7 +1032,7 @@ async fn clickstack_alert_and_webhook_all_nine_routes_preserve_bodies_and_auth()
 
 #[tokio::test]
 async fn clickstack_webhook_validate_posts_full_body_and_reports_results() {
-    let route = "/v1/organizations/org-1/services/svc-1/clickstack/webhooks/validate";
+    let route = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/webhooks/validate";
     let body = serde_json::json!({
         "name":"Receiver", "service":"generic", "url":"https://example.com/hook",
         "description":"Production", "body":"{\"title\":\"{{title}}\"}",
@@ -1038,8 +1070,8 @@ async fn clickstack_webhook_validate_posts_full_body_and_reports_results() {
                 "svc-1",
                 "--file",
                 "-",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             Some(stdin.as_str()),
             json,
@@ -1082,7 +1114,8 @@ async fn clickstack_webhook_validate_posts_full_body_and_reports_results() {
 #[tokio::test]
 async fn clickstack_alert_list_filters_and_name_selector_use_display_name() {
     let mock = MockServer::start().await;
-    let alerts = "/v1/organizations/org-1/services/svc-1/clickstack/alerts";
+    let alerts =
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/alerts";
     let alert_list = serde_json::json!({
         "result":[
             {"id":"alert-1","displayName":"Checkout errors","name":"Errors hit {{value}}","tags":[]},
@@ -1152,8 +1185,8 @@ async fn clickstack_alert_list_filters_and_name_selector_use_display_name() {
             "tile",
             "--state",
             "ALERT",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
         false,
@@ -1173,8 +1206,8 @@ async fn clickstack_alert_list_filters_and_name_selector_use_display_name() {
                 "svc-1",
                 "--name",
                 name,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ],
             None,
             true,
@@ -1188,7 +1221,7 @@ async fn clickstack_alert_list_filters_and_name_selector_use_display_name() {
 #[tokio::test]
 async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it() {
     let mock = MockServer::start().await;
-    let silenced = "/v1/organizations/org-1/services/svc-1/clickstack/alerts/alert-1/silenced";
+    let silenced = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/alerts/alert-1/silenced";
     Mock::given(method("POST"))
         .and(path(silenced))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1219,8 +1252,8 @@ async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it(
             "alert-1",
             "--until",
             "2999-01-01T02:00:00+02:00",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
         true,
@@ -1242,8 +1275,8 @@ async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it(
             "alert-1",
             "--for",
             "2h",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
         false,
@@ -1268,8 +1301,8 @@ async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it(
             "unsilence",
             "svc-1",
             "alert-1",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
         true,
@@ -1304,7 +1337,8 @@ async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it(
 #[tokio::test]
 async fn clickstack_app_commands_wire_crud_and_validate() {
     let mock = MockServer::start().await;
-    let apps = "/v1/organizations/org-1/services/svc-1/clickstack/apps";
+    let apps =
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/svc-1/clickstack/apps";
     let app_json = serde_json::json!({
         "id": "app-1",
         "name": "Checkout health",
@@ -1437,7 +1471,14 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
 
     let list_out = invoke_clickstack_cli(
         &mock,
-        &["clickstack", "app", "list", "svc-1", "--org-id", "org-1"],
+        &[
+            "clickstack",
+            "app",
+            "list",
+            "svc-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
         true,
     );
@@ -1457,8 +1498,8 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
             "svc-1",
             "--file",
             "-",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         Some(create_stdin.as_str()),
         true,
@@ -1478,8 +1519,8 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
             "svc-1",
             "--file",
             "-",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         Some(invalid_validate_stdin.as_str()),
         true,
@@ -1499,8 +1540,8 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
             "svc-1",
             "--file",
             "-",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         Some(create_stdin.as_str()),
         true,
@@ -1520,8 +1561,8 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
             "svc-1",
             "--name",
             "Checkout health",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
         true,
@@ -1543,8 +1584,8 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
             "app-1",
             "--file",
             "-",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         Some(update_stdin.as_str()),
         true,
@@ -1563,8 +1604,8 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
             "delete",
             "svc-1",
             "app-1",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
         true,
