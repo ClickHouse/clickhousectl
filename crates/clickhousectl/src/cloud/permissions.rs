@@ -545,6 +545,44 @@ mod tests {
         assert!(validate_declaration(&Declaration::api("sample", &[&STALE])).is_err());
     }
 
+    /// A `--<flag> <ID_OR_NAME>` selector lists its resource for a name, so the
+    /// command declares that lookup (`--org` is covered by `Declaration::organization`).
+    #[test]
+    fn every_id_or_name_selector_declares_its_name_lookup() {
+        fn walk(command: &Command, path: &str, missing: &mut Vec<String>) {
+            if let Some(declaration) = declarations().find(|declaration| declaration.path == path) {
+                let selectors = command.get_arguments().filter(|arg| {
+                    arg.get_long() != Some("org")
+                        && arg
+                            .get_value_names()
+                            .is_some_and(|names| names.iter().any(|name| name == "ID_OR_NAME"))
+                });
+                for arg in selectors {
+                    let flag = arg.get_long().unwrap();
+                    if !declaration
+                        .conditional
+                        .iter()
+                        .any(|group| group.flag.is_some_and(|(declared, _)| declared == flag))
+                    {
+                        missing.push(format!("cloud {path} --{flag}"));
+                    }
+                }
+            }
+            for child in command.get_subcommands() {
+                let child_path = match path {
+                    "" => child.get_name().to_string(),
+                    _ => format!("{path} {}", child.get_name()),
+                };
+                walk(child, &child_path, missing);
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut missing = Vec::new();
+        walk(command.find_subcommand("cloud").unwrap(), "", &mut missing);
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
     #[test]
     fn name_lookups_read_as_a_condition_on_the_unified_flag_and_must_exist() {
         assert_eq!(CLICKHOUSE_BY_NAME.label(), "When --clickhouse is a name");
