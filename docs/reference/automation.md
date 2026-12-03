@@ -115,6 +115,7 @@ A command that waits in more than one phase (`clickhouse delete --force --wait`:
 | `postgres private-endpoint create` | `postgres private-endpoint get` | `state` | `available` | `deleting` |
 | `clickpipe start`, `resync` | `clickpipe get` | `state` | `Running`, `Completed` | `Failed`, `InternalError` |
 | `clickpipe stop` | `clickpipe get` | `state` | `Stopped`, `Paused` | `Failed`, `InternalError` |
+| `clickpipe create <source>` (`--wait` not with `--start-paused`) | `clickpipe get` | `state` | `Running`, `Completed` | `Failed`, `InternalError` |
 | `clickpipe cdc-scaling update` | `clickpipe cdc-scaling get` | `replicaCpuMillicores` | Requested value | None |
 | `clickpipe reverse-private-endpoint create` | `clickpipe reverse-private-endpoint get` | `status` | `Ready` | `Failed`, `Rejected`, `Expired` |
 

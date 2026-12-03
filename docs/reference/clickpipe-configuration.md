@@ -52,7 +52,7 @@ Database creates require at least one mapping (repeat or combine `--table-mappin
 - **Initial pause and scaling:** Kafka, Kinesis, object storage, and Pub/Sub accept `--start-paused`, repeatable JSON `--field-mapping`, and initial scaling (all three of `--replicas`, `--cpu-millicores`, and `--memory-gb` must be supplied together at create time).
 - **Post-create scaling:**
   - Streaming/object-storage pipes: `cloud clickpipe scale --clickpipe <ID_OR_NAME>` accepts any 1 to 3 of `--replicas`, `--cpu-millicores`, and `--memory-gb`.
-  - Database CDC pipes: scaling is service-wide via `cloud clickpipe cdc-scaling get|update`. `update` requires both `--cpu-millicores` and `--memory-gb` with `memory_gb == cpu_millicores / 250` (for example `2000` and `8`), returns the old allocation, and applies asynchronously (poll `cdc-scaling get`; concurrent updates conflict).
+  - Database CDC pipes: scaling is service-wide via `cloud clickpipe cdc-scaling get|update`. `update` requires both `--cpu-millicores` and `--memory-gb` with `memory_gb == cpu_millicores / 250` (for example `2000` and `8`), returns the old allocation, and applies asynchronously (poll `cdc-scaling get`, or pass `--wait` to block until it shows the requested `--cpu-millicores`; concurrent updates conflict).
 - **Database create-time choices:**
   - Postgres: snapshot workers/partitions, nullability, failover slots, and delete-on-merge are create-only; only `syncIntervalSeconds` and `pullBatchSize` can be patched later (MySQL also allows patching `useCompression`; MongoDB matches Postgres). `--replication-slot-name` requires `--replication-mode cdc_only`; PG17+ failover slots apply only when ClickPipes creates the slot.
   - Native `JSON`: `--use-json-native-format true` (create-only, ClickHouse 25.3+ with org feature) stores JSON columns as ClickHouse `JSON` for **Postgres, MySQL, and MongoDB** (non-object values wrap as `{"_value": ...}`; Postgres `json[]`/`jsonb[]` become `Array(JSON)`).
@@ -91,7 +91,7 @@ clickhousectl cloud clickpipe reverse-private-endpoint create --clickhouse <ID_O
 clickhousectl cloud clickpipe reverse-private-endpoint get --clickhouse <ID_OR_NAME> --endpoint-id <ID>
 ```
 
-- Wait for `Ready` (AWS `PendingAcceptance` requires accepting the connection in the source account). Pass `--reverse-private-endpoint-id` (repeatable) for Kafka, or use the endpoint DNS name as `--host` for Postgres/MySQL.
+- Wait for `Ready`, polling `get` or passing `--wait` to `create` (AWS `PendingAcceptance` requires accepting the connection in the source account; `--wait` keeps waiting through it, up to `--wait-timeout`, and its progress says so). Pass `--reverse-private-endpoint-id` (repeatable) for Kafka, or use the endpoint DNS name as `--host` for Postgres/MySQL.
 - Other types: `VPC_RESOURCE`, `MSK_MULTI_VPC`, and private-preview `GCP_PSC_SERVICE_ATTACHMENT` (see `reverse-private-endpoint create --help`).
 - Custom private DNS mappings (`NAME` or `NAME=TARGET_ID`; unsupported for MSK, support-enabled for AWS PrivateLink) are replaced wholesale on `update`: repeat every mapping to retain, or pass `--clear-custom-private-dns-mappings`. Inspect valid `TARGET_ID` values (resource-config ID for `VPC_RESOURCE`; AZ ID such as `use1-az1` for same-region `VPC_ENDPOINT_SERVICE`) in `get`'s `dnsTargets` and provider names in `privateDnsMappings`:
 
