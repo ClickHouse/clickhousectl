@@ -51,7 +51,7 @@ Never pin prose wording in help, README, or human output; assert codes, fields, 
 | `CHCTL_UDF_LOAD_TIMEOUT_MS` | `local udf deploy` reload window (10 s) |
 | `CHCTL_TERM_TIMEOUT_MS` | SIGTERM grace before SIGKILL on local stop (2.5 s) |
 | `CHCTL_WAIT_POLL_INTERVAL_MS` | Probe interval of every Cloud wait in `src/cloud/wait.rs` (`--wait`, `delete --force`, `udf deploy`, `udf attach --wake`; the `next` hint's `interval_seconds` for `--wait`, else 5 s); back-off after a failed probe is capped at 12 intervals (60 s) |
-| `CHCTL_WAIT_TIMEOUT_MS` | Default bound of a Cloud wait when `--wait-timeout` is not given (`--wait`, `delete --force` stop, `udf attach --wake`; 600 s); a bound given on the command line (`--wait-timeout`, `udf deploy --timeout`) is used as given |
+| `CHCTL_WAIT_TIMEOUT_MS` | Default bound of a Cloud wait when `--wait-timeout` is not given (`--wait`, `delete --force` stop, `udf attach --wake`, `udf deploy`; 600 s); a bound given on the command line (`--wait-timeout`) is used as given |
 | `CHCTL_QUERY_READINESS_TIMEOUT_MS` | Query API readiness window after key bind (120 s) |
 | `CHCTL_KEY_PROPAGATION_TIMEOUT_MS` | First-use key-bind propagation retry window (30 s) |
 | `CHCTL_UPDATE_CHECK_TIMEOUT_MS` | Background/`--version` update check (400 ms; `0` skips; users set `CLICKHOUSECTL_NO_UPDATE_CHECK=1`, see [update check](reference/automation.md#update-check)) |

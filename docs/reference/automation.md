@@ -100,7 +100,7 @@ Progress goes to stderr. In human mode: a line naming the change and its poll co
 {"event":"wait_state","resource":"clickhouse","id":"1234-...","state":"running","elapsed_seconds":41}
 ```
 
-A command that waits in more than one phase (`clickhouse delete --force --wait`: the stop, then the deletion) emits a `wait_start` per phase, under one deadline. A `wait_state` event may carry `note` when the state waits on someone else. Read the final stderr object, not the first, for the error.
+A command that waits in more than one phase (`clickhouse delete --force --wait`: the stop, then the deletion; `udf deploy`: the build, any wake, then the deployment) emits a `wait_start` per phase, under one deadline. A `wait_state` event may carry `note` when the state waits on someone else. Read the final stderr object, not the first, for the error.
 
 | Command | Polls | `field` | `until` | `fail_on` |
 | --- | --- | --- | --- | --- |
@@ -118,6 +118,8 @@ A command that waits in more than one phase (`clickhouse delete --force --wait`:
 | `clickpipe create <source>` (`--wait` not with `--start-paused`) | `clickpipe get` | `state` | `Running`, `Snapshot`, `Completed` | `Failed`, `InternalError` |
 | `clickpipe cdc-scaling update` | `clickpipe cdc-scaling get` | `replicaCpuMillicores` | Requested value | None |
 | `clickpipe reverse-private-endpoint create` | `clickpipe reverse-private-endpoint get` | `status` | `Ready` | `Failed`, `Rejected`, `Expired` |
+| `udf create`, `udf version create` | `udf get --version` (the version created) | `status` | `ready` | `error` |
+| `udf attach` | `udf attachment get` | `status` | `deployed`, `standby` | `error`, `deprovisioning` |
 
 Operations without `next` (verify manually before retrying; never blindly retry creates, resyncs, password resets, or SQL writes):
 
@@ -125,7 +127,6 @@ Operations without `next` (verify manually before retrying; never blindly retry 
 - `postgres update --ha-type` / `--standby-count`: `haType`/`standbyCount` flip immediately; check `pg_stat_replication` on the primary.
 - `postgres switchover`: no `get` field confirms completion; may wait for the maintenance window.
 - `clickhouse query` timeout: SQL may have completed; inspect state before repeating writes.
-- `udf create` / `version create` / `attach`: poll `udf get` / `attachment get` (or use `cloud udf deploy`, which waits for both).
 
 ## Management commands
 
@@ -152,7 +153,7 @@ All 31 `CloudErrorCode` values (`update` and `skills` share the generic/update c
 | `cancelled` | Operation cancelled |
 | `io` | Local file read/write or I/O failure |
 | `transport` | Network/connection failure |
-| `timeout` | HTTP or wait timeout (`--wait`, the `delete --force` stop wait, or `udf deploy --timeout`); after `--wait`, stdout holds the accepted object with `next` to keep polling |
+| `timeout` | HTTP or wait timeout (`--wait`, the `delete --force` stop wait, `udf attach --wake`, or `udf deploy`); after `--wait`, stdout holds the accepted object with `next` to keep polling |
 | `rate_limited` | HTTP 429 rate limit |
 | `http_4xx` / `http_5xx` | API 4xx or 5xx error not mapped to a specific code |
 | `sql_error` | ClickHouse or Postgres SQL execution failure |

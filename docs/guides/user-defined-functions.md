@@ -34,7 +34,7 @@ clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> -q "SELECT my_udf
 - **Selecting:** `--udf` names the function (`create` takes `--name` for the new one). `--clickhouse` takes a service ID or exact name and, when omitted, falls back to the service pinned with `cloud use`.
 
 - **Packaging:** Deterministic ZIP excluding `udf.json`, hidden files, and `__pycache__`; symlinks are rejected. Runtime `python3.11` requires `main.py` at the root. Runtime `native` uploads only the `amd64/` and `arm64/` directories (each must contain a Linux `main` binary).
-- **Timeouts and service state:** Uploads time out after 5 minutes. `--timeout` bounds each build/attach wait (default `1800`s, range `1` to `86400`); attachments finish at `deployed` or `standby`. Service state is checked before uploading: stopped services fail immediately, and idle services are woken (up to 10-minute wait) unless `--no-wake` is passed (`service_idle`, `service_stopped`, `service_not_running`). These waits, and `udf attach --wake`, ride out rate-limited (429) status checks and brief network or 5xx failures, backing off until five fail in a row.
+- **Timeouts and service state:** Uploads time out after 5 minutes. `--wait-timeout <SECONDS>` bounds the build, wake and deployment waits together, as one deadline (default 600 s); attachments finish at `deployed` or `standby`. Service state is checked before uploading: stopped services fail immediately, and idle services are woken, within that same deadline, unless `--no-wake` is passed (`service_idle`, `service_stopped`, `service_not_running`). These waits ride out rate-limited (429) status checks and brief network or 5xx failures, backing off until five fail in a row. Progress goes to stderr ([NDJSON events](../reference/automation.md#asynchronous-operations) with `--json`).
 - **Recovery and defaults:** Omitted fields use create defaults rather than inheriting the previous version. `sandboxVersion` is warned and stripped in Cloud. If the build wait times out or attach fails after build, resume with `cloud udf attach --udf <NAME> --clickhouse <ID_OR_NAME> --version <n> --wake`. JSON output contains `action` (`created` or `version_created`), `udf`, and `attachment`.
 
 ## List, detach, and remove
@@ -53,7 +53,7 @@ clickhousectl cloud udf delete --udf my_udf
 
 ## Manual steps and prebuilt ZIPs
 
-`cloud udf deploy` is the only command that waits automatically. To run steps separately, or upload a prebuilt ZIP and standalone `udf.json` (`--file -` reads stdin):
+`cloud udf deploy` always waits. The separate steps return once the request is accepted; pass `--wait` to block until the build is `ready` (`create`, `version create`) or the attachment is `deployed` or `standby` (`attach`), or poll the `next` command their `--json` output carries. `attach --wake` waits for an idle service to run before attaching, within `--wait-timeout`; with `--wait` the same deadline also covers the deployment. To run steps separately, or upload a prebuilt ZIP and standalone `udf.json` (`--file -` reads stdin):
 
 ```json
 {
@@ -76,9 +76,12 @@ clickhousectl cloud udf version create --udf my_udf
 clickhousectl cloud udf create --file udf.json --artifact source.zip
 clickhousectl cloud udf version create --udf my_udf --file udf.json --artifact source-v2.zip
 
-# Poll until ready, then attach and poll attachment
-clickhousectl cloud udf get --udf my_udf
-clickhousectl cloud udf attach --udf my_udf --clickhouse <ID_OR_NAME> --version 2 --wake
+# Or wait as part of each step
+clickhousectl cloud udf version create --udf my_udf --wait
+clickhousectl cloud udf attach --udf my_udf --clickhouse <ID_OR_NAME> --version 2 --wake --wait
+
+# Without --wait, poll the version, then the attachment
+clickhousectl cloud udf get --udf my_udf --version 2
 clickhousectl cloud udf attachment get --udf my_udf --clickhouse <ID_OR_NAME>
 ```
 
