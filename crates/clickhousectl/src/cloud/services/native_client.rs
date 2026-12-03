@@ -42,10 +42,14 @@ async fn resolve_native_endpoint(
     client: &CloudClient,
     selector: &crate::cloud::selectors::ClickHouseSelector,
 ) -> crate::cloud::client::Result<NativeEndpoint> {
+    // A missing selection is a usage error before any request.
+    let selection = selector
+        .selection(client)
+        .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let org_id = resolve_org_id(client)
         .await
         .map_err(|error| error.at_stage(FailureStage::OrgResolution))?;
-    let (_, service) = resolve_service(client, &org_id, selector)
+    let (_, service) = resolve_service(client, &org_id, selection)
         .await
         .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let service_name = or_absent(service.name.as_deref());
@@ -100,6 +104,18 @@ fn native_client_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_selected_service_is_a_usage_error_before_any_request() {
+        let server = wiremock::MockServer::start().await;
+        let client = CloudClient::for_tests(&server.uri(), None);
+        let error = resolve_native_endpoint(&client, &Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
+        assert!(error.message.contains("--clickhouse"), "{error}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 
     fn endpoint(host: &str, port: i64) -> NativeEndpoint {
         NativeEndpoint {

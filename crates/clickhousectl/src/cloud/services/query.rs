@@ -1,6 +1,6 @@
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file_bytes};
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, or_absent};
-use crate::cloud::selectors::{CLICKHOUSE, ClickHouseSelector};
+use crate::cloud::selectors::{CLICKHOUSE, ClickHouseSelector, ServiceSelection};
 use crate::cloud::services::query_key::CallerKeyBinding;
 use crate::cloud::shared::resolve_org_id;
 use crate::failure::{self, ApiFailure, FailureKind, FailureStage, ProvisioningState};
@@ -32,38 +32,36 @@ fn query_endpoint_readiness() -> QueryEndpointReadiness {
     }
 }
 
-/// The service `selector` names and its ID: a name is matched in the service list,
+/// The service `selection` names and its ID: a name is matched in the service list,
 /// so it needs no GET; an ID (from the flag or the pin) is fetched.
 pub(super) async fn resolve_service(
     client: &CloudClient,
     org_id: &str,
-    selector: &ClickHouseSelector,
+    selection: ServiceSelection,
 ) -> CloudResult<(String, Service)> {
-    if let Some(name) = selector
-        .clickhouse
-        .as_deref()
-        .filter(|value| !CLICKHOUSE.is_id(value))
-    {
-        let services = client.list_services(org_id).await?;
-        let id = CLICKHOUSE.select(
-            crate::cloud::client::Scope::Organization(org_id),
-            name,
-            services
-                .iter()
-                .map(|service| (service.name.as_deref(), service.id.as_ref())),
-        )?;
-        let service = services
-            .into_iter()
-            .find(|service| {
-                service
-                    .id
-                    .as_ref()
-                    .is_some_and(|candidate| candidate.to_string() == id)
-            })
-            .ok_or_else(|| CloudError::new("resolved service is missing from the list"))?;
-        return Ok((id, service));
-    }
-    let id = selector.resolve(client).await?;
+    let id = match selection {
+        ServiceSelection::Name(name) => {
+            let services = client.list_services(org_id).await?;
+            let id = CLICKHOUSE.select(
+                crate::cloud::client::Scope::Organization(org_id),
+                &name,
+                services
+                    .iter()
+                    .map(|service| (service.name.as_deref(), service.id.as_ref())),
+            )?;
+            let service = services
+                .into_iter()
+                .find(|service| {
+                    service
+                        .id
+                        .as_ref()
+                        .is_some_and(|candidate| candidate.to_string() == id)
+                })
+                .ok_or_else(|| CloudError::new("resolved service is missing from the list"))?;
+            return Ok((id, service));
+        }
+        ServiceSelection::Id(id) => id,
+    };
     let service = client.get_service(org_id, &id).await?;
     let id = service.id.map_or(id, |id| id.to_string());
     Ok((id, service))
@@ -332,10 +330,15 @@ pub(super) async fn service_query(
 
     let sql = read_query_sql(options.query.as_deref(), options.queries_file.as_deref())
         .map_err(|error| error.at_stage(FailureStage::SqlInput))?;
+    // A missing selection is a usage error before any request.
+    let selection = options
+        .service
+        .selection(client)
+        .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let org_id = resolve_org_id(client)
         .await
         .map_err(|error| error.at_stage(FailureStage::OrgResolution))?;
-    let (service_id, service) = resolve_service(client, &org_id, &options.service)
+    let (service_id, service) = resolve_service(client, &org_id, selection)
         .await
         .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let service_name = or_absent(service.name.as_deref());
@@ -834,6 +837,25 @@ mod tests {
             error.failure.map(|failure| failure.kind),
             Some(FailureKind::Io)
         );
+    }
+
+    #[tokio::test]
+    async fn no_selected_service_is_a_usage_error_before_any_request() {
+        let server = wiremock::MockServer::start().await;
+        let client = CloudClient::for_tests(&server.uri(), None);
+        let options = ServiceQueryOptions {
+            service: ClickHouseSelector::default(),
+            query: Some("select 1".into()),
+            queries_file: None,
+            database: None,
+            format: None,
+            json: false,
+            no_auto_enable: false,
+        };
+        let error = service_query(&client, options).await.unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        assert!(error.message.contains("--clickhouse"), "{error}");
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[test]

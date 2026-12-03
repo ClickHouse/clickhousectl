@@ -199,27 +199,51 @@ impl ServiceKind {
         Ok(id.map_or_else(|| value.to_string(), |id| id.to_string()))
     }
 
-    /// Resolve the service: the flag (an ID as is, a name in the resolved org), else
-    /// the pin when `use_pin`, else a usage error naming the flag and `cloud use`.
+    /// What is selected, without a request: the flag (an ID, else a name), else the pin
+    /// when `use_pin`, else a usage error naming the flag and `cloud use`.
+    fn selection(
+        self,
+        client: &CloudClient,
+        value: Option<&str>,
+        use_pin: bool,
+    ) -> CloudResult<ServiceSelection> {
+        if let Some(value) = value {
+            return Ok(if self.flag().is_id(value) {
+                ServiceSelection::Id(value.to_string())
+            } else {
+                ServiceSelection::Name(value.to_string())
+            });
+        }
+        if use_pin && let Some(id) = client.pinned(self.slot())? {
+            return Ok(ServiceSelection::Id(id));
+        }
+        Err(missing_service(self))
+    }
+
+    /// Resolve the service: [`Self::selection`], with a name looked up in the resolved org.
     async fn resolve(
         self,
         client: &CloudClient,
         value: Option<&str>,
         use_pin: bool,
     ) -> CloudResult<String> {
-        let flag = self.flag();
-        if let Some(value) = value {
-            if flag.is_id(value) {
-                return Ok(value.to_string());
+        match self.selection(client, value, use_pin)? {
+            ServiceSelection::Id(id) => Ok(id),
+            ServiceSelection::Name(name) => {
+                let org_id = client.resolve_organization_id().await?;
+                self.lookup(client, &org_id, &name).await
             }
-            let org_id = client.resolve_organization_id().await?;
-            return self.lookup(client, &org_id, value).await;
         }
-        if use_pin && let Some(id) = client.pinned(self.slot())? {
-            return Ok(id);
-        }
-        Err(missing_service(self))
     }
+}
+
+/// The service a selector names, known before any request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ServiceSelection {
+    /// An ID, from the flag or the `cloud use` pin.
+    Id(String),
+    /// A name from the flag, to look up in the resolved organization.
+    Name(String),
 }
 
 fn missing_service(service: ServiceKind) -> CloudError {
@@ -245,6 +269,12 @@ pub struct ClickHouseSelector {
 }
 
 impl ClickHouseSelector {
+    /// The selected ID or name without resolving a name, so a command that needs the
+    /// service record can fail on a missing selection before any request.
+    pub(crate) fn selection(&self, client: &CloudClient) -> CloudResult<ServiceSelection> {
+        ServiceKind::ClickHouse.selection(client, self.clickhouse.as_deref(), true)
+    }
+
     pub(crate) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
         ServiceKind::ClickHouse
             .resolve(client, self.clickhouse.as_deref(), true)
@@ -481,6 +511,44 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind, CloudErrorKind::Usage);
         assert!(error.message.contains("--postgres"), "{error}");
+    }
+
+    #[test]
+    fn a_selection_is_the_flag_then_the_pin_without_a_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Any request would fail: nothing listens here.
+        let api = "http://127.0.0.1:1";
+        pin(tmp.path(), api, ORG_ID);
+        pin_service(tmp.path(), api, PinSlot::Clickhouse, PINNED);
+        let client = || CloudClient::for_tests(api, None).with_pin_dir(tmp.path());
+        let selection = |value: Option<&str>, client: &CloudClient| {
+            ClickHouseSelector {
+                clickhouse: value.map(str::to_string),
+            }
+            .selection(client)
+        };
+
+        let flagged = client();
+        assert_eq!(
+            selection(Some(FLAGGED), &flagged).unwrap(),
+            ServiceSelection::Id(FLAGGED.into())
+        );
+        assert_eq!(
+            selection(Some("analytics"), &flagged).unwrap(),
+            ServiceSelection::Name("analytics".into())
+        );
+        assert!(flagged.used_pins().is_empty());
+
+        let pinned = client();
+        assert_eq!(
+            selection(None, &pinned).unwrap(),
+            ServiceSelection::Id(PINNED.into())
+        );
+        assert_eq!(pinned.used_pins(), [PinSlot::Clickhouse]);
+
+        let error = selection(None, &CloudClient::for_tests(api, None)).unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        assert!(error.message.contains("--clickhouse"), "{error}");
     }
 
     #[tokio::test]
