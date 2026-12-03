@@ -56,7 +56,7 @@ Earlier CLI versions created per-service keys (`clickhousectl-query-<service-nam
 
 ```bash
 clickhousectl cloud key list
-clickhousectl cloud key delete <key-id>
+clickhousectl cloud key delete --key <key-id>
 ```
 
 Once deleted, the next first-use bind prunes the stale endpoint binding.

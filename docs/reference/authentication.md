@@ -105,12 +105,12 @@ clickhousectl cloud org role list
 clickhousectl cloud key create --name ci-key --role-id <role-id> \
   --expires-at <future-RFC3339-time> --ip-allow '203.0.113.10/32=CI runner'
 clickhousectl cloud key list --all --json
-clickhousectl cloud key update <key-id> --state disabled
+clickhousectl cloud key update --key ci-key --state disabled
 ```
 
-- **API keys:** **Omitting `--ip-allow` on `key create` denies all network access** (use `0.0.0.0/0` only intentionally). The secret is shown once; management `id` (for `get`/`update`/`delete`/bindings) differs from authentication `keyId`/`keySecret`. `key list` is paginated (`--limit`, `--cursor`, or `--all`). On `key update`, omitted fields are preserved; `--clear-expiry`, `--clear-roles`, and `--clear-ip-allow` explicitly clear them.
-- **Members and invitations:** Manage with `cloud member list|get|update|remove`, `cloud member notification-settings list|update` (Beta), and `cloud invitation list|create|get|delete`. **`cloud member remove` is immediate with no confirmation.** Omitting member role flags preserves assignments (`--clear-roles` removes all). Member notification overrides (empty list = role defaults apply) apply atomically via flags or `--file` (`-` for stdin); `--effect inherit` removes an override.
-- **Custom roles:** `cloud org role create|update --file` (`-` for stdin; only custom roles can be updated/deleted). Root updates are partial, but supplied `actors` or `policies` replace their full list (`allowDeny`: `ALLOW`|`DENY`; SQL `roleV2`: `sql-console-readonly`|`sql-console-admin`).
+- **API keys:** **Omitting `--ip-allow` on `key create` denies all network access** (use `0.0.0.0/0` only intentionally). The secret is shown once; `get`/`update`/`delete` select a key with `--key`, which takes its management `id` or exact name (the management `id`, also used for bindings, differs from authentication `keyId`/`keySecret`). `key list` is paginated (`--limit`, `--cursor`, or `--all`). On `key update`, omitted fields are preserved; `--clear-expiry`, `--clear-roles`, and `--clear-ip-allow` explicitly clear them.
+- **Members and invitations:** Manage with `cloud member list|get|update|remove`, `cloud member notification-settings list|update` (Beta), and `cloud invitation list|create|get|delete`. Select a member with `--user-id` or `--email`, and an invitation with `--invitation-id` or `--email` (exact stored address; display names are not selectors). **`cloud member remove` is immediate with no confirmation.** Omitting member role flags preserves assignments (`--clear-roles` removes all). Member notification overrides (empty list = role defaults apply) apply atomically via flags or `--file` (`-` for stdin); `--effect inherit` removes an override.
+- **Custom roles:** `cloud org role get|update|delete` select a role with `--role` (ID or exact name). `cloud org role create|update --file` (`-` for stdin; only custom roles can be updated/deleted). Root updates are partial, but supplied `actors` or `policies` replace their full list (`allowDeny`: `ALLOW`|`DENY`; SQL `roleV2`: `sql-console-readonly`|`sql-console-admin`).
 
 For organization quotas, billing, notifications, activity logs, preview features, and BYOC infrastructure, see [Organization, BYOC, and activity](organization.md).
 
