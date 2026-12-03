@@ -4,7 +4,13 @@
 
 Keep a domain's clap definitions, `PERMISSIONS`, dispatch, `CloudClient` wrappers, request builders, handlers, and tests in `src/cloud/<domain>.rs`, or `src/cloud/<domain>/` for large domains (`mod.rs` for `PERMISSIONS`/`run()`/re-exports, `cli.rs` for command enums and shared args, `client.rs` for `CloudClient` wrappers, one file per command family; source-specific arg structs may sit with their builders as in `src/cloud/clickpipes/sources/<kind>.rs`). Match `src/cloud/services/`, `src/cloud/postgres/`, `src/cloud/organizations/`, or `src/cloud/clickpipes/`. Handlers call `CloudClient` wrappers, never `client.api()` directly (see root `AGENTS.md` for the sole `run_service_query{,_bearer}` exception).
 
-1. **Definition:** Add the variant and args struct to the domain's command enum. For a new command group, also:
+1. **Definition:** Add the variant and args struct to the domain's command enum. Cloud commands take no positionals (`no_cloud_command_takes_a_positional_argument` enforces it); select every existing resource with a flag from `src/cloud/selectors.rs`:
+   - Parent service: flatten `ClickHouseSelector` / `PostgresSelector` (the flag, else the `cloud use` pin). Destructive or disruptive commands (delete, stop, restart, reset-password, singleton deletes) flatten `ExplicitClickHouseSelector` / `ExplicitPostgresSelector` instead: the flag is required and the pin ignored. Put the selectors first among the command's flags, parent before child.
+   - Named child: a required `--<resource>` with `value_name = "ID_OR_NAME"` and `NonEmptyStringValueParser`, resolved through a `ResourceFlag` const (`ResourceFlag::new("<flag>", ResourceKind::<Kind>, IdPattern::UUID)`, or `IdPattern::new` for another ID shape) with `ResourceFlag::resolve` and a list call that returns every page. Help: "<Thing> ID or exact name (from `cloud <thing> list`)".
+   - ID-only child: `--<resource>-id <ID>`; natural key (no separate ID): a plain flag such as `--setting <NAME>`. Add the flag to `SELECTOR_FLAGS` in `src/cloud/cli.rs` tests so the empty-value check covers it.
+   - `--name` only names a new resource; `--new-name` renames. Never reuse `--name` as a selector.
+
+   For a new command group, also:
    - Create `src/cloud/<domain>.rs` (or `src/cloud/<domain>/mod.rs`) and privately re-export its enum in `src/cloud/cli.rs`.
    - Add arms to `CloudCommands::is_write_command()` (`src/cloud/cli.rs`) and `dispatch()` (`src/cloud/mod.rs`).
    - Register the domain's `PERMISSIONS` slice in `src/cloud/permissions.rs`.
@@ -14,13 +20,13 @@ Keep a domain's clap definitions, `PERMISSIONS`, dispatch, `CloudClient` wrapper
 
    ```rust
    Permission::api("clickhouse delete", &[&op::INSTANCE_DELETE]).when(&[
-       Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+       CLICKHOUSE_BY_NAME,
        Conditional::flag("force", &[&op::INSTANCE_GET, &op::INSTANCE_STATE_UPDATE]),
        Conditional::new("Diagnosing a rejected delete", &[&op::INSTANCE_GET]),
    ])
    ```
 
-   - A flag selector from `src/cloud/selectors.rs` (`--clickhouse`, `--postgres`, `--<resource> <ID_OR_NAME>`) lists only when given a name: declare it with `CLICKHOUSE_BY_NAME` / `POSTGRES_BY_NAME` or `Conditional::name_lookup("<flag>", &[&op::<LIST>])`. New commands select resources with these flags, never positionals.
+   - A flag selector from `src/cloud/selectors.rs` (`--clickhouse`, `--postgres`, `--<resource> <ID_OR_NAME>`) lists only when given a name: declare it with `CLICKHOUSE_BY_NAME` / `POSTGRES_BY_NAME` or `Conditional::name_lookup("<flag>", &[&op::<LIST>])` (`every_id_or_name_selector_declares_its_name_lookup` enforces it). An `--email` selector always lists: use `Conditional::flag("email", ...)`.
    - `Permission::api` includes org discovery; add `.unscoped()` only if the handler never resolves an org.
    - Use `Permission::non_api(path, purpose)` when no API is called; add `.authorization(...)` for extra SQL/other auth; use `.oauth_only(...)` when API keys are refused before any call (hides `API key` lines in help).
    - Runnable parent commands (e.g., `org prometheus`) need their own entry.

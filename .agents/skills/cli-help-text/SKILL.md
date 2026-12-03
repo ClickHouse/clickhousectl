@@ -38,11 +38,12 @@ No `long_about`, `before_help`, `after_long_help`, or other `after_help` headers
 - Put cross-flag constraints on the restricted flag ("Only with `--replication-mode cdc_only`"). Add a second doc paragraph (<= 3 lines) only for constraints the name and type cannot convey.
 - Prefer `value_enum` over prose lists of allowed strings.
 - Keep shared flags (`--org`, `--api-key`, `--api-secret`, `--url`, `--json`, `--debug`) worded identically everywhere (pinned by test).
-- Cloud commands take no positionals: select resources with flags (`--clickhouse <ID_OR_NAME>`, `--<resource> <ID_OR_NAME>`, or ID-only `--<resource>-id <ID>`) from `src/cloud/selectors.rs`. Domains not yet migrated are listed in `POSITIONALS_NOT_YET_MIGRATED` (`src/cloud/cli.rs`, #1510). Compatibility aliases stay hidden.
+- Cloud commands take no positionals: select resources with flags (`--clickhouse <ID_OR_NAME>`, `--<resource> <ID_OR_NAME>`, or ID-only `--<resource>-id <ID>`) from `src/cloud/selectors.rs`. Word a child selector "<Thing> ID or exact name (from `cloud <thing> list`)"; the flattened service selectors supply their own help. Compatibility aliases stay hidden.
+- In help, hints and docs, a placeholder is the flag's value name: `--clickhouse <ID_OR_NAME>`, `--backup-id <ID>`, `--udf <NAME>`. A generated hint that knows the resolved ID prints the ID. Quote full command paths (`cloud clickhouse get ...`) or paths relative to the command or `cloud`; `commands_quoted_in_help_parse` (`src/cli.rs`) re-parses every quoted command.
 
 ## Option order
 
-- Command-specific flags first (display ranks < 900).
+- Command-specific flags first (display ranks < 900), led by the resource selectors, parent service before child.
 - Shared block last, in exact order: `--org`, `--api-key`, `--api-secret`, `--url`, `--json`, `--debug` using `help_order` ranks `900..=905` from `src/cli.rs` (clap puts `--help` at 999). Set ranks at every declaration, including local `--json`, so inherited flags keep the block contiguous.
 - Both local clients (`local client`, `local postgres client`) keep common options ordered: `name` (positional), `host`, `port`, `version`, `query`, `queries-file`.
 - Preserve release-only `--url` hiding.
