@@ -3,7 +3,9 @@
 //! Role discovery uses `clickhouse_cloud_api`; the unmodeled handshake endpoints
 //! use raw `reqwest` with [`CloudClient::request_auth`].
 
-use crate::cloud::client::{CloudClient, CloudError, RequestAuth, Result as CloudResult};
+use crate::cloud::client::{
+    CloudClient, CloudError, CloudErrorKind, RequestAuth, Result as CloudResult,
+};
 use crate::cloud::credentials;
 use crate::cloud::grant::{AccessGrant, GrantPolicy, GrantedRole};
 use crate::cloud::permissions::Declaration as Permission;
@@ -396,7 +398,10 @@ async fn roles(
         super::print_client_diagnostics(&client);
     }
     let org_id = client.resolve_access_organization_id(org).await?;
-    let roles = client.list_assignable_roles(&org_id).await?;
+    let roles = match client.list_assignable_roles(&org_id).await {
+        Ok(roles) => roles,
+        Err(error) => return Err(client.explain_pinned_org_error(error).await),
+    };
     match (args.policies, json) {
         (true, true) => println!("{}", serde_json::to_string_pretty(&roles)?),
         (true, false) => print_assignable_roles(&org_id, &roles),
@@ -682,7 +687,7 @@ async fn request(
         key_name: args.key_name.as_deref(),
         purpose: args.purpose.as_deref(),
     };
-    let created: CreateAccessRequestResponse = operation(
+    let filed: Result<CreateAccessRequestResponse, _> = operation(
         OPERATION_TIMEOUT,
         send_json(
             http.post(&file_url),
@@ -693,10 +698,19 @@ async fn request(
             AUTH_STATUSES,
         ),
     )
-    .await
-    .map_err(|error| {
-        error.into_cloud("file access request timed out; the request may have been filed")
-    })?;
+    .await;
+    let created = match filed {
+        Ok(created) => created,
+        // The handshake error carries no status, so any refusal checks the pin.
+        Err(OperationError::Failed(error)) if error.kind == CloudErrorKind::Generic => {
+            return Err(client.explain_if_org_pin_is_stale(error).await);
+        }
+        Err(error) => {
+            return Err(
+                error.into_cloud("file access request timed out; the request may have been filed")
+            );
+        }
+    };
     let approval_timeout = Duration::from_secs(u64::from(args.timeout_seconds));
     let pending = PendingApproval::with_timeout(&created, approval_timeout)?;
     if pending.requested_role_ids.as_slice() != requested_role_ids.as_deref().unwrap_or_default() {
@@ -1651,7 +1665,6 @@ mod tests {
 
     #[tokio::test]
     async fn access_organization_is_the_flag_then_the_pin_and_is_never_guessed() {
-        use crate::cloud::client::CloudErrorKind;
         use crate::cloud::context::PinSlot;
         use wiremock::{Mock, MockServer, ResponseTemplate};
         const ONLY: &str = "00000000-0000-0000-0000-0000000000a1";

@@ -1108,6 +1108,61 @@ async fn access_roles_discovery_gives_up_within_the_operation_bound() {
 }
 
 #[tokio::test]
+async fn a_refusal_under_a_stale_org_pin_names_the_pin_for_roles_and_request() {
+    const PINNED: &str = "11111111-2222-3333-4444-555555555555";
+    const MEMBER: &str = "22222222-2222-3333-4444-555555555555";
+    for (subcommand, stale) in [
+        ("roles", true),
+        ("roles", false),
+        ("request", true),
+        ("request", false),
+    ] {
+        let server = MockServer::start().await;
+        // The refused call, then the membership list that shows whether the pin is stale.
+        let refused = ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "status": 403, "error": "FORBIDDEN"
+        }));
+        let call = if subcommand == "roles" {
+            Mock::given(method("GET")).and(path(format!("/v1/organizations/{PINNED}/roles")))
+        } else {
+            Mock::given(method("POST")).and(path(format!(
+                "/v1/organizations/{PINNED}/accessRequests/authorizationCode"
+            )))
+        };
+        call.respond_with(refused).expect(1).mount(&server).await;
+        let member = if stale { MEMBER } else { PINNED };
+        Mock::given(method("GET"))
+            .and(path("/v1/organizations"))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"result": [{"id": member, "name": "Member org"}]}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = access_credentials(dir.path());
+        write_oauth_tokens(&tokens, &server.uri());
+        pin_org(dir.path(), &server.uri(), PINNED);
+        let mut command = if subcommand == "roles" {
+            access_roles_command(dir.path(), true)
+        } else {
+            access_command(dir.path())
+        };
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{subcommand}: {stderr}");
+        assert_access_output_has_no_credentials(&output);
+        assert_eq!(
+            stderr.contains("cloud use --clear"),
+            stale,
+            "{subcommand}: {stderr}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn access_request_uses_oauth_for_discovery_and_filing_with_saved_or_explicit_url() {
     for explicit_url in [false, true] {
         let selected = MockServer::start().await;
@@ -1335,7 +1390,8 @@ async fn access_organization_is_selected_explicitly_and_a_name_reads_every_membe
         "missing-result",
         "missing-id",
     ];
-    for scenario in ["unselected", "pinned", "explicit"]
+    // The pin as a selection: `a_refusal_under_a_stale_org_pin_names_the_pin_for_roles_and_request`.
+    for scenario in ["unselected", "explicit"]
         .into_iter()
         .chain(paged_scenarios)
     {
@@ -1380,11 +1436,10 @@ async fn access_organization_is_selected_explicitly_and_a_name_reads_every_membe
                 .mount(&server)
                 .await;
         }
-        let files = ["pinned", "named", "explicit"].contains(&scenario);
-        let selected = if scenario == "pinned" { ONE } else { TWO };
+        let files = ["named", "explicit"].contains(&scenario);
         Mock::given(method("POST"))
             .and(path(format!(
-                "/v1/organizations/{selected}/accessRequests/authorizationCode"
+                "/v1/organizations/{TWO}/accessRequests/authorizationCode"
             )))
             .and(header("authorization", "Bearer test-bearer-token"))
             .respond_with(ResponseTemplate::new(403))
@@ -1397,9 +1452,6 @@ async fn access_organization_is_selected_explicitly_and_a_name_reads_every_membe
         let mut command = access_command(dir.path());
         match scenario {
             "unselected" => {}
-            "pinned" => {
-                pin_org(dir.path(), &server.uri(), ONE);
-            }
             "explicit" => {
                 command.args(["--org", TWO]);
             }

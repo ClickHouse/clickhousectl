@@ -727,22 +727,28 @@ impl CloudClient {
         used.then(|| pins.get(slot).map(|id| (id, pins))).flatten()
     }
 
-    /// If `error` is a 403/404 under a pinned org, confirm via `list_organizations` whether
-    /// the pin is stale and annotate it; keep `error` unchanged if still listed or listing fails.
+    /// If `error` is a 400/403/404 under a pinned org, annotate it when the pin is stale
+    /// ([`Self::explain_if_org_pin_is_stale`]); any other error is returned unchanged.
     pub(super) async fn explain_pinned_org_error(&self, error: CloudError) -> CloudError {
+        let refused = matches!(
+            error.failure.and_then(|failure| failure.http_status),
+            Some(400 | 403 | 404)
+        );
+        if refused {
+            self.explain_if_org_pin_is_stale(error).await
+        } else {
+            error
+        }
+    }
+
+    /// If this run took the org from the pin, confirm via `list_organizations` whether the
+    /// pin is stale and annotate `error`; keep it unchanged if still listed or listing fails.
+    /// For a failure whose status the caller cannot see; else [`Self::explain_pinned_org_error`].
+    pub(super) async fn explain_if_org_pin_is_stale(&self, error: CloudError) -> CloudError {
         use crate::cloud::context::PinSlot;
         let Some((pinned, pins)) = self.used_pin(PinSlot::Org) else {
             return error;
         };
-        let refused = |failure: Option<ApiFailure>| {
-            matches!(
-                failure.and_then(|failure| failure.http_status),
-                Some(400 | 403 | 404)
-            )
-        };
-        if !refused(error.failure) {
-            return error;
-        }
         let Ok(organizations) = self.list_organizations().await else {
             return error;
         };
