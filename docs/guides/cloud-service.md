@@ -140,7 +140,7 @@ clickhousectl cloud clickhouse delete --clickhouse <ID_OR_NAME>
 - `start`, `wake` (for idle services), and `stop` return when accepted; poll `get` for the target state.
 - **Deletion permanently removes the service and its data.** Services must be stopped first unless `--force` is passed.
 - `delete`, `stop` and `reset-password` require `--clickhouse` and ignore the `cloud use` pin ([full list](../reference/authentication.md#select-an-organization-and-services)).
-- `delete --force` stops a running service and waits up to 10 minutes before deleting; if the wait times out or the service enters `failed`/`softdeleted`, nothing is deleted (check `get` and rerun).
+- `delete --force` stops a running service and waits up to 10 minutes before deleting; if the wait times out or the service enters `failed`/`softdeleted`, nothing is deleted (check `get` and rerun). A rate-limited (429) status check, or a brief run of network or 5xx failures, backs off and keeps waiting; five such failures in a row end the wait.
 - If an earlier CLI version stored a legacy per-service Query API key locally, deletion removes the local record and prints the `cloud key delete` command to remove the key from the organization. See [Query API keys from earlier versions](../reference/query-api.md#keys-stored-by-earlier-versions).
 
 ### Deletion protection

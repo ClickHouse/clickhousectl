@@ -3,8 +3,6 @@
 //! Every retry loop (Cloud waits, Query API readiness, key propagation,
 //! artifact downloads) takes its delays from [`Backoff`], so doubling, the cap,
 //! jitter and the deadline clamp are written once.
-// Jitter and reset arrive with the Cloud wait loop.
-#![allow(dead_code)]
 
 use std::time::Duration;
 use tokio::time::Instant;
