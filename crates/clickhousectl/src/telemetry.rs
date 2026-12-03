@@ -2245,6 +2245,7 @@ mod tests {
             "--json",
             "clickhouse",
             "get",
+            "--clickhouse",
             "SECRET-SERVICE-ID",
             "--org",
             "SECRET-ORG",
@@ -2253,6 +2254,8 @@ mod tests {
         ]);
         assert_eq!(inv.command, "cloud clickhouse get");
         assert_eq!(inv.outcome, Some(Outcome::UnknownArgument));
+        // The walk consumed both selector values and stopped only at `--wat`.
+        assert_eq!(inv.flags, ["clickhouse", "json", "org"]);
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
         assert!(!json.contains("SECRET"), "payload leaked a value: {json}");
     }
