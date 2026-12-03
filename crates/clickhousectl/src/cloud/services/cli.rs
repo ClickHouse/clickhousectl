@@ -256,8 +256,8 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Resumes a stopped service; an idle service wakes on its own when queried.
-  Returns once the start is accepted: pass --wait, or poll `next` until `running`.")]
-    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is running (progress on stderr)")))]
+  Returns once the start is accepted: pass --wait, or poll `next` until `running` or `idle`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is running or idle (progress on stderr)")))]
     Start {
         #[command(flatten)]
         service: ClickHouseSelector,

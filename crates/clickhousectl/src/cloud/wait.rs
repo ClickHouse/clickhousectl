@@ -70,8 +70,10 @@
 //!    strings, booleans, or the value just requested), `fail_on` values, and
 //!    `until_error_code` (a probe failing with that code is done; `until` may be
 //!    empty). [`Completion::require_change`] guards against an `until` value
-//!    visible before the change starts; [`Completion::note`] says that a
-//!    pending state waits on a person.
+//!    visible before the change starts; [`Completion::accepted_while_failed`]
+//!    keeps a failure state the request was accepted in pending until another
+//!    value is seen; [`Completion::note`] says that a pending state waits on a
+//!    person.
 //! 5. **Several phases, one deadline.** Every wait a [`Waiter`] runs shares
 //!    [`Waiter::deadline`], started by the first one. A phase that is not a
 //!    single field (a composite) calls [`wait_for`] with that deadline, its own
@@ -391,9 +393,11 @@ impl Waiter {
             probe,
             notes,
             require_change,
+            accepted_while_failed,
         } = completion;
         let spec = Spec::of(&next, &notes);
-        let guard = Guard::new(require_change, accepted.clone(), &spec);
+        let guard = Guard::new(require_change, accepted.clone(), &spec)
+            .excusing_accepted_failure(accepted_while_failed);
         let mut progress = self.progress(&subject, &next);
         if let Some(accepted) = &accepted {
             progress.state(&state_label(accepted), spec.note(accepted));
@@ -461,6 +465,7 @@ pub(crate) struct Completion<F> {
     probe: F,
     notes: Vec<(Value, &'static str)>,
     require_change: bool,
+    accepted_while_failed: bool,
 }
 
 impl<F> Completion<F> {
@@ -471,6 +476,7 @@ impl<F> Completion<F> {
             probe,
             notes: Vec::new(),
             require_change: false,
+            accepted_while_failed: false,
         }
     }
 
@@ -497,6 +503,19 @@ impl<F> Completion<F> {
     )]
     pub(crate) fn require_change(mut self) -> Self {
         self.require_change = true;
+        self
+    }
+
+    /// A `fail_on` value equal to the accepted response's is pending, not
+    /// failed, until a different value has been seen: for a request accepted
+    /// while the resource is already failed (`clickpipe start` on a `Failed`
+    /// pipe), whose response still shows the old state.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "first used by PR 5 (ClickPipes)")
+    )]
+    pub(crate) fn accepted_while_failed(mut self) -> Self {
+        self.accepted_while_failed = true;
         self
     }
 }
@@ -540,7 +559,7 @@ impl<'a> Spec<'a> {
     /// (including an absent field) pending.
     fn classify(&self, state: &Value, guard: &Guard) -> Outcome {
         let label = state_label(state);
-        if self.fail_on.contains(state) {
+        if self.fail_on.contains(state) && !guard.excuses(state) {
             return Outcome::Failed(
                 format!("{} is {label}", self.field),
                 CloudErrorCode::OperationFailed,
@@ -557,11 +576,15 @@ impl<'a> Spec<'a> {
     }
 }
 
-/// The first-probe race guard of [`Completion::require_change`].
+/// The first-probe race guards of [`Completion::require_change`] and
+/// [`Completion::accepted_while_failed`].
 struct Guard {
     /// The accepted response's value, when it had one.
     accepted: Option<Value>,
     armed: Cell<bool>,
+    /// The accepted value is excused from `fail_on`: set by
+    /// [`Completion::accepted_while_failed`], cleared by any other value.
+    excused: Cell<bool>,
 }
 
 impl Guard {
@@ -570,7 +593,18 @@ impl Guard {
         Self {
             accepted,
             armed: Cell::new(armed),
+            excused: Cell::new(false),
         }
+    }
+
+    fn excusing_accepted_failure(self, accepted_while_failed: bool) -> Self {
+        self.excused
+            .set(accepted_while_failed && self.accepted.is_some());
+        self
+    }
+
+    fn excuses(&self, state: &Value) -> bool {
+        self.excused.get() && self.accepted.as_ref() == Some(state)
     }
 
     fn admits(&self, state: &Value) -> bool {
@@ -584,6 +618,9 @@ impl Guard {
     fn saw(&self, state: &Value, spec: &Spec) {
         if spec.pending(state) {
             self.armed.set(true);
+        }
+        if self.accepted.as_ref() != Some(state) {
+            self.excused.set(false);
         }
     }
 }
@@ -1640,6 +1677,61 @@ mod tests {
         // A failure fails whatever the guard says.
         let guard = Guard::new(true, Some("Running".into()), &spec);
         assert_eq!(classify_all(&spec, &guard, &["Failed".into()]), ["failed"]);
+    }
+
+    #[test]
+    fn accepted_while_failed_excuses_the_accepted_failure_until_it_changes() {
+        let completion =
+            Completion::new(subject(), next(&["Running".into()], &["Failed".into()]), ())
+                .accepted_while_failed();
+        let spec = spec_of(&completion);
+        let accepted_failed = || {
+            Guard::new(false, Some("Failed".into()), &spec)
+                .excusing_accepted_failure(completion.accepted_while_failed)
+        };
+
+        // Accepted while Failed: Failed is pending until the pipe moves.
+        assert_eq!(
+            classify_all(
+                &spec,
+                &accepted_failed(),
+                &["Failed".into(), "Running".into()]
+            ),
+            ["pending", "done"]
+        );
+        // Once another value is seen, Failed fails again.
+        assert_eq!(
+            classify_all(
+                &spec,
+                &accepted_failed(),
+                &["Failed".into(), "Starting".into(), "Failed".into()]
+            ),
+            ["pending", "pending", "failed"]
+        );
+        // Accepted in a pending state: Failed fails at once.
+        let guard = Guard::new(false, Some("Starting".into()), &spec)
+            .excusing_accepted_failure(completion.accepted_while_failed);
+        assert_eq!(classify_all(&spec, &guard, &["Failed".into()]), ["failed"]);
+
+        // Without the opt-in an accepted failure still fails (`create`).
+        let guard =
+            Guard::new(false, Some("Failed".into()), &spec).excusing_accepted_failure(false);
+        assert_eq!(classify_all(&spec, &guard, &["Failed".into()]), ["failed"]);
+    }
+
+    #[test]
+    fn accepted_while_failed_combines_with_require_change() {
+        let until: [Value; 2] = ["Running".into(), "Completed".into()];
+        let completion = Completion::new(subject(), next(&until, &["Failed".into()]), ())
+            .require_change()
+            .accepted_while_failed();
+        let spec = spec_of(&completion);
+        let guard = Guard::new(true, Some("Failed".into()), &spec)
+            .excusing_accepted_failure(completion.accepted_while_failed);
+        assert_eq!(
+            classify_all(&spec, &guard, &["Failed".into(), "Running".into()]),
+            ["pending", "done"]
+        );
     }
 
     #[test]

@@ -711,9 +711,12 @@ fn service_next(org_id: &str, service_id: &str, operation: ServiceOperation) -> 
     )
     .every(5);
     match operation {
-        ServiceOperation::Create | ServiceOperation::Start | ServiceOperation::Wake => {
-            poll.until(&[Running]).fail_on(&[Failed])
+        // `degraded` is a resting state, not a step on the way to `running`.
+        ServiceOperation::Create | ServiceOperation::Wake => {
+            poll.until(&[Running]).fail_on(&[Failed, Degraded])
         }
+        // Starting an idle service leaves it idle: it wakes on connection.
+        ServiceOperation::Start => poll.until(&[Running, Idle]).fail_on(&[Failed, Degraded]),
         ServiceOperation::Stop => poll.until(&[Stopped, Idle]).fail_on(&[Failed, Terminated]),
         ServiceOperation::Delete => poll
             .until(&[Terminated, Softdeleted])
@@ -1490,13 +1493,24 @@ mod tests {
     fn service_next_names_the_states_that_end_each_operation() {
         let create = service_next("org-1", "svc-1", ServiceOperation::Create);
         assert_eq!(create.until, [serde_json::json!("running")]);
-        assert_eq!(create.fail_on, [serde_json::json!("failed")]);
+        assert_eq!(
+            create.fail_on,
+            [serde_json::json!("failed"), serde_json::json!("degraded")]
+        );
         assert_eq!(create.until_error_code, None);
 
+        let wake = service_next("org-1", "svc-1", ServiceOperation::Wake);
         assert_eq!(
-            service_next("org-1", "svc-1", ServiceOperation::Wake),
-            service_next("org-1", "svc-1", ServiceOperation::Start)
+            (&wake.until, &wake.fail_on),
+            (&create.until, &create.fail_on)
         );
+
+        let start = service_next("org-1", "svc-1", ServiceOperation::Start);
+        assert_eq!(
+            start.until,
+            [serde_json::json!("running"), serde_json::json!("idle")]
+        );
+        assert_eq!(start.fail_on, create.fail_on);
 
         let delete = service_next("org-1", "svc-1", ServiceOperation::Delete);
         assert_eq!(

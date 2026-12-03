@@ -219,7 +219,7 @@ async fn service_scale_sends_the_builder_body_to_the_replica_scaling_route() {
 #[tokio::test]
 async fn service_start_and_stop_preserve_json_responses_and_name_the_poll() {
     for (command, returned_state, until) in [
-        ("start", "running", serde_json::json!(["running"])),
+        ("start", "running", serde_json::json!(["running", "idle"])),
         ("stop", "stopped", serde_json::json!(["stopped", "idle"])),
     ] {
         let mock = MockServer::start().await;
@@ -3456,7 +3456,7 @@ async fn a_failed_wait_prints_the_accepted_service_with_next_then_exits_1() {
             "{state}: the accepted service"
         );
         let next = next.expect("the caller can keep polling");
-        assert_eq!(next["until"], serde_json::json!(["running"]));
+        assert_eq!(next["until"], serde_json::json!(["running", "idle"]));
         let (events, error) = wait_events_and_error(&output.stderr);
         assert_eq!(events[0]["event"], "wait_start", "{state}");
         let error = error.expect("the wait's error follows the progress");

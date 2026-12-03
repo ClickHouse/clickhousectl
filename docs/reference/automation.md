@@ -95,7 +95,7 @@ The change has been made once a wait starts, so its result (which may hold a one
 Progress goes to stderr. In human mode: a line naming the change and its poll command, then one `state:` line per state change. In JSON mode: one JSON object per line (NDJSON), before any final error object:
 
 ```json
-{"event":"wait_start","resource":"clickhouse","id":"1234-...","operation":"start","timeout_seconds":600,"next":{"command":"...","field":"state","until":["running"],"fail_on":["failed"],"interval_seconds":5}}
+{"event":"wait_start","resource":"clickhouse","id":"1234-...","operation":"start","timeout_seconds":600,"next":{"command":"...","field":"state","until":["running","idle"],"fail_on":["failed","degraded"],"interval_seconds":5}}
 {"event":"wait_state","resource":"clickhouse","id":"1234-...","state":"starting","elapsed_seconds":5}
 {"event":"wait_state","resource":"clickhouse","id":"1234-...","state":"running","elapsed_seconds":41}
 ```
@@ -104,7 +104,8 @@ A command that waits in more than one phase (`clickhouse delete --force --wait`:
 
 | Command | Polls | `field` | `until` | `fail_on` |
 | --- | --- | --- | --- | --- |
-| `clickhouse create`, `start`, `wake` | `clickhouse get` | `state` | `running` | `failed` |
+| `clickhouse create`, `wake` | `clickhouse get` | `state` | `running` | `failed`, `degraded` |
+| `clickhouse start` | `clickhouse get` | `state` | `running`, `idle` (starting an idle service leaves it idle) | `failed`, `degraded` |
 | `clickhouse stop` | `clickhouse get` | `state` | `stopped`, `idle` | `failed`, `terminated` |
 | `clickhouse delete` | `clickhouse get` | `state` | `terminated`, `softdeleted` (or `resource_not_found`) | `failed` |
 | `postgres create`, `restore`, `read-replica create` | `postgres get` | `state` | `running` | `deleting` |
