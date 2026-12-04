@@ -67,6 +67,7 @@ pub fn finish(exit_code: i32) {
 
 /// Flush the log entry before `exec()` replaces the process image (`main`'s
 /// exit is unreachable, so `exit_code` is recorded as `null`).
+#[cfg(unix)]
 pub fn finish_before_exec() {
     write_once("exec", None);
 }

@@ -696,7 +696,7 @@ async fn kinesis_auth_conflicts_are_secret_free_usage_errors_before_credentials_
     ];
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
-        .env("HOME", home.path())
+        .isolated_home(home.path())
         .env("DO_NOT_TRACK", "1")
         .current_dir(home.path())
         .args(["cloud", "--url", &mock.uri(), "--json"])
@@ -736,7 +736,7 @@ async fn columns_from_file_errors_win_over_missing_credentials() {
         command
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", project.path())
+            .isolated_home(project.path())
             .current_dir(project.path())
             .args(["cloud", "--url", &mock.uri()])
             .args(kinesis_auth_args(
@@ -1923,7 +1923,7 @@ fn invoke_cli_with_piped_stdin(
     let mut child = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", &home)
+        .isolated_home(&home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(dir.path())
@@ -2181,7 +2181,7 @@ async fn clickpipe_cdc_scaling_get_supports_oauth_and_preserves_sparse_json() {
     command.isolated_env();
     let output = command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -2882,7 +2882,7 @@ async fn kinesis_protobuf_empty_stdin_is_a_usage_error_and_missing_file_stays_io
         command
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", project.path())
+            .isolated_home(project.path())
             .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
             .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
             .current_dir(project.path())
@@ -3070,7 +3070,7 @@ fn invoke_wait(mock: &MockServer, args: &[&str]) -> std::process::Output {
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path())
+        .isolated_home(dir.path())
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .env("CHCTL_WAIT_POLL_INTERVAL_MS", "20")

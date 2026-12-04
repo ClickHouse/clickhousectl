@@ -2,6 +2,8 @@
 //! Uses `support/fake_clickhouse.rs` to fork a real watchdog/server pair for native process discovery;
 //! global listings are filtered by project to isolate parallel test fixtures.
 
+#![cfg(unix)]
+
 #[path = "support/fake_clickhouse.rs"]
 mod fake_clickhouse;
 

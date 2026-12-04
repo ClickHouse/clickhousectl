@@ -1,4 +1,7 @@
 //! CLI-owned output and native-client handoffs under a closed stdout reader.
+
+#![cfg(unix)]
+
 use std::process::{Command, Output};
 
 fn command(home: &std::path::Path, args: &[&str]) -> Command {

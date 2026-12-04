@@ -45,6 +45,13 @@ TARGETS = (
     ),
 )
 
+# Windows release archives may appear alongside the Unix tarballs in SHA256SUMS;
+# wheels currently repackage only the Unix targets, while rejecting any other entry.
+OPTIONAL_WINDOWS_TARGETS = (
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-msvc",
+)
+
 
 class PackageError(Exception):
     pass
@@ -147,7 +154,7 @@ def read_metadata(root: Path, version: str) -> str:
 
 
 def read_checksums(assets_dir: Path, tag: str) -> dict[str, str]:
-    """Parse and validate SHA256SUMS for the four expected release archives."""
+    """Parse and validate SHA256SUMS for the four expected Unix archives (plus optional Windows zips)."""
     raw = _read_regular_file(assets_dir / "SHA256SUMS", MAX_TEXT).decode("ascii")
     checksums: dict[str, str] = {}
     for line in raw.splitlines():
@@ -157,10 +164,17 @@ def read_checksums(assets_dir: Path, tag: str) -> dict[str, str]:
         _require(filename not in checksums, f"duplicate SHA256SUMS entry: {filename}")
         checksums[filename] = digest
 
-    expected = {f"clickhousectl-{target}-{tag}.tar.gz" for target, _ in TARGETS}
+    required = {f"clickhousectl-{target}-{tag}.tar.gz" for target, _ in TARGETS}
+    allowed_extra = {
+        f"clickhousectl-{target}-{tag}.zip" for target in OPTIONAL_WINDOWS_TARGETS
+    }
+    present = set(checksums)
+    missing = required - present
+    unexpected = present - (required | allowed_extra)
     _require(
-        set(checksums) == expected,
-        f"SHA256SUMS archive set mismatch: got {sorted(checksums)}, expected {sorted(expected)}",
+        not missing and not unexpected,
+        f"SHA256SUMS archive set mismatch: got {sorted(checksums)}, "
+        f"missing {sorted(missing)}, unexpected {sorted(unexpected)}",
     )
     return checksums
 

@@ -3,9 +3,11 @@
 
 #![cfg(feature = "telemetry")]
 
+#[cfg(unix)]
 #[path = "support/server_process.rs"]
 mod server_process;
 
+#[cfg(unix)]
 use server_process::ServerProcess;
 
 use std::path::PathBuf;
@@ -74,8 +76,13 @@ impl Sandbox {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.home.path())
+            .env("USERPROFILE", self.home.path())
             .env("CHCTL_TELEMETRY_URL", self.telemetry_url())
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0");
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", system_root);
+        }
         cmd
     }
 
@@ -199,6 +206,7 @@ async fn sandbox_ignores_requests_for_another_endpoint_path() {
     assert!(sandbox.received_requests().await.is_empty());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn first_run_sends_nothing_then_second_run_sends_event() {
     let sandbox = Sandbox::new().await;
@@ -224,6 +232,7 @@ async fn first_run_sends_nothing_then_second_run_sends_event() {
     assert_eq!(payloads[0]["command"], "local list");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn enabled_run_sends_payload_with_expected_shape() {
     let sandbox = Sandbox::new().await;
@@ -275,6 +284,7 @@ async fn enabled_run_sends_payload_with_expected_shape() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn no_agent_correlation_headers_on_the_wire() {
     let sandbox = Sandbox::new().await;
@@ -312,6 +322,7 @@ async fn no_agent_correlation_headers_on_the_wire() {
     );
 }
 
+#[cfg(unix)]
 fn json_error_code(output: &Output) -> String {
     let stderr = stderr_of(output);
     let value: Value = serde_json::from_str(stderr.trim())
@@ -322,6 +333,7 @@ fn json_error_code(output: &Output) -> String {
         .to_string()
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn local_failure_kind_is_the_json_error_code() {
     let project = tempfile::tempdir().unwrap();
@@ -361,6 +373,7 @@ async fn cloud_failure_carries_no_local_error_code() {
     assert!(event.get("failure_kind").is_none(), "{event}");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn managed_client_failure_details_never_reach_telemetry() {
     let sandbox = Sandbox::new().await;
@@ -418,6 +431,7 @@ async fn managed_client_failure_details_never_reach_telemetry() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn server_scope_failure_paths_never_reach_telemetry() {
     let sandbox = Sandbox::new().await;
@@ -522,6 +536,7 @@ async fn child_exit_code_reaches_the_telemetry_tail_unchanged() {
     assert_eq!(payloads[0]["outcome"], "error");
 }
 
+#[cfg(unix)]
 const FAKE_VERSION: &str = "25.12.9.61";
 
 #[cfg(unix)]
@@ -562,6 +577,7 @@ fn run_local_client(sandbox: &Sandbox, project: &std::path::Path) -> Output {
 }
 
 /// Waits for one event, then verifies no duplicate arrives after `STRAY_EVENT_GRACE`.
+#[cfg(unix)]
 async fn exactly_one_event(sandbox: &Sandbox) -> Value {
     let payloads = sandbox.wait_for_requests(1).await;
     tokio::time::sleep(STRAY_EVENT_GRACE).await;
@@ -838,6 +854,7 @@ async fn missing_psql_is_an_error_event_not_a_handoff() {
     assert_eq!(event["exit_code"], 1);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn dispatched_events_record_names_and_slots_but_never_values() {
     const HOSTILE: &str = "postgres://user:pa55w0rd@db.internal:5432/prod";
@@ -986,6 +1003,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
             serde_json::json!([]),
             &["hallucinated-subcommand-xyz"],
         ),
+        #[cfg(unix)]
         (
             &["local", "use"],
             "local use",
@@ -1014,6 +1032,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
             serde_json::json!([]),
             &["SECRET"],
         ),
+        #[cfg(unix)]
         (
             &["local", "install", "not.a.version"],
             "local install",
@@ -1051,8 +1070,11 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
         }
     }
     assert!(!project.path().join(".clickhouse").exists());
-    let install_home = runs[4].0.home.path();
-    assert!(!install_home.join(".clickhouse/versions").exists());
+    #[cfg(unix)]
+    {
+        let install_home = runs[4].0.home.path();
+        assert!(!install_home.join(".clickhouse/versions").exists());
+    }
 
     // Clap's did-you-mean suggestion is a defined subcommand name, while the typo stays off the wire.
     let sandbox = &runs[0].0;
@@ -1068,6 +1090,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
 /// Non-UTF-8 `DO_NOT_TRACK` values must still opt out (fail closed rather than treating as unset).
 #[tokio::test]
 async fn do_not_track_is_fully_silent() {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut values = vec![std::ffi::OsString::from("1")];
     #[cfg(unix)]
     {
@@ -1077,8 +1100,13 @@ async fn do_not_track_is_fully_silent() {
     let mut sandboxes = Vec::new();
     for value in values {
         let sandbox = Sandbox::new().await;
+        let args: &[&str] = if cfg!(unix) {
+            &["local", "list"]
+        } else {
+            &["--help"]
+        };
         let output = sandbox
-            .command(&["local", "list"])
+            .command(args)
             .env("DO_NOT_TRACK", &value)
             .output()
             .unwrap();
@@ -1111,7 +1139,12 @@ async fn disable_persists_and_silences() {
         r#"{"disabled":true}"#
     );
 
-    let output = sandbox.run(&["local", "list"]);
+    let args: &[&str] = if cfg!(unix) {
+        &["local", "list"]
+    } else {
+        &["--help"]
+    };
+    let output = sandbox.run(args);
     assert!(output.status.success());
     assert!(!has_first_run_notice(&output));
 
@@ -1297,8 +1330,13 @@ async fn debug_mode_prints_payload_without_sending() {
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
 
+    let (args, expected_command): (&[&str], &str) = if cfg!(unix) {
+        (&["local", "list"], r#""command":"local list""#)
+    } else {
+        (&["cloud", "--help"], r#""command":"cloud""#)
+    };
     let output = sandbox
-        .command(&["local", "list"])
+        .command(args)
         .env("CHCTL_TELEMETRY_DEBUG", "1")
         .output()
         .unwrap();
@@ -1306,7 +1344,7 @@ async fn debug_mode_prints_payload_without_sending() {
 
     let stderr = stderr_of(&output);
     assert!(
-        stderr.contains(r#""command":"local list""#),
+        stderr.contains(expected_command),
         "debug mode must print the payload to stderr, got: {stderr}"
     );
     sandbox.assert_no_requests().await;
@@ -1350,9 +1388,14 @@ async fn parent_never_waits_for_a_slow_endpoint() {
 
     sandbox.write_state(false);
 
+    let args: &[&str] = if cfg!(unix) {
+        &["local", "list"]
+    } else {
+        &["cloud", "--help"]
+    };
     let started = Instant::now();
     let output = sandbox
-        .command(&["local", "list"])
+        .command(args)
         .env(
             "CHCTL_TELEMETRY_URL",
             format!("{}{}", mock.uri(), sandbox.endpoint_path),
@@ -1391,7 +1434,12 @@ async fn parent_never_waits_for_a_slow_endpoint() {
 #[tokio::test]
 async fn marker_lives_in_dot_clickhouse_telemetry_json() {
     let sandbox = Sandbox::new().await;
-    let output = sandbox.run(&["local", "list"]);
+    let args: &[&str] = if cfg!(unix) {
+        &["local", "list"]
+    } else {
+        &["--help"]
+    };
+    let output = sandbox.run(args);
     assert!(output.status.success());
     assert!(sandbox.state_path().exists());
     let entries: Vec<_> = std::fs::read_dir(sandbox.home.path().join(".clickhouse"))

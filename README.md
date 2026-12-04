@@ -29,7 +29,7 @@ The CLI also manages organization access, BYOC infrastructure, activity logs, an
 
 ## Install
 
-Supports macOS and Linux on Apple Silicon/ARM64 and x86_64.
+Supports macOS and Linux on Apple Silicon/ARM64 and x86_64, and Windows on x64 and ARM64 for Cloud commands ([Windows](#windows)).
 
 ```bash
 curl -fsSL https://clickhouse.com/cli | sh
@@ -58,6 +58,12 @@ clickhousectl update
 ```
 
 `update` replaces binaries installed by the script, a download, or Cargo; npm, uv, pipx, and pip installs are upgraded with their package manager, and `update` prints that command. The install script and `update` verify each downloaded archive against the release `SHA256SUMS`; see [Release verification](docs/reference/install-verification.md) to verify a download or build attestation yourself.
+
+### Windows
+
+The Windows build has every command except `local` commands and `cloud clickhouse client`: run SQL with `cloud clickhouse query`, or run the Linux build in WSL to get every command.
+
+Install it with `cargo binstall clickhousectl` or `cargo install clickhousectl`, or download `clickhousectl-x86_64-pc-windows-msvc-vX.Y.Z.zip` (or `aarch64-pc-windows-msvc` for ARM64) from the [GitHub release](https://github.com/ClickHouse/clickhousectl/releases) or `https://builds.clickhouse.com/clickhousectl/`, extract `clickhousectl.exe`, and put its folder on your `PATH`. `clickhousectl update` then replaces it in place. The install script, npm, and PyPI packages (uv, pipx, pip) do not support Windows yet.
 
 ### Shell completions and command search
 

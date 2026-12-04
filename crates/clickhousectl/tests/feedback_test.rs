@@ -115,6 +115,7 @@ impl Sandbox {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.home.path())
+            .env("USERPROFILE", self.home.path())
             .current_dir(self.project.path())
             .env("DO_NOT_TRACK", "1")
             .env(
@@ -126,6 +127,10 @@ impl Sandbox {
                 format!("{}/v1/telemetry", self.mock.uri()),
             )
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0");
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", system_root);
+        }
         cmd
     }
 

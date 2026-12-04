@@ -1,6 +1,21 @@
 //! Runtime failures for `update` and `skills` in JSON mode emit one error object on stderr.
 
+use std::path::Path;
 use std::process::Command;
+
+fn isolated_command(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_clickhousectl"));
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("DO_NOT_TRACK", "1");
+    #[cfg(windows)]
+    if let Some(system_root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", system_root);
+    }
+    command
+}
 
 fn closed_proxy() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -27,11 +42,8 @@ fn update_and_skills_network_failures_print_a_json_error_envelope() {
     ];
     for (args, code, agent) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_clickhousectl"));
+        let mut command = isolated_command(dir.path());
         command
-            .env_clear()
-            .env("HOME", dir.path())
-            .env("DO_NOT_TRACK", "1")
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
             .env("HTTPS_PROXY", &proxy)
             .env("HTTP_PROXY", &proxy)
@@ -57,10 +69,7 @@ fn update_and_skills_network_failures_print_a_json_error_envelope() {
 fn update_refuses_an_npm_install_without_a_request() {
     let proxy = closed_proxy();
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_clickhousectl"))
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("DO_NOT_TRACK", "1")
+    let output = isolated_command(dir.path())
         .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
         .env("HTTPS_PROXY", &proxy)
         .env("HTTP_PROXY", &proxy)
@@ -89,10 +98,7 @@ fn a_stalled_skills_download_times_out() {
         drop(held);
     });
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_clickhousectl"))
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("DO_NOT_TRACK", "1")
+    let output = isolated_command(dir.path())
         .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
         .env("CHCTL_SKILLS_DOWNLOAD_TIMEOUT_MS", "200")
         .env("HTTPS_PROXY", &proxy)
@@ -117,10 +123,7 @@ fn experimental_update_is_inert_without_network_access() {
         vec!["update", "--json"],
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_clickhousectl"))
-            .env_clear()
-            .env("HOME", dir.path())
-            .env("DO_NOT_TRACK", "1")
+        let output = isolated_command(dir.path())
             .env("HTTPS_PROXY", &proxy)
             .env("HTTP_PROXY", &proxy)
             .current_dir(dir.path())

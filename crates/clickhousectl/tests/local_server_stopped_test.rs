@@ -1,5 +1,7 @@
 //! Subprocess coverage for stopped ClickHouse server metadata and version-preserving restarts.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

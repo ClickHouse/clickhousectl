@@ -1,5 +1,7 @@
 //! Subprocess coverage for ClickHouse startup readiness.
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;

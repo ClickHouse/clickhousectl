@@ -1,6 +1,7 @@
 use clap::{Args, Parser, Subcommand};
 
 use crate::cloud::cli::CloudArgs;
+#[cfg(unix)]
 pub use crate::local::cli::LocalArgs;
 
 // Keep command options below this block; clap's generated --help uses rank 999.
@@ -13,10 +14,21 @@ pub(crate) mod help_order {
     pub const DEBUG: usize = 905;
 }
 
+#[cfg(unix)]
 const ROOT_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Use Postgres for transactional workloads (`local postgres`, `cloud postgres`).
   Use ClickHouse for analytical workloads (`local clickhouse`, `cloud clickhouse`).
+  Cloud auth: OAuth is read-only. For writes, run `cloud access request`
+  (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
+  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list`
+    -> `cloud use --org <ID_OR_NAME>` -> `cloud access request`
+  Find a command or flag by keyword: `clickhousectl search <words>`";
+#[cfg(not(unix))]
+const ROOT_AFTER_HELP: &str = "\
+CONTEXT FOR AGENTS:
+  Use Postgres for transactional workloads (`cloud postgres`).
+  Use ClickHouse for analytical workloads (`cloud clickhouse`).
   Cloud auth: OAuth is read-only. For writes, run `cloud access request`
   (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
   Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list`
@@ -33,9 +45,14 @@ CONTEXT FOR AGENTS:
   Organization: --org <ID_OR_NAME> (from `cloud org list`), else the `cloud use` pin; it is never guessed.
   Typical flow: `cloud auth login` -> `cloud org list` -> `cloud use --org <ID_OR_NAME>` -> `cloud clickhouse list`";
 
+#[cfg(unix)]
+const CLI_ABOUT: &str = "The official CLI for ClickHouse and Postgres: local and cloud";
+#[cfg(not(unix))]
+const CLI_ABOUT: &str = "The official CLI for ClickHouse Cloud: ClickHouse and Postgres";
+
 #[derive(Args)]
 #[command(name = "clickhousectl")]
-#[command(about = "The official CLI for ClickHouse and Postgres: local and cloud", long_about = None)]
+#[command(about = CLI_ABOUT, long_about = None)]
 #[command(version = crate::build_info::VERSION, disable_version_flag = true)]
 #[command(arg(clap::Arg::new("version")
     .short('V')
@@ -67,6 +84,7 @@ impl Parser for Cli {}
 #[derive(Subcommand)]
 pub enum Commands {
     /// Manage local ClickHouse and Postgres
+    #[cfg(unix)]
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Run `local init` once in the project directory; project-scoped commands then work from any
@@ -77,6 +95,11 @@ CONTEXT FOR AGENTS:
   Typical flow: `local init` -> `local clickhouse start` -> `local client -q 'SELECT 1'`
   Postgres flow (needs Docker): `local init` -> `local postgres start` -> `local postgres client -q 'SELECT 1'`")]
     Local(LocalArgs),
+
+    /// Local commands are not supported on Windows
+    #[cfg(not(unix))]
+    #[command(hide = true, disable_help_flag = true, disable_help_subcommand = true)]
+    Local(UnsupportedLocalArgs),
 
     /// Manage ClickHouse and Postgres in ClickHouse Cloud
     #[command(after_help = CLOUD_AFTER_HELP)]
@@ -141,6 +164,26 @@ CONTEXT FOR AGENTS:
   with Cloud credentials, also their kind and org IDs. Never name, email, user ID, key ID or IP.
   Not blocked by `telemetry disable` or DO_NOT_TRACK. Exit 2: invalid message, nothing sent.")]
     Feedback(FeedbackArgs),
+}
+
+#[cfg(not(unix))]
+#[derive(Args, Debug)]
+pub struct UnsupportedLocalArgs {
+    /// Ignored arguments passed to `local` on Windows
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    pub args: Vec<String>,
+}
+
+#[cfg(not(unix))]
+impl UnsupportedLocalArgs {
+    /// Whether `--json` was passed before `--`, so JSON callers get a
+    /// structured error envelope even on the unsupported-platform stub.
+    pub fn wants_json(&self) -> bool {
+        self.args
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .any(|arg| arg == "--json")
+    }
 }
 
 #[cfg(feature = "feedback")]
@@ -582,14 +625,11 @@ mod tests {
         }
 
         let root = Cli::command();
-        let mut top = vec![
-            "local",
-            "cloud",
-            "skills",
-            "search",
-            "update",
-            "completions",
-        ];
+        let mut top = Vec::new();
+        if cfg!(unix) {
+            top.push("local");
+        }
+        top.extend(["cloud", "skills", "search", "update", "completions"]);
         if cfg!(feature = "telemetry") {
             top.push("telemetry");
         }
@@ -621,23 +661,26 @@ mod tests {
             ]
         );
 
-        let local = root.find_subcommand("local").unwrap();
-        assert_eq!(
-            visible_subcommands(local),
-            [
-                "init",
-                "clickhouse",
-                "postgres",
-                "status",
-                "client",
-                "install",
-                "list",
-                "use",
-                "which",
-                "remove",
-                "udf",
-            ]
-        );
+        #[cfg(unix)]
+        {
+            let local = root.find_subcommand("local").unwrap();
+            assert_eq!(
+                visible_subcommands(local),
+                [
+                    "init",
+                    "clickhouse",
+                    "postgres",
+                    "status",
+                    "client",
+                    "install",
+                    "list",
+                    "use",
+                    "which",
+                    "remove",
+                    "udf",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -789,7 +832,7 @@ mod tests {
             }
             let required: &[&str] = if path.starts_with("clickhousectl cloud") {
                 &["org", "api-key", "api-secret", "url", "json", "debug"]
-            } else if path.starts_with("clickhousectl local") {
+            } else if cfg!(unix) && path.starts_with("clickhousectl local") {
                 &["json"]
             } else {
                 &[]
@@ -806,6 +849,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_clients_share_common_argument_order_in_both_help_forms() {
         let mut tree = Cli::command();
@@ -1201,6 +1245,48 @@ mod tests {
                 };
                 assert!(args.json);
             }
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn windows_local_stub_is_hidden_and_accepts_any_arguments() {
+        let root = Cli::command();
+        let local = root.find_subcommand("local").unwrap();
+        assert!(local.is_hide_set());
+        assert!(
+            root.get_subcommands()
+                .filter(|child| !child.is_hide_set())
+                .all(|child| child.get_name() != "local")
+        );
+
+        for (argv, expected_json) in [
+            (&["clickhousectl", "local"][..], false),
+            (
+                &[
+                    "clickhousectl",
+                    "local",
+                    "clickhouse",
+                    "start",
+                    "--version",
+                    "25.12",
+                ][..],
+                false,
+            ),
+            (&["clickhousectl", "local", "--help"][..], false),
+            (&["clickhousectl", "local", "status", "--json"][..], true),
+            (&["clickhousectl", "local", "--json", "status"][..], true),
+            (
+                &["clickhousectl", "local", "status", "--", "--json"][..],
+                false,
+            ),
+        ] {
+            let cli = Cli::try_parse_from(argv)
+                .unwrap_or_else(|error| panic!("{argv:?} failed to parse: {error}"));
+            let Commands::Local(args) = cli.command else {
+                panic!("expected Commands::Local for {argv:?}");
+            };
+            assert_eq!(args.wants_json(), expected_json, "{argv:?}");
         }
     }
 }

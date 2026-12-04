@@ -2,6 +2,8 @@
 //! Managed ports live in `zz-chctl-managed.xml` so ClickHouse preserves them across config reloads.
 //! Live test: `CLICKHOUSECTL_LIVE_CLICKHOUSE_VERSION=<ver> cargo test -p clickhousectl --test local_server_managed_config_test -- --ignored`
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

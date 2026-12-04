@@ -582,6 +582,7 @@ pub(super) fn native_secure_endpoint(
 }
 
 /// Keep `--query` a literal placeholder so user SQL is never echoed into errors.
+#[cfg(unix)]
 fn native_client_command(target: QueryTarget<'_>) -> String {
     format!(
         "clickhousectl cloud clickhouse client --clickhouse {} --org {} --query '<your SQL>'",
@@ -608,23 +609,43 @@ fn query_timeout_error(target: QueryTarget<'_>) -> CloudError {
             ..CloudErrorDetail::new(CloudErrorCode::QueryTimeout, message)
         }
     } else {
-        let command = native_client_command(target);
-        let message = format!(
-            "the query timed out at the Query API gateway, which stops waiting after about 30 \
-             seconds.\nThe statement may still be running on the service or may already have \
-             completed; check `SELECT query_id, elapsed FROM system.processes` and verify its \
-             outcome before running it again.\n\nHint: run long statements over the native \
-             protocol instead. Install ClickHouse 25.12 or newer with\n  clickhousectl local use \
-             latest\nthen rerun the query with\n  {command}\nIt signs in as your Cloud user \
-             through a browser; no password is needed."
-        );
-        CloudErrorDetail {
-            code: CloudErrorCode::QueryTimeout,
-            message,
-            host: target.native.map(|native| native.host.clone()),
-            port: target.native.map(|native| native.port),
-            command: Some(command),
-            api_key_id: None,
+        #[cfg(unix)]
+        {
+            let command = native_client_command(target);
+            let message = format!(
+                "the query timed out at the Query API gateway, which stops waiting after about 30 \
+                 seconds.\nThe statement may still be running on the service or may already have \
+                 completed; check `SELECT query_id, elapsed FROM system.processes` and verify its \
+                 outcome before running it again.\n\nHint: run long statements over the native \
+                 protocol instead. Install ClickHouse 25.12 or newer with\n  clickhousectl local use \
+                 latest\nthen rerun the query with\n  {command}\nIt signs in as your Cloud user \
+                 through a browser; no password is needed."
+            );
+            CloudErrorDetail {
+                code: CloudErrorCode::QueryTimeout,
+                message,
+                host: target.native.map(|native| native.host.clone()),
+                port: target.native.map(|native| native.port),
+                command: Some(command),
+                api_key_id: None,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let message = "the query timed out at the Query API gateway, which stops waiting after \
+                 about 30 seconds.\nThe statement may still be running on the service or may already \
+                 have completed; check `SELECT query_id, elapsed FROM system.processes` and verify \
+                 its outcome before running it again.\n\nHint: run long statements over the native \
+                 protocol from Linux, macOS, or WSL instead."
+                .to_string();
+            CloudErrorDetail {
+                code: CloudErrorCode::QueryTimeout,
+                message,
+                host: target.native.map(|native| native.host.clone()),
+                port: target.native.map(|native| native.port),
+                command: None,
+                api_key_id: None,
+            }
         }
     };
 
@@ -704,7 +725,7 @@ fn inline_query_conflicts_with_stdin(inline: Option<&str>, stdin: StdinInput) ->
 /// Bounded wait for a piped producer (e.g. `cat data.csv | ... --query ...`)
 /// to write its first byte without hanging harnesses that leave stdin open and
 /// empty (CI/agents). Files, `/dev/null`, closed pipes, and ready pipes return immediately.
-const STDIN_FIRST_BYTE_TIMEOUT_MS: libc::c_int = 250;
+const STDIN_FIRST_BYTE_TIMEOUT_MS: u32 = 250;
 
 /// Peek stdin without consuming bytes (left buffered for later reads) or blocking on a TTY.
 fn stdin_input() -> StdinInput {
@@ -714,7 +735,7 @@ fn stdin_input() -> StdinInput {
         return StdinInput::Terminal;
     }
 
-    if !fd_becomes_readable(libc::STDIN_FILENO, STDIN_FIRST_BYTE_TIMEOUT_MS) {
+    if !stdin_becomes_readable(STDIN_FIRST_BYTE_TIMEOUT_MS) {
         return StdinInput::Empty;
     }
 
@@ -724,8 +745,14 @@ fn stdin_input() -> StdinInput {
     }
 }
 
+#[cfg(unix)]
+fn stdin_becomes_readable(timeout_ms: u32) -> bool {
+    fd_becomes_readable(libc::STDIN_FILENO, timeout_ms as libc::c_int)
+}
+
 /// True if `fd` becomes readable within `timeout_ms`. Treats `POLLHUP` alone
 /// and `poll` errors/interrupts as empty (fail-open so valid runs are not blocked).
+#[cfg(unix)]
 fn fd_becomes_readable(fd: libc::c_int, timeout_ms: libc::c_int) -> bool {
     let mut poll_fd = libc::pollfd {
         fd,
@@ -737,10 +764,80 @@ fn fd_becomes_readable(fd: libc::c_int, timeout_ms: libc::c_int) -> bool {
     ready > 0 && poll_fd.revents & libc::POLLIN != 0
 }
 
+#[cfg(windows)]
+fn stdin_becomes_readable(timeout_ms: u32) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+
+    const FILE_TYPE_DISK: u32 = 1;
+    const FILE_TYPE_PIPE: u32 = 3;
+    /// A flag bit, documented as unused; masked so it can never hide the type.
+    const FILE_TYPE_REMOTE: u32 = 0x8000;
+    const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileType(h_file: *mut c_void) -> u32;
+        fn PeekNamedPipe(
+            h_named_pipe: *mut c_void,
+            lp_buffer: *mut c_void,
+            n_buffer_size: u32,
+            lp_bytes_read: *mut u32,
+            lp_total_bytes_avail: *mut u32,
+            lp_bytes_left_this_message: *mut u32,
+        ) -> i32;
+    }
+
+    let handle = std::io::stdin().as_raw_handle();
+    if handle.is_null() || handle as isize == -1 {
+        return false;
+    }
+
+    // SAFETY: `handle` is the process's live standard input handle; `GetFileType`
+    // only inspects handle metadata without reading or transferring ownership.
+    match unsafe { GetFileType(handle) } & !FILE_TYPE_REMOTE {
+        // Regular file redirected to stdin: `fill_buf` will not block.
+        FILE_TYPE_DISK => true,
+        FILE_TYPE_PIPE => {
+            let deadline = std::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+            loop {
+                let mut total_bytes_avail: u32 = 0;
+                // SAFETY: `handle` is a valid pipe handle, the buffer pointer is
+                // null with length 0 so no data is copied, and `total_bytes_avail`
+                // is a valid, properly aligned out-parameter.
+                let ok = unsafe {
+                    PeekNamedPipe(
+                        handle,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        &mut total_bytes_avail,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    return false;
+                }
+                if total_bytes_avail > 0 {
+                    return true;
+                }
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                std::thread::sleep(POLL_INTERVAL.min(deadline - now));
+            }
+        }
+        // Character devices (e.g. NUL), unknown/invalid handles, or other types.
+        _ => false,
+    }
+}
+
 /// Runs before service lookup, so the native-client fallback uses a `<ID_OR_NAME>` placeholder.
 fn decode_query_sql(bytes: Vec<u8>, source: &str) -> CloudResult<String> {
     String::from_utf8(bytes).map_err(|_| {
-        CloudError::new(format!(
+        #[cfg(unix)]
+        let message = format!(
             concat!(
                 "SQL from {} is not valid UTF-8. The Query API accepts only UTF-8 SQL ",
                 "and text-format data; use the native protocol for binary formats such as ",
@@ -751,8 +848,17 @@ fn decode_query_sql(bytes: Vec<u8>, source: &str) -> CloudResult<String> {
                 "It signs in as your Cloud user through a browser; no password is needed."
             ),
             source
-        ))
-        .with_failure(ApiFailure::new(FailureKind::Io))
+        );
+        #[cfg(not(unix))]
+        let message = format!(
+            concat!(
+                "SQL from {} is not valid UTF-8. The Query API accepts only UTF-8 SQL ",
+                "and text-format data; use the native protocol from Linux, macOS, or WSL ",
+                "for binary formats such as RowBinary or Native, and for bulk input."
+            ),
+            source
+        );
+        CloudError::new(message).with_failure(ApiFailure::new(FailureKind::Io))
     })
 }
 
@@ -1096,6 +1202,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn query_timeout_error_hints_cloud_service_client() {
         let native = NativeEndpoint {
@@ -1137,6 +1244,30 @@ mod tests {
             assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
             assert_eq!(args.query, ["<your SQL>"]);
             assert!(args.args.is_empty());
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn query_timeout_error_omits_unix_only_client_command_on_windows() {
+        let native = NativeEndpoint {
+            host: "demo.gcp.clickhouse.cloud".into(),
+            port: 9440,
+        };
+        for native in [Some(&native), None] {
+            let error = query_timeout_error(test_query_target(native));
+            assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Generic);
+            assert_eq!(
+                error.failure,
+                Some(ApiFailure::with_status(FailureKind::Timeout, 500))
+            );
+            let details = error.details.as_deref().expect("json details");
+            assert_eq!(details.code, CloudErrorCode::QueryTimeout);
+            assert_eq!(details.host.as_deref(), native.map(|n| n.host.as_str()));
+            assert_eq!(details.port, native.map(|n| n.port));
+            assert!(details.command.is_none());
+            assert!(!error.message.contains("local use"));
+            assert!(!error.message.contains("cloud clickhouse client"));
         }
     }
 
@@ -1337,6 +1468,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     fn test_pipe() -> (libc::c_int, libc::c_int) {
         let mut fds = [0 as libc::c_int; 2];
         // SAFETY: `fds` is a two-element array, which is what `pipe` writes.
@@ -1345,17 +1477,20 @@ mod tests {
         (fds[0], fds[1])
     }
 
+    #[cfg(unix)]
     fn write_byte(fd: libc::c_int) {
         // SAFETY: one byte is written from a live local buffer.
         let written = unsafe { libc::write(fd, b"x".as_ptr().cast(), 1) };
         assert_eq!(written, 1, "write() failed");
     }
 
+    #[cfg(unix)]
     fn close_fd(fd: libc::c_int) {
         // SAFETY: each fd is closed exactly once by its owning test.
         unsafe { libc::close(fd) };
     }
 
+    #[cfg(unix)]
     #[test]
     fn readiness_waits_for_a_producer_that_has_not_written_its_first_byte() {
         let (read_fd, write_fd) = test_pipe();
@@ -1371,9 +1506,12 @@ mod tests {
         });
 
         let started = std::time::Instant::now();
-        assert!(fd_becomes_readable(read_fd, STDIN_FIRST_BYTE_TIMEOUT_MS));
+        assert!(fd_becomes_readable(
+            read_fd,
+            STDIN_FIRST_BYTE_TIMEOUT_MS as libc::c_int
+        ));
         assert!(
-            started.elapsed() < Duration::from_millis(STDIN_FIRST_BYTE_TIMEOUT_MS as u64 + 500),
+            started.elapsed() < Duration::from_millis(u64::from(STDIN_FIRST_BYTE_TIMEOUT_MS) + 500),
             "the wait must stay bounded"
         );
 
@@ -1381,15 +1519,19 @@ mod tests {
         close_fd(read_fd);
     }
 
+    #[cfg(unix)]
     #[test]
     fn readiness_gives_up_on_a_pipe_nobody_writes_to() {
         let (read_fd, write_fd) = test_pipe();
 
         let started = std::time::Instant::now();
-        assert!(!fd_becomes_readable(read_fd, STDIN_FIRST_BYTE_TIMEOUT_MS));
+        assert!(!fd_becomes_readable(
+            read_fd,
+            STDIN_FIRST_BYTE_TIMEOUT_MS as libc::c_int
+        ));
         let waited = started.elapsed();
         assert!(
-            waited < Duration::from_millis(STDIN_FIRST_BYTE_TIMEOUT_MS as u64 + 500),
+            waited < Duration::from_millis(u64::from(STDIN_FIRST_BYTE_TIMEOUT_MS) + 500),
             "waited {waited:?}"
         );
 
@@ -1397,6 +1539,7 @@ mod tests {
         close_fd(read_fd);
     }
 
+    #[cfg(unix)]
     #[test]
     fn readiness_is_immediate_for_data_that_is_already_waiting() {
         let (read_fd, write_fd) = test_pipe();

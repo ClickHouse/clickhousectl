@@ -1,0 +1,10 @@
+# Link the C runtime statically on Windows MSVC targets, so the released
+# clickhousectl.exe starts on a host without the Visual C++ redistributable
+# (vcruntime140.dll). Kept here rather than in the release step so the CI test
+# job builds with the same linkage as the shipped binary; `_build-binaries.yml`
+# fails a release whose .exe still imports the redistributable.
+#
+# Cargo ignores this when a RUSTFLAGS environment variable is set; no workflow
+# sets one. It does not apply to `cargo install clickhousectl` from crates.io.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

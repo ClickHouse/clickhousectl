@@ -7,12 +7,14 @@
 use std::time::Duration;
 
 /// Bounds how long `local udf deploy` keeps asking a server to reload.
+#[cfg(unix)]
 pub const UDF_LOAD_TIMEOUT_ENV: &str = "CHCTL_UDF_LOAD_TIMEOUT_MS";
 /// Gap between probes in every Cloud wait (`src/cloud/wait.rs`); also scales its back-off cap.
 pub const WAIT_POLL_INTERVAL_ENV: &str = "CHCTL_WAIT_POLL_INTERVAL_MS";
 /// Replaces the built-in bound of a Cloud wait; a timeout given on the command line still wins.
 pub const WAIT_TIMEOUT_ENV: &str = "CHCTL_WAIT_TIMEOUT_MS";
 /// How long a SIGTERMed local server is given before SIGKILL.
+#[cfg(unix)]
 pub const TERM_TIMEOUT_ENV: &str = "CHCTL_TERM_TIMEOUT_MS";
 /// Bounds the Query API readiness wait after a key is bound.
 pub const QUERY_READINESS_TIMEOUT_ENV: &str = "CHCTL_QUERY_READINESS_TIMEOUT_MS";
@@ -21,6 +23,7 @@ pub const KEY_PROPAGATION_TIMEOUT_ENV: &str = "CHCTL_KEY_PROPAGATION_TIMEOUT_MS"
 /// Bounds the background and `--version` update checks; `0` skips them.
 pub const UPDATE_CHECK_TIMEOUT_ENV: &str = "CHCTL_UPDATE_CHECK_TIMEOUT_MS";
 /// Bounds how long `local install --binary` waits for the file's `--version`.
+#[cfg(unix)]
 pub const BINARY_VERSION_TIMEOUT_ENV: &str = "CHCTL_BINARY_VERSION_TIMEOUT_MS";
 /// Bounds the `skills` archive download.
 pub const SKILLS_DOWNLOAD_TIMEOUT_ENV: &str = "CHCTL_SKILLS_DOWNLOAD_TIMEOUT_MS";

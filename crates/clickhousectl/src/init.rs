@@ -1,5 +1,7 @@
+#[cfg(unix)]
 use crate::error::Result;
 use std::fs::Metadata;
+#[cfg(unix)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -57,6 +59,7 @@ pub struct ProjectRoot {
 impl ProjectRoot {
     /// True when selected by a `.clickhouse/` marker or [`PROJECT_DIR_ENV`];
     /// false only when falling back to an unmarked `cwd`.
+    #[cfg(unix)]
     pub fn is_marked(&self) -> bool {
         self.kind != ProjectRootKind::Unmarked
     }
@@ -105,10 +108,120 @@ pub fn discover_project_root(
     }
 }
 
+#[cfg(unix)]
 fn owned_by_current_user(_path: &Path, metadata: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid has no preconditions and cannot fail.
     metadata.uid() == unsafe { libc::geteuid() }
+}
+
+/// Discovery walks up to the filesystem root when `cwd` is outside home, and
+/// shared ancestors such as `C:\` let any user create a `.clickhouse/`, so a
+/// marker must be owned by this process's user. A marker owned by the built-in
+/// Administrators group also counts while this token is an enabled member,
+/// because an elevated process creates directories with that owner (git's
+/// `safe.directory` check does the same). Any API failure counts as not owned.
+#[cfg(windows)]
+fn owned_by_current_user(path: &Path, _metadata: &Metadata) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut owner: PSID = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `wide` is NUL-terminated and outlives the call; `owner` and
+    // `descriptor` are valid out-pointers, and the group/DACL/SACL outputs
+    // may be null because only OWNER_SECURITY_INFORMATION is requested.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return false;
+    }
+    // `owner` points into `descriptor`, so it is only used before the free.
+    let owned = !owner.is_null()
+        && (windows_owner::is_current_user(owner) || windows_owner::is_admin_group(owner));
+    // SAFETY: `descriptor` was allocated by GetNamedSecurityInfoW, whose
+    // documentation requires LocalFree; it is freed exactly once.
+    unsafe { LocalFree(descriptor) };
+    owned
+}
+
+#[cfg(windows)]
+mod windows_owner {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        CheckTokenMembership, EqualSid, GetTokenInformation, IsWellKnownSid, PSID, TOKEN_QUERY,
+        TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// True when `sid` is the user SID of this process's token.
+    pub(super) fn is_current_user(sid: PSID) -> bool {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no
+        // closing; `token` is a valid out-pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return false;
+        }
+        // A TOKEN_USER followed by its SID (at most SECURITY_MAX_SID_SIZE,
+        // 68 bytes) fits in 128 bytes; u64 elements align it for TOKEN_USER.
+        let mut buffer = [0u64; 16];
+        let mut length = 0u32;
+        // SAFETY: `token` is open with TOKEN_QUERY; `buffer` is writable for
+        // the length passed; `length` is a valid out-pointer.
+        let queried = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                std::mem::size_of_val(&buffer) as u32,
+                &mut length,
+            )
+        } != 0;
+        // SAFETY: `token` was opened above and is closed exactly once; the
+        // queried TOKEN_USER is a copy in `buffer` and does not borrow it.
+        unsafe { CloseHandle(token) };
+        if !queried {
+            return false;
+        }
+        // SAFETY: on success `buffer` starts with an aligned TOKEN_USER whose
+        // SID points into `buffer`, which is still alive; `sid` is valid.
+        unsafe { EqualSid((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid, sid) != 0 }
+    }
+
+    /// True when `sid` is BUILTIN\Administrators and this thread's effective
+    /// token has that group enabled (an elevated administrator).
+    pub(super) fn is_admin_group(sid: PSID) -> bool {
+        // SAFETY: `sid` is a valid SID read from a security descriptor.
+        if unsafe { IsWellKnownSid(sid, WinBuiltinAdministratorsSid) } == 0 {
+            return false;
+        }
+        let mut member = 0;
+        // SAFETY: a null token handle checks the calling thread's effective
+        // token; `sid` is valid and `member` is a valid out-pointer.
+        let checked = unsafe { CheckTokenMembership(null_mut(), sid, &mut member) } != 0;
+        checked && member != 0
+    }
+}
+
+/// Without a way to read a directory's owner, no discovered ancestor marker is trusted.
+#[cfg(not(any(unix, windows)))]
+fn owned_by_current_user(_path: &Path, _metadata: &Metadata) -> bool {
+    false
 }
 
 /// Resolve [`PROJECT_DIR_ENV`] against `cwd` (must be an existing directory
@@ -164,29 +277,37 @@ static PROJECT_ROOT: OnceLock<ProjectRoot> = OnceLock::new();
 /// Cached per-process project root so a concurrent `local init` in an
 /// ancestor cannot shift state mid-command. Invalid [`PROJECT_DIR_ENV`] values
 /// are never cached.
+///
+/// Discovery runs on `std` canonical paths (verbatim `\\?\` on Windows, so
+/// every comparison and the ownership check see one form); the cached `dir` is
+/// then [`dunce::simplified`] because it reaches user-facing output. On Unix
+/// simplification is the identity.
 pub fn project_root() -> std::io::Result<&'static ProjectRoot> {
     if let Some(root) = PROJECT_ROOT.get() {
         return Ok(root);
     }
     let cwd = std::env::current_dir()?.canonicalize()?;
     let home = canonical_home();
-    let root = resolve_project_root(
+    let mut root = resolve_project_root(
         std::env::var_os(PROJECT_DIR_ENV).as_deref(),
         &cwd,
         home.as_deref(),
         owned_by_current_user,
     )?;
+    root.dir = dunce::simplified(&root.dir).to_path_buf();
     Ok(PROJECT_ROOT.get_or_init(|| root))
 }
 
 fn canonical_home() -> Option<PathBuf> {
-    dirs::home_dir().and_then(|home| home.canonicalize().ok())
+    crate::paths::home_dir()
+        .ok()
+        .and_then(|home| home.canonicalize().ok())
 }
 
 /// True when the project root is `home` itself (where `.clickhouse/` is global).
 pub fn project_root_is_home() -> std::io::Result<bool> {
     let root = project_root()?;
-    Ok(canonical_home().is_some_and(|home| root.dir == home))
+    Ok(canonical_home().is_some_and(|home| root.dir == dunce::simplified(&home)))
 }
 
 pub fn local_dir() -> std::io::Result<PathBuf> {
@@ -195,13 +316,15 @@ pub fn local_dir() -> std::io::Result<PathBuf> {
 
 /// Enclosing ancestor project if `local init` would create a nested project in
 /// `cwd` (always `None` under [`PROJECT_DIR_ENV`]).
+#[cfg(unix)]
 pub fn enclosing_project() -> Result<Option<PathBuf>> {
     let root = project_root()?;
-    let cwd = std::env::current_dir()?.canonicalize()?;
+    let cwd = dunce::canonicalize(std::env::current_dir()?)?;
     Ok((root.kind == ProjectRootKind::Marked && root.dir != cwd).then(|| root.dir.clone()))
 }
 
 /// Target for `local init`: [`PROJECT_DIR_ENV`] when set, otherwise `cwd`.
+#[cfg(unix)]
 pub fn init_dir() -> Result<PathBuf> {
     let root = project_root()?;
     if root.kind == ProjectRootKind::Override {
@@ -211,6 +334,7 @@ pub fn init_dir() -> Result<PathBuf> {
 }
 
 /// Created paths returned to the caller; `init()` itself prints nothing.
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InitResult {
     pub clickhouse_dir_created: bool,
@@ -219,6 +343,7 @@ pub struct InitResult {
     pub postgres_scaffold_created: bool,
 }
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RuntimeIgnoreResult {
     pub directory_created: bool,
@@ -227,10 +352,12 @@ pub struct RuntimeIgnoreResult {
 
 /// Create `.clickhouse/.gitignore` with `create_new(true)` so existing or
 /// concurrently created custom ignore files are never overwritten.
+#[cfg(unix)]
 pub fn ensure_runtime_gitignore() -> Result<RuntimeIgnoreResult> {
     ensure_runtime_gitignore_in(&local_dir()?)
 }
 
+#[cfg(unix)]
 fn ensure_runtime_gitignore_in(dir: &Path) -> Result<RuntimeIgnoreResult> {
     let directory_created = !dir.exists();
     std::fs::create_dir_all(dir)?;
@@ -258,6 +385,7 @@ fn ensure_runtime_gitignore_in(dir: &Path) -> Result<RuntimeIgnoreResult> {
 }
 
 /// Subdirectories created under `clickhouse/`; `config.d` is the project's server config layer.
+#[cfg(unix)]
 pub const CLICKHOUSE_SCAFFOLD: [&str; 6] = [
     "tables",
     "materialized_views",
@@ -268,6 +396,7 @@ pub const CLICKHOUSE_SCAFFOLD: [&str; 6] = [
 ];
 
 /// Initialize [`init_dir`]; inside an existing project this creates a nested one.
+#[cfg(unix)]
 pub fn init() -> Result<InitResult> {
     let dir = init_dir()?;
     let runtime_ignore = ensure_runtime_gitignore_in(&dir.join(PROJECT_STATE_DIR))?;
@@ -287,6 +416,7 @@ pub fn init() -> Result<InitResult> {
     })
 }
 
+#[cfg(unix)]
 fn create_project_scaffold(dir: PathBuf, subdirs: &[&str]) -> Result<bool> {
     let mut created = false;
     for subdir in subdirs {
@@ -467,6 +597,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_ancestor_marker_is_ignored() {
         let tree = Tree::new();
@@ -478,6 +609,20 @@ mod tests {
             discover_project_root(&cwd, Some(&tree.ceiling()), all_owned),
             unmarked(cwd)
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ownership_trusts_own_directories_and_not_system_ones() {
+        let tree = Tree::new();
+        let marker = tree.mark("app").join(PROJECT_STATE_DIR);
+        let metadata = std::fs::symlink_metadata(&marker).unwrap();
+        assert!(owned_by_current_user(&marker, &metadata));
+
+        // Owned by TrustedInstaller, never by the test account.
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let metadata = std::fs::symlink_metadata(&system).unwrap();
+        assert!(!owned_by_current_user(&system, &metadata));
     }
 
     fn overridden(dir: PathBuf) -> ProjectRoot {
@@ -557,6 +702,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn scaffold_creates_subdirs_with_gitkeep() {
         let tmp = tempfile::tempdir().unwrap();
@@ -577,6 +723,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn scaffold_is_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
@@ -589,6 +736,7 @@ mod tests {
         assert!(dir.join("tables").join(".gitkeep").is_file());
     }
 
+    #[cfg(unix)]
     #[test]
     fn scaffold_repair_of_any_one_subdir_is_reported() {
         let tmp = tempfile::tempdir().unwrap();

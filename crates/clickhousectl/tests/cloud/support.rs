@@ -13,7 +13,7 @@ pub(crate) fn permission_help(mock: &MockServer, command: &[&str], help_flag: &s
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", project.path())
+        .isolated_home(project.path())
         .current_dir(project.path())
         .args(["cloud", "--url", &mock.uri()])
         .args(command)
@@ -110,21 +110,43 @@ pub(crate) fn take_next(stdout: &[u8]) -> (Value, Option<Value>) {
 /// Set to `"0"` in tests to disable the background release-server update check (default 400 ms).
 pub(crate) const UPDATE_CHECK_TIMEOUT_ENV: &str = "CHCTL_UPDATE_CHECK_TIMEOUT_MS";
 
-/// Clears the inherited environment (credentials, proxies, agent env vars)
-/// and disables the background update check. Callers must still set `HOME`.
+/// Clears the inherited environment (credentials, proxies, agent env vars),
+/// keeping `SystemRoot` on Windows, and disables the background update check.
+/// Callers must still set `HOME` (and `USERPROFILE`) via [`Self::isolated_home`].
 pub(crate) trait IsolatedEnv {
     fn isolated_env(&mut self) -> &mut Self;
+    fn isolated_home(&mut self, dir: impl AsRef<Path>) -> &mut Self;
 }
 
 impl IsolatedEnv for Command {
     fn isolated_env(&mut self) -> &mut Self {
-        self.env_clear().env(UPDATE_CHECK_TIMEOUT_ENV, "0")
+        self.env_clear().env(UPDATE_CHECK_TIMEOUT_ENV, "0");
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            self.env("SystemRoot", system_root);
+        }
+        self
+    }
+
+    fn isolated_home(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        let dir = dir.as_ref();
+        self.env("HOME", dir).env("USERPROFILE", dir)
     }
 }
 
 impl IsolatedEnv for tokio::process::Command {
     fn isolated_env(&mut self) -> &mut Self {
-        self.env_clear().env(UPDATE_CHECK_TIMEOUT_ENV, "0")
+        self.env_clear().env(UPDATE_CHECK_TIMEOUT_ENV, "0");
+        #[cfg(windows)]
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            self.env("SystemRoot", system_root);
+        }
+        self
+    }
+
+    fn isolated_home(&mut self, dir: impl AsRef<Path>) -> &mut Self {
+        let dir = dir.as_ref();
+        self.env("HOME", dir).env("USERPROFILE", dir)
     }
 }
 
@@ -141,7 +163,7 @@ pub(crate) async fn invoke_cli_capture_body(mock: &MockServer, cli_args: &[&str]
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", cwd.path())
+        .isolated_home(cwd.path())
         .current_dir(cwd.path())
         .args(&full_args)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
@@ -184,7 +206,7 @@ pub(crate) async fn invoke_cli_capture_body_with_stdin(
     let mut child = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", cwd.path())
+        .isolated_home(cwd.path())
         .current_dir(cwd.path())
         .args(&full_args)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
@@ -227,7 +249,7 @@ pub(crate) fn invoke_cli_with_cloud_credentials(
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(dir.path())
@@ -250,7 +272,7 @@ pub(crate) fn invoke_cli_with_cloud_credentials_and_stdin(
     let mut child = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(dir.path())
@@ -282,7 +304,7 @@ pub(crate) fn invoke_cli_with_cloud_credentials_human(
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(dir.path())
@@ -435,7 +457,7 @@ pub(crate) fn service_query_process_in_org(
     command
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", project_dir.join("home"))
+        .isolated_home(project_dir.join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
@@ -572,7 +594,7 @@ pub(crate) fn invoke_cli_human(mock: &MockServer, cli_args: &[&str]) -> std::pro
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(dir.path())
@@ -702,7 +724,7 @@ pub(crate) fn cloud_runtime_error_command(root: &Path, url: &str, mode: &str) ->
     let mut command = Command::new(clickhousectl_binary());
     command
         .isolated_env()
-        .env("HOME", home)
+        .isolated_home(home)
         .env("DO_NOT_TRACK", "1")
         .env("CLICKHOUSE_CLOUD_API_KEY", "test-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "test-secret")
@@ -747,7 +769,7 @@ pub(crate) fn invoke_cloud_as(
     let mut command = Command::new(clickhousectl_binary());
     command.isolated_env();
     command
-        .env("HOME", home)
+        .isolated_home(home)
         .env("DO_NOT_TRACK", "1")
         .current_dir(project)
         .args(["cloud", "--url", &server.uri()]);
