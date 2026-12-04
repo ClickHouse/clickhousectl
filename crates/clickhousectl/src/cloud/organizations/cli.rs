@@ -78,6 +78,10 @@ CONTEXT FOR AGENTS:
         /// Enable or disable core dump collection at the organization level
         #[arg(long)]
         enable_core_dumps: Option<bool>,
+
+        /// Enable or disable PCI compliance for the organization
+        #[arg(long)]
+        is_pci_enabled: Option<bool>,
     },
 
     /// Get organization Prometheus configuration
@@ -128,6 +132,22 @@ CONTEXT FOR AGENTS:
         #[arg(long, value_parser = parse_date_only)]
         to_date: String,
     },
+
+    /// Get organization observability (ClickStack) usage costs (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  The date range is inclusive and may span at most 31 days; longer ranges are rejected.
+  Costs are in CHC, one row per UTC day and ClickStack service plus a grand total.
+  Unlocked rows may still change; --json adds the per-signal breakdown.")]
+    ObservabilityUsage {
+        /// Report start date in UTC (YYYY-MM-DD)
+        #[arg(long, value_parser = parse_date_only)]
+        from_date: String,
+
+        /// Report end date in UTC, inclusive (YYYY-MM-DD)
+        #[arg(long, value_parser = parse_date_only)]
+        to_date: String,
+    },
 }
 
 impl OrgCommands {
@@ -147,6 +167,7 @@ impl OrgCommands {
             }
             OrgCommands::Usage { .. } => false,
             OrgCommands::InferenceUsage { .. } => false,
+            OrgCommands::ObservabilityUsage { .. } => false,
             OrgCommands::Update { .. } => true,
         }
     }
@@ -965,6 +986,7 @@ mod tests {
             name,
             remove_private_endpoint,
             enable_core_dumps,
+            is_pci_enabled: _,
         } = command
         else {
             panic!("expected org update");
@@ -1032,6 +1054,7 @@ mod tests {
             name,
             remove_private_endpoint,
             enable_core_dumps,
+            is_pci_enabled: _,
         } = command
         else {
             panic!("expected org update");
@@ -2467,6 +2490,52 @@ mod tests {
         ] {
             let error = parse_notification_settings_update(extra).unwrap_err();
             assert_eq!(error.kind(), kind, "{extra:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn org_observability_usage_is_a_read_and_checks_calendar_dates() {
+        let cli = Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "org",
+            "observability-usage",
+            "--from-date",
+            "2026-11-01",
+            "--to-date",
+            "2026-11-30",
+        ])
+        .unwrap();
+        let Commands::Cloud(command) = cli.command else {
+            panic!("expected cloud command");
+        };
+        assert!(!command.command.is_write_command());
+        let CloudCommands::Org {
+            command: OrgCommands::ObservabilityUsage { from_date, to_date },
+        } = command.command
+        else {
+            panic!("expected org observability-usage");
+        };
+        assert_eq!(from_date, "2026-11-01");
+        assert_eq!(to_date, "2026-11-30");
+
+        for bad in [
+            ["--from-date", "2026-02-30", "--to-date", "2026-03-01"],
+            ["--from-date", "2026-11-01", "--to-date", "not-a-date"],
+        ] {
+            assert!(
+                Cli::try_parse_from([
+                    "clickhousectl",
+                    "cloud",
+                    "org",
+                    "observability-usage",
+                    bad[0],
+                    bad[1],
+                    bad[2],
+                    bad[3],
+                ])
+                .is_err()
+            );
         }
     }
 }

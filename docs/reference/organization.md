@@ -14,12 +14,13 @@ clickhousectl cloud org quota list
 clickhousectl cloud org balance
 clickhousectl cloud org usage --from-date 2026-01-01 --to-date 2026-01-31
 clickhousectl cloud org inference-usage --from-date 2026-01-01 --to-date 2026-01-31
+clickhousectl cloud org observability-usage --from-date 2026-01-01 --to-date 2026-01-31
 ```
 
-- `org get` includes read-only AI settings (`aiDataUseForProductImprovementEnabled`, `knowledgeBasedAiSupportEnabled`) and `byocConfig` infrastructure IDs.
-- `org update` changes only the flags supplied (`--new-name`, `--enable-core-dumps`, `--remove-private-endpoint`). Removing an organization private endpoint requires both `cloud-provider` and `region`; add endpoints with `cloud clickhouse private-endpoint create` (see [Cloud services](../guides/cloud-service.md#update-scale-and-configure)).
+- `org get` includes compliance fields (writable `isPciEnabled`, read-only `hipaaContractStatus`), read-only AI fields (`aiDataUseForProductImprovementEnabled`, `knowledgeBasedAiSupportEnabled`), and `byocConfig` infrastructure IDs.
+- `org update` changes only the flags supplied (`--new-name`, `--enable-core-dumps`, `--is-pci-enabled`, `--remove-private-endpoint`). Removing an organization private endpoint requires both `cloud-provider` and `region`; add endpoints with `cloud clickhouse private-endpoint create` (see [Cloud services](../guides/cloud-service.md#update-scale-and-configure)).
 - `org quota list|get` and `org balance` are Beta.
-- `org usage` and `org inference-usage` (Beta) take inclusive UTC dates (`YYYY-MM-DD`, max 31 days) and report ClickHouse Credit (CHC) costs plus a grand total. `inference-usage` returns one row per day, provider, and model (unlocked rows may still change; `--json` adds per-metric token counts and prices).
+- `org usage`, `org inference-usage` (Beta), and `org observability-usage` (Beta) take inclusive UTC dates (`YYYY-MM-DD`, max 31 days) and report ClickHouse Credit (CHC) costs plus a grand total. `inference-usage` returns one row per day, provider, and model (`--json` adds per-metric token counts and prices); `observability-usage` returns one row per day and ClickStack service (`--json` adds per-signal breakdowns). Unlocked rows may still change.
 
 ## Notifications and activity
 

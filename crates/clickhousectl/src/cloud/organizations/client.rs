@@ -430,6 +430,22 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
+    pub async fn get_org_observability_usage(
+        &self,
+        org_id: &str,
+        from_date: &str,
+        to_date: &str,
+    ) -> CloudResult<clickhouse_cloud_api::models::ObservabilityUsageCost> {
+        let response = self
+            .api()
+            .observability_usage_cost_get(org_id, from_date, to_date)
+            .await
+            .map_err(|error| {
+                self.convert_error_for_resource(error, ResourceLookup::organization(org_id))
+            })?;
+        Self::unwrap_response(response)
+    }
+
     pub async fn list_organization_roles(
         &self,
         org_id: &str,

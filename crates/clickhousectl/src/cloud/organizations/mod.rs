@@ -21,6 +21,10 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("org notifications", &[&op::NOTIFICATION_GET_LIST]),
     Permission::api("org usage", &[&op::USAGE_COST_GET]),
     Permission::api("org inference-usage", &[&op::INFERENCE_USAGE_COST_GET]),
+    Permission::api(
+        "org observability-usage",
+        &[&op::OBSERVABILITY_USAGE_COST_GET],
+    ),
     Permission::api("org quota list", &[&op::ORGANIZATION_QUOTAS_GET_LIST]),
     Permission::api("org quota get", &[&op::ORGANIZATION_QUOTA_GET]),
     Permission::api(
@@ -144,8 +148,8 @@ use members::{
 };
 use org::{
     OrgUpdateOptions, org_balance, org_get, org_inference_usage, org_list, org_notification_types,
-    org_notifications, org_prometheus, org_prometheus_discovery, org_update, org_usage,
-    preview_list, preview_update, quota_get, quota_list,
+    org_notifications, org_observability_usage, org_prometheus, org_prometheus_discovery,
+    org_update, org_usage, preview_list, preview_update, quota_get, quota_list,
 };
 use roles::{
     build_role_create_request, build_role_update_request, role_create, role_delete, role_get,
@@ -176,11 +180,13 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
             name,
             remove_private_endpoint,
             enable_core_dumps,
+            is_pci_enabled,
         } => {
             let options = OrgUpdateOptions {
                 name,
                 remove_private_endpoints: remove_private_endpoint,
                 enable_core_dumps,
+                is_pci_enabled,
             };
             org_update(client, options, json).await
         }
@@ -200,6 +206,9 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
         } => org_usage(client, &from_date, &to_date, &filter, json).await,
         OrgCommands::InferenceUsage { from_date, to_date } => {
             org_inference_usage(client, &from_date, &to_date, json).await
+        }
+        OrgCommands::ObservabilityUsage { from_date, to_date } => {
+            org_observability_usage(client, &from_date, &to_date, json).await
         }
     }
 }
