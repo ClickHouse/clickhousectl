@@ -4,7 +4,7 @@
 
 Use `clickhousectl cloud org --help` and `clickhousectl cloud activity --help` for full flags and permission requirements. Read commands support OAuth; mutations and BYOC preflight `validate` require an API key.
 
-Every command acts on the organization chosen by `--org <ID_OR_NAME>`, the project's `cloud use` pin, or your only organization; see [select an organization and services](authentication.md#select-an-organization-and-services).
+Every command except `org list` acts on the organization chosen by `--org <ID_OR_NAME>`, else the project's `cloud use` pin, and exits 2 with neither; see [select an organization and services](authentication.md#select-an-organization-and-services).
 
 ## Organization details, quotas, and billing
 

@@ -11,7 +11,8 @@
 //! - An ID-only child is `--<resource>-id <ID>`, and a natural key is a plain flag
 //!   (`--setting`); both only need [`NonEmptyStringValueParser`].
 //!
-//! No service is ever auto-detected: without the flag or a pin, resolution fails.
+//! Nothing is ever auto-detected: without the flag or a pin, resolving the organization
+//! or a service fails.
 
 use crate::cloud::client::{
     CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope, name_not_found,
@@ -253,6 +254,15 @@ fn missing_service(service: ServiceKind) -> CloudError {
          `clickhousectl cloud use --{flag} <ID_OR_NAME>`",
         service.slot().noun()
     ))
+}
+
+/// No `--org` and no usable pin: name the flag, the pin command and where the IDs are.
+pub(crate) fn missing_organization() -> CloudError {
+    CloudError::usage(
+        "no organization selected: pass --org <ID_OR_NAME>, or pin one for this project with \
+         `clickhousectl cloud use --org <ID_OR_NAME>`; `clickhousectl cloud org list` shows \
+         the organizations you can use",
+    )
 }
 
 /// `--clickhouse`, defaulting to the `cloud use` pin.

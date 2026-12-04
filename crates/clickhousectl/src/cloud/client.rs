@@ -727,22 +727,28 @@ impl CloudClient {
         used.then(|| pins.get(slot).map(|id| (id, pins))).flatten()
     }
 
-    /// If `error` is a 403/404 under a pinned org, confirm via `list_organizations` whether
-    /// the pin is stale and annotate it; keep `error` unchanged if still listed or listing fails.
+    /// If `error` is a 400/403/404 under a pinned org, annotate it when the pin is stale
+    /// ([`Self::explain_if_org_pin_is_stale`]); any other error is returned unchanged.
     pub(super) async fn explain_pinned_org_error(&self, error: CloudError) -> CloudError {
+        let refused = matches!(
+            error.failure.and_then(|failure| failure.http_status),
+            Some(400 | 403 | 404)
+        );
+        if refused {
+            self.explain_if_org_pin_is_stale(error).await
+        } else {
+            error
+        }
+    }
+
+    /// If this run took the org from the pin, confirm via `list_organizations` whether the
+    /// pin is stale and annotate `error`; keep it unchanged if still listed or listing fails.
+    /// For a failure whose status the caller cannot see; else [`Self::explain_pinned_org_error`].
+    pub(super) async fn explain_if_org_pin_is_stale(&self, error: CloudError) -> CloudError {
         use crate::cloud::context::PinSlot;
         let Some((pinned, pins)) = self.used_pin(PinSlot::Org) else {
             return error;
         };
-        let refused = |failure: Option<ApiFailure>| {
-            matches!(
-                failure.and_then(|failure| failure.http_status),
-                Some(400 | 403 | 404)
-            )
-        };
-        if !refused(error.failure) {
-            return error;
-        }
         let Ok(organizations) = self.list_organizations().await else {
             return error;
         };
@@ -760,7 +766,7 @@ impl CloudClient {
     }
 
     /// Lazily resolve and cache the org ID: `--org` (an ID, else an exact name) -> project
-    /// pin -> sole accessible org.
+    /// pin -> usage error. An organization is never chosen from what the credentials can see.
     pub(super) async fn resolve_organization_id(&self) -> Result<String> {
         self.resolved_organization_id
             .get_or_try_init(|| async {
@@ -775,7 +781,7 @@ impl CloudClient {
                     }
                     None => match self.pinned(crate::cloud::context::PinSlot::Org)? {
                         Some(id) => Ok(id),
-                        None => self.get_default_org_id().await,
+                        None => Err(crate::cloud::selectors::missing_organization()),
                     },
                 }
             })
@@ -1428,21 +1434,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_organization_scope_is_lazy_and_caches_detection() {
+    async fn an_organization_name_is_looked_up_lazily_and_once() {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
-        let client = CloudClient::for_tests(&server.uri(), None);
-        assert!(server.received_requests().await.unwrap().is_empty());
         let organization = "00000000-0000-0000-0000-000000000001";
         Mock::given(method("GET"))
             .and(path("/v1/organizations"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "result": [{"id": organization}]
+                "result": [{"id": organization, "name": "acme"}]
             })))
             .expect(1)
             .mount(&server)
             .await;
+        let client = CloudClient::for_tests(&server.uri(), None).with_org(Some("acme".into()));
+        assert!(server.received_requests().await.unwrap().is_empty());
         for _ in 0..2 {
             assert_eq!(
                 client.resolve_organization_id().await.unwrap(),
@@ -1456,13 +1462,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn organization_precedence_is_flag_then_pin_then_auto_detection() {
+    async fn organization_precedence_is_flag_then_pin_then_a_usage_error() {
         use crate::cloud::context::tests::pin;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         let only = "00000000-0000-0000-0000-000000000001";
         let flag = "00000000-0000-0000-0000-000000000002";
+        // The credentials see exactly one organization: it is still never chosen.
         Mock::given(method("GET"))
             .and(path("/v1/organizations"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1472,6 +1479,20 @@ mod tests {
             .await;
         let tmp = tempfile::tempdir().unwrap();
         let client = || CloudClient::for_tests(&server.uri(), None).with_pin_dir(tmp.path());
+        let assert_unselected = |error: CloudError| {
+            assert_eq!(error.kind, CloudErrorKind::Usage);
+            for identifier in [
+                "--org <ID_OR_NAME>",
+                "clickhousectl cloud use --org <ID_OR_NAME>",
+                "clickhousectl cloud org list",
+            ] {
+                assert!(error.message.contains(identifier), "{error}");
+            }
+        };
+
+        let unpinned = client();
+        assert_unselected(unpinned.resolve_organization_id().await.unwrap_err());
+        assert!(unpinned.used_pins().is_empty());
 
         pin(tmp.path(), &server.uri(), "pinned-org");
         let flagged = client().with_org(Some(flag.into()));
@@ -1491,15 +1512,16 @@ mod tests {
         assert!(named.used_pins().is_empty());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
+        // A pin set against another API does not select an organization here.
         pin(
             tmp.path(),
             "https://api.control-plane.example.com",
             "pinned-org",
         );
         let other_api = client();
-        assert_eq!(other_api.resolve_organization_id().await.unwrap(), only);
+        assert_unselected(other_api.resolve_organization_id().await.unwrap_err());
         assert!(other_api.used_pins().is_empty());
-        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -48,9 +48,9 @@ Key precedence and failure rules:
 
 ## Select an organization and services
 
-Organization-scoped commands resolve the organization in order: `--org <ID_OR_NAME>`, then the project's pinned organization, then the sole reachable organization. A UUID is used as the organization ID; any other value must match exactly one organization name. Multiple organizations with no selector exit 2 and list IDs/names; an ambiguous name exits 1 with the matching IDs to pass to `--org`.
+Organization-scoped commands resolve the organization in order: `--org <ID_OR_NAME>`, then the project's pinned organization. With neither they exit 2 before any request, naming `--org`, the `cloud use --org <ID_OR_NAME>` command that pins one, and `cloud org list`, which shows the organizations your credentials can use. The organization is never chosen for you, even when your credentials can see only one. A UUID is used as the organization ID; any other value must match exactly one organization name, and an ambiguous name exits 1 with the matching IDs to pass to `--org`.
 
-Commands that take `--clickhouse <ID_OR_NAME>` or `--postgres <ID_OR_NAME>` resolve the service by the flag, then the project's pinned service. Unlike the organization, a service is never auto-detected: with neither they exit 2 naming the flag and the `cloud use` command that pins one. A flag always overrides its pin for that invocation.
+Commands that take `--clickhouse <ID_OR_NAME>` or `--postgres <ID_OR_NAME>` resolve the service by the flag, then the project's pinned service. A service is never auto-detected either: with neither they exit 2 naming the flag and the `cloud use` command that pins one. A flag always overrides its pin for that invocation.
 
 Destructive and disruptive commands require the service flag and ignore the service pin (the organization pin still applies):
 
@@ -101,6 +101,7 @@ A value with the resource's ID shape is always used as an ID, so a resource whos
 `cloud access` lets a human or coding agent obtain a short-lived, browser-approved scoped API key using OAuth, without handling long-lived secrets:
 
 ```bash
+clickhousectl cloud use --org <ID_OR_NAME>
 clickhousectl cloud access roles
 clickhousectl cloud access roles --org <ID_OR_NAME> --policies --json
 clickhousectl cloud access request --purpose "Create analytics service"
@@ -121,7 +122,7 @@ clickhousectl cloud access request --org <ID_OR_NAME> \
 | `--purpose <TEXT>` | **Required** (`1` to `200` chars), shown to the approver in the browser |
 | `--key-name <NAME>` | Optional (`1` to `100` chars) |
 | `--perms role:<UUID>` | Optional (repeatable or comma-separated, max 100 distinct UUIDs); omit for manual browser selection. Proposal is validated atomically; the approver may grant different roles |
-| `--org <ID_OR_NAME>` | Organization selection uses your OAuth membership list and ignores `cloud use` pins. Zero or multiple memberships with no selector exit `1` |
+| `--org <ID_OR_NAME>` | Else the project's `cloud use` organization pin; with neither, exit `2` as for [other Cloud commands](#select-an-organization-and-services). A name is matched against your OAuth memberships |
 | `--timeout-seconds` / `CLICKHOUSE_CLOUD_ACCESS_TIMEOUT_SECONDS` | Local approval wait (default `120`s, positive integer `<= 4294967295`; not read from `.env`). Server pending deadline (10 min) still wins if earlier. Timeout message: `"access request approval wait timed out after N seconds"` or `"access request expired"` |
 
 - **PKCE loopback handshake:** Starts a loopback server (`127.0.0.1` or `[::1]`), files the request, opens and prints the approval URL on stderr (even with `--json`), and exchanges the redirect code + PKCE verifier for the key. The browser must run on the same machine because the CLI never polls request status. Each HTTP call times out at 30s with no automatic retry.

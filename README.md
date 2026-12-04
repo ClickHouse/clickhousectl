@@ -105,6 +105,13 @@ clickhousectl cloud auth signup
 clickhousectl cloud auth login
 ```
 
+Cloud commands act on an organization you choose. Pin one for the project, or pass `--org <ID_OR_NAME>` on each command:
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <ID_OR_NAME>
+```
+
 Browser OAuth is **read-only**. Creating or changing resources requires an API key with the appropriate roles:
 
 - **Short-lived scoped key (interactive):** run `clickhousectl cloud access roles` to inspect assignable roles, then request browser approval for a scoped key saved to `.clickhouse/credentials.json`:

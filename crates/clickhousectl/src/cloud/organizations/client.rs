@@ -1,8 +1,6 @@
 use super::cli::{NotificationListArgs, NotificationSettingsListArgs};
 use super::org::CursorPage;
-use crate::cloud::client::{
-    CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult,
-};
+use crate::cloud::client::{CloudClient, ResourceKind, ResourceLookup, Result as CloudResult};
 use crate::cloud::types::DeleteResponse;
 use clickhouse_cloud_api::models::{
     ByocCustomerAuthorizedAccess, ByocCustomerAuthorizedAccessPatchRequest,
@@ -12,7 +10,7 @@ use clickhouse_cloud_api::models::{
     ByocInfrastructureProgress, ByocInfrastructureTagsResponse,
     ByocInfrastructureValidatePostRequest, ByocInfrastructureValidation, InvitationPostRequest,
     MemberNotificationSettingsPatchRequest, MemberNotificationSettingsPatchResponse,
-    MemberPatchRequest, Notification, NotificationSetting, NotificationType, Organization,
+    MemberPatchRequest, Notification, NotificationSetting, NotificationType,
     OrganizationPatchRequest, PublicPreview, PublicPreviewPatchRequest, RoleCreateRequest,
     RoleUpdateRequest,
 };
@@ -714,35 +712,4 @@ impl CloudClient {
             request_id: response.request_id,
         })
     }
-
-    pub async fn get_default_org_id(&self) -> crate::cloud::client::Result<String> {
-        let organizations = self.list_organizations().await?;
-        match organizations.len() {
-            0 => Err(CloudError::new("No organization found for this API key")),
-            1 => organizations[0]
-                .id
-                .map(|id| id.to_string())
-                .ok_or_else(|| CloudError::new("Organization response is missing its id")),
-            _ => Err(CloudError::usage(multiple_organizations_message(
-                &organizations,
-            ))),
-        }
-    }
-}
-
-fn multiple_organizations_message(organizations: &[Organization]) -> String {
-    let mut message = String::from(
-        "these credentials can see more than one organization; \
-         choose one with --org <ID_OR_NAME>, or pin one for \
-         this project with `clickhousectl cloud use --org <ID_OR_NAME>`:",
-    );
-    for organization in organizations {
-        let id = organization
-            .id
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| "(no id)".to_string());
-        let name = organization.name.as_deref().unwrap_or("(no name)");
-        message.push_str(&format!("\n  {id}  {name}"));
-    }
-    message
 }

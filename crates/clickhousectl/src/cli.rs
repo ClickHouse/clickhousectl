@@ -13,29 +13,15 @@ pub(crate) mod help_order {
     pub const DEBUG: usize = 905;
 }
 
-// The root agent context, shared by builds with and without `feedback`.
-macro_rules! root_agent_context {
-    () => {
-        "\
+const ROOT_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Use Postgres for transactional workloads (`local postgres`, `cloud postgres`).
   Use ClickHouse for analytical workloads (`local clickhouse`, `cloud clickhouse`).
   Cloud auth: OAuth is read-only. For writes, run `cloud access request`
   (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud access request` -> `cloud clickhouse create`
-  Find a command or flag by keyword: `clickhousectl search <words>`
-  Install the ClickHouse agent skills: `clickhousectl skills --agent claude`"
-    };
-}
-
-#[cfg(feature = "feedback")]
-const ROOT_AFTER_HELP: &str = concat!(
-    root_agent_context!(),
-    "
-  CLI lacked something you needed, or help misled you? `clickhousectl feedback \"<the gap>\"`"
-);
-#[cfg(not(feature = "feedback"))]
-const ROOT_AFTER_HELP: &str = root_agent_context!();
+  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list`
+    -> `cloud use --org <ID_OR_NAME>` -> `cloud access request`
+  Find a command or flag by keyword: `clickhousectl search <words>`";
 
 const CLOUD_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
@@ -44,7 +30,8 @@ CONTEXT FOR AGENTS:
   OAuth is read-only: for writes, run `cloud access request` (the user approves it).
   delete/remove act immediately — there is no confirmation prompt.
   Exit codes: 0 success, 1 error, 2 usage error, 3 cancelled, 4 auth required.
-  Typical flow: `cloud auth login` -> `cloud clickhouse list` or `cloud postgres list`";
+  Organization: --org <ID_OR_NAME> (from `cloud org list`), else the `cloud use` pin; it is never guessed.
+  Typical flow: `cloud auth login` -> `cloud org list` -> `cloud use --org <ID_OR_NAME>` -> `cloud clickhouse list`";
 
 #[derive(Args)]
 #[command(name = "clickhousectl")]

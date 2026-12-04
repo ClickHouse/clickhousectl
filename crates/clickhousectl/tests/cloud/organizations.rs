@@ -8,25 +8,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const AUTO_DETECTED_ORG_ID: &str = "11111111-2222-3333-4444-555555555555";
+const ONLY_ORG_ID: &str = "11111111-2222-3333-4444-555555555555";
 
-async fn start_mock_org_auto_detection_api() -> MockServer {
+async fn start_mock_org_reads_api() -> MockServer {
     let mock = MockServer::start().await;
-    let orgs = serde_json::json!({
-        "result": [{ "id": AUTO_DETECTED_ORG_ID, "name": "Only org" }],
-        "status": 200,
-        "requestId": "stub-org-list",
-    });
     Mock::given(method("GET"))
-        .and(path("/v1/organizations"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(orgs))
-        .mount(&mock)
-        .await;
-
-    Mock::given(method("GET"))
-        .and(path(format!(
-            "/v1/organizations/{AUTO_DETECTED_ORG_ID}/prometheus"
-        )))
+        .and(path(format!("/v1/organizations/{ONLY_ORG_ID}/prometheus")))
         .respond_with(ResponseTemplate::new(200).set_body_string("metric 1\n"))
         .mount(&mock)
         .await;
@@ -37,9 +24,7 @@ async fn start_mock_org_auto_detection_api() -> MockServer {
         "requestId": "stub-org-usage",
     });
     Mock::given(method("GET"))
-        .and(path(format!(
-            "/v1/organizations/{AUTO_DETECTED_ORG_ID}/usageCost"
-        )))
+        .and(path(format!("/v1/organizations/{ONLY_ORG_ID}/usageCost")))
         .respond_with(ResponseTemplate::new(200).set_body_json(usage))
         .mount(&mock)
         .await;
@@ -50,17 +35,6 @@ async fn start_mock_org_auto_detection_api() -> MockServer {
 #[tokio::test]
 async fn org_balance_preserves_json_and_supports_oauth() {
     let mock = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/v1/organizations"))
-        .and(header("authorization", "Bearer test-bearer-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": [{ "id": AUTO_DETECTED_ORG_ID, "name": "Only org" }],
-            "status": 200,
-            "requestId": "stub-org-list"
-        })))
-        .expect(1)
-        .mount(&mock)
-        .await;
     let result = serde_json::json!({
         "totalRemainingCredits": 12.5,
         "balances": [
@@ -86,7 +60,7 @@ async fn org_balance_preserves_json_and_supports_oauth() {
     });
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v1/organizations/{AUTO_DETECTED_ORG_ID}/creditBalances"
+            "/v1/organizations/{ONLY_ORG_ID}/creditBalances"
         )))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -109,6 +83,7 @@ async fn org_balance_preserves_json_and_supports_oauth() {
         .env("HOME", home)
         .current_dir(project.path())
         .args(["cloud", "--url", &mock.uri(), "--json", "org", "balance"])
+        .args(["--org", ONLY_ORG_ID])
         .output()
         .unwrap();
 
@@ -442,17 +417,6 @@ async fn organization_role_human_output_handles_sparse_fields() {
 #[tokio::test]
 async fn org_quota_list_preserves_sparse_json_and_supports_oauth() {
     let mock = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/v1/organizations"))
-        .and(header("authorization", "Bearer test-bearer-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": [{ "id": AUTO_DETECTED_ORG_ID, "name": "Only org" }],
-            "status": 200,
-            "requestId": "stub-org-list"
-        })))
-        .expect(1)
-        .mount(&mock)
-        .await;
     let result = serde_json::json!([
         {
             "quotaCode": "services-per-organization",
@@ -466,9 +430,7 @@ async fn org_quota_list_preserves_sparse_json_and_supports_oauth() {
         { "quotaCode": "future-quota" }
     ]);
     Mock::given(method("GET"))
-        .and(path(format!(
-            "/v1/organizations/{AUTO_DETECTED_ORG_ID}/quotas"
-        )))
+        .and(path(format!("/v1/organizations/{ONLY_ORG_ID}/quotas")))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": result,
@@ -497,6 +459,8 @@ async fn org_quota_list_preserves_sparse_json_and_supports_oauth() {
             "org",
             "quota",
             "list",
+            "--org",
+            ONLY_ORG_ID,
         ])
         .output()
         .unwrap();
@@ -608,23 +572,29 @@ async fn org_quota_list_human_output_handles_missing_fields() {
 }
 
 #[tokio::test]
-async fn org_prometheus_auto_detects_the_only_organization() {
-    let mock = start_mock_org_auto_detection_api().await;
+async fn org_prometheus_reads_the_selected_organization() {
+    let mock = start_mock_org_reads_api().await;
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["org", "prometheus", "--filtered-metrics", "true"],
+        &[
+            "org",
+            "prometheus",
+            "--filtered-metrics",
+            "true",
+            "--org",
+            ONLY_ORG_ID,
+        ],
     );
     assert_success(&output);
     assert_eq!(String::from_utf8_lossy(&output.stdout), "metric 1\n\n");
 
     let requests = mock.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].url.path(), "/v1/organizations");
+    assert_eq!(requests.len(), 1);
     assert_eq!(
-        requests[1].url.path(),
-        format!("/v1/organizations/{AUTO_DETECTED_ORG_ID}/prometheus")
+        requests[0].url.path(),
+        format!("/v1/organizations/{ONLY_ORG_ID}/prometheus")
     );
-    assert_eq!(requests[1].url.query(), Some("filtered_metrics=true"));
+    assert_eq!(requests[0].url.query(), Some("filtered_metrics=true"));
 }
 
 #[tokio::test]
@@ -736,8 +706,8 @@ async fn org_prometheus_discovery_renders_sparse_human_output() {
 }
 
 #[tokio::test]
-async fn org_usage_auto_detects_the_only_organization() {
-    let mock = start_mock_org_auto_detection_api().await;
+async fn org_usage_reads_the_selected_organization() {
+    let mock = start_mock_org_reads_api().await;
     let output = invoke_cli_with_cloud_credentials(
         &mock,
         &[
@@ -747,18 +717,19 @@ async fn org_usage_auto_detects_the_only_organization() {
             "2025-01-01",
             "--to-date",
             "2025-01-31",
+            "--org",
+            ONLY_ORG_ID,
         ],
     );
     assert_success(&output);
 
     let requests = mock.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(requests[0].url.path(), "/v1/organizations");
+    assert_eq!(requests.len(), 1);
     assert_eq!(
-        requests[1].url.path(),
-        format!("/v1/organizations/{AUTO_DETECTED_ORG_ID}/usageCost")
+        requests[0].url.path(),
+        format!("/v1/organizations/{ONLY_ORG_ID}/usageCost")
     );
-    let query = requests[1]
+    let query = requests[0]
         .url
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
@@ -1513,131 +1484,39 @@ async fn org_notification_types_human_output_lists_rows() {
 }
 
 #[tokio::test]
-async fn org_get_and_update_select_explicit_or_detected_organization() {
+async fn org_get_and_update_act_on_the_selected_organization() {
+    const ORG: &str = "00000000-0000-0000-0000-000000000001";
     for subcommand in ["get", "update"] {
-        for selector in [
-            vec![],
-            vec!["--org", "00000000-0000-0000-0000-000000000001"],
-        ] {
-            let mock = MockServer::start().await;
-            let home = tempfile::tempdir().unwrap();
-            Mock::given(method("GET"))
-                .and(path("/v1/organizations"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "result": [{"id": "00000000-0000-0000-0000-000000000001", "name": "Only org"}]
-                })))
-                .expect(if selector.is_empty() { 1 } else { 0 })
-                .mount(&mock)
-                .await;
-            let result = serde_json::json!({"id": "00000000-0000-0000-0000-000000000001", "name": "Selected org"});
-            let mut target = Mock::given(method(if subcommand == "get" { "GET" } else { "PATCH" }))
-                .and(path(
-                    "/v1/organizations/00000000-0000-0000-0000-000000000001",
-                ))
-                .and(header(
-                    "authorization",
-                    "Basic dGVzdC1rZXk6dGVzdC1zZWNyZXQ=",
-                ));
-            if subcommand == "update" {
-                target = target.and(body_json(serde_json::json!({
-                    "name": "Selected org",
-                    "enableCoreDumps": false,
-                    "privateEndpoints": {"remove": [
-                        {"id": "pe-1", "cloudProvider": "aws", "region": "us-east-1"}
-                    ]}
-                })));
-            }
-            target
-                .respond_with(
-                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": result})),
-                )
-                .expect(1)
-                .mount(&mock)
-                .await;
-            // The update with an explicit selector also covers the human branch.
-            let human = subcommand == "update" && !selector.is_empty();
-            let mut cmd = Command::new(clickhousectl_binary());
-            cmd.isolated_env();
-            cmd.current_dir(home.path())
-                .env("HOME", home.path())
-                .env("DO_NOT_TRACK", "1")
-                .args([
-                    "cloud",
-                    "--url",
-                    &mock.uri(),
-                    "--api-key",
-                    "test-key",
-                    "--api-secret",
-                    "test-secret",
-                    "org",
-                    subcommand,
-                ])
-                .args(&selector);
-            if !human {
-                cmd.arg("--json");
-            }
-            if subcommand == "update" {
-                cmd.args([
-                    "--new-name",
-                    "Selected org",
-                    "--remove-private-endpoint",
-                    "pe-1,cloud-provider=aws,region=us-east-1",
-                    "--enable-core-dumps",
-                    "false",
-                ]);
-            }
-            let output = cmd.output().unwrap();
-            assert_success(&output);
-            if human {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert_eq!(stdout.lines().count(), 1, "{stdout}");
-                assert!(
-                    stdout.contains("Selected org")
-                        && stdout.contains("00000000-0000-0000-0000-000000000001"),
-                    "{stdout}"
-                );
-            } else {
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-                    result
-                );
-            }
-            assert_eq!(
-                mock.received_requests().await.unwrap().len(),
-                if selector.is_empty() { 2 } else { 1 }
-            );
-        }
-    }
-}
-
-#[tokio::test]
-async fn org_get_and_update_require_one_organization_for_autodetection() {
-    // Zero organizations is a runtime error (exit 1); multiple is a usage error (exit 2).
-    for (subcommand, organizations, exit) in [
-        ("get", serde_json::json!([]), 1),
-        (
-            "update",
-            serde_json::json!([
-                {"id": "00000000-0000-0000-0000-000000000001", "name": "First"}, {"id": "00000000-0000-0000-0000-000000000002", "name": "Second"}
-            ]),
-            2,
-        ),
-    ] {
         let mock = MockServer::start().await;
         let home = tempfile::tempdir().unwrap();
-        Mock::given(method("GET"))
-            .and(path("/v1/organizations"))
+        let result = serde_json::json!({"id": ORG, "name": "Selected org"});
+        let mut target = Mock::given(method(if subcommand == "get" { "GET" } else { "PATCH" }))
+            .and(path(format!("/v1/organizations/{ORG}")))
+            .and(header(
+                "authorization",
+                "Basic dGVzdC1rZXk6dGVzdC1zZWNyZXQ=",
+            ));
+        if subcommand == "update" {
+            target = target.and(body_json(serde_json::json!({
+                "name": "Selected org",
+                "enableCoreDumps": false,
+                "privateEndpoints": {"remove": [
+                    {"id": "pe-1", "cloudProvider": "aws", "region": "us-east-1"}
+                ]}
+            })));
+        }
+        target
             .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"result": organizations})),
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": result})),
             )
             .expect(1)
             .mount(&mock)
             .await;
+        // The update also covers the human branch.
+        let human = subcommand == "update";
         let mut cmd = Command::new(clickhousectl_binary());
         cmd.isolated_env();
-        let output = cmd
-            .current_dir(home.path())
+        cmd.current_dir(home.path())
             .env("HOME", home.path())
             .env("DO_NOT_TRACK", "1")
             .args([
@@ -1650,14 +1529,72 @@ async fn org_get_and_update_require_one_organization_for_autodetection() {
                 "test-secret",
                 "org",
                 subcommand,
-            ])
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(exit), "{output:?}");
-        let requests = mock.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].url.path(), "/v1/organizations");
+                "--org",
+                ORG,
+            ]);
+        if !human {
+            cmd.arg("--json");
+        }
+        if subcommand == "update" {
+            cmd.args([
+                "--new-name",
+                "Selected org",
+                "--remove-private-endpoint",
+                "pe-1,cloud-provider=aws,region=us-east-1",
+                "--enable-core-dumps",
+                "false",
+            ]);
+        }
+        let output = cmd.output().unwrap();
+        assert_success(&output);
+        if human {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(stdout.lines().count(), 1, "{stdout}");
+            assert!(
+                stdout.contains("Selected org") && stdout.contains(ORG),
+                "{stdout}"
+            );
+        } else {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                result
+            );
+        }
+        assert_eq!(mock.received_requests().await.unwrap().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn an_unselected_organization_is_a_usage_error_before_any_request() {
+    // The credentials can see exactly one organization: it is still not chosen for them.
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": ONLY_ORG_ID, "name": "Only org"}]
+        })))
+        .expect(0)
+        .mount(&mock)
+        .await;
+    for args in [
+        &["org", "get"][..],
+        &["org", "update", "--new-name", "Renamed"],
+        &["clickhouse", "list"],
+    ] {
+        // Exit 2 with plain stderr, even under `--json`.
+        let output = invoke_cli_with_cloud_credentials(&mock, args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(serde_json::from_str::<Value>(&stderr).is_err(), "{stderr}");
+        for identifier in ["--org", "cloud use --org", "cloud org list"] {
+            assert!(
+                stderr.contains(identifier),
+                "missing {identifier}: {stderr}"
+            );
+        }
+    }
+    assert!(mock.received_requests().await.unwrap().is_empty());
 }
 
 async fn mount_two_org_pages(mock: &MockServer, expected: u64) {
@@ -1706,9 +1643,9 @@ async fn org_list_reads_every_page_in_json_and_human_output() {
 }
 
 #[tokio::test]
-async fn org_name_resolution_and_auto_detection_read_every_page() {
+async fn org_name_resolution_reads_every_page() {
     let mock = MockServer::start().await;
-    mount_two_org_pages(&mock, 2).await;
+    mount_two_org_pages(&mock, 1).await;
     Mock::given(method("GET"))
         .and(path(format!(
             "/v1/organizations/{PAGED_ORG_SECOND}/services"
@@ -1725,24 +1662,6 @@ async fn org_name_resolution_and_auto_detection_read_every_page() {
         serde_json::from_slice::<Value>(&named.stdout).unwrap(),
         serde_json::json!([])
     );
-
-    // Multiple orgs across pages is a usage error (exit 2, plain stderr even under `--json`).
-    let detected = invoke_cli_with_cloud_credentials(&mock, &["clickhouse", "list"]);
-    assert_eq!(detected.status.code(), Some(2), "{detected:?}");
-    assert!(detected.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&detected.stderr);
-    assert!(serde_json::from_str::<Value>(&stderr).is_err(), "{stderr}");
-    for token in [
-        "--org",
-        "--org",
-        "cloud use",
-        PAGED_ORG_FIRST,
-        "first-org",
-        PAGED_ORG_SECOND,
-        "second-org",
-    ] {
-        assert!(stderr.contains(token), "missing {token}: {stderr}");
-    }
 }
 
 #[tokio::test]

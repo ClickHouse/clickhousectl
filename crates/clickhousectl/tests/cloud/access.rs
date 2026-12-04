@@ -41,7 +41,7 @@ fn assignable_roles_fixture() -> Value {
 #[tokio::test]
 async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
     const ORG: &str = "11111111-2222-3333-4444-555555555555";
-    for selector in ["explicit", "auto", "name"] {
+    for selector in ["explicit", "pinned", "name"] {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
@@ -50,7 +50,7 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
                 .respond_with(ResponseTemplate::new(200).set_body_json(
                     serde_json::json!({"result": [{"id": ORG, "name": "Selected org"}]}),
                 ))
-                .expect(if selector == "explicit" { 0 } else { 1 })
+                .expect(u64::from(selector == "name"))
                 .mount(&server)
                 .await;
             let roles = assignable_roles_fixture();
@@ -71,6 +71,9 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
             }
             if selector == "name" {
                 command.args(["--org", "Selected org"]);
+            }
+            if selector == "pinned" {
+                pin_org(dir.path(), &server.uri(), ORG);
             }
             let output = command.output().unwrap();
             assert_eq!(
@@ -107,7 +110,7 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
             }
             assert_eq!(
                 server.received_requests().await.unwrap().len(),
-                if selector == "explicit" { 1 } else { 2 }
+                if selector == "name" { 2 } else { 1 }
             );
         }
     }
@@ -771,6 +774,16 @@ fn access_command_without_purpose(dir: &Path) -> Command {
     command
 }
 
+/// Pin `org` for `api_url` in the project `access_credentials` created under `dir`.
+fn pin_org(dir: &Path, api_url: &str, org: &str) {
+    let pin = serde_json::json!({
+        "version": 1,
+        "api_url": format!("{api_url}/v1"),
+        "org": {"id": org}
+    });
+    std::fs::write(dir.join(".clickhouse/context.json"), pin.to_string()).unwrap();
+}
+
 fn access_credentials(dir: &Path) -> PathBuf {
     let project = dir.join(".clickhouse");
     std::fs::create_dir_all(&project).unwrap();
@@ -1095,6 +1108,61 @@ async fn access_roles_discovery_gives_up_within_the_operation_bound() {
 }
 
 #[tokio::test]
+async fn a_refusal_under_a_stale_org_pin_names_the_pin_for_roles_and_request() {
+    const PINNED: &str = "11111111-2222-3333-4444-555555555555";
+    const MEMBER: &str = "22222222-2222-3333-4444-555555555555";
+    for (subcommand, stale) in [
+        ("roles", true),
+        ("roles", false),
+        ("request", true),
+        ("request", false),
+    ] {
+        let server = MockServer::start().await;
+        // The refused call, then the membership list that shows whether the pin is stale.
+        let refused = ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "status": 403, "error": "FORBIDDEN"
+        }));
+        let call = if subcommand == "roles" {
+            Mock::given(method("GET")).and(path(format!("/v1/organizations/{PINNED}/roles")))
+        } else {
+            Mock::given(method("POST")).and(path(format!(
+                "/v1/organizations/{PINNED}/accessRequests/authorizationCode"
+            )))
+        };
+        call.respond_with(refused).expect(1).mount(&server).await;
+        let member = if stale { MEMBER } else { PINNED };
+        Mock::given(method("GET"))
+            .and(path("/v1/organizations"))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"result": [{"id": member, "name": "Member org"}]}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = access_credentials(dir.path());
+        write_oauth_tokens(&tokens, &server.uri());
+        pin_org(dir.path(), &server.uri(), PINNED);
+        let mut command = if subcommand == "roles" {
+            access_roles_command(dir.path(), true)
+        } else {
+            access_command(dir.path())
+        };
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{subcommand}: {stderr}");
+        assert_access_output_has_no_credentials(&output);
+        assert_eq!(
+            stderr.contains("cloud use --clear"),
+            stale,
+            "{subcommand}: {stderr}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
 async fn access_request_uses_oauth_for_discovery_and_filing_with_saved_or_explicit_url() {
     for explicit_url in [false, true] {
         let selected = MockServer::start().await;
@@ -1131,8 +1199,10 @@ async fn access_request_uses_oauth_for_discovery_and_filing_with_saved_or_explic
             },
         );
         let mut command = access_command(dir.path());
-        // Even explicit/environment Basic credentials cannot change the user lane.
+        // Even explicit/environment Basic credentials cannot change the user lane;
+        // the name makes the organization lookup part of it.
         command
+            .args(["--org", "Only org"])
             .args(["--api-key", "flag-key", "--api-secret", "flag-basic-secret"])
             .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
             .env("CLICKHOUSE_CLOUD_API_SECRET", "env-basic-secret");
@@ -1305,15 +1375,11 @@ async fn access_request_refreshes_oauth_despite_stored_basic_and_preserves_login
 }
 
 #[tokio::test]
-async fn access_organization_resolution_reads_complete_user_memberships() {
+async fn access_organization_is_selected_explicitly_and_a_name_reads_every_membership_page() {
     const ONE: &str = "11111111-2222-3333-4444-555555555555";
     const TWO: &str = "22222222-2222-3333-4444-555555555555";
-    for scenario in [
-        "zero",
-        "one",
-        "multi",
-        "paged-single",
-        "paged-multi",
+    // Every name lookup pages; the scenario names what the second page holds.
+    let paged_scenarios = [
         "named",
         "case-mismatch",
         "ambiguous-name",
@@ -1323,31 +1389,16 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
         "page-error",
         "missing-result",
         "missing-id",
-        "explicit",
-    ] {
+    ];
+    // The pin as a selection: `a_refusal_under_a_stale_org_pin_names_the_pin_for_roles_and_request`.
+    for scenario in ["unselected", "explicit"]
+        .into_iter()
+        .chain(paged_scenarios)
+    {
         let server = MockServer::start().await;
-        let first_rows = match scenario {
-            "zero" | "explicit" => serde_json::json!([]),
-            "multi" => {
-                serde_json::json!([{"id": ONE, "name": "First"}, {"id": TWO, "name": "Second"}])
-            }
-            _ => serde_json::json!([{"id": ONE, "name": "First"}]),
-        };
-        let paged = [
-            "paged-single",
-            "paged-multi",
-            "named",
-            "case-mismatch",
-            "ambiguous-name",
-            "repeat",
-            "no-progress",
-            "empty-progress",
-            "page-error",
-            "missing-result",
-            "missing-id",
-        ]
-        .contains(&scenario);
-        let mut first = serde_json::json!({"result": first_rows});
+        let paged = paged_scenarios.contains(&scenario);
+        // A single membership is never a selection: only a name lists them.
+        let mut first = serde_json::json!({"result": [{"id": ONE, "name": "First"}]});
         if paged {
             first["nextCursor"] = "opaque+/= &?".into();
         }
@@ -1356,12 +1407,11 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
             .and(header("authorization", "Bearer test-bearer-token"))
             .and(|request: &wiremock::Request| request.url.query().is_none())
             .respond_with(ResponseTemplate::new(200).set_body_json(first))
-            .expect(if scenario == "explicit" { 0 } else { 1 })
+            .expect(u64::from(paged))
             .mount(&server)
             .await;
         if paged {
             let second = match scenario {
-                "paged-single" => serde_json::json!({"result": [], "nextCursor": null}),
                 "repeat" => serde_json::json!({"result": [], "nextCursor": "opaque+/= &?"}),
                 "no-progress" => {
                     serde_json::json!({"result": [{"id": ONE}], "nextCursor": "different"})
@@ -1386,19 +1436,14 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
                 .mount(&server)
                 .await;
         }
-        let files = ["one", "paged-single", "named", "explicit"].contains(&scenario);
-        let selected = if ["named", "explicit"].contains(&scenario) {
-            TWO
-        } else {
-            ONE
-        };
+        let files = ["named", "explicit"].contains(&scenario);
         Mock::given(method("POST"))
             .and(path(format!(
-                "/v1/organizations/{selected}/accessRequests/authorizationCode"
+                "/v1/organizations/{TWO}/accessRequests/authorizationCode"
             )))
             .and(header("authorization", "Bearer test-bearer-token"))
             .respond_with(ResponseTemplate::new(403))
-            .expect(if files { 1 } else { 0 })
+            .expect(u64::from(files))
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
@@ -1406,8 +1451,9 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
         write_oauth_tokens(&token_dir, &server.uri());
         let mut command = access_command(dir.path());
         match scenario {
-            "named" => {
-                command.args(["--org", "Second"]);
+            "unselected" => {}
+            "explicit" => {
+                command.args(["--org", TWO]);
             }
             "case-mismatch" => {
                 command.args(["--org", "second"]);
@@ -1415,26 +1461,27 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
             "ambiguous-name" => {
                 command.args(["--org", "First"]);
             }
-            "explicit" => {
-                command.args(["--org", TWO]);
+            _ => {
+                command.args(["--org", "Second"]);
             }
-            _ => {}
         }
         let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(
             output.status.code(),
-            Some(1),
-            "{scenario}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            Some(if scenario == "unselected" { 2 } else { 1 }),
+            "{scenario}: {stderr}"
         );
         assert_access_output_has_no_credentials(&output);
-        if ["zero", "multi", "paged-multi"].contains(&scenario) {
-            assert!(String::from_utf8_lossy(&output.stderr).contains("cloud org list --json"));
+        if scenario == "unselected" {
+            for identifier in ["--org", "cloud use --org", "cloud org list"] {
+                assert!(stderr.contains(identifier), "{stderr}");
+            }
         }
         let requests = server.received_requests().await.unwrap();
         assert_eq!(
             requests.len(),
-            usize::from(scenario != "explicit") + usize::from(paged) + usize::from(files),
+            2 * usize::from(paged) + usize::from(files),
             "{scenario}"
         );
     }
