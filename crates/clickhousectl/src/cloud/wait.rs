@@ -314,18 +314,10 @@ impl Waiter {
         if !self.requested {
             return Settled::accepted(accepted, completion.next, None);
         }
-        let state = serde_json::to_value(&accepted)
-            .ok()
-            .and_then(|value| field_value(&value, completion.next.field))
-            .filter(|value| !value.is_null());
-        let spec = Spec::of(&completion.next, &completion.notes);
-        if let Some(state) = &state
-            && !completion.require_change
-            && spec.done(state)
-        {
+        let Some(state) = completion.accepted_state(&accepted) else {
             // The accepted response already shows the change finished.
             return Settled::completed(accepted);
-        }
+        };
         let next = completion.next.clone();
         match self.follow(completion, state).await {
             Ok(Some(polled)) => Settled::completed(polled),
@@ -336,7 +328,9 @@ impl Waiter {
 
     /// [`Waiter::settle`] for a probe whose type differs from the accepted
     /// value's: `merge` folds the final probe into `accepted`. It is not called
-    /// when the probe completed by failing with `until_error_code`.
+    /// when the probe completed by failing with `until_error_code`, nor when
+    /// `accepted` already shows the change finished (read at
+    /// [`Completion::accepted_field`]), which then completes with no probe.
     pub(crate) async fn settle_with<A, P, F, Fut>(
         &self,
         mut accepted: A,
@@ -344,6 +338,7 @@ impl Waiter {
         merge: impl FnOnce(&mut A, P),
     ) -> Settled<A>
     where
+        A: Serialize,
         P: Serialize,
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = CloudResult<P>>,
@@ -351,8 +346,12 @@ impl Waiter {
         if !self.requested {
             return Settled::accepted(accepted, completion.next, None);
         }
+        let Some(state) = completion.accepted_state(&accepted) else {
+            // The accepted response already shows the change finished.
+            return Settled::completed(accepted);
+        };
         let next = completion.next.clone();
-        match self.run(completion).await {
+        match self.follow(completion, state).await {
             Ok(polled) => {
                 if let Some(polled) = polled {
                     merge(&mut accepted, polled);
@@ -366,6 +365,7 @@ impl Waiter {
     /// Waits for `completion` whether or not `--wait` was given: a wait
     /// built into the command. `None` means the probe failed with the spec's
     /// `until_error_code` (the resource is gone).
+    #[cfg_attr(not(test), expect(dead_code, reason = "first used by PR 6 (UDFs)"))]
     pub(crate) async fn run<P, F, Fut>(&self, completion: Completion<F>) -> CloudResult<Option<P>>
     where
         P: Serialize,
@@ -394,6 +394,7 @@ impl Waiter {
             notes,
             require_change,
             accepted_while_failed,
+            accepted_field: _,
         } = completion;
         let spec = Spec::of(&next, &notes);
         let guard = Guard::new(require_change, accepted.clone(), &spec)
@@ -466,6 +467,8 @@ pub(crate) struct Completion<F> {
     notes: Vec<(Value, &'static str)>,
     require_change: bool,
     accepted_while_failed: bool,
+    /// Where the accepted response holds the field, when not at `next.field`.
+    accepted_field: Option<&'static str>,
 }
 
 impl<F> Completion<F> {
@@ -477,7 +480,31 @@ impl<F> Completion<F> {
             notes: Vec::new(),
             require_change: false,
             accepted_while_failed: false,
+            accepted_field: None,
         }
+    }
+
+    /// Where the accepted response holds the field the probe reads at
+    /// `next.field` (dot-separated for a nested one), for a
+    /// [`Waiter::settle_with`] whose accepted type wraps the probe's:
+    /// `clickhouse create` returns the service under `service`.
+    pub(crate) fn accepted_field(mut self, field: &'static str) -> Self {
+        self.accepted_field = Some(field);
+        self
+    }
+
+    /// The accepted response's value of the field, or `None` when it already
+    /// shows the change finished, so there is nothing to wait for.
+    fn accepted_state<A: Serialize>(&self, accepted: &A) -> Option<Option<Value>> {
+        let field = self.accepted_field.unwrap_or(self.next.field);
+        let state = serde_json::to_value(accepted)
+            .ok()
+            .and_then(|value| field_value(&value, field))
+            .filter(|value| !value.is_null());
+        let done = state.as_ref().is_some_and(|state| {
+            !self.require_change && Spec::of(&self.next, &self.notes).done(state)
+        });
+        (!done).then_some(state)
     }
 
     /// Says, in progress and in a timeout, that pending `state` waits on
@@ -1892,6 +1919,37 @@ mod tests {
         let (_, read) = scripted(vec![Read::Error(not_found)]);
         let error = waiter(true).run(running_completion(read)).await.err();
         assert_eq!(error.unwrap().code(), CloudErrorCode::ResourceNotFound);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn settle_with_completes_at_once_when_the_accepted_value_is_done() {
+        #[derive(Serialize, Debug, PartialEq)]
+        struct Created {
+            service: Probe,
+            password: &'static str,
+        }
+        let (calls, read) = scripted(vec![Read::Error(not_found)]);
+        let completion = running_completion(read).accepted_field("service.state");
+        let accepted = Created {
+            service: probe("running"),
+            password: "one-time-secret",
+        };
+        let mut merged = false;
+        let (value, next, error) = printed(
+            waiter(true)
+                .settle_with(accepted, completion, |_, _: Probe| merged = true)
+                .await,
+        );
+        assert_eq!(
+            value,
+            Created {
+                service: probe("running"),
+                password: "one-time-secret",
+            }
+        );
+        assert!(next.is_none() && error.is_none());
+        assert!(!merged);
+        assert_eq!(calls.get(), 0, "nothing to wait for");
     }
 
     #[tokio::test(start_paused = true)]
