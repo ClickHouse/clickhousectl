@@ -29,7 +29,12 @@ fn missing_selection_without_a_terminal_is_a_usage_error() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("Usage: clickhousectl skills"), "{stderr}");
+        // clap names the binary as invoked, so Windows shows `clickhousectl.exe`.
+        let usage = format!(
+            "Usage: clickhousectl{} skills",
+            std::env::consts::EXE_SUFFIX
+        );
+        assert!(stderr.contains(&usage), "{stderr}");
         assert!(output.stdout.is_empty());
         assert!(!dir.path().join(".agents").exists());
     }

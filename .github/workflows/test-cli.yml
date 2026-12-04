@@ -123,8 +123,10 @@ jobs:
       - name: Clippy without default features
         run: cargo clippy -p clickhousectl --all-targets --no-default-features -- -D warnings
 
+      # Most contributors cannot reproduce a Windows failure locally, so report
+      # every failing test binary in one run rather than stopping at the first.
       - name: Test
-        run: cargo test -p clickhousectl
+        run: cargo test -p clickhousectl --no-fail-fast
 
       # The internal invocation log is off by default; keep it building, linted and tested.
       - name: Clippy with debug-log
