@@ -1010,6 +1010,7 @@ dependencies = [
  "clickhouse-cloud-api",
  "crossterm",
  "dotenvy",
+ "dunce",
  "flate2",
  "futures-util",
  "indicatif",

@@ -707,7 +707,8 @@ pub async fn perform_update(json: bool) -> Result<UpdateResult> {
         ))
     })?;
 
-    let actual_path = fs::canonicalize(&current_exe).unwrap_or(current_exe);
+    // `dunce` keeps `\\?\` verbatim paths out of replace_binary's error messages.
+    let actual_path = dunce::canonicalize(&current_exe).unwrap_or(current_exe);
     replace_binary(&actual_path, &binary_bytes, PROBE_TIMEOUT).await?;
 
     let _ = clear_update_check();

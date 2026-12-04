@@ -361,7 +361,8 @@ fn context_path(dir: &Path) -> PathBuf {
 
 fn display_path(path: &Path) -> String {
     std::env::current_dir()
-        .and_then(|cwd| cwd.canonicalize())
+        // The same form as `init::project_root`'s simplified `dir`.
+        .and_then(dunce::canonicalize)
         .ok()
         .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf))
         .unwrap_or_else(|| path.to_path_buf())

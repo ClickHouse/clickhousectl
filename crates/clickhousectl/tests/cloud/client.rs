@@ -118,8 +118,9 @@ async fn corrupt_credentials_file_fails_closed_and_is_reported_by_status() {
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "other");
     let message = error["error"]["message"].as_str().unwrap();
+    let credentials_path = dunce::canonicalize(credentials_dir.join("credentials.json")).unwrap();
     assert!(
-        message.contains(".clickhouse/credentials.json"),
+        message.contains(&credentials_path.display().to_string()),
         "{message}"
     );
 
@@ -131,7 +132,7 @@ async fn corrupt_credentials_file_fails_closed_and_is_reported_by_status() {
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     let warning = status["credentials_warning"].as_str().unwrap();
     assert!(
-        warning.contains(".clickhouse/credentials.json"),
+        warning.contains(&credentials_path.display().to_string()),
         "{warning}"
     );
     let sources = status["sources"].as_array().unwrap();
@@ -259,7 +260,9 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
         );
         let key_line = format!(
             "  Key: {}",
-            dir.path().join(".clickhouse/credentials.json").display()
+            dunce::canonicalize(dir.path().join(".clickhouse").join("credentials.json"))
+                .unwrap()
+                .display()
         );
         assert!(message.lines().any(|line| line == key_line), "{message}");
         let recovery = if oauth {

@@ -617,7 +617,7 @@ async fn readonly_sql_error_on_oauth_names_the_directory_searched() {
                  requested from: cd there and rerun.\n\
                  If not, SQL writes need one: `clickhousectl cloud access request` (see \
                  `cloud access --help`).",
-                dir.path().canonicalize().unwrap().display()
+                dunce::canonicalize(dir.path()).unwrap().display()
             )
         };
         assert!(stderr.contains(&expected), "{named_project}: {stderr}");

@@ -146,7 +146,12 @@ async fn api_key_login_preserves_malformed_credentials() {
     let source = serde_json::from_slice::<Value>(original).unwrap_err();
     assert!(
         stderr.starts_with("Error: ")
-            && stderr.contains(".clickhouse/credentials.json")
+            && stderr.contains(
+                &Path::new(".clickhouse")
+                    .join("credentials.json")
+                    .display()
+                    .to_string()
+            )
             && stderr.contains(&source.to_string()),
         "unexpected stderr: {stderr}",
     );
@@ -551,13 +556,21 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(4), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        // JSON mode escapes the message (and a Windows path's backslashes), so
+        // read it back out of the envelope.
+        let stderr = if json {
+            let error = cloud_runtime_error(&output);
+            assert_eq!(error["code"], "auth_required");
+            error["message"].as_str().unwrap().to_owned()
+        } else {
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        };
         assert!(
             stderr.contains("Write refused: the OAuth login is read-only."),
             "{stderr}"
         );
         assert!(stderr.contains("needs: control-plane:"), "{stderr}");
-        let cwd = project.path().canonicalize().unwrap();
+        let cwd = dunce::canonicalize(project.path()).unwrap();
         assert!(
             stderr.contains(&format!(
                 "No API key in {} or above. A key you already requested is active only in \
@@ -571,9 +584,6 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
             "{stderr}"
         );
         assert!(!stderr.contains("--api-secret"), "{stderr}");
-        if json {
-            assert_eq!(cloud_runtime_error(&output)["code"], "auth_required");
-        }
     }
     assert!(mock.received_requests().await.unwrap().is_empty());
 }
@@ -1451,12 +1461,8 @@ async fn api_key_login_verifies_and_prints_the_identity_before_saving() {
             );
             assert!(report.get("warning").is_none());
         } else {
-            for expected in [
-                ".clickhouse/credentials.json",
-                "key-123",
-                "ci deploy",
-                WHOAMI_ORG_ID,
-            ] {
+            let saved = dunce::canonicalize(&saved).unwrap().display().to_string();
+            for expected in [saved.as_str(), "key-123", "ci deploy", WHOAMI_ORG_ID] {
                 assert!(stdout.contains(expected), "missing {expected}: {stdout}");
             }
         }
@@ -1499,10 +1505,8 @@ async fn api_key_login_saves_with_a_warning_when_whoami_is_unreachable() {
         let project = tempfile::tempdir().unwrap();
         let output = invoke_auth(project.path(), &url, json, LOGIN_ARGS);
         assert_success(&output);
-        let saved: Value = serde_json::from_slice(
-            &std::fs::read(project.path().join(".clickhouse/credentials.json")).unwrap(),
-        )
-        .unwrap();
+        let saved_path = project.path().join(".clickhouse").join("credentials.json");
+        let saved: Value = serde_json::from_slice(&std::fs::read(&saved_path).unwrap()).unwrap();
         assert_eq!(saved["api_key"], "new-key");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1513,7 +1517,11 @@ async fn api_key_login_saves_with_a_warning_when_whoami_is_unreachable() {
             assert!(report["identity"].is_null());
             assert!(report["warning"].is_string(), "{report}");
         } else {
-            assert!(stdout.contains(".clickhouse/credentials.json"), "{stdout}");
+            let saved_path = dunce::canonicalize(&saved_path).unwrap();
+            assert!(
+                stdout.contains(&saved_path.display().to_string()),
+                "{stdout}"
+            );
             assert!(stderr.starts_with("warning: "), "{stderr}");
         }
     }

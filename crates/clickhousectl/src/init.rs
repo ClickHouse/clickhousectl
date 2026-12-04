@@ -277,18 +277,24 @@ static PROJECT_ROOT: OnceLock<ProjectRoot> = OnceLock::new();
 /// Cached per-process project root so a concurrent `local init` in an
 /// ancestor cannot shift state mid-command. Invalid [`PROJECT_DIR_ENV`] values
 /// are never cached.
+///
+/// Discovery runs on `std` canonical paths (verbatim `\\?\` on Windows, so
+/// every comparison and the ownership check see one form); the cached `dir` is
+/// then [`dunce::simplified`] because it reaches user-facing output. On Unix
+/// simplification is the identity.
 pub fn project_root() -> std::io::Result<&'static ProjectRoot> {
     if let Some(root) = PROJECT_ROOT.get() {
         return Ok(root);
     }
     let cwd = std::env::current_dir()?.canonicalize()?;
     let home = canonical_home();
-    let root = resolve_project_root(
+    let mut root = resolve_project_root(
         std::env::var_os(PROJECT_DIR_ENV).as_deref(),
         &cwd,
         home.as_deref(),
         owned_by_current_user,
     )?;
+    root.dir = dunce::simplified(&root.dir).to_path_buf();
     Ok(PROJECT_ROOT.get_or_init(|| root))
 }
 
@@ -301,7 +307,7 @@ fn canonical_home() -> Option<PathBuf> {
 /// True when the project root is `home` itself (where `.clickhouse/` is global).
 pub fn project_root_is_home() -> std::io::Result<bool> {
     let root = project_root()?;
-    Ok(canonical_home().is_some_and(|home| root.dir == home))
+    Ok(canonical_home().is_some_and(|home| root.dir == dunce::simplified(&home)))
 }
 
 pub fn local_dir() -> std::io::Result<PathBuf> {
@@ -313,7 +319,7 @@ pub fn local_dir() -> std::io::Result<PathBuf> {
 #[cfg(unix)]
 pub fn enclosing_project() -> Result<Option<PathBuf>> {
     let root = project_root()?;
-    let cwd = std::env::current_dir()?.canonicalize()?;
+    let cwd = dunce::canonicalize(std::env::current_dir()?)?;
     Ok((root.kind == ProjectRootKind::Marked && root.dir != cwd).then(|| root.dir.clone()))
 }
 

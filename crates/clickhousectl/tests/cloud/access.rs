@@ -675,7 +675,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     if json {
                         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
                         assert_eq!(result.as_object().unwrap().len(), 12);
-                        assert_eq!(result["activeIn"], dir.path().canonicalize().unwrap().display().to_string());
+                        assert_eq!(result["activeIn"], dunce::canonicalize(dir.path()).unwrap().display().to_string());
                         assert_eq!(result["keyExpiresAtUtc"], if expiry {serde_json::json!("2026-11-09T13:37:36Z")} else {Value::Null});
                         if scenario == "grants-many" {
                             assert!(result["grantedRoles"].as_array().unwrap().iter().all(|role| role["name"].is_null()));
@@ -684,7 +684,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         }
                         assert_eq!(result["requestId"], "request-1");
                         assert_eq!(result["organizationId"], "c0000000-0000-4000-8000-00000000000c");
-                        assert_eq!(result["credentialsPath"], credentials_path.canonicalize().unwrap().display().to_string());
+                        assert_eq!(result["credentialsPath"], dunce::canonicalize(&credentials_path).unwrap().display().to_string());
                         assert_eq!(result["requestedRoleIds"], if proposed {serde_json::json!([A, B])} else {serde_json::json!([])});
                         if scenario == "grants-many" {
                             assert_eq!(result["grantedRoleIds"].as_array().unwrap().len(), 101);
@@ -695,7 +695,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         assert_eq!(result["keyExpiresAt"], if expiry {serde_json::json!(1794231456974_i64)} else {Value::Null});
                     } else {
                         let stdout = String::from_utf8_lossy(&output.stdout);
-                        let canonical = credentials_path.canonicalize().unwrap();
+                        let canonical = dunce::canonicalize(&credentials_path).unwrap();
                         assert!(stdout.starts_with(&format!("Approved. Key saved: {}\n", canonical.display())), "{stdout}");
                         if scenario != "grants-many" {
                             assert!(stdout.contains(&format!("  Granted: Service Admin ({B}), {C}\n")), "{stdout}");
@@ -703,7 +703,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         if proposed { assert!(stdout.contains("  Requested: Member, Service Admin; the approver changed the roles."), "{stdout}"); }
                         else { assert!(stdout.contains("  Requested: none; the approver changed the roles."), "{stdout}"); }
                         assert_eq!(stdout.contains("  Expires: 2026-11-09T13:37:36Z ("), expiry, "{stdout}");
-                        assert!(stdout.contains(&format!("  Active in {} and below.", dir.path().canonicalize().unwrap().display())), "{stdout}");
+                        assert!(stdout.contains(&format!("  Active in {} and below.", dunce::canonicalize(dir.path()).unwrap().display())), "{stdout}");
                     }
                     let stored: Value = serde_json::from_slice(&std::fs::read(&credentials_path).unwrap()).unwrap();
                     assert_eq!(stored["api_key"], "issued-key");
@@ -806,7 +806,11 @@ fn assert_access_debug_diagnostics(output: &std::process::Output, api_url: &str)
         1,
         "{stderr}"
     );
-    assert!(stderr.contains("home/.clickhouse/tokens.json)"), "{stderr}");
+    let tokens = Path::new("home").join(".clickhouse").join("tokens.json");
+    assert!(
+        stderr.contains(&format!("{})", tokens.display())),
+        "{stderr}"
+    );
     assert_eq!(stderr.matches("[debug] api url:").count(), 1, "{stderr}");
     assert!(
         stderr
@@ -1674,7 +1678,10 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
         assert!(message.contains("expired 2026-01-02T17:45Z"), "{message}");
         let key_line = format!(
             "  Key: {} (from `cloud access request`, role Service API Reader)",
-            project.join("credentials.json").display()
+            dunce::canonicalize(&project)
+                .unwrap()
+                .join("credentials.json")
+                .display()
         );
         assert!(message.lines().any(|line| line == key_line), "{message}");
         assert!(

@@ -354,10 +354,14 @@ async fn an_org_flag_keeps_the_pinned_service_and_a_miss_names_the_pin() {
     let error = &envelope["error"];
     assert_eq!(error["code"], "resource_not_found");
     let message = error["message"].as_str().unwrap();
+    let pins = std::path::Path::new(".clickhouse")
+        .join("context.json")
+        .display()
+        .to_string();
     for identifier in [
         ANALYTICS,
         OTHER,
-        ".clickhouse/context.json",
+        pins.as_str(),
         "clickhousectl cloud use --clear clickhouse",
     ] {
         assert!(message.contains(identifier), "{message}");

@@ -83,6 +83,7 @@ unicode-normalization = { version = "0.1.26", optional = true }
 strsim = "0.11.1"
 clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
 jiff = { version = "1.0.0", default-features = false, features = ["std"] }
+dunce = "1.0.5"
 
 [target.'cfg(unix)'.dependencies]
 bollard = "0.21.0"
