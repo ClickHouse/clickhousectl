@@ -12,17 +12,7 @@ impl Client {
     ) -> Result<ApiResponse<serde_json::Value>, Error> {
         let req = self.request(&operations::UDF_DELETE, &[organization_id, function_name])?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
     /// Detach UDF from service.
@@ -37,17 +27,7 @@ impl Client {
             &[organization_id, function_name, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
     /// Delete UDF version.
@@ -62,17 +42,7 @@ impl Client {
             &[organization_id, function_name, &version.to_string()],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -91,17 +61,7 @@ impl Client {
             req = req.query(&[("limit", v)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -113,17 +73,7 @@ impl Client {
     ) -> Result<ApiResponse<Udf>, Error> {
         let req = self.request(&operations::UDF_GET, &[organization_id, function_name])?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -146,17 +96,7 @@ impl Client {
             req = req.query(&[("limit", v)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -172,17 +112,7 @@ impl Client {
             &[organization_id, function_name, service_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -205,17 +135,7 @@ impl Client {
             req = req.query(&[("limit", v)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -226,17 +146,7 @@ impl Client {
     ) -> Result<ApiResponse<UdfUploadSession>, Error> {
         let req = self.request(&operations::UDF_UPLOAD_SESSION_CREATE, &[organization_id])?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -249,17 +159,7 @@ impl Client {
         let mut req = self.request(&operations::UDF_CREATE, &[organization_id])?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -276,17 +176,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -307,27 +197,23 @@ impl Client {
         )?;
         req = req.json(&body);
         let resp = req.send().await?;
-        let status = resp.status();
+        if resp.status() != reqwest::StatusCode::FAILED_DEPENDENCY {
+            let body_text = super::success_body(resp).await?;
+            return Ok(serde_json::from_str(&body_text)?);
+        }
         let body_text = resp.text().await?;
-        if !status.is_success() {
-            let message = serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                .ok()
-                .and_then(|r| r.error)
-                .unwrap_or_else(|| body_text.clone());
-            if status == reqwest::StatusCode::FAILED_DEPENDENCY
-                && let Ok(response) = serde_json::from_str::<UdfAttachResponse424>(&body_text)
-            {
-                return Err(Error::UdfAttachmentUnavailable {
-                    status: status.as_u16(),
-                    message,
-                    response: Box::new(response),
-                });
-            }
-            return Err(Error::Api {
-                status: status.as_u16(),
+        let message = super::api_error_message(body_text.clone());
+        if let Ok(response) = serde_json::from_str::<UdfAttachResponse424>(&body_text) {
+            return Err(Error::UdfAttachmentUnavailable {
+                status: reqwest::StatusCode::FAILED_DEPENDENCY.as_u16(),
                 message,
+                response: Box::new(response),
             });
         }
-        Ok(serde_json::from_str(&body_text)?)
+        Err(Error::from_status(
+            reqwest::StatusCode::FAILED_DEPENDENCY.as_u16(),
+            message,
+            None,
+        ))
     }
 }

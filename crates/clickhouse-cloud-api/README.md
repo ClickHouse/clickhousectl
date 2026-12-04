@@ -67,6 +67,7 @@ request. `run_query` takes a per-service Query API key and secret as arguments.
 | `Http` | Transport failure from `reqwest` |
 | `Json` | A request or response body could not be serialized or parsed |
 | `Api { status, message }` | The API answered with an error status |
+| `RateLimited { message, retry_after }` | The API rate-limited the request (HTTP 429); `retry_after` is the `Retry-After` delay, when the response gave a readable one |
 | `UdfAttachmentUnavailable` | Attaching a UDF failed because the service is unavailable (HTTP 424) |
 | `Sql { status, code, details }` | The Query API rejected the SQL statement |
 | `InvalidPathParameter` | A path parameter is empty, `.` or `..`; no request was sent |

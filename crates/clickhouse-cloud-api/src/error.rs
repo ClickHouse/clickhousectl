@@ -1,5 +1,7 @@
 //! Error types for the ClickHouse Cloud API client.
 
+use std::time::Duration;
+
 /// Errors that can occur when using the client.
 ///
 /// `#[non_exhaustive]`: a new failure mode a caller must tell apart gets its
@@ -20,6 +22,19 @@ pub enum Error {
     /// API returned an error response.
     #[error("API error (status {status}): {message}")]
     Api { status: u16, message: String },
+
+    /// The API rate-limited the request (HTTP 429).
+    ///
+    /// `retry_after` is the delay the response's `Retry-After` header asked
+    /// for, given either as delay-seconds or as an HTTP-date (measured from
+    /// when the response arrived, and zero once that date has passed). It is
+    /// `None` when the header is absent or unreadable; back off on your own
+    /// then.
+    #[error("API error (status 429): {message}")]
+    RateLimited {
+        message: String,
+        retry_after: Option<Duration>,
+    },
 
     /// Attaching a UDF failed because the service is unavailable (HTTP 424).
     /// Inspect `response.code`, `response.service_state`, and `response.can_wake`
@@ -82,4 +97,19 @@ pub enum Error {
         "the query timed out at the Query API gateway; the statement may still be running on the service"
     )]
     QueryTimeout,
+}
+
+impl Error {
+    /// The error for a non-success HTTP `status`: [`Error::RateLimited`] for a
+    /// 429, else [`Error::Api`]. The single place a status becomes a variant.
+    pub(crate) fn from_status(status: u16, message: String, retry_after: Option<Duration>) -> Self {
+        if status == 429 {
+            Error::RateLimited {
+                message,
+                retry_after,
+            }
+        } else {
+            Error::Api { status, message }
+        }
+    }
 }
