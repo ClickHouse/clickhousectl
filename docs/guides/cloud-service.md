@@ -90,7 +90,7 @@ clickhousectl cloud clickhouse private-endpoint create <service-id> --endpoint-i
 clickhousectl cloud clickhouse prometheus <service-id>
 ```
 
-- **Settings:** `--setting NAME=JSON_VALUE` requires JSON quotes for strings and integers for numeric literals; `--file` (`-` for stdin) accepts the settings map directly without a `settings` wrapper. `settings unset` restores the platform default.
+- **Settings:** `--setting NAME=JSON_VALUE` requires JSON quotes for strings and integers for numeric literals; `--file` (`-` for stdin) accepts the settings map directly without a `settings` wrapper. Pass repeatable `--reset NAME` on `settings set` (alone or alongside updates) or use `settings unset` to restore platform defaults.
 - **Upgrade windows:** Six-hour windows starting at UTC hour `0`, `6`, `12`, or `18` (`--weekday` `0` through `6`). Primary services only; secondaries inherit the window.
 - **Replica-aware routing:** Requires the organization feature. Omitted protocol flags stay unchanged. Once HTTP routing is enabled, every HTTP client must send `X-ClickHouse-Replica-Tag`, so update clients first.
 - **Private endpoints:** Use the cloud provider endpoint ID (AWS VPC endpoint ID, GCP PSC connection ID, or Azure resource ID/GUID), not an endpoint-service name or ARN. Registration also affects organization-level allowlists; see [organization and BYOC](../reference/organization.md#bring-your-own-cloud-byoc).

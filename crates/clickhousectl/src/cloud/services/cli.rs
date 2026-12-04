@@ -716,14 +716,15 @@ pub enum ServiceSettingsCommands {
         service_id: NameSelector,
     },
 
-    /// Set one or more ClickHouse settings
+    /// Set or reset ClickHouse settings
     #[command(
-        group(ArgGroup::new("settings_input").required(true).args(["setting", "settings_file"])),
+        group(ArgGroup::new("settings_input").required(true).multiple(true).args(["setting", "settings_file", "reset"])),
         after_help = "\
 CONTEXT FOR AGENTS:
   Discover supported names and types with `settings schema <service-id>`.
   --setting values are JSON literals; quote string values inside the argument.
-  --file reads a JSON settings map; `-` reads stdin. Only named settings change."
+  --file reads a JSON settings map; `-` reads stdin. --reset restores defaults.
+  Only named settings change."
     )]
     Set {
         /// Service ID
@@ -731,12 +732,21 @@ CONTEXT FOR AGENTS:
         service_id: NameSelector,
 
         /// Setting as NAME=JSON_VALUE (repeatable)
-        #[arg(long, value_name = "NAME=JSON_VALUE")]
+        #[arg(long, value_name = "NAME=JSON_VALUE", conflicts_with = "settings_file")]
         setting: Vec<String>,
 
         /// JSON settings map file (`-` reads stdin)
-        #[arg(long = "file", alias = "settings-file", value_name = "PATH")]
+        #[arg(
+            long = "file",
+            alias = "settings-file",
+            value_name = "PATH",
+            conflicts_with = "setting"
+        )]
         settings_file: Option<String>,
+
+        /// Setting name to reset to its platform default (repeatable)
+        #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
+        reset: Vec<String>,
     },
 
     /// Reset a ClickHouse setting to its platform default
@@ -3409,6 +3419,7 @@ mod tests {
                     service_id,
                     setting,
                     settings_file,
+                    reset,
                 },
         } = command
         else {
@@ -3417,6 +3428,56 @@ mod tests {
         assert_eq!(service_id.id.as_deref(), Some("svc-1"));
         assert_eq!(setting, ["compatibility=\"24.8\"", "enable_analyzer=1"]);
         assert!(settings_file.is_none());
+        assert!(reset.is_empty());
+
+        let command = parse_service(&[
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "settings",
+            "set",
+            "svc-1",
+            "--reset",
+            "compatibility",
+            "--reset",
+            "keep_alive_timeout",
+        ]);
+        let ServiceCommands::Settings {
+            command:
+                ServiceSettingsCommands::Set {
+                    setting,
+                    settings_file,
+                    reset,
+                    ..
+                },
+        } = command
+        else {
+            panic!("expected settings set");
+        };
+        assert!(setting.is_empty());
+        assert!(settings_file.is_none());
+        assert_eq!(reset, ["compatibility", "keep_alive_timeout"]);
+
+        let command = parse_service(&[
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "settings",
+            "set",
+            "svc-1",
+            "--setting",
+            "enable_analyzer=1",
+            "--reset",
+            "compatibility",
+        ]);
+        let ServiceCommands::Settings {
+            command: ServiceSettingsCommands::Set { setting, reset, .. },
+        } = command
+        else {
+            panic!("expected settings set");
+        };
+        assert_eq!(setting, ["enable_analyzer=1"]);
+        assert_eq!(reset, ["compatibility"]);
 
         let command = parse_service(&[
             "clickhousectl",
