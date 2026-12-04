@@ -135,6 +135,7 @@ async fn create_alert() {
         message: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,
@@ -209,6 +210,7 @@ async fn create_inline_alert_sends_chart_config_and_reads_it_back() {
         name: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,
@@ -286,6 +288,7 @@ async fn update_alert() {
         message: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,
@@ -1074,6 +1077,7 @@ async fn create_webhook() {
     let body = ClickStackWebhookInput {
         name: "Production Alerts".to_string(),
         service: ClickStackWebhookInputService::Slack,
+        title_emoji: None,
         url: "https://hooks.slack.com/services/T/B/X".to_string(),
         body: None,
         description: None,
@@ -1112,6 +1116,7 @@ async fn update_webhook() {
     let body = ClickStackWebhookInput {
         name: "Updated Alerts".to_string(),
         service: ClickStackWebhookInputService::Slack,
+        title_emoji: None,
         url: "https://hooks.slack.com/services/T/B/X".to_string(),
         body: None,
         description: None,
@@ -1153,6 +1158,7 @@ async fn create_webhook_incidentio_response() {
     let body = ClickStackWebhookInput {
         name: "Incident Alerts".to_string(),
         service: ClickStackWebhookInputService::Incidentio,
+        title_emoji: None,
         url: "https://api.incident.io/v2/alert_events/http/abc".to_string(),
         body: None,
         description: None,
@@ -1195,6 +1201,7 @@ async fn update_webhook_generic_response() {
     let body = ClickStackWebhookInput {
         name: "Generic Alerts".to_string(),
         service: ClickStackWebhookInputService::Generic,
+        title_emoji: None,
         url: "https://example.com/hook".to_string(),
         body: None,
         description: None,
@@ -1303,6 +1310,7 @@ async fn validate_webhook() {
     let body = ClickStackWebhookInput {
         name: "Generic Alerts".to_string(),
         service: ClickStackWebhookInputService::Generic,
+        title_emoji: None,
         url: "ftp://example.com/hook".to_string(),
         body: Some("{{title}}".to_string()),
         description: None,
@@ -1345,6 +1353,7 @@ async fn validate_webhook_returns_the_normalized_webhook() {
     let body = ClickStackWebhookInput {
         name: "Production Alerts".to_string(),
         service: ClickStackWebhookInputService::Slack,
+        title_emoji: None,
         url: "https://hooks.slack.com/services/T/B/X".to_string(),
         body: None,
         description: None,
@@ -1388,6 +1397,7 @@ async fn validate_webhook_surfaces_a_bad_request() {
                 name: String::new(),
                 query_params: None,
                 service: ClickStackWebhookInputService::Slack,
+                title_emoji: None,
                 url: String::new(),
             },
         )

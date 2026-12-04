@@ -126,7 +126,10 @@ pub const CLICK_PIPE_CREATE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_create",
     method: "POST",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}` (`clickPipeDelete`).
@@ -135,7 +138,10 @@ pub const CLICK_PIPE_DELETE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_delete",
     method: "DELETE",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}` (`clickPipeGet`).
@@ -216,7 +222,10 @@ pub const CLICK_PIPE_SCHEMA_DISCOVERY: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_schema_discovery",
     method: "POST",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/schemaDiscovery",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}/settings` (`clickPipeSettingsGet`).
@@ -243,7 +252,10 @@ pub const CLICK_PIPE_STATE_UPDATE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_state_update",
     method: "PATCH",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}/state",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}` (`clickPipeUpdate`).
@@ -252,7 +264,10 @@ pub const CLICK_PIPE_UPDATE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_update",
     method: "PATCH",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/context` (`clickPipesServiceContextGet`).

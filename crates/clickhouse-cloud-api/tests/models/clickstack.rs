@@ -100,6 +100,62 @@ fn deserialize_clickstack_on_click_dashboard_struct() {
 }
 
 #[test]
+fn on_click_dashboard_filter_kind_selects_the_request_variant() {
+    let json = r#"{
+        "type": "dashboard",
+        "target": {"mode": "id", "id": "dash-1"},
+        "filters": [
+            {"kind": "expressionTemplate", "expression": "ServiceName", "template": "{{ServiceName}}"},
+            {"kind": "variableTemplate", "variableName": "tier", "template": "{{Tier}}"}
+        ]
+    }"#;
+    let dash: ClickStackOnClickDashboard = serde_json::from_str(json).unwrap();
+    let filters = dash.filters.expect("filters should populate");
+    assert_eq!(filters.len(), 2);
+    match &filters[0] {
+        ClickStackOnClickDashboardFiltersItem::ClickStackOnClickFilterTemplate(filter) => {
+            assert_eq!(filter.expression, "ServiceName");
+        }
+        other => panic!("expected expression template, got {other}"),
+    }
+    match &filters[1] {
+        ClickStackOnClickDashboardFiltersItem::ClickStackOnClickVariableTemplate(filter) => {
+            assert_eq!(filter.variable_name, "tier");
+        }
+        other => panic!("expected variable template, got {other}"),
+    }
+}
+
+#[test]
+fn on_click_dashboard_filter_kind_selects_the_response_variant() {
+    let json = r#"{
+        "type": "dashboard",
+        "target": {"mode": "id", "id": "dash-1"},
+        "filters": [
+            {"kind": "expressionTemplate", "expression": "ServiceName", "template": "{{ServiceName}}"},
+            {"kind": "variableTemplate", "variableName": "tier", "template": "{{Tier}}"}
+        ]
+    }"#;
+    let dash: ClickStackOnClickDashboardResponse = serde_json::from_str(json).unwrap();
+    let filters = dash.filters.expect("filters should populate");
+    assert_eq!(filters.len(), 2);
+    match &filters[0] {
+        ClickStackOnClickDashboardFiltersItemResponse::ClickStackOnClickFilterTemplate(filter) => {
+            assert_eq!(filter.expression.as_deref(), Some("ServiceName"));
+        }
+        other => panic!("expected expression template, got {other}"),
+    }
+    match &filters[1] {
+        ClickStackOnClickDashboardFiltersItemResponse::ClickStackOnClickVariableTemplate(
+            filter,
+        ) => {
+            assert_eq!(filter.variable_name.as_deref(), Some("tier"));
+        }
+        other => panic!("expected variable template, got {other}"),
+    }
+}
+
+#[test]
 fn deserialize_clickstack_on_click_target_id_variant() {
     let json = r#"{"mode": "id", "id": "abc"}"#;
     let target: ClickStackOnClickTarget = serde_json::from_str(json).unwrap();
@@ -1218,6 +1274,7 @@ fn clickstack_alert_num_consecutive_windows_present_and_absent() {
 fn clickstack_create_alert_num_consecutive_windows_round_trip() {
     let v = serde_json::to_value(ClickStackCreateAlertRequest {
         num_consecutive_windows: Some(5),
+        renotify_interval_minutes: None,
         channels: None,
         channel: None,
         chart_config: None,
@@ -1252,6 +1309,7 @@ fn clickstack_create_alert_num_consecutive_windows_round_trip() {
         name: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,
@@ -1270,6 +1328,7 @@ fn clickstack_create_alert_num_consecutive_windows_round_trip() {
 fn clickstack_update_alert_num_consecutive_windows_round_trip() {
     let v = serde_json::to_value(ClickStackUpdateAlertRequest {
         num_consecutive_windows: Some(7),
+        renotify_interval_minutes: None,
         channels: None,
         channel: None,
         chart_config: None,
@@ -1304,6 +1363,7 @@ fn clickstack_update_alert_num_consecutive_windows_round_trip() {
         name: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,
@@ -2970,6 +3030,7 @@ fn serialize_clickstack_webhook_input_minimal_omits_optionals() {
     let input = ClickStackWebhookInput {
         name: "Slack Alerts".to_string(),
         service: ClickStackWebhookInputService::Slack,
+        title_emoji: None,
         url: "https://hooks.slack.com/services/T/B/X".to_string(),
         body: None,
         description: None,
@@ -2984,6 +3045,7 @@ fn serialize_clickstack_webhook_input_minimal_omits_optionals() {
     assert!(v.get("body").is_none());
     assert!(v.get("headers").is_none());
     assert!(v.get("queryParams").is_none());
+    assert!(v.get("titleEmoji").is_none());
 }
 
 #[test]
@@ -3591,6 +3653,7 @@ fn new_clickstack_channels_and_chart_fields_round_trip() {
         name: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,
@@ -4874,6 +4937,7 @@ fn clickstack_alert_requests_omit_unset_source_and_channels_but_stay_strict() {
         name: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,
@@ -4897,6 +4961,7 @@ fn clickstack_alert_requests_omit_unset_source_and_channels_but_stay_strict() {
         name: None,
         note: None,
         num_consecutive_windows: None,
+        renotify_interval_minutes: None,
         saved_search_id: None,
         schedule_offset_minutes: None,
         schedule_start_at: None,

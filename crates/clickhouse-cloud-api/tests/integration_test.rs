@@ -955,6 +955,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             byoc_id: None,
             compliance_type: None,
             data_warehouse_id: None,
+            data_warehouse_name: None,
             deletion_protection: None,
             enable_core_dumps: None,
             endpoints: None,
