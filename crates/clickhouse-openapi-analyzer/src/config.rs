@@ -129,11 +129,12 @@ const OPTIONALITY_EXEMPTIONS: &[(&str, &str)] = &[
     // for other formats must omit it.
     ("ClickPipePostObjectStorageSource", "skipFirstLines"),
     // Mapping-only Postgres PATCHes omit credentials/settings and send only the
-    // non-empty add/remove delta.
+    // non-empty add/remove/resync delta.
     ("ClickPipePatchPostgresSource", "credentials"),
     ("ClickPipePatchPostgresSource", "settings"),
     ("ClickPipePatchPostgresSource", "tableMappingsToAdd"),
     ("ClickPipePatchPostgresSource", "tableMappingsToRemove"),
+    ("ClickPipePatchPostgresSource", "tableMappingsToResync"),
     // CDC mode and numeric ranges require absence unless meaningful values exist.
     ("ClickPipePostgresPipeSettings", "publicationName"),
     ("ClickPipePostgresPipeSettings", "replicationSlotName"),

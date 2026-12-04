@@ -663,4 +663,20 @@ fn clickstack_alert_silencing_and_dashboard_filter_types_are_available_through_b
         PhantomData::<api::ClickStackPromqlSourcePromqlbackend>,
         PhantomData::<api::models::ClickStackPromqlSourcePromqlbackend>,
     );
+    assert_same_type(
+        PhantomData::<api::ClickPipeMongoDBPipeResyncTableMapping>,
+        PhantomData::<api::models::ClickPipeMongoDBPipeResyncTableMapping>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipeMongoDBPipeResyncTableMappingTableengine>,
+        PhantomData::<api::models::ClickPipeMongoDBPipeResyncTableMappingTableengine>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipeMongoDBResyncStructuredIngestion>,
+        PhantomData::<api::models::ClickPipeMongoDBResyncStructuredIngestion>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipePatchPostgresSourceAuthentication>,
+        PhantomData::<api::models::ClickPipePatchPostgresSourceAuthentication>,
+    );
 }
