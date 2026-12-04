@@ -101,7 +101,9 @@
 //!
 //! Back-off delays double from the poll interval to [`BACKOFF_CAP`] with
 //! jitter, return to the poll interval after a probe that succeeds, and never
-//! run past the deadline. The poll interval and the timeout are resolved here
+//! run past the deadline. A probe gets the time left, but at least
+//! [`PROBE_GRACE`], so the check due at the deadline still reads the state; one
+//! still running after that is abandoned and the wait times out. The poll interval and the timeout are resolved here
 //! from the hidden `crate::timing` overrides, not by each caller.
 //!
 //! # Progress
@@ -137,6 +139,10 @@ const BACKOFF_CAP_INTERVALS: u32 = 12;
 const BACKOFF_JITTER: f64 = 0.2;
 /// Transient probe failures in a row after which the wait reports the last one.
 pub(super) const MAX_TRANSIENT_FAILURES: u32 = 5;
+/// The least time a status check gets, even at the deadline: the last check,
+/// due as the deadline passes, still reads the state instead of being cut off
+/// before any response could arrive.
+const PROBE_GRACE: Duration = Duration::from_secs(5);
 
 /// The bound of every Cloud wait unless `--wait-timeout` says otherwise.
 pub(crate) const DEFAULT_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -912,7 +918,13 @@ where
     let mut last_state: Option<String> = None;
     let mut transient_failures = 0;
     loop {
-        match fetch().await {
+        // The HTTP client has no timeout of its own: a stalled probe must not
+        // outlive the deadline either, past the grace the last check gets.
+        let limit = backoff.remaining().max(PROBE_GRACE);
+        let Ok(probed) = tokio::time::timeout(limit, fetch()).await else {
+            return Err(timed_out(last_state.as_deref(), None));
+        };
+        match probed {
             Ok(value) => {
                 backoff.reset();
                 transient_failures = 0;
@@ -1154,6 +1166,61 @@ mod tests {
         assert!(error.message.starts_with(WHAT), "{error}");
         assert!(error.message.contains("starting"), "{error}");
         assert!(error.message.ends_with(HINT), "{error}");
+    }
+
+    /// A wait whose one probe answers `"done"` after `delay`, settling one
+    /// 1 s interval first; the result and when it ended.
+    async fn slow_probe(
+        timeout: Duration,
+        delay: Duration,
+    ) -> (CloudResult<&'static str>, Duration) {
+        let started = Instant::now();
+        let result = run(
+            steady(),
+            Wait {
+                what: WHAT,
+                deadline: Deadline::after(timeout),
+                hint: HINT,
+                settle_first: true,
+            },
+            || async move {
+                tokio::time::sleep(delay).await;
+                Ok("done")
+            },
+            |_| Ok(Outcome::Done),
+            |_, _| {},
+            None,
+            || {},
+        )
+        .await
+        .map(|value| value.expect("no completing error code"));
+        (result, started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_past_its_grace_times_out() {
+        // 1 s settle, then a probe that would answer at 11 s: cut off at the
+        // 5 s grace, past the 2.5 s deadline.
+        let (result, elapsed) = slow_probe(ms(2_500), ms(10_000)).await;
+        let error = result.unwrap_err();
+        assert_eq!(elapsed, ms(1_000) + PROBE_GRACE);
+        assert_eq!(error.failure.unwrap().kind, FailureKind::Timeout);
+        assert_eq!(error.code(), CloudErrorCode::Timeout);
+        assert!(error.message.ends_with(HINT), "{error}");
+
+        // With more time left than the grace, the deadline cuts it off.
+        let (result, elapsed) = slow_probe(ms(20_000), ms(30_000)).await;
+        assert_eq!(result.unwrap_err().code(), CloudErrorCode::Timeout);
+        assert_eq!(elapsed, ms(20_000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_check_due_at_the_deadline_still_reads_the_state() {
+        // The 1 s settle spends the whole 1 s deadline; the probe answers 3 s
+        // later, within its grace.
+        let (result, elapsed) = slow_probe(ms(1_000), ms(3_000)).await;
+        assert_eq!(result.unwrap(), "done");
+        assert_eq!(elapsed, ms(4_000));
     }
 
     #[tokio::test(start_paused = true)]
