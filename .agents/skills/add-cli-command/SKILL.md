@@ -7,34 +7,12 @@ description: Adds or changes a clickhousectl command, subcommand or flag, for lo
 
 Paths are relative to `crates/clickhousectl/`.
 
-1. Follow the procedure for the kind of command:
-   - Local (`local ...`, runs on this machine): [references/local.md](references/local.md)
+1. Follow the procedure for the command kind:
+   - Local (`local ...`, runs locally): [references/local.md](references/local.md)
    - Cloud (`cloud ...`, calls the Cloud API): [references/cloud.md](references/cloud.md)
-2. Write help text with the `cli-help-text` skill (`.agents/skills/cli-help-text/SKILL.md`).
-3. Finish with the steps below.
-
-## Finish
-
-- Add `Cli::try_parse_from` tests next to the clap definition for a new flag that has a default, a custom
-  parser or value range, repetition, or conflicts and requirements. Skip a flag the derive alone parses.
-- Classifier entries: a new `crates/clickhousectl/src/**/*.rs` outside `src/cloud/`, or a new file in
-  `crates/clickhousectl/tests/`, needs one in `scripts/classify-install-integration.py` (plus
-  `test-install.yml` `paths:` if install-relevant). A `src/cloud/` file needs none. Add a
-  `scripts/classify-cloud-integration.py` entry only if a CLI file should select a live Cloud suite.
-- Update the relevant user guide or reference under `docs/` when users will see the change, following
-  `CONTRIBUTING.md`. Keep safety and behavioral details beside the affected task. Change the root `README.md`
-  only when its capability overview or representative examples need updating; do not add a flag catalog.
-- Check documentation links/anchors and example commands against this branch's help and request definitions.
-- Run the CLI commands from "Commands" in the root `AGENTS.md`. Both clippy configurations must pass.
-
-Copy this checklist and tick it off as you go:
-
-```
-- [ ] Procedure steps (local.md or cloud.md)
-- [ ] Help text follows the cli-help-text skill
-- [ ] try_parse_from tests for flags with their own parsing rules
-- [ ] Install classifier lists new CLI files outside `src/cloud/` and `tests/`
-- [ ] Relevant guide/reference and any affected README example
-- [ ] Documentation links and command examples checked
-- [ ] fmt, both clippy configurations, tests
-```
+2. Write or update help text with `.agents/skills/cli-help-text/SKILL.md`.
+3. Finish:
+   - Add `Cli::try_parse_from` tests beside the clap definition for flags with defaults, custom parsers, ranges, repetition, or conflicts/requirements (skip derive-only flags).
+   - If you added or renamed a `src/**/*.rs` file outside `src/cloud/`, or any file under `tests/`, update `scripts/classify-install-integration.py` and `scripts/tests/test_classify_install_integration.py` (plus `.github/workflows/test-install.yml` `paths:` if install-relevant). Add a `scripts/classify-cloud-integration.py` entry only if a CLI file should trigger a live Cloud suite.
+   - Update affected user guides/references under `docs/` (and `README.md` only if its capability overview or examples change) per `CONTRIBUTING.md`. Verify doc links, anchors, and examples against this branch's `--help` and request definitions.
+   - Run the CLI gates from root `AGENTS.md` (format, default + `--no-default-features` clippy, tests).

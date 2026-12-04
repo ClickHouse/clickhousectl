@@ -1,85 +1,59 @@
 ---
 name: release
-description: Releases a new `clickhousectl` and `clickhouse-cloud-api` version — bumps versions in lockstep, tags, watches the release workflow (which also uploads the binaries to builds.clickhouse.com), then verifies the downloads. Use when cutting, tagging, or publishing a release, bumping the version, or when `clickhousectl update`, `install.sh` or `npm install` cannot download the latest version.
+description: Releases a new `clickhousectl` and `clickhouse-cloud-api` version: bumps versions in lockstep, tags, handles the signed macOS release gate, watches the release workflow (including builds.clickhouse.com uploads), and verifies downloads. Use when cutting, tagging, or publishing a release, bumping the version, or when `clickhousectl update`, `install.sh`, or `npm install` cannot download the latest version.
 ---
 
 # Release
 
-One tag publishes everything. `.github/workflows/release.yml` runs on a `v*` tag push: **Check release versions**
-→ build → smoke tests →
-**Upload to builds.clickhouse.com** (also writes `SHA256SUMS` and the provenance attestation) → **Create Release**
-(the GitHub release with its `.tar.gz` assets and `SHA256SUMS`) → **Publish latest.txt**, plus crates.io, npm and
-PyPI in separate jobs. crates.io uses a token; npm, PyPI and the S3 upload use OIDC.
+One `vX.Y.Z` tag drives `.github/workflows/release.yml`:
 
-The binaries are served from builds.clickhouse.com, not from GitHub. `clickhousectl update` and `install.sh` read
-the latest tag from `https://builds.clickhouse.com/clickhousectl/latest.txt`, then download
-`clickhousectl-<target>-vX.Y.Z.tar.gz` from the same directory. The npm and PyPI publish jobs repackage those exact
-verified archives into platform-specific npm packages (`clickhousectl-{darwin,linux}-{arm64,x64}`) and PEP 427
-wheels, so neither runs a download script on install. The upload runs before **Create Release** so a new release is
-never visible without its archives, and **Publish latest.txt** runs last so `latest.txt` never names a version
-without them.
+1. **Check release versions (`preflight`):** verifies the tag is `vX.Y.Z` and all manifests + `Cargo.lock` match `X.Y.Z`.
+2. **Build in parallel:**
+   - `macos-build`: calls SHA-pinned `.github/workflows/macos-build.yml`, verifies the tagged commit is a reviewed PR merge into `main` or `release/*` (`check-release-source.py`), builds and attests raw arm64/x86_64 Mach-O binaries plus a build receipt.
+   - `build` (`_build-binaries.yml`, `linux_only: true`): builds and smoke-tests Linux musl `.tar.gz` archives.
+3. **Signed macOS handoff + gate (`signed-release`):** manual workflow in `ClickHouse/macos-signing` signs/notarizes the macOS binaries, then the protected `signed-release-publish` environment approves `signed-release` (runbook and env vars in `docs/release-signing.md` under "macOS build provenance" and "Signed release gate"). `signed-release` verifies the notarized bundle against the receipt and pins, rejects any binary containing `CLICKHOUSECTL_DEBUG_LOG`, packages the macOS `.tar.gz` archives, verifies all 4 archives, writes `SHA256SUMS`, and uploads `authorized-release-<run-id>-<attempt>`.
+4. **Publish from that exact gate artifact:**
+   - **Upload to builds.clickhouse.com (`upload-builds`):** verifies `SHA256SUMS`, signs build provenance attestation, and runs `scripts/upload-release-assets.sh` via OIDC (`arn:aws:iam::542516086801:role/external-s3-upload`) to upload all 4 `.tar.gz` archives and `clickhousectl-vX.Y.Z-SHA256SUMS` to `s3://clickhouse-builds/clickhousectl/`.
+   - **Create Release (`release`):** creates the GitHub release with all 4 `.tar.gz` archives and `SHA256SUMS` in one step (runs after S3 upload so a release is never visible without its archives).
+   - **Publish latest.txt (`publish-latest`):** updates `s3://clickhouse-builds/clickhousectl/latest.txt` only forwards (re-running an older tag leaves a newer tag untouched) and verifies read-back through `builds.clickhouse.com`.
+   - **Registries:** `publish-crates` (`release-publishing` env, token; skips `clickhouse-cloud-api` if already published), `publish-npm` (OIDC; repackages exact gate binaries into `clickhousectl-{darwin,linux}-{arm64,x64}` and skips already-published platform packages whose provenance and binary match), and `build-wheels` -> `publish-pypi` (`pypi` env, OIDC; repackages exact gate binaries into PEP 427 wheels).
 
-`update` and `install.sh` refuse an archive that the GitHub release's `SHA256SUMS` does not vouch for; a release
-without `SHA256SUMS` therefore cannot be installed by the script or `update`. The npm and PyPI packaging jobs also
-verify `SHA256SUMS` before extracting binaries from `release-assets`.
-
-`latest.txt` only moves forwards: re-running an older tag leaves a newer value alone. The job fails unless
-builds.clickhouse.com serves the expected tag afterwards. Clients fall back to GitHub's
-`releases/latest` redirect (not the rate-limited REST API) only when `latest.txt` is missing or invalid, so a
-stale `latest.txt` would hold every user back. Treat a failed **Publish latest.txt** as a failed release.
+`clickhousectl update` and `install.sh` read `latest.txt` from `builds.clickhouse.com` (falling back to GitHub `releases/latest` only if missing/invalid), download archives from `builds.clickhouse.com`, and verify them against the GitHub release's `SHA256SUMS`. Treat a failed `publish-latest` as a failed release.
 
 ## 1. Bump versions in lockstep
 
-Set the same `X.Y.Z` in all of:
+Set `X.Y.Z` in:
 
-- `crates/clickhousectl/Cargo.toml` — `version` and the `clickhouse-cloud-api` dependency `version`
-- `crates/clickhouse-cloud-api/Cargo.toml` — `version`
-- `npm/package.json` — `version` and its four `optionalDependencies` (`clickhousectl-darwin-arm64`, `clickhousectl-darwin-x64`, `clickhousectl-linux-arm64`, `clickhousectl-linux-x64`)
+- `crates/clickhousectl/Cargo.toml`: `package.version` and `dependencies.clickhouse-cloud-api.version`
+- `crates/clickhouse-cloud-api/Cargo.toml`: `package.version`
+- `npm/package.json`: `version` and all four `optionalDependencies` (`clickhousectl-{darwin,linux}-{arm64,x64}`)
 
-In `crates/clickhouse-cloud-api/CHANGELOG.md`, rename `## Unreleased` to `## X.Y.Z` and start a new empty
-`## Unreleased` above it.
+In `crates/clickhouse-cloud-api/CHANGELOG.md`, rename `## Unreleased` to `## X.Y.Z` and add a new empty `## Unreleased` above it. `pypi/pyproject.toml` reads `version` dynamically from `crates/clickhousectl/Cargo.toml`.
 
-`pypi/pyproject.toml` takes its version from `crates/clickhousectl/Cargo.toml` (`dynamic = ["version"]`).
-Run `cargo check` so `Cargo.lock` picks up the new versions: release builds use `--locked`. Then
-`python3 scripts/check-release-versions.py --tag vX.Y.Z` must pass. Land the bump on `main` through a PR like any
-other change; the same check (without the tag) runs on pull requests.
-
-The release workflow does not rewrite any version. Its first job, **Check release versions**, runs that script
-against the pushed tag and fails unless the tag is `vX.Y.Z` and every file above and `Cargo.lock` says `X.Y.Z`.
-Nothing is built or published until it passes. If it fails, delete the tag, land the missing bump and tag again.
+Run `cargo check` so `Cargo.lock` updates (release builds use `--locked`), then verify `python3 scripts/check-release-versions.py --tag vX.Y.Z`. Land the bump on `main` via a reviewed PR (`macos-build.yml` requires the tag to point at a reviewed PR merge commit). If `preflight` fails on a tag, delete the tag, land the fix, and re-tag.
 
 ## 2. Tag and push
-
-Tag the merge commit on `main`, not a branch head:
 
 ```bash
 git tag vX.Y.Z <merge-commit> && git push origin vX.Y.Z
 ```
 
-## 3. Watch the release workflow
+## 3. Complete macOS signing and watch the run
 
-`gh run watch -R ClickHouse/clickhousectl <run-id>` (find it with `gh run list -R ClickHouse/clickhousectl -w release.yml -L 1`).
-Every job must be green. Re-run a failed publish job alone; the crates.io job skips `clickhouse-cloud-api` if that
-version is already published.
+Find and watch the run:
 
-## 4. If an upload fails
+```bash
+gh run list -R ClickHouse/clickhousectl -w release.yml -L 1
+gh run watch -R ClickHouse/clickhousectl <run-id>
+```
 
-**Upload to builds.clickhouse.com** assumes `arn:aws:iam::542516086801:role/external-s3-upload` through GitHub
-OIDC and copies the four `.tar.gz` archives (`aarch64`/`x86_64` × `apple-darwin`/`unknown-linux-musl`) to
-`s3://clickhouse-builds/clickhousectl/`. It never overwrites an archive already in the bucket, because
-builds.clickhouse.com caches them for days; it downloads that published copy instead, so `SHA256SUMS`, the
-attestation and the GitHub release assets always describe the bytes builds.clickhouse.com serves. A re-run is
-therefore safe, but never delete an archive from the bucket to "republish" it.
+Once `macos-build` finishes, complete the `ClickHouse/macos-signing` handoff and `signed-release-publish` approval per `docs/release-signing.md`. Every downstream job must go green. On a failed publish job, re-run failed jobs (do not trigger a full rerun unless re-signing from scratch).
 
-- An AWS `AccessDenied` or OIDC error means the role or its trust policy changed. The role is managed in
-  ClickHouse/clickhouse-private `tests/ci/terraform/external_s3_upload.tf`; ask the user to raise it with the CI
-  owners there.
-- Re-run the failed job once fixed; **Create Release** and the publish jobs then continue.
-- **Publish latest.txt** uses the same role to overwrite `s3://clickhouse-builds/clickhousectl/latest.txt`, then
-  reads it back through builds.clickhouse.com with a unique query string, because the CDN caches every path for
-  days. It also fails on any tag that isn't `vX.Y.Z`. Re-run it alone once fixed.
-- The `NightlyUpload` workflow in ClickHouse/ClickHouse is the old pull-based copy of the latest GitHub release.
-  Don't rely on it.
+## 4. Troubleshooting uploads
+
+- `scripts/upload-release-assets.sh` checks every existing S3 object byte-for-byte against the authorized local bytes and fails on any mismatch; missing objects upload with `--if-none-match '*'` and read-back verification. Never delete a published archive from S3 (the CDN caches for days).
+- AWS `AccessDenied` or OIDC failure on `external-s3-upload`: the role lives in `ClickHouse/clickhouse-private` (`tests/ci/terraform/external_s3_upload.tf`); ask the user to raise it with CI owners, then re-run failed jobs.
+- `publish-latest` verifies `builds.clickhouse.com/clickhousectl/latest.txt` with a cache-busting query string and rejects non-`vX.Y.Z` tags; re-run it alone once fixed. Do not rely on the legacy `NightlyUpload` workflow in `ClickHouse/ClickHouse`.
 
 ## 5. Verify
 
@@ -88,21 +62,7 @@ for t in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86
   curl -fsSI "https://builds.clickhouse.com/clickhousectl/clickhousectl-$t-vX.Y.Z.tar.gz" >/dev/null && echo "ok $t" || echo "MISSING $t"
 done
 curl -fsS "https://builds.clickhouse.com/clickhousectl/latest.txt?t=$(date +%s)"   # must print vX.Y.Z
-cd "$(mktemp -d)" && gh release download vX.Y.Z -R ClickHouse/clickhousectl && sha256sum -c SHA256SUMS
-gh attestation verify clickhousectl-x86_64-unknown-linux-musl-vX.Y.Z.tar.gz -R ClickHouse/clickhousectl
+(cd "$(mktemp -d)" && gh release download vX.Y.Z -R ClickHouse/clickhousectl && sha256sum -c SHA256SUMS && gh attestation verify clickhousectl-x86_64-unknown-linux-musl-vX.Y.Z.tar.gz -R ClickHouse/clickhousectl)
 ```
 
-Then `clickhousectl update` from an older install should report and install `vX.Y.Z`. Check the crates.io, npm
-and PyPI pages show the new version.
-
-## Checklist
-
-```
-- [ ] Versions bumped in lockstep (`check-release-versions.py --tag vX.Y.Z` passes) and merged to main
-- [ ] Tag pushed on the merge commit
-- [ ] release.yml fully green
-- [ ] All four builds.clickhouse.com archives return 200
-- [ ] builds.clickhouse.com/clickhousectl/latest.txt serves vX.Y.Z
-- [ ] The GitHub release has SHA256SUMS, it matches the archives, and `gh attestation verify` passes
-- [ ] `clickhousectl update` reaches the new version
-```
+Confirm `clickhousectl update` from an older install finds `vX.Y.Z`, and that crates.io, npm, and PyPI show `X.Y.Z`.
