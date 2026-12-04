@@ -375,11 +375,14 @@ fn has_file(entries: &[SourceEntry], relative: &Path) -> bool {
 }
 
 /// Default Unix permission bits for a UDF entry on platforms without POSIX
-/// mode bits (Windows): directories and native architecture entrypoints
-/// (`amd64/main`, `arm64/main`) get `0o755`, all other files get `0o644`.
+/// mode bits (Windows): directories and every regular file under a native
+/// architecture directory (`amd64/`, `arm64/`, at any depth) get `0o755`, all
+/// other files get `0o644`. There is no exec bit to read, and a native
+/// architecture directory holds binaries: a missing exec bit fails at runtime
+/// in Cloud, while an extra one is harmless.
 #[cfg(any(not(unix), test))]
 fn default_unix_mode(relative: &Path, is_dir: bool) -> u32 {
-    if is_dir || is_native_entrypoint(relative) {
+    if is_dir || is_under_native_arch_dir(relative) {
         0o755
     } else {
         0o644
@@ -387,16 +390,15 @@ fn default_unix_mode(relative: &Path, is_dir: bool) -> u32 {
 }
 
 #[cfg(any(not(unix), test))]
-fn is_native_entrypoint(relative: &Path) -> bool {
+fn is_under_native_arch_dir(relative: &Path) -> bool {
     let mut components = relative.components();
-    let (Some(std::path::Component::Normal(arch)), Some(std::path::Component::Normal(file)), None) =
-        (components.next(), components.next(), components.next())
+    let (Some(std::path::Component::Normal(arch)), Some(_)) =
+        (components.next(), components.next())
     else {
         return false;
     };
     arch.to_str()
         .is_some_and(|arch| NATIVE_ARCH_DIRS.contains(&arch))
-        && file == NATIVE_ENTRYPOINT
 }
 
 #[cfg(unix)]
@@ -852,29 +854,29 @@ mod tests {
     }
 
     #[test]
-    fn default_unix_mode_marks_directories_and_native_entrypoints_executable() {
+    fn default_unix_mode_marks_directories_and_native_arch_files_executable() {
         assert_eq!(default_unix_mode(Path::new("amd64"), true), 0o755);
         assert_eq!(default_unix_mode(Path::new("lib"), true), 0o755);
-        assert_eq!(
-            default_unix_mode(&PathBuf::from("amd64").join("main"), false),
-            0o755
-        );
-        assert_eq!(
-            default_unix_mode(&PathBuf::from("arm64").join("main"), false),
-            0o755
-        );
-        assert_eq!(default_unix_mode(Path::new("main.py"), false), 0o644);
-        assert_eq!(
-            default_unix_mode(&PathBuf::from("amd64").join("model.bin"), false),
-            0o644
-        );
-        assert_eq!(
-            default_unix_mode(&PathBuf::from("other").join("main"), false),
-            0o644
-        );
-        assert_eq!(
-            default_unix_mode(&PathBuf::from("amd64").join("nested").join("main"), false),
-            0o644
-        );
+        for executable in [
+            PathBuf::from("amd64").join("main"),
+            PathBuf::from("arm64").join("main"),
+            PathBuf::from("amd64").join("model.bin"),
+            PathBuf::from("arm64").join("nested").join("helper"),
+        ] {
+            assert_eq!(
+                default_unix_mode(&executable, false),
+                0o755,
+                "{executable:?}"
+            );
+        }
+        for plain in [
+            PathBuf::from("main.py"),
+            PathBuf::from("amd64"),
+            PathBuf::from("lib").join("helper.py"),
+            PathBuf::from("other").join("main"),
+            PathBuf::from("lib").join("amd64").join("main"),
+        ] {
+            assert_eq!(default_unix_mode(&plain, false), 0o644, "{plain:?}");
+        }
     }
 }

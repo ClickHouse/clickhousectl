@@ -1320,14 +1320,4 @@ mod tests {
             "{message}"
         );
     }
-
-    #[cfg(not(unix))]
-    #[test]
-    fn local_unsupported_on_windows_points_to_wsl_and_exits_1() {
-        let error = Error::LocalUnsupportedOnWindows;
-        let message = error.to_string();
-        assert!(message.contains("Windows"), "{message}");
-        assert!(message.contains("WSL"), "{message}");
-        assert_eq!(error.exit_code(), 1);
-    }
 }

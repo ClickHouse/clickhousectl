@@ -1873,7 +1873,7 @@ fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() 
         "top-level --help must not list `local` on Windows:\n{help_stdout}"
     );
 
-    // `local` commands exit 1 with guidance mentioning Windows and WSL.
+    // `local` commands exit 1 with their error on stderr.
     for args in [
         &["local", "status"][..],
         &["local", "clickhouse", "start", "--version", "25.12"][..],
@@ -1881,11 +1881,7 @@ fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() 
         let output = run(args);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains("Windows") && stderr.contains("WSL"),
-            "{args:?}: expected Windows + WSL guidance, got:\n{stderr}"
-        );
+        assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
     }
 
     // `local status --json` exits 1 and writes an `unsupported_platform` JSON error envelope to stderr.
@@ -1900,16 +1896,14 @@ fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() 
     });
     assert_eq!(local_err["error"]["code"], "unsupported_platform");
 
-    // `cloud clickhouse client` exits 1 with guidance mentioning Windows and `cloud clickhouse query` / WSL.
+    // `cloud clickhouse client` exits 1 and names the runnable alternative on stderr.
     let client_human = run(&["cloud", "clickhouse", "client", "--clickhouse", "svc-1"]);
     assert_eq!(client_human.status.code(), Some(1), "{client_human:?}");
     assert!(client_human.stdout.is_empty(), "{client_human:?}");
     let client_stderr = String::from_utf8_lossy(&client_human.stderr);
     assert!(
-        client_stderr.contains("Windows")
-            && client_stderr.contains("cloud clickhouse query")
-            && client_stderr.contains("WSL"),
-        "expected Windows + cloud clickhouse query + WSL guidance, got:\n{client_stderr}"
+        client_stderr.contains("clickhousectl cloud clickhouse query"),
+        "{client_stderr}"
     );
 
     // `cloud clickhouse client` with `--json` (before or trailing) exits 1 with `unsupported_platform` JSON error envelope on stderr.

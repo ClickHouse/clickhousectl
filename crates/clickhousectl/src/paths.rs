@@ -2,13 +2,20 @@ use crate::error::{Error, Result};
 use std::path::{Path, PathBuf};
 
 /// Returns the current user's home directory (`HOME` on Unix, `USERPROFILE` on Windows).
+///
+/// The single home lookup: an empty value counts as unknown, so global state
+/// never lands in a relative `.clickhouse` under the working directory.
 pub fn home_dir() -> Result<PathBuf> {
-    std::env::home_dir().ok_or_else(|| {
+    known_home(std::env::home_dir()).ok_or_else(|| {
         Error::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "Could not determine home directory",
         ))
     })
+}
+
+fn known_home(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|home| !home.as_os_str().is_empty())
 }
 
 pub fn base_dir() -> Result<PathBuf> {
@@ -168,6 +175,14 @@ pub fn global_clickhouse_symlink() -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_or_absent_home_is_unknown() {
+        assert_eq!(known_home(None), None);
+        assert_eq!(known_home(Some(PathBuf::new())), None);
+        let home = std::env::temp_dir();
+        assert_eq!(known_home(Some(home.clone())), Some(home));
+    }
 
     #[cfg(unix)]
     #[test]

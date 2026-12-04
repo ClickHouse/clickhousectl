@@ -895,6 +895,9 @@ fn write_archive(file: &mut std::fs::File, entries: &[SourceEntry]) -> std::io::
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated)
             .last_modified_time(zip::DateTime::default())
+            // Without an explicit system, zip stamps entries packaged on Windows as DOS,
+            // whose readers ignore the Unix mode bits.
+            .system(zip::System::Unix)
             .unix_permissions(entry.mode);
         if entry.is_dir {
             writer.add_directory(name, options)?;
@@ -917,14 +920,16 @@ async fn open_artifact(artifact: &Artifact) -> CloudResult<tokio::fs::File> {
         ))
         .with_failure(ApiFailure::new(FailureKind::Io)),
     };
-    let file = tokio::fs::File::open(artifact.path())
+    // Stat before opening: Windows refuses to open a directory, which would hide the shape error.
+    let metadata = tokio::fs::metadata(artifact.path())
         .await
         .map_err(read_error)?;
-    let metadata = file.metadata().await.map_err(read_error)?;
     if !metadata.is_file() || metadata.len() == 0 {
         return Err(CloudError::new("UDF ZIP archive must be a nonempty file"));
     }
-    Ok(file)
+    tokio::fs::File::open(artifact.path())
+        .await
+        .map_err(read_error)
 }
 
 async fn upload_artifact(

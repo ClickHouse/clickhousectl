@@ -669,9 +669,8 @@ fn supported_agent_list() -> String {
 }
 
 fn home_dir() -> Result<PathBuf> {
-    std::env::home_dir().ok_or_else(|| {
-        Error::Skills("Could not determine the current user's home directory.".into())
-    })
+    crate::paths::home_dir()
+        .map_err(|_| Error::Skills("Could not determine the current user's home directory.".into()))
 }
 
 fn scope_root(scope: InstallScope) -> Result<PathBuf> {

@@ -268,10 +268,9 @@ fn assert_invalid_utf8_query_input(output: &std::process::Output) {
         );
     }
     #[cfg(not(unix))]
-    assert!(
-        stderr.contains("native protocol from Linux, macOS, or WSL"),
-        "missing WSL guidance in {stderr}"
-    );
+    for unix_only in ["clickhousectl local", "cloud clickhouse client"] {
+        assert!(!stderr.contains(unix_only), "{unix_only:?} in {stderr}");
+    }
 }
 
 #[tokio::test]
@@ -2318,10 +2317,9 @@ async fn query_gateway_timeout_hints_the_native_client_without_retrying() {
         );
     }
     #[cfg(not(unix))]
-    assert!(
-        stderr.contains("native protocol from Linux, macOS, or WSL"),
-        "{stderr}"
-    );
+    for unix_only in ["clickhousectl local", "cloud clickhouse client"] {
+        assert!(!stderr.contains(unix_only), "{unix_only:?} in {stderr}");
+    }
     assert!(!stderr.contains("SELECT 1"), "{stderr}");
     assert!(!stderr.contains("fake-secret-for-tests"), "{stderr}");
     assert!(

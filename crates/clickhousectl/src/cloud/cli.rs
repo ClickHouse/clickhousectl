@@ -564,8 +564,11 @@ pub(crate) mod tests {
     fn no_cloud_command_takes_a_positional_argument() {
         fn walk(command: &clap::Command, path: &str, found: &mut Vec<String>) {
             for arg in command.get_positionals() {
-                // `clickhouse client -- <NATIVE_ARGS>...` passes arguments through.
-                let trailing = path == "clickhouse client" && arg.is_last_set();
+                // `clickhouse client -- <NATIVE_ARGS>...` passes arguments through; on
+                // Windows the hidden unsupported stub captures every argument instead.
+                let stub =
+                    cfg!(not(unix)) && command.is_hide_set() && arg.is_trailing_var_arg_set();
+                let trailing = path == "clickhouse client" && (arg.is_last_set() || stub);
                 if !trailing {
                     found.push(format!("cloud {path} <{}>", arg.get_id()));
                 }
