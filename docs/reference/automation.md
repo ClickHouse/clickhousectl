@@ -19,7 +19,7 @@ Cloud JSON follows each endpoint's API shape (usually camelCase, sometimes snake
 | `cloud auth status` | Single object with `active`, `summary`, `write_access`, `sources`, and optional `oauth_warning`/`credentials_warning` |
 | `cloud use` | Single object with `org`, `clickhouse`, `postgres` (`{id}` or `null`), `api_url`, `path`, and `cleared` after a change |
 | `cloud access roles` / `request` | Compact role summary array (or full API array with `--policies`) / single grant object (`status`, `keyId`, `grantedRoles`, `activeIn`, etc.) |
-| `cloud clickhouse create` | `service`, one-time `password` (omitted with `--dotenv`, replaced by `dotenv`), plus `next` |
+| `cloud clickhouse create` | `service`, one-time `password` (omitted with `--dotenv`, replaced by `dotenv`), plus `next` (absent after a completed `--wait`) |
 | `cloud clickhouse dotenv` | `{file, service, vars}` (never a password) |
 | `cloud key list` / `cloud udf * list` | `{result, ...pagination}`; `cloud key list --all` returns a combined array |
 | `cloud clickhouse settings list` / `cloud clickpipe settings get` | `{settings}` preserving types / snake_case settings object |
@@ -62,7 +62,7 @@ In JSON mode, runtime errors for `local`, `cloud`, `update`, `skills`, and `sear
 
 ## Asynchronous operations
 
-Async Cloud commands return upon acceptance and include a `next` object in `--json` output:
+Async Cloud commands return upon acceptance. To know when the change has finished, **pass `--wait`, or poll `next`**. Commands that support `--wait` say what it waits for in `--help`; without it, nothing changes, and `--json` output includes a `next` object:
 
 ```json
 "next": {
@@ -76,9 +76,36 @@ Async Cloud commands return upon acceptance and include a `next` object in `--js
 
 Run `next.command` as given (it carries resolved IDs and `--org`, never credentials) every `interval_seconds` until top-level `field` matches `until` (or `command` returns `until_error_code`, such as `resource_not_found` after delete). A value in `fail_on` means the operation failed.
 
+### `--wait` and `--wait-timeout`
+
+`--wait` runs that same `next`: it polls `command` at `interval_seconds` until `field` matches `until`, a value in `fail_on` appears, or the command fails with `until_error_code`. `--wait-timeout <SECONDS>` bounds the whole command (600 s by default), however many phases it waits through; it is a usage error without a wait to bound. A rate-limited (429) status check waits for `Retry-After` and keeps going; network, timeout or 5xx failures back off, and five in a row end the wait with that error.
+
+| Case | stdout | stderr | Exit |
+| --- | --- | --- | --- |
+| No `--wait` | Unchanged, including `next` | Unchanged | Unchanged |
+| `--wait`, completed | Same shape, with the final polled resource in place of the accepted one; no `next` | Progress | `0` |
+| `--wait`, timed out | The accepted object with `next`, exactly as without `--wait` | Progress, then error code `timeout` | `1` |
+| `--wait`, a `fail_on` state | The accepted object with `next` | Progress, then error code `operation_failed` | `1` |
+| `--wait`, a status check fails (e.g. 401) | The accepted object with `next` | Progress, then that error | That error's |
+| `--wait` when the accepted response already shows the final state | The accepted object, no `next` | None | `0` |
+| `--wait` with flags that leave nothing to follow | Nothing sent | Usage error naming the flag | `2` |
+
+The change has been made once a wait starts, so its result (which may hold a one-time password) is printed on any wait failure; poll `next` to keep following it. In JSON mode the one stdout object is printed when the wait ends, so a process killed mid-wait prints none: the first progress event names the resource and how to poll it. Human mode prints one-time credentials (`clickhouse create`) before the wait begins, and `--dotenv` writes before it. Deletes keep the delete response on stdout.
+
+Progress goes to stderr. In human mode: a line naming the change and its poll command, then one `state:` line per state change. In JSON mode: one JSON object per line (NDJSON), before any final error object:
+
+```json
+{"event":"wait_start","resource":"clickhouse","id":"1234-...","operation":"start","timeout_seconds":600,"next":{"command":"...","field":"state","until":["running","idle"],"fail_on":["failed","degraded"],"interval_seconds":5}}
+{"event":"wait_state","resource":"clickhouse","id":"1234-...","state":"starting","elapsed_seconds":5}
+{"event":"wait_state","resource":"clickhouse","id":"1234-...","state":"running","elapsed_seconds":41}
+```
+
+A command that waits in more than one phase (`clickhouse delete --force --wait`: the stop, then the deletion) emits a `wait_start` per phase, under one deadline. A `wait_state` event may carry `note` when the state waits on someone else. Read the final stderr object, not the first, for the error.
+
 | Command | Polls | `field` | `until` | `fail_on` |
 | --- | --- | --- | --- | --- |
-| `clickhouse create`, `start`, `wake` | `clickhouse get` | `state` | `running` | `failed` |
+| `clickhouse create`, `wake` | `clickhouse get` | `state` | `running` | `failed`, `degraded` |
+| `clickhouse start` | `clickhouse get` | `state` | `running`, `idle` (starting an idle service leaves it idle) | `failed`, `degraded` |
 | `clickhouse stop` | `clickhouse get` | `state` | `stopped`, `idle` | `failed`, `terminated` |
 | `clickhouse delete` | `clickhouse get` | `state` | `terminated`, `softdeleted` (or `resource_not_found`) | `failed` |
 | `postgres create`, `restore`, `read-replica create` | `postgres get` | `state` | `running` | `deleting` |
@@ -114,7 +141,7 @@ Every dispatched command except `update`, `completions`, and `telemetry status` 
 
 ## Cloud error codes
 
-All 30 `CloudErrorCode` values (`update` and `skills` share the generic/update codes):
+All 31 `CloudErrorCode` values (`update` and `skills` share the generic/update codes):
 
 | Code | Meaning / Recovery |
 | --- | --- |
@@ -122,7 +149,7 @@ All 30 `CloudErrorCode` values (`update` and `skills` share the generic/update c
 | `cancelled` | Operation cancelled |
 | `io` | Local file read/write or I/O failure |
 | `transport` | Network/connection failure |
-| `timeout` | HTTP or wait timeout (e.g. `delete --force` 10-min stop wait or `udf deploy --timeout`) |
+| `timeout` | HTTP or wait timeout (`--wait`, the `delete --force` stop wait, or `udf deploy --timeout`); after `--wait`, stdout holds the accepted object with `next` to keep polling |
 | `rate_limited` | HTTP 429 rate limit |
 | `http_4xx` / `http_5xx` | API 4xx or 5xx error not mapped to a specific code |
 | `sql_error` | ClickHouse or Postgres SQL execution failure |
@@ -134,6 +161,7 @@ All 30 `CloudErrorCode` values (`update` and `skills` share the generic/update c
 | `query_key_bind_forbidden` | First-use Query API key bind returned 403 (e.g. read-only key); `api_key_id` and `command` included |
 | `resource_not_found` | API 404 or unmatched `--name`/`--email`; `command` lists resources in that scope (check `command` targets the intended resource, not its parent, before treating delete 404 as gone) |
 | `deletion_protected` | `cloud clickhouse delete` blocked by deletion protection (`command` turns it off) |
+| `operation_failed` | `--wait` saw a `fail_on` state; stdout holds the accepted object with `next` |
 | `udf_definition_invalid` | Invalid `udf.json` syntax or schema |
 | `udf_source_invalid` | Missing `udf.json`/entrypoint or symlink inside UDF directory |
 | `clickpipe_still_pausing` | `clickpipe start` hit `Pausing` CDC pipe; poll `command` (`clickpipe get`) until `Paused` |

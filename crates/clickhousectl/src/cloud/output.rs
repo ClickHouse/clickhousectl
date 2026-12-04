@@ -65,6 +65,8 @@ pub enum CloudErrorCode {
     VerificationFailed,
     /// Service deletion blocked by deletion protection; nothing was stopped or deleted.
     DeletionProtected,
+    /// A `--wait` saw the resource reach a `fail_on` state of its `next` hint.
+    OperationFailed,
     /// Malformed local ClickHouse version string.
     InvalidVersion,
     /// Requested or default local ClickHouse build is not installed.
@@ -132,6 +134,7 @@ impl CloudErrorCode {
         Self::PackageManaged,
         Self::VerificationFailed,
         Self::DeletionProtected,
+        Self::OperationFailed,
         Self::InvalidVersion,
         Self::VersionNotInstalled,
         Self::VersionSelectionRequired,
@@ -212,8 +215,10 @@ pub fn print_error(error: &crate::error::Error) {
     crate::stdout::eprint_error_envelope(detail.as_ref());
 }
 
-/// Polling hint serialized as `next` in `--json` output for non-blocking async
-/// commands (shape documented in `docs/reference/automation.md`).
+/// How an asynchronous Cloud command completes: serialized as `next` in its
+/// `--json` output for the caller to poll, and run by the command itself under
+/// `--wait` (`src/cloud/wait.rs`), so the hint and the wait cannot drift apart.
+/// Shape documented in `docs/reference/automation.md`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct NextStep {
     /// Poll command with resolved IDs, `--org`, and `--json`.
@@ -765,6 +770,7 @@ mod tests {
                 "package_managed",
                 "verification_failed",
                 "deletion_protected",
+                "operation_failed",
                 "invalid_version",
                 "version_not_installed",
                 "version_selection_required",

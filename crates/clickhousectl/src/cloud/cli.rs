@@ -161,7 +161,8 @@ CONTEXT FOR AGENTS:
     snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
     jwt-provider list/get.
     Other commands are writes: on OAuth, run `cloud access request` first.
-  Typical flow: `create --name X` -> `get --clickhouse X` until `running` -> `query --clickhouse X --query 'SELECT 1'`.")]
+  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
+  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.")]
     Service {
         #[command(subcommand)]
         command: ServiceCommands,

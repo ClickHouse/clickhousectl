@@ -657,6 +657,32 @@ pub(crate) fn query_api_endpoint_list_page(
     }))
 }
 
+/// Splits JSON-mode stderr of a `--wait` into its NDJSON progress events (one
+/// object per line, each with `event`) and the final error object, if any.
+pub(crate) fn wait_events_and_error(stderr: &[u8]) -> (Vec<Value>, Option<Value>) {
+    let text = String::from_utf8_lossy(stderr);
+    let mut events = Vec::new();
+    let mut rest = String::new();
+    for line in text.lines() {
+        if rest.is_empty()
+            && let Ok(event) = serde_json::from_str::<Value>(line)
+            && event.get("event").is_some()
+        {
+            events.push(event);
+            continue;
+        }
+        rest.push_str(line);
+        rest.push('\n');
+    }
+    let error = (!rest.trim().is_empty()).then(|| {
+        let envelope: Value = serde_json::from_str(&rest).unwrap_or_else(|error| {
+            panic!("stderr after the events is not one JSON object ({error}): {text}")
+        });
+        envelope["error"].clone()
+    });
+    (events, error)
+}
+
 pub(crate) fn cloud_runtime_error(output: &std::process::Output) -> Value {
     let envelope: Value = serde_json::from_slice(&output.stderr).unwrap_or_else(|error| {
         panic!(

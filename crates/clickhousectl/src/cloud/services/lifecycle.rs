@@ -7,7 +7,7 @@ use crate::cloud::output::{
     print_human, yes_no,
 };
 use crate::cloud::shared::{parse_ip_access_entries, parse_serde_enum, parse_tags, resolve_org_id};
-use crate::cloud::wait::{Outcome, PollProgress, Wait, WaitTimeout, wait_for};
+use crate::cloud::wait::{Completion, Outcome, Subject, Wait, WaitArgs, wait_for};
 use crate::failure::{ApiFailure, FailureKind};
 use clickhouse_cloud_api::models::{
     AutoscalingMode, BackupEncryptionConfig, InstancePrivateEndpointsPatch, InstanceTagsPatch,
@@ -21,11 +21,8 @@ use clickhouse_cloud_api::models::{
 };
 #[cfg(test)]
 use clickhouse_cloud_api::models::{IpAccessListEntryResponse, ResourceTagsV1Response};
-use std::{collections::HashSet, io::IsTerminal, path::Path, time::Duration};
+use std::{collections::HashSet, path::Path};
 use tabled::{Table, Tabled, settings::Style};
-
-/// Max wait for `clickhouse delete --force` to stop a service before deleting it.
-const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(600);
 
 fn first_endpoint(endpoints: Option<&[ServiceEndpoint]>) -> String {
     endpoints
@@ -714,15 +711,35 @@ fn service_next(org_id: &str, service_id: &str, operation: ServiceOperation) -> 
     )
     .every(5);
     match operation {
-        ServiceOperation::Create | ServiceOperation::Start | ServiceOperation::Wake => {
-            poll.until(&[Running]).fail_on(&[Failed])
+        // `degraded` is a resting state, not a step on the way to `running`.
+        ServiceOperation::Create | ServiceOperation::Wake => {
+            poll.until(&[Running]).fail_on(&[Failed, Degraded])
         }
+        // Starting an idle service leaves it idle: it wakes on connection.
+        ServiceOperation::Start => poll.until(&[Running, Idle]).fail_on(&[Failed, Degraded]),
         ServiceOperation::Stop => poll.until(&[Stopped, Idle]).fail_on(&[Failed, Terminated]),
         ServiceOperation::Delete => poll
             .until(&[Terminated, Softdeleted])
             .fail_on(&[Failed])
             .until_error_code(CloudErrorCode::ResourceNotFound),
     }
+}
+
+/// The service a `--wait` on `operation` follows.
+fn service_subject(service_id: &str, operation: ServiceOperation) -> Subject {
+    let (verb, change) = match operation {
+        ServiceOperation::Create => ("create", "creation"),
+        ServiceOperation::Start => ("start", "start"),
+        ServiceOperation::Wake => ("wake", "wake"),
+        ServiceOperation::Stop => ("stop", "stop"),
+        ServiceOperation::Delete => ("delete", "deletion"),
+    };
+    Subject::new(
+        "clickhouse",
+        service_id,
+        verb,
+        format!("the {change} of service {service_id}"),
+    )
 }
 
 fn service_query_hint(service_id: Option<uuid::Uuid>) -> Option<String> {
@@ -760,6 +777,7 @@ pub(super) async fn service_create(
     client: &CloudClient,
     options: CreateServiceOptions,
     dotenv: Option<&Path>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     // The password is returned only once, so find an unwritable file before
@@ -767,6 +785,7 @@ pub(super) async fn service_create(
     if let Some(path) = dotenv {
         check_dotenv_target(path)?;
     }
+    let waiter = wait.waiter(json);
     let request = build_create_service_request(&options)?;
     let org_id = resolve_org_id(client).await?;
     validate_dynamic_byoc_profile(client, &org_id, &request).await?;
@@ -778,6 +797,8 @@ pub(super) async fn service_create(
     let next =
         service_id.map(|id| service_next(&org_id, &id.to_string(), ServiceOperation::Create));
 
+    // `--dotenv` is written before any wait, so a wait that fails or is
+    // killed never loses the one-time password.
     let written = match dotenv {
         None => None,
         Some(path) => {
@@ -811,40 +832,51 @@ pub(super) async fn service_create(
         }
     };
 
-    match written {
-        None => print_created_service(&response, service_id, next, json)?,
-        Some(written) if json => {
-            let mut value = serde_json::to_value(&response)?;
-            if let Some(object) = value.as_object_mut() {
-                object.remove("password");
-                object.insert("dotenv".to_string(), serde_json::to_value(&written)?);
-            }
-            println!("{}", json_with_next(&value, next)?);
-        }
-        Some(written) => {
-            println!("Service created successfully!");
-            println!();
-            if let Some(service) = &response.service {
-                print_human(service)?;
-            }
-            println!();
-            if response.password.is_some() {
-                println!(
-                    "Credentials: username default; the one-time password was written to {} as \
-                     CLICKHOUSE_PASSWORD (not shown).",
-                    written.file
-                );
-            } else {
-                println!("{}", service_credentials_block(None, service_id));
-            }
-            println!("Wrote {} to {}", written.keys.join(", "), written.file);
-            if let Some(hint) = service_query_hint(service_id) {
-                println!();
-                println!("{}", hint);
-            }
-        }
+    // Human mode shows the one-time password before any wait begins.
+    if !json {
+        print_created_human(&response, service_id, written.as_ref())?;
     }
-    Ok(())
+    let (Some(id), Some(next)) = (service_id, next) else {
+        if json {
+            print_created_json(&response, None, written.as_ref())?;
+        }
+        if waiter.requested() {
+            return Err(CloudError::new(
+                "the service was created, but the API response omitted its ID, so --wait cannot \
+                 follow it; find it with `clickhousectl cloud clickhouse list`",
+            ));
+        }
+        return Ok(());
+    };
+    let id = id.to_string();
+    let completion = Completion::new(service_subject(&id, ServiceOperation::Create), next, || {
+        client.get_service(&org_id, &id)
+    });
+    waiter
+        .settle_with(response, completion, |response, service| {
+            response.service = Some(service)
+        })
+        .await
+        .print(|response, next| {
+            if json {
+                print_created_json(&response, next, written.as_ref())
+            } else {
+                if next.is_none() {
+                    println!();
+                    println!("{}", service_now(response.service.as_ref()));
+                }
+                Ok(())
+            }
+        })
+}
+
+/// "Service <NAME> is now <STATE>", after a wait that completed.
+fn service_now(service: Option<&Service>) -> String {
+    format!(
+        "Service {} is now {}",
+        or_absent(service.and_then(|service| service.name.as_deref())),
+        or_absent(service.and_then(|service| service.state.as_ref()))
+    )
 }
 
 fn print_created_service(
@@ -854,22 +886,61 @@ fn print_created_service(
     json: bool,
 ) -> CloudResult<()> {
     if json {
-        println!("{}", json_with_next(response, next)?);
+        print_created_json(response, next, None)
     } else {
-        println!("Service created successfully!");
-        println!();
-        if let Some(service) = &response.service {
-            print_human(service)?;
+        print_created_human(response, service_id, None)
+    }
+}
+
+/// The create response with `next`; with `--dotenv`, `dotenv` in place of the password.
+fn print_created_json(
+    response: &ServicePostResponse,
+    next: Option<NextStep>,
+    written: Option<&DotenvWritten>,
+) -> CloudResult<()> {
+    match written {
+        None => println!("{}", json_with_next(response, next)?),
+        Some(written) => {
+            let mut value = serde_json::to_value(response)?;
+            if let Some(object) = value.as_object_mut() {
+                object.remove("password");
+                object.insert("dotenv".to_string(), serde_json::to_value(written)?);
+            }
+            println!("{}", json_with_next(&value, next)?);
         }
-        println!();
-        println!(
+    }
+    Ok(())
+}
+
+fn print_created_human(
+    response: &ServicePostResponse,
+    service_id: Option<uuid::Uuid>,
+    written: Option<&DotenvWritten>,
+) -> CloudResult<()> {
+    println!("Service created successfully!");
+    println!();
+    if let Some(service) = &response.service {
+        print_human(service)?;
+    }
+    println!();
+    match written {
+        Some(written) if response.password.is_some() => println!(
+            "Credentials: username default; the one-time password was written to {} as \
+             CLICKHOUSE_PASSWORD (not shown).",
+            written.file
+        ),
+        Some(_) => println!("{}", service_credentials_block(None, service_id)),
+        None => println!(
             "{}",
             service_credentials_block(response.password.as_deref(), service_id)
-        );
-        if let Some(hint) = service_query_hint(service_id) {
-            println!();
-            println!("{}", hint);
-        }
+        ),
+    }
+    if let Some(written) = written {
+        println!("Wrote {} to {}", written.keys.join(", "), written.file);
+    }
+    if let Some(hint) = service_query_hint(service_id) {
+        println!();
+        println!("{}", hint);
     }
     Ok(())
 }
@@ -1065,9 +1136,12 @@ pub(super) async fn service_delete(
     client: &CloudClient,
     service_id: &str,
     force: bool,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    // One deadline covers the stop `--force` waits for and, with `--wait`, the deletion.
+    let waiter = wait.waiter(json);
 
     if force {
         let service = client.get_service_if_exists(&org_id, service_id).await?;
@@ -1084,23 +1158,26 @@ pub(super) async fn service_delete(
             state,
             Some(ServiceState::Running | ServiceState::Idle | ServiceState::Starting)
         ) {
-            eprintln!("Stopping service {} before deletion...", service_id);
+            if !json {
+                eprintln!("Stopping service {} before deletion...", service_id);
+            }
             client
                 .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Stop)
                 .await?;
 
-            let verbose_polling =
-                std::io::stderr().is_terminal() && !json && std::env::var_os("CI").is_none();
-            let mut progress = PollProgress::default();
-            let what = format!("the stop of service {service_id}");
+            // The stop wait fails on more states than `stop --wait` does, so
+            // it keeps its own classifier on the shared deadline.
+            let subject = service_subject(service_id, ServiceOperation::Stop);
+            let stop_next = service_next(&org_id, service_id, ServiceOperation::Stop);
+            let mut progress = waiter.progress(&subject, &stop_next);
             let hint = format!(
                 "the service was not deleted; check it with `clickhousectl cloud clickhouse get \
                  --clickhouse {service_id}`, then rerun `clickhousectl cloud clickhouse delete \
                  --clickhouse {service_id} --force`"
             );
             let wait = Wait {
-                what: &what,
-                timeout: WaitTimeout::Default(SERVICE_STOP_TIMEOUT),
+                what: &subject.what,
+                deadline: waiter.deadline(),
                 hint: &hint,
                 // The stop was just requested; an idle service may still read
                 // `idle` on an immediate probe.
@@ -1110,12 +1187,7 @@ pub(super) async fn service_delete(
                 wait,
                 || client.get_service(&org_id, service_id),
                 |service| classify_stop_poll_state(service.state.as_ref()),
-                |service, _| {
-                    let state = or_absent(service.state.as_ref());
-                    if let Some(line) = progress.render(&state, verbose_polling) {
-                        eprintln!("{line}");
-                    }
-                },
+                |service, _| progress.state(&or_absent(service.state.as_ref()), None),
             )
             .await?;
         }
@@ -1123,82 +1195,103 @@ pub(super) async fn service_delete(
 
     let response = client.delete_service(&org_id, service_id, force).await?;
     crate::cloud::services::query_key::retire_legacy_query_key_record(service_id, &org_id);
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Delete);
-        println!("{}", json_with_next(&response, Some(next))?);
-    } else {
-        println!("Service {} deletion initiated", service_id);
-    }
-    Ok(())
+    let completion = Completion::new(
+        service_subject(service_id, ServiceOperation::Delete),
+        service_next(&org_id, service_id, ServiceOperation::Delete),
+        || client.get_service(&org_id, service_id),
+    );
+    // Stdout stays the delete response: a deleted service has no final state.
+    waiter
+        .settle_with(response, completion, |_, _| ())
+        .await
+        .print(|response, next| {
+            if json {
+                println!("{}", json_with_next(&response, next)?);
+            } else if next.is_none() {
+                println!("Service {} deleted", service_id);
+            } else {
+                println!("Service {} deletion initiated", service_id);
+            }
+            Ok(())
+        })
 }
 
 pub(super) async fn service_start(
     client: &CloudClient,
     service_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
-    let org_id = resolve_org_id(client).await?;
-    let service = client
-        .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Start)
-        .await?;
-
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Start);
-        println!("{}", json_with_next(&service, Some(next))?);
-    } else {
-        println!(
-            "Service {} start request accepted (returned state: {})",
-            or_absent(service.name.as_deref()),
-            or_absent(service.state.as_ref())
-        );
-    }
-    Ok(())
+    service_state_change(client, service_id, ServiceOperation::Start, wait, json).await
 }
 
 pub(super) async fn service_stop(
     client: &CloudClient,
     service_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
-    let org_id = resolve_org_id(client).await?;
-    let service = client
-        .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Stop)
-        .await?;
-
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Stop);
-        println!("{}", json_with_next(&service, Some(next))?);
-    } else {
-        println!(
-            "Service {} stop request accepted (returned state: {})",
-            or_absent(service.name.as_deref()),
-            or_absent(service.state.as_ref())
-        );
-    }
-    Ok(())
+    service_state_change(client, service_id, ServiceOperation::Stop, wait, json).await
 }
 
 pub(super) async fn service_wake(
     client: &CloudClient,
     service_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
-    let org_id = resolve_org_id(client).await?;
-    let service = client
-        .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Awake)
-        .await?;
+    service_state_change(client, service_id, ServiceOperation::Wake, wait, json).await
+}
 
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Wake);
-        println!("{}", json_with_next(&service, Some(next))?);
-    } else {
-        println!(
-            "Service {} waking (state: {})",
-            or_absent(service.name.as_deref()),
-            or_absent(service.state.as_ref())
-        );
-    }
-    Ok(())
+/// `start`, `stop` and `wake`: send the state command, then settle on its `next`.
+async fn service_state_change(
+    client: &CloudClient,
+    service_id: &str,
+    operation: ServiceOperation,
+    wait: WaitArgs,
+    json: bool,
+) -> CloudResult<()> {
+    let command = match operation {
+        ServiceOperation::Start => ServiceStatePatchRequestCommand::Start,
+        ServiceOperation::Stop => ServiceStatePatchRequestCommand::Stop,
+        ServiceOperation::Wake => ServiceStatePatchRequestCommand::Awake,
+        ServiceOperation::Create | ServiceOperation::Delete => {
+            unreachable!("not a state command")
+        }
+    };
+    let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
+    let service = client
+        .change_service_state(&org_id, service_id, command)
+        .await?;
+    let completion = Completion::new(
+        service_subject(service_id, operation),
+        service_next(&org_id, service_id, operation),
+        || client.get_service(&org_id, service_id),
+    );
+    waiter
+        .settle(service, completion)
+        .await
+        .print(|service, next| {
+            if json {
+                println!("{}", json_with_next(&service, next)?);
+                return Ok(());
+            }
+            if next.is_none() {
+                println!("{}", service_now(Some(&service)));
+                return Ok(());
+            }
+            let name = or_absent(service.name.as_deref());
+            let state = or_absent(service.state.as_ref());
+            match operation {
+                ServiceOperation::Wake => println!("Service {name} waking (state: {state})"),
+                ServiceOperation::Stop => {
+                    println!("Service {name} stop request accepted (returned state: {state})")
+                }
+                _ => println!("Service {name} start request accepted (returned state: {state})"),
+            }
+            Ok(())
+        })
 }
 
 pub(super) async fn service_update(
@@ -1400,13 +1493,24 @@ mod tests {
     fn service_next_names_the_states_that_end_each_operation() {
         let create = service_next("org-1", "svc-1", ServiceOperation::Create);
         assert_eq!(create.until, [serde_json::json!("running")]);
-        assert_eq!(create.fail_on, [serde_json::json!("failed")]);
+        assert_eq!(
+            create.fail_on,
+            [serde_json::json!("failed"), serde_json::json!("degraded")]
+        );
         assert_eq!(create.until_error_code, None);
 
+        let wake = service_next("org-1", "svc-1", ServiceOperation::Wake);
         assert_eq!(
-            service_next("org-1", "svc-1", ServiceOperation::Wake),
-            service_next("org-1", "svc-1", ServiceOperation::Start)
+            (&wake.until, &wake.fail_on),
+            (&create.until, &create.fail_on)
         );
+
+        let start = service_next("org-1", "svc-1", ServiceOperation::Start);
+        assert_eq!(
+            start.until,
+            [serde_json::json!("running"), serde_json::json!("idle")]
+        );
+        assert_eq!(start.fail_on, create.fail_on);
 
         let delete = service_next("org-1", "svc-1", ServiceOperation::Delete);
         assert_eq!(

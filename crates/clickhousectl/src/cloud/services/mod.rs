@@ -67,12 +67,18 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
-    Permission::api("clickhouse start", &[&op::INSTANCE_STATE_UPDATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickhouse wake", &[&op::INSTANCE_STATE_UPDATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickhouse stop", &[&op::INSTANCE_STATE_UPDATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
+    Permission::api("clickhouse start", &[&op::INSTANCE_STATE_UPDATE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
+    ]),
+    Permission::api("clickhouse wake", &[&op::INSTANCE_STATE_UPDATE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
+    ]),
+    Permission::api("clickhouse stop", &[&op::INSTANCE_STATE_UPDATE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
+    ]),
     Permission::api("clickhouse scale", &[&op::INSTANCE_REPLICA_SCALING_UPDATE])
         .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse reset-password", &[&op::INSTANCE_PASSWORD_UPDATE])
@@ -162,10 +168,10 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("clickhouse prometheus", &[&op::INSTANCE_PROMETHEUS_GET])
         .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse create", &[&op::INSTANCE_CREATE])
-        .when(&[Conditional::new(
-            "Dynamic BYOC profile",
-            &[&op::SERVICE_PROFILES_LIST],
-        )])
+        .when(&[
+            Conditional::new("Dynamic BYOC profile", &[&op::SERVICE_PROFILES_LIST]),
+            Conditional::flag("wait", &[&op::INSTANCE_GET]),
+        ])
         .authorization(
             "--deletion-protection also needs control-plane:service:delete on every service in \
              the organization.",
@@ -173,6 +179,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("clickhouse delete", &[&op::INSTANCE_DELETE]).when(&[
         CLICKHOUSE_BY_NAME,
         Conditional::flag("force", &[&op::INSTANCE_GET, &op::INSTANCE_STATE_UPDATE]),
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
         Conditional::new("Diagnosing a rejected delete", &[&op::INSTANCE_GET]),
     ]),
     Permission::api("clickhouse update", &[&op::INSTANCE_UPDATE])
@@ -334,6 +341,7 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
             enable_core_dumps,
             deletion_protection,
             dotenv,
+            wait,
         } => {
             let options = CreateServiceOptions {
                 name,
@@ -367,19 +375,21 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 enable_core_dumps,
                 deletion_protection,
             };
-            service_create(client, options, dotenv.as_deref(), json).await
+            service_create(client, options, dotenv.as_deref(), wait, json).await
         }
-        ServiceCommands::Delete { service, force } => {
-            service_delete(client, &service.resolve(client).await?, force, json).await
+        ServiceCommands::Delete {
+            service,
+            force,
+            wait,
+        } => service_delete(client, &service.resolve(client).await?, force, wait, json).await,
+        ServiceCommands::Start { service, wait } => {
+            service_start(client, &service.resolve(client).await?, wait, json).await
         }
-        ServiceCommands::Start { service } => {
-            service_start(client, &service.resolve(client).await?, json).await
+        ServiceCommands::Wake { service, wait } => {
+            service_wake(client, &service.resolve(client).await?, wait, json).await
         }
-        ServiceCommands::Wake { service } => {
-            service_wake(client, &service.resolve(client).await?, json).await
-        }
-        ServiceCommands::Stop { service } => {
-            service_stop(client, &service.resolve(client).await?, json).await
+        ServiceCommands::Stop { service, wait } => {
+            service_stop(client, &service.resolve(client).await?, wait, json).await
         }
         ServiceCommands::Update {
             service,

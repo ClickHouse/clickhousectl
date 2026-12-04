@@ -1,6 +1,7 @@
 use crate::cloud::backups::{BackupConfigCommands, SnapshotCommands};
 use crate::cloud::selectors::{ClickHouseSelector, ExplicitClickHouseSelector};
 use crate::cloud::shared::parse_tag_filter;
+use crate::cloud::wait::{WAIT_TRIGGER, WaitArgs, wait_trigger_group};
 use crate::local::cli::ClientVersionArg;
 use clap::builder::NonEmptyStringValueParser;
 use clap::builder::PossibleValuesParser;
@@ -66,9 +67,9 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Omitting --ip-allow opens the service to 0.0.0.0/0 (\"Allow all\").
-  The initial password is printed once — save it; `cloud clickhouse reset-password` issues a new one.
-  --dotenv writes it and the connection settings to the file instead, keeping it out of the output.
-  Returns before the service is up: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running` (minutes).")]
+  The password is printed once, before any --wait (`cloud clickhouse reset-password` issues a new one).
+  --dotenv writes it and the connection settings to a file instead. Without --wait, poll `next` until `running`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is running (progress on stderr)")))]
     Create {
         /// Service name
         #[arg(long)]
@@ -221,54 +222,76 @@ CONTEXT FOR AGENTS:
             default_missing_value = ".env"
         )]
         dotenv: Option<std::path::PathBuf>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Delete a service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Irreversible. A running service cannot be deleted: stop it first, or pass --force.
-  A service with deletion protection on is refused, and --force does not stop it: turn it off
-    first (`cloud clickhouse update --clickhouse <ID_OR_NAME> --deletion-protection false`).
-  --force stops the service and waits up to 10 minutes for the stop, with progress lines on stderr.
-  If the wait times out (code `timeout`) or the service leaves the stop path, nothing is deleted:
-    check `cloud clickhouse get --clickhouse <ID_OR_NAME>`, then rerun.")]
+  Deletion protection is refused, and --force does not stop it: turn it off first
+    (`cloud clickhouse update --clickhouse <ID_OR_NAME> --deletion-protection false`).
+  --force waits for the stop (bounded by --wait-timeout); if it times out (code `timeout`) or the
+    service leaves the stop path, nothing is deleted: check `cloud clickhouse get --clickhouse <ID_OR_NAME>`.
+  Returns once the deletion is accepted: pass --wait, or poll `next` until `resource_not_found`.")]
+    #[command(
+        group(wait_trigger_group()),
+        mut_arg("wait", |arg| arg.help("Wait until the service is deleted (progress on stderr)"))
+    )]
     Delete {
         #[command(flatten)]
         service: ExplicitClickHouseSelector,
 
-        /// Stop the service first if it is running, then delete (waits up to 10 min)
-        #[arg(long)]
+        /// Stop the service first if it is running, then delete
+        #[arg(long, group = WAIT_TRIGGER)]
         force: bool,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Start a service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Resumes a stopped service; an idle service wakes on its own when queried.
-  Returns once the start is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running`.")]
+  Returns once the start is accepted: pass --wait, or poll `next` until `running` or `idle`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is running or idle (progress on stderr)")))]
     Start {
         #[command(flatten)]
         service: ClickHouseSelector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Wake an idled service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Wakes an idle service; use `cloud clickhouse start --clickhouse <ID_OR_NAME>` for a stopped service.
-  Returns once the wake is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running`.")]
+  Returns once the wake is accepted: pass --wait, or poll `next` until `running`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is running (progress on stderr)")))]
     Wake {
         #[command(flatten)]
         service: ClickHouseSelector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Stop a service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Idles the service: compute billing stops, data is preserved.
-  Returns once the stop is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `stopped` or `idle`.")]
+  Returns once the stop is accepted: pass --wait, or poll `next` until `stopped` or `idle`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is stopped or idle (progress on stderr)")))]
     Stop {
         #[command(flatten)]
         service: ExplicitClickHouseSelector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Update service configuration
@@ -1176,12 +1199,14 @@ mod tests {
             enable_core_dumps,
             deletion_protection,
             dotenv,
+            wait,
         } = command
         else {
             panic!("expected service create");
         };
 
         assert!(dotenv.is_none());
+        assert_eq!(wait, WaitArgs::default(), "create returns on acceptance");
         assert!(!deletion_protection);
         assert_eq!(name, "default-service");
         assert_eq!(provider, "aws");
@@ -2997,9 +3022,11 @@ mod tests {
                 "org-1",
             ]);
             let selected = match command {
-                crate::cloud::cli::ServiceCommands::Start { service }
-                | crate::cloud::cli::ServiceCommands::Wake { service } => service.clickhouse,
-                crate::cloud::cli::ServiceCommands::Stop { service } => Some(service.clickhouse),
+                crate::cloud::cli::ServiceCommands::Start { service, .. }
+                | crate::cloud::cli::ServiceCommands::Wake { service, .. } => service.clickhouse,
+                crate::cloud::cli::ServiceCommands::Stop { service, .. } => {
+                    Some(service.clickhouse)
+                }
                 _ => panic!("expected service {action}"),
             };
             assert_eq!(selected.as_deref(), Some("svc-1"));
@@ -3531,5 +3558,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn parse_wait(args: &[&str]) -> Result<crate::cloud::cli::ServiceCommands, clap::Error> {
+        let mut argv = vec!["clickhousectl", "cloud", "clickhouse"];
+        argv.extend_from_slice(args);
+        match Cli::try_parse_from(argv)?.command {
+            Commands::Cloud(cloud) => match cloud.command {
+                CloudCommands::Service { command } => Ok(command),
+                _ => panic!("expected a clickhouse command"),
+            },
+            _ => panic!("expected a cloud command"),
+        }
+    }
+
+    fn wait_of(command: crate::cloud::cli::ServiceCommands) -> WaitArgs {
+        use crate::cloud::cli::ServiceCommands::*;
+        match command {
+            Create { wait, .. }
+            | Delete { wait, .. }
+            | Start { wait, .. }
+            | Wake { wait, .. }
+            | Stop { wait, .. } => wait,
+            _ => panic!("not a lifecycle command"),
+        }
+    }
+
+    const LIFECYCLE: [&[&str]; 5] = [
+        &["create", "--name", "svc"],
+        &["start", "--clickhouse", "svc"],
+        &["wake", "--clickhouse", "svc"],
+        &["stop", "--clickhouse", "svc"],
+        &["delete", "--clickhouse", "svc"],
+    ];
+
+    #[test]
+    fn lifecycle_commands_take_wait_and_a_wait_timeout_in_seconds() {
+        use clap::error::ErrorKind;
+        for command in LIFECYCLE {
+            let parse = |extra: &[&str]| parse_wait(&[command, extra].concat()).map(wait_of);
+            assert_eq!(parse(&[]).unwrap(), WaitArgs::default(), "{command:?}");
+            assert_eq!(
+                parse(&["--wait"]).unwrap(),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: None
+                },
+                "{command:?}"
+            );
+            assert_eq!(
+                parse(&["--wait", "--wait-timeout", "30"]).unwrap(),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: Some(30)
+                },
+                "{command:?}"
+            );
+            // A bound on a wait that would not run is refused, not ignored.
+            let error = parse(&["--wait-timeout", "30"]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{command:?}"
+            );
+            assert!(error.to_string().contains("--wait"), "{error}");
+            for bad in ["0", "-1", "1.5", "soon"] {
+                let error = parse(&["--wait", "--wait-timeout", bad]).unwrap_err();
+                assert!(
+                    matches!(
+                        error.kind(),
+                        ErrorKind::ValueValidation
+                            | ErrorKind::InvalidValue
+                            | ErrorKind::UnknownArgument
+                    ),
+                    "{command:?} {bad}: {:?}",
+                    error.kind()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delete_force_bounds_its_stop_wait_with_or_without_wait() {
+        let delete =
+            |extra: &[&str]| parse_wait(&[&["delete", "--clickhouse", "svc"], extra].concat());
+        let crate::cloud::cli::ServiceCommands::Delete { force, wait, .. } =
+            delete(&["--force", "--wait-timeout", "120"]).unwrap()
+        else {
+            panic!("expected delete");
+        };
+        assert!(force);
+        assert_eq!(
+            wait,
+            WaitArgs {
+                wait: false,
+                wait_timeout: Some(120)
+            }
+        );
+        let crate::cloud::cli::ServiceCommands::Delete { force, wait, .. } =
+            delete(&["--force", "--wait", "--wait-timeout", "120"]).unwrap()
+        else {
+            panic!("expected delete");
+        };
+        assert!(force && wait.wait);
+        assert_eq!(wait.wait_timeout, Some(120));
     }
 }
