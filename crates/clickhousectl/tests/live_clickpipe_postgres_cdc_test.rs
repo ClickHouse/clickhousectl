@@ -148,6 +148,7 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
             byoc_id: None,
             compliance_type: None,
             data_warehouse_id: None,
+            data_warehouse_name: None,
             deletion_protection: None,
             enable_core_dumps: None,
             endpoints: None,

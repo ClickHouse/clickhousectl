@@ -86,10 +86,9 @@ CONTEXT FOR AGENTS:
   The file is a typed PATCH body; omitted top-level fields remain unchanged.
   Updatable sources: kafka, kinesis, objectStorage, pubsub, postgres, mysql, mongodb (not BigQuery).
   For Postgres, MySQL, and MongoDB: stop -> get until Paused -> update --file.
-  Update does not stop or restart the pipe; run start after a successful update.
-  fieldMappings needs destination.columns, matched 1:1; [] and CDC pipes are rejected.
-  GET returns fieldMappings: [] for CDC pipes: remove it before reusing the output.
-  Root settings are rejected; change them with `clickpipe settings update`.")]
+  Update does not stop or restart the pipe; run start after a successful update. fieldMappings needs
+  destination.columns, matched 1:1; [] and CDC pipes are rejected. GET returns fieldMappings: [] for CDC pipes: remove
+  it before reusing the output. Root settings are rejected; change them with `clickpipe settings update`.")]
     Update {
         #[command(flatten)]
         target: ClickPipeTarget,
@@ -113,11 +112,10 @@ CONTEXT FOR AGENTS:
     /// Start a ClickPipe
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Streaming and object-storage pipes use Stopped when halted; database CDC pipes
-  use Paused. Inspect the current state with `get` before requesting start.
-  Rejected while Running, Degraded, InternalError or Provisioning. Failed pipes re-run.
-  A start answered with Pausing, or with Paused just after a stop, is not applied
-  and exits 1, even with --wait: wait for Paused (`get`), rerun start until it returns Running.
+  Streaming and object-storage pipes use Stopped when halted; database CDC pipes use Paused. Inspect the current state
+  with `get` before requesting start. Rejected while Running, Degraded, InternalError or Provisioning. Failed pipes
+  re-run. A start answered with Pausing, or with Paused just after a stop, is not applied and exits 1, even with --wait:
+  wait for Paused (`get`), rerun start until it returns Running.
   A Completed pipe does not re-run: start exits 1 and there is nothing to retry.
   Returns once the start is accepted: pass --wait, or poll `next` until Running, Snapshot or Completed.")]
     #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running, Snapshot or Completed (progress on stderr)")))]
@@ -612,8 +610,7 @@ CONTEXT FOR AGENTS:
   source flags and --json, then pass its output as --columns-from (or --column).
   Auth is inferred from the credential flags, in order: --iam-role,
   --access-key-id/--secret-key, --connection-string, --service-account-file.
-  GCS workload identity uses --auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY without
-  credential flags.
+  GCS workload identity uses --auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY without credential flags.
   With no credential flag nothing is sent, so the source must be public."
     )]
     ObjectStorage(ObjectStorageCreateArgs),
@@ -640,8 +637,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   For CDC the source needs logical replication, a publication containing every
-  mapped table, and REPLICATION on the source user:
-  https://clickhouse.com/docs/integrations/clickpipes/postgres
+  mapped table, and REPLICATION on the source user: https://clickhouse.com/docs/integrations/clickpipes/postgres
   TLS verifies certificates by default; use --ca-certificate for a private CA instead of disabling verification.
   Managed Postgres CA: `cloud postgres certs get --postgres <ID_OR_NAME> --output ca.pem`.
   Only --sync-interval-seconds and --pull-batch-size can change after creation.

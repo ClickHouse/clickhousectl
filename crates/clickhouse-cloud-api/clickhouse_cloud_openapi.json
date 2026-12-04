@@ -5,7 +5,7 @@
     "version": "1.0",
     "contact": {
       "name": "ClickHouse Support",
-      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1538741",
+      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1544830",
       "email": "support@clickhouse.com"
     }
   },
@@ -6942,7 +6942,7 @@
       },
       "patch": {
         "summary": "Update replica aware routing",
-        "description": "Updates replica aware routing (sticky routing) for the service. Requires the organization feature to be enabled. Provide at least one of httpEnabled, nativeEnabled; omit a field to leave it unchanged.",
+        "description": "Updates replica aware routing (sticky routing) for the service. Provide at least one of httpEnabled, nativeEnabled; omit a field to leave it unchanged.",
         "operationId": "replicaAwareRoutingUpdate",
         "parameters": [
           {
@@ -10145,8 +10145,8 @@
     },
     "/v1/organizations/{organizationId}/observabilityUsageCost": {
       "get": {
-        "summary": "Get organization observability (ClickStack) usage costs",
-        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns a grand total and a list of daily, per-service observability (ClickStack) usage cost records for the organization in the queried time period (maximum 31 days). All days in both the request and the response are evaluated based on the UTC timezone.",
+        "summary": "Get organization ClickHouse Observability usage costs",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns a grand total and a list of daily, per-service ClickHouse Observability usage cost records for the organization in the queried time period (maximum 31 days). All days in both the request and the response are evaluated based on the UTC timezone.",
         "operationId": "observabilityUsageCostGet",
         "parameters": [
           {
@@ -10932,7 +10932,8 @@
         "security": [
           {
             "basicAuth": [
-              "control-plane:service:manage-clickpipes"
+              "control-plane:service:manage-clickpipes",
+              "sql-console:database:access"
             ]
           }
         ],
@@ -11319,7 +11320,8 @@
         "security": [
           {
             "basicAuth": [
-              "control-plane:service:manage-clickpipes"
+              "control-plane:service:manage-clickpipes",
+              "sql-console:database:access"
             ]
           }
         ],
@@ -11442,7 +11444,8 @@
         "security": [
           {
             "basicAuth": [
-              "control-plane:service:manage-clickpipes"
+              "control-plane:service:manage-clickpipes",
+              "sql-console:database:access"
             ]
           }
         ],
@@ -11832,7 +11835,8 @@
         "security": [
           {
             "basicAuth": [
-              "control-plane:service:manage-clickpipes"
+              "control-plane:service:manage-clickpipes",
+              "sql-console:database:access"
             ]
           }
         ],
@@ -11987,7 +11991,7 @@
     "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}/state": {
       "patch": {
         "summary": "Update ClickPipe state",
-        "description": "Start, stop or resync ClickPipe. Stopping a ClickPipe will stop the ingestion process from any state. Starting is allowed for ClickPipes in the \"Stopped\" state or with a \"Failed\" state. Resyncing is only for Postgres and MySQL pipes and can be done from any state.",
+        "description": "Start, stop or resync ClickPipe. Stopping a ClickPipe will stop the ingestion process from any state. Starting is allowed for ClickPipes in the \"Stopped\" state or with a \"Failed\" state. Resyncing is only for Postgres and MySQL pipes and can be done from any state. Resyncing also requires database access to the service; starting and stopping do not.",
         "operationId": "clickPipeStateUpdate",
         "parameters": [
           {
@@ -12112,7 +12116,8 @@
         "security": [
           {
             "basicAuth": [
-              "control-plane:service:manage-clickpipes"
+              "control-plane:service:manage-clickpipes",
+              "sql-console:database:access"
             ]
           }
         ],
@@ -15240,7 +15245,7 @@
     "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/webhooks/{clickStackWebhookId}": {
       "put": {
         "summary": "ClickStack: Update Webhook",
-        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> ClickStack: Replaces an existing webhook. Readable optional fields (`description`, `body`) are a full replace: omitting them clears them. The write-only fields `headers` and `queryParams` are never returned on read, so omitting them preserves the stored values; send an explicit empty object (`{}`) to clear them. Exception: if the destination (`url` or `service`) changes, omitted `headers`/ `queryParams` are cleared rather than preserved so stored secrets are never forwarded to a new destination.",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> ClickStack: Replaces an existing webhook. Readable optional fields (`description`, `titleEmoji`, `body`) are a full replace: omitting them clears them. The write-only fields `headers` and `queryParams` are never returned on read, so omitting them preserves the stored values; send an explicit empty object (`{}`) to clear them. Exception: if the destination (`url` or `service`) changes, omitted `headers`/ `queryParams` are cleared rather than preserved so stored secrets are never forwarded to a new destination.",
         "operationId": "clickStackUpdateWebhook",
         "parameters": [
           {
@@ -34654,6 +34659,10 @@
             ],
             "minimum": 10,
             "maximum": 600
+          },
+          "exactlyOnce": {
+            "description": "Enable exactly-once delivery. Guarantees every Pub/Sub message is inserted exactly once across restarts and redeliveries. Cannot be combined with enableOrdering. Can only be set at pipe creation. In private preview \u2014 contact support to enable this feature for your organization.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -34736,6 +34745,10 @@
             ],
             "minimum": 10,
             "maximum": 600
+          },
+          "exactlyOnce": {
+            "description": "Enable exactly-once delivery. Guarantees every Pub/Sub message is inserted exactly once across restarts and redeliveries. Cannot be combined with enableOrdering. Can only be set at pipe creation. In private preview \u2014 contact support to enable this feature for your organization.",
+            "type": "boolean"
           },
           "serviceAccountKey": {
             "$ref": "#/components/schemas/ServiceAccount"
@@ -34823,6 +34836,10 @@
             ],
             "minimum": 10,
             "maximum": 600
+          },
+          "exactlyOnce": {
+            "description": "Enable exactly-once delivery. Guarantees every Pub/Sub message is inserted exactly once across restarts and redeliveries. Cannot be combined with enableOrdering. Can only be set at pipe creation. In private preview \u2014 contact support to enable this feature for your organization.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -34919,11 +34936,6 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 40
-          },
-          "concurrency": {
-            "description": "DEPRECATED. Use the `object_storage_concurrency` pipe setting instead. Desired number of concurrency. Only for S3 pipes. If set to 0, concurrency is auto-scaled based on the cluster memory.",
-            "type": "integer",
-            "deprecated": true
           },
           "replicaCpuMillicores": {
             "description": "CPU in millicores for each replica. Only for streaming pipes.",
@@ -35651,7 +35663,7 @@
             "example": "2026-03-26T20:51:16Z"
           },
           "type": {
-            "description": "Type of the activity. One of 'create_organization', 'delete_organization', 'organization_update_name', 'transfer_service_in', 'transfer_service_out', 'save_payment_method', 'marketplace_subscription', 'migrate_marketplace_billing_details_in', 'migrate_marketplace_billing_details_out', 'organization_update_tier', 'organization_invite_create', 'organization_invite_delete', 'organization_member_join', 'organization_member_add', 'organization_member_leave', 'organization_member_delete', 'organization_member_update_role', 'organization_member_update_roles', 'organization_member_update_mfa_method', 'organization_saml_connection_create', 'organization_saml_connection_update', 'user_login', 'user_login_failed', 'user_logout', 'key_create', 'key_delete', 'openapi_key_update', 'service_create', 'service_start', 'service_stop', 'service_awaken', 'service_idle', 'service_running', 'service_partially_running', 'service_delete', 'service_update_name', 'service_update_ip_access_list', 'service_update_autoscaling_memory', 'service_update_autoscaling_idling', 'service_update_password', 'service_update_autoscaling_replicas', 'service_update_max_allowable_replicas', 'service_update_backup_configuration', 'service_restore_backup', 'service_update_release_channel', 'service_update_gpt_usage_consent', 'service_update_private_endpoints', 'service_import_to_organization', 'service_export_from_organization', 'service_maintenance_start', 'service_maintenance_end', 'service_update_core_dump', 'service_update_deletion_protection', 'service_update_autoscaling_schedule', 'service_update_query_endpoints', 'service_update_direct_connection', 'service_update_sql_console_jwt_auth', 'service_update_snapshot_configuration', 'service_update_collector_ip_access_list', 'service_update_mysql_interface', 'service_update_upgrade_window', 'service_delete_upgrade_window', 'service_trigger_failover', 'service_trigger_recovery', 'service_mcp_enabled', 'service_mcp_disabled', 'service_upgrade', 'service_scaled_down_for_tier_change', 'service_encryption_key_check_failed', 'service_encryption_key_rotation_failed', 'service_encryption_key_rotated', 'service_stop_encryption_key_inaccessible', 'service_restart_encryption_key_rotation', 'backup_delete', 'backup_bucket_create', 'backup_bucket_update', 'backup_bucket_delete', 'backup_bucket_archive', 'warehouse_update_name', 'warehouse_update_release_channel', 'role_create', 'role_update', 'role_delete', 'role_resources_delete', 'organization_member_remove_roles', 'scim_user_profile_update', 'scim_group_create', 'scim_group_update', 'scim_group_delete', 'organization_saml_connection_delete', 'organization_update_saml_query_ownership_migration', 'organization_approved_domain_verify', 'organization_approved_domain_update', 'organization_approved_domain_delete', 'organization_approved_domain_auto_join', 'organization_approved_domain_auto_invite', 'datadog_integration_create', 'datadog_integration_delete', 'organization_update_spend_alert', 'organization_update_core_dumps', 'organization_update_ai_support', 'organization_update_ai_data_sharing', 'organization_update_private_endpoints', 'organization_update_pci_compliance', 'organization_update_hipaa_status', 'organization_security_contact_add', 'organization_security_contact_remove', 'organization_security_contact_replace', 'organization_update_public_preview', 'byoc_infrastructure_update_customer_authorized_access', 'transfer_credits_in', 'transfer_credits_out', 'promo_code_claim', 'schema_advisor_seed', 'schema_advisor_generate_plan', 'schema_advisor_approve_plan', 'schema_advisor_start_deployment', 'schema_advisor_start_benchmark', 'schema_advisor_run_benchmark', 'schema_advisor_start_promotion', 'schema_advisor_exchange_tables', 'schema_advisor_drop_sandbox', 'udf_create', 'udf_update', 'udf_delete', 'udf_version_create', 'udf_version_delete', 'udf_attach', 'udf_detach', 'udf_update_services', 'udf_redeploy', 'udf_rebuild', 'claude_billing_link', 'claude_billing_unlink', 'postgres_action'. New values may be added; treat unknown values as valid.",
+            "description": "Type of the activity. One of 'create_organization', 'delete_organization', 'organization_update_name', 'transfer_service_in', 'transfer_service_out', 'save_payment_method', 'marketplace_subscription', 'migrate_marketplace_billing_details_in', 'migrate_marketplace_billing_details_out', 'organization_update_tier', 'organization_invite_create', 'organization_invite_delete', 'organization_member_join', 'organization_member_add', 'organization_member_leave', 'organization_member_delete', 'organization_member_update_role', 'organization_member_update_roles', 'organization_member_update_mfa_method', 'organization_saml_connection_create', 'organization_saml_connection_update', 'user_login', 'user_login_failed', 'user_logout', 'key_create', 'key_delete', 'openapi_key_update', 'service_create', 'service_start', 'service_stop', 'service_awaken', 'service_idle', 'service_running', 'service_partially_running', 'service_delete', 'service_update_name', 'service_update_ip_access_list', 'service_update_autoscaling_memory', 'service_update_autoscaling_idling', 'service_update_password', 'service_update_autoscaling_replicas', 'service_update_max_allowable_replicas', 'service_update_backup_configuration', 'service_restore_backup', 'service_update_release_channel', 'service_update_gpt_usage_consent', 'service_update_private_endpoints', 'service_import_to_organization', 'service_export_from_organization', 'service_maintenance_start', 'service_maintenance_end', 'service_update_core_dump', 'service_update_deletion_protection', 'service_update_autoscaling_schedule', 'service_update_query_endpoints', 'service_update_direct_connection', 'service_update_sql_console_jwt_auth', 'service_update_snapshot_configuration', 'service_update_collector_ip_access_list', 'service_update_mysql_interface', 'service_update_clickhouse_settings', 'service_update_upgrade_window', 'service_delete_upgrade_window', 'service_trigger_failover', 'service_trigger_recovery', 'service_mcp_enabled', 'service_mcp_disabled', 'service_upgrade', 'service_scaled_down_for_tier_change', 'service_encryption_key_check_failed', 'service_encryption_key_rotation_failed', 'service_encryption_key_rotated', 'service_stop_encryption_key_inaccessible', 'service_restart_encryption_key_rotation', 'backup_delete', 'backup_bucket_create', 'backup_bucket_update', 'backup_bucket_delete', 'backup_bucket_archive', 'warehouse_update_name', 'warehouse_update_release_channel', 'role_create', 'role_update', 'role_delete', 'role_resources_delete', 'organization_member_remove_roles', 'scim_user_profile_update', 'scim_group_create', 'scim_group_update', 'scim_group_delete', 'organization_saml_connection_delete', 'organization_update_saml_query_ownership_migration', 'organization_approved_domain_verify', 'organization_approved_domain_update', 'organization_approved_domain_delete', 'organization_approved_domain_auto_join', 'organization_approved_domain_auto_invite', 'datadog_integration_create', 'datadog_integration_delete', 'organization_update_spend_alert', 'organization_update_core_dumps', 'organization_update_ai_support', 'organization_update_ai_data_sharing', 'organization_update_private_endpoints', 'organization_update_pci_compliance', 'organization_update_hipaa_status', 'organization_security_contact_add', 'organization_security_contact_remove', 'organization_security_contact_replace', 'organization_update_public_preview', 'byoc_infrastructure_update_customer_authorized_access', 'transfer_credits_in', 'transfer_credits_out', 'promo_code_claim', 'schema_advisor_seed', 'schema_advisor_generate_plan', 'schema_advisor_approve_plan', 'schema_advisor_start_deployment', 'schema_advisor_start_benchmark', 'schema_advisor_run_benchmark', 'schema_advisor_start_promotion', 'schema_advisor_exchange_tables', 'schema_advisor_materialize', 'schema_advisor_drop_sandbox', 'udf_create', 'udf_update', 'udf_delete', 'udf_version_create', 'udf_version_delete', 'udf_attach', 'udf_detach', 'udf_update_services', 'udf_redeploy', 'udf_rebuild', 'claude_billing_link', 'claude_billing_unlink', 'postgres_action'. New values may be added; treat unknown values as valid.",
             "type": "string",
             "example": "service_create"
           },
@@ -36624,6 +36636,15 @@
           "showOperandSeries": {
             "description": "Only meaningful with formulas. When false, only the formula series are returned; the raw operand series are hidden.",
             "type": "boolean"
+          },
+          "enableExemplars": {
+            "description": "Overlay exemplars: markers for individual trace-linked data points. Only renders when the tile is exemplar-eligible \u2014 a single non-ratio histogram metric series with no groupBy, aggregated with avg, min, max, quantile or last_value. Not count or sum: a counted point is not attributable to any one trace, so the overlay is accepted but stays inert.",
+            "type": "boolean"
+          },
+          "exemplarTraceSourceId": {
+            "description": "ID of the Trace source an exemplar marker links to. Must exist and be a Trace source; a request naming anything else is rejected. Defaults to the chart source's linked trace source when omitted.",
+            "type": "string",
+            "example": "65f5e4a3b9e77c001a222222"
           }
         },
         "required": [
@@ -36910,6 +36931,15 @@
           "showOperandSeries": {
             "description": "Only meaningful with formulas. When false, only the formula series are returned; the raw operand series are hidden.",
             "type": "boolean"
+          },
+          "enableExemplars": {
+            "description": "Overlay exemplars: markers for individual trace-linked data points. Only renders when the tile is exemplar-eligible \u2014 a single non-ratio histogram metric series with no groupBy, aggregated with avg, min, max, quantile or last_value. Not count or sum: a counted point is not attributable to any one trace, so the overlay is accepted but stays inert.",
+            "type": "boolean"
+          },
+          "exemplarTraceSourceId": {
+            "description": "ID of the Trace source an exemplar marker links to. Must exist and be a Trace source; a request naming anything else is rejected. Defaults to the chart source's linked trace source when omitted.",
+            "type": "string",
+            "example": "65f5e4a3b9e77c001a222222"
           }
         },
         "required": [
@@ -38203,6 +38233,14 @@
             ],
             "example": 3
           },
+          "renotifyIntervalMinutes": {
+            "description": "While the alert keeps firing, repeat its notification at most once every this many minutes. Omit or set to null to notify on every evaluation. The alert only notifies when it is evaluated, so a value below its interval has no effect. A resolve notification is always sent when the alert returns to OK. Ignored for anomaly alerts, which notify once per episode.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "example": 60
+          },
           "displayName": {
             "description": "The display name for the alert in the UI. Derived from the saved search name, dashboard tile name, or inline chartConfig name when not explicitly set.",
             "type": "string",
@@ -38446,6 +38484,14 @@
               "null"
             ],
             "example": 3
+          },
+          "renotifyIntervalMinutes": {
+            "description": "While the alert keeps firing, repeat its notification at most once every this many minutes. Omit or set to null to notify on every evaluation. The alert only notifies when it is evaluated, so a value below its interval has no effect. A resolve notification is always sent when the alert returns to OK. Ignored for anomaly alerts, which notify once per episode.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "example": 60
           }
         },
         "required": [
@@ -38618,6 +38664,14 @@
               "null"
             ],
             "example": 3
+          },
+          "renotifyIntervalMinutes": {
+            "description": "While the alert keeps firing, repeat its notification at most once every this many minutes. Omit or set to null to notify on every evaluation. The alert only notifies when it is evaluated, so a value below its interval has no effect. A resolve notification is always sent when the alert returns to OK. Ignored for anomaly alerts, which notify once per episode.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "example": 60
           }
         },
         "required": [
@@ -39569,6 +39623,43 @@
           "target"
         ]
       },
+      "ClickStackOnClickVariableTemplate": {
+        "properties": {
+          "kind": {
+            "description": "Filter template kind.",
+            "type": "string",
+            "enum": [
+              "variableTemplate"
+            ],
+            "example": "variableTemplate"
+          },
+          "variableName": {
+            "description": "The destination dashboard filter's variable name, without the `$`.",
+            "type": "string",
+            "example": "tier"
+          },
+          "template": {
+            "description": "Value template rendered against the clicked row; supports row column variables in `{{column}}` form.",
+            "type": "string",
+            "example": "{{Tier}}"
+          }
+        },
+        "required": [
+          "kind",
+          "variableName",
+          "template"
+        ]
+      },
+      "ClickStackOnClickDashboardFiltersItem": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ClickStackOnClickFilterTemplate"
+          },
+          {
+            "$ref": "#/components/schemas/ClickStackOnClickVariableTemplate"
+          }
+        ]
+      },
       "ClickStackOnClickDashboard": {
         "properties": {
           "type": {
@@ -39599,8 +39690,13 @@
             "type": "array",
             "description": "Optional dashboard filter templates rendered against the clicked row.",
             "items": {
-              "$ref": "#/components/schemas/ClickStackOnClickFilterTemplate"
+              "$ref": "#/components/schemas/ClickStackOnClickDashboardFiltersItem"
             }
+          },
+          "includeCurrentFilters": {
+            "description": "Carry the current dashboard's filter selections over to the destination. A filter set by `filters` replaces the carried-over selection for the same expression or variable.",
+            "type": "boolean",
+            "example": true
           }
         },
         "required": [
@@ -39619,7 +39715,7 @@
             "example": "external"
           },
           "urlTemplate": {
-            "description": "Handlebars template rendered against the clicked row; supports `{{column}}` variables. The rendered value must be an absolute http(s) URL.",
+            "description": "Handlebars template rendered against the clicked row; supports `{{column}}` variables, plus the globals `{{__from}}` and `{{__to}}` (epoch ms), `{{__timezone}}`, `{{__url_time_range}}`, `{{__all_variables}}`, and the `{{formatDate <value> \"iso\"}}` helper. The rendered value must be an absolute http(s) URL.",
             "type": "string",
             "example": "https://example.com/d/abc?var-service={{ServiceName}}"
           }
@@ -43389,6 +43485,11 @@
             "type": "string",
             "example": "Sends critical alerts to the #incidents channel"
           },
+          "titleEmoji": {
+            "description": "Set to false to omit the state emoji prefix from notification titles sent through this webhook. Unset or true keeps the default prefix.",
+            "type": "boolean",
+            "example": false
+          },
           "updatedAt": {
             "description": "Last update timestamp",
             "type": "string",
@@ -43440,6 +43541,11 @@
             "type": "string",
             "example": "Routes alerts to incident.io for on-call escalation"
           },
+          "titleEmoji": {
+            "description": "Set to false to omit the state emoji prefix from notification titles sent through this webhook. Unset or true keeps the default prefix.",
+            "type": "boolean",
+            "example": false
+          },
           "updatedAt": {
             "description": "Last update timestamp",
             "type": "string",
@@ -43490,6 +43596,11 @@
             "description": "Webhook description, shown in the UI",
             "type": "string",
             "example": "Forwards alert payloads to an external monitoring service"
+          },
+          "titleEmoji": {
+            "description": "Set to false to omit the state emoji prefix from notification titles sent through this webhook. Unset or true keeps the default prefix.",
+            "type": "boolean",
+            "example": false
           },
           "body": {
             "description": "Optional request body template",
@@ -43547,6 +43658,11 @@
             "type": "string",
             "example": "Sends alerts to #engineering channel"
           },
+          "titleEmoji": {
+            "description": "Set to false to omit the state emoji prefix from notification titles sent through this webhook. Unset or true keeps the default prefix.",
+            "type": "boolean",
+            "example": false
+          },
           "updatedAt": {
             "description": "Last update timestamp",
             "type": "string",
@@ -43597,6 +43713,11 @@
             "description": "Webhook description, shown in the UI",
             "type": "string",
             "example": "Sends critical alerts to PagerDuty"
+          },
+          "titleEmoji": {
+            "description": "Set to false to omit the state emoji prefix from notification titles sent through this webhook. Unset or true keeps the default prefix.",
+            "type": "boolean",
+            "example": false
           },
           "updatedAt": {
             "description": "Last update timestamp",
@@ -43680,6 +43801,11 @@
             "description": "Webhook description, shown in the UI.",
             "type": "string",
             "example": "Sends critical alerts to the #incidents channel"
+          },
+          "titleEmoji": {
+            "description": "Set to false to omit the state emoji prefix from notification titles sent through this webhook. Unset or true keeps the default prefix.",
+            "type": "boolean",
+            "example": false
           },
           "body": {
             "description": "Optional Handlebars request body template. Only for generic/incidentio; rejected for slack. Rejected with a 400 if it does not compile or calls a helper other than `eq` and the Handlebars built-ins.",
@@ -44578,15 +44704,15 @@
             "example": "2024-12-19"
           },
           "entityId": {
-            "description": "Unique ID of the ClickStack service.",
+            "description": "Unique ID of the ClickHouse Observability service.",
             "type": "string"
           },
           "entityName": {
-            "description": "Name of the ClickStack service.",
+            "description": "Name of the ClickHouse Observability service.",
             "type": "string"
           },
           "cloudProvider": {
-            "description": "Cloud provider in which the ClickStack service is located. One of 'aws', 'gcp', 'azure'. New providers may be added, so clients must accept unknown values.",
+            "description": "Cloud provider in which the ClickHouse Observability service is located. One of 'aws', 'gcp', 'azure'. New providers may be added, so clients must accept unknown values.",
             "type": "string",
             "example": "aws"
           },
@@ -44615,7 +44741,7 @@
           },
           "costs": {
             "type": "array",
-            "description": "List of daily, per-service observability (ClickStack) usage cost records.",
+            "description": "List of daily, per-service ClickHouse Observability usage cost records.",
             "items": {
               "$ref": "#/components/schemas/ObservabilityUsageCostRecord"
             }
@@ -45654,201 +45780,8 @@
       "pgSize": {
         "type": "string",
         "title": "VM size",
-        "description": "The VM size for a Postgres service.",
-        "enum": [
-          "c6gd.large",
-          "c6gd.xlarge",
-          "c6gd.2xlarge",
-          "c6gd.4xlarge",
-          "c6gd.8xlarge",
-          "c6gd.16xlarge",
-          "i7i.large",
-          "i7i.xlarge",
-          "i7i.2xlarge",
-          "i7i.4xlarge",
-          "i7i.8xlarge",
-          "i7i.12xlarge",
-          "i7i.16xlarge",
-          "i7i.24xlarge",
-          "i7ie.large",
-          "i7ie.xlarge",
-          "i7ie.2xlarge",
-          "i7ie.3xlarge",
-          "i7ie.6xlarge",
-          "i7ie.12xlarge",
-          "i7ie.18xlarge",
-          "i7ie.24xlarge",
-          "i8g.large",
-          "i8g.xlarge",
-          "i8g.2xlarge",
-          "i8g.4xlarge",
-          "i8g.8xlarge",
-          "i8g.16xlarge",
-          "i8g.24xlarge",
-          "i8ge.large",
-          "i8ge.xlarge",
-          "i8ge.2xlarge",
-          "i8ge.3xlarge",
-          "i8ge.6xlarge",
-          "i8ge.12xlarge",
-          "i8ge.18xlarge",
-          "i8ge.24xlarge",
-          "m6gd.large",
-          "m6gd.xlarge",
-          "m6gd.2xlarge",
-          "m6gd.4xlarge",
-          "m6gd.8xlarge",
-          "m6gd.16xlarge",
-          "m6id.large",
-          "m6id.xlarge",
-          "m6id.2xlarge",
-          "m6id.4xlarge",
-          "m6id.8xlarge",
-          "m6id.16xlarge",
-          "m8gd.large",
-          "m8gd.xlarge",
-          "m8gd.2xlarge",
-          "m8gd.4xlarge",
-          "m8gd.8xlarge",
-          "m8gd.16xlarge",
-          "r6gd.medium",
-          "r6gd.large",
-          "r6gd.xlarge",
-          "r6gd.2xlarge",
-          "r6gd.4xlarge",
-          "r6gd.8xlarge",
-          "r6gd.12xlarge",
-          "r6gd.16xlarge",
-          "r6id.large",
-          "r6id.xlarge",
-          "r6id.2xlarge",
-          "r6id.4xlarge",
-          "r6id.8xlarge",
-          "r6id.12xlarge",
-          "r6id.16xlarge",
-          "r6id.24xlarge",
-          "r6id.32xlarge",
-          "r8gd.medium",
-          "r8gd.large",
-          "r8gd.xlarge",
-          "r8gd.2xlarge",
-          "r8gd.4xlarge",
-          "r8gd.8xlarge",
-          "r8gd.12xlarge",
-          "r8gd.16xlarge",
-          "r8gd.24xlarge",
-          "r8gd.48xlarge",
-          "c4a-highmem-lssd-4",
-          "c4a-highmem-lssd-8",
-          "c4a-highmem-lssd-16",
-          "c4a-highmem-lssd-32",
-          "c4a-highmem-lssd-48",
-          "c4a-highmem-lssd-64",
-          "c4a-highmem-lssd-72",
-          "c4a-standard-lssd-4",
-          "c4a-standard-lssd-8",
-          "c4a-standard-lssd-16",
-          "c4a-standard-lssd-32",
-          "c4a-standard-lssd-48",
-          "c4a-standard-lssd-64",
-          "c4a-standard-lssd-72",
-          "c4-highmem-lssd-4",
-          "c4-highmem-lssd-8",
-          "c4-highmem-lssd-16",
-          "c4-highmem-lssd-24",
-          "c4-highmem-lssd-32",
-          "c4-highmem-lssd-48",
-          "c4-highmem-lssd-96",
-          "c4-highmem-lssd-144",
-          "c4-highmem-lssd-192",
-          "c4-highmem-lssd-288",
-          "c4-standard-lssd-4",
-          "c4-standard-lssd-8",
-          "c4-standard-lssd-16",
-          "c4-standard-lssd-24",
-          "c4-standard-lssd-32",
-          "c4-standard-lssd-48",
-          "c4-standard-lssd-96",
-          "c4-standard-lssd-144",
-          "c4-standard-lssd-192",
-          "c4-standard-lssd-288",
-          "c4d-highmem-lssd-8",
-          "c4d-highmem-lssd-16",
-          "c4d-highmem-lssd-32",
-          "c4d-highmem-lssd-48",
-          "c4d-highmem-lssd-64",
-          "c4d-highmem-lssd-96",
-          "c4d-highmem-lssd-192",
-          "c4d-highmem-lssd-384",
-          "c4d-standard-lssd-8",
-          "c4d-standard-lssd-16",
-          "c4d-standard-lssd-32",
-          "c4d-standard-lssd-48",
-          "c4d-standard-lssd-64",
-          "c4d-standard-lssd-96",
-          "c4d-standard-lssd-192",
-          "c4d-standard-lssd-384",
-          "c3-standard-lssd-4",
-          "c3-standard-lssd-8",
-          "c3-standard-lssd-22",
-          "c3-standard-lssd-44",
-          "c3-standard-lssd-88",
-          "c3-standard-lssd-176",
-          "c3d-highmem-lssd-8",
-          "c3d-highmem-lssd-16",
-          "c3d-highmem-lssd-30",
-          "c3d-highmem-lssd-60",
-          "c3d-highmem-lssd-90",
-          "c3d-highmem-lssd-180",
-          "c3d-highmem-lssd-360",
-          "c3d-standard-lssd-8",
-          "c3d-standard-lssd-16",
-          "c3d-standard-lssd-30",
-          "c3d-standard-lssd-60",
-          "c3d-standard-lssd-90",
-          "c3d-standard-lssd-180",
-          "c3d-standard-lssd-360",
-          "z3-highmem-highlssd-8",
-          "z3-highmem-highlssd-16",
-          "z3-highmem-highlssd-22",
-          "z3-highmem-highlssd-32",
-          "z3-highmem-highlssd-44",
-          "z3-highmem-highlssd-88",
-          "z3-highmem-standardlssd-14",
-          "z3-highmem-standardlssd-22",
-          "z3-highmem-standardlssd-44",
-          "z3-highmem-standardlssd-88",
-          "z3-highmem-standardlssd-176",
-          "n2-highmem-2xlssd-4",
-          "n2-highmem-2xlssd-8",
-          "n2-highmem-2xlssd-16",
-          "n2-highmem-2xlssd-32",
-          "n2-highmem-2xlssd-48",
-          "n2-highmem-2xlssd-64",
-          "n2-highmem-2xlssd-96",
-          "n2-standard-2xlssd-4",
-          "n2-standard-2xlssd-8",
-          "n2-standard-2xlssd-16",
-          "n2-standard-2xlssd-32",
-          "n2-standard-2xlssd-48",
-          "n2-standard-2xlssd-64",
-          "n2-standard-2xlssd-96",
-          "n2-highmem-4xlssd-2",
-          "n2-highmem-4xlssd-4",
-          "n2-highmem-4xlssd-8",
-          "n2-highmem-4xlssd-16",
-          "n2-highmem-4xlssd-32",
-          "n2-highmem-4xlssd-48",
-          "n2-highmem-8xlssd-2",
-          "n2-highmem-8xlssd-4",
-          "n2-highmem-8xlssd-8",
-          "n2-highmem-8xlssd-16",
-          "n2-highmem-8xlssd-32",
-          "n2-highmem-16xlssd-2",
-          "n2-highmem-16xlssd-4",
-          "n2-highmem-16xlssd-8",
-          "n2-highmem-16xlssd-16"
-        ]
+        "description": "The VM size for a Postgres service. One of 'c6gd.large', 'c6gd.xlarge', 'c6gd.2xlarge', 'c6gd.4xlarge', 'c6gd.8xlarge', 'c6gd.16xlarge', 'i7i.large', 'i7i.xlarge', 'i7i.2xlarge', 'i7i.4xlarge', 'i7i.8xlarge', 'i7i.12xlarge', 'i7i.16xlarge', 'i7i.24xlarge', 'i7ie.large', 'i7ie.xlarge', 'i7ie.2xlarge', 'i7ie.3xlarge', 'i7ie.6xlarge', 'i7ie.12xlarge', 'i7ie.18xlarge', 'i7ie.24xlarge', 'i8g.large', 'i8g.xlarge', 'i8g.2xlarge', 'i8g.4xlarge', 'i8g.8xlarge', 'i8g.16xlarge', 'i8g.24xlarge', 'i8ge.large', 'i8ge.xlarge', 'i8ge.2xlarge', 'i8ge.3xlarge', 'i8ge.6xlarge', 'i8ge.12xlarge', 'i8ge.18xlarge', 'i8ge.24xlarge', 'm6gd.large', 'm6gd.xlarge', 'm6gd.2xlarge', 'm6gd.4xlarge', 'm6gd.8xlarge', 'm6gd.16xlarge', 'm6id.large', 'm6id.xlarge', 'm6id.2xlarge', 'm6id.4xlarge', 'm6id.8xlarge', 'm6id.16xlarge', 'm8gd.large', 'm8gd.xlarge', 'm8gd.2xlarge', 'm8gd.4xlarge', 'm8gd.8xlarge', 'm8gd.16xlarge', 'r6gd.medium', 'r6gd.large', 'r6gd.xlarge', 'r6gd.2xlarge', 'r6gd.4xlarge', 'r6gd.8xlarge', 'r6gd.12xlarge', 'r6gd.16xlarge', 'r6id.large', 'r6id.xlarge', 'r6id.2xlarge', 'r6id.4xlarge', 'r6id.8xlarge', 'r6id.12xlarge', 'r6id.16xlarge', 'r6id.24xlarge', 'r6id.32xlarge', 'r8gd.medium', 'r8gd.large', 'r8gd.xlarge', 'r8gd.2xlarge', 'r8gd.4xlarge', 'r8gd.8xlarge', 'r8gd.12xlarge', 'r8gd.16xlarge', 'r8gd.24xlarge', 'r8gd.48xlarge', 'c4a-highmem-lssd-4', 'c4a-highmem-lssd-8', 'c4a-highmem-lssd-16', 'c4a-highmem-lssd-32', 'c4a-highmem-lssd-48', 'c4a-highmem-lssd-64', 'c4a-highmem-lssd-72', 'c4a-standard-lssd-4', 'c4a-standard-lssd-8', 'c4a-standard-lssd-16', 'c4a-standard-lssd-32', 'c4a-standard-lssd-48', 'c4a-standard-lssd-64', 'c4a-standard-lssd-72', 'c4-highmem-lssd-4', 'c4-highmem-lssd-8', 'c4-highmem-lssd-16', 'c4-highmem-lssd-24', 'c4-highmem-lssd-32', 'c4-highmem-lssd-48', 'c4-highmem-lssd-96', 'c4-highmem-lssd-144', 'c4-highmem-lssd-192', 'c4-highmem-lssd-288', 'c4-standard-lssd-4', 'c4-standard-lssd-8', 'c4-standard-lssd-16', 'c4-standard-lssd-24', 'c4-standard-lssd-32', 'c4-standard-lssd-48', 'c4-standard-lssd-96', 'c4-standard-lssd-144', 'c4-standard-lssd-192', 'c4-standard-lssd-288', 'c4d-highmem-lssd-8', 'c4d-highmem-lssd-16', 'c4d-highmem-lssd-32', 'c4d-highmem-lssd-48', 'c4d-highmem-lssd-64', 'c4d-highmem-lssd-96', 'c4d-highmem-lssd-192', 'c4d-highmem-lssd-384', 'c4d-standard-lssd-8', 'c4d-standard-lssd-16', 'c4d-standard-lssd-32', 'c4d-standard-lssd-48', 'c4d-standard-lssd-64', 'c4d-standard-lssd-96', 'c4d-standard-lssd-192', 'c4d-standard-lssd-384', 'c3-standard-lssd-4', 'c3-standard-lssd-8', 'c3-standard-lssd-22', 'c3-standard-lssd-44', 'c3-standard-lssd-88', 'c3-standard-lssd-176', 'c3d-highmem-lssd-8', 'c3d-highmem-lssd-16', 'c3d-highmem-lssd-30', 'c3d-highmem-lssd-60', 'c3d-highmem-lssd-90', 'c3d-highmem-lssd-180', 'c3d-highmem-lssd-360', 'c3d-standard-lssd-8', 'c3d-standard-lssd-16', 'c3d-standard-lssd-30', 'c3d-standard-lssd-60', 'c3d-standard-lssd-90', 'c3d-standard-lssd-180', 'c3d-standard-lssd-360', 'z3-highmem-highlssd-8', 'z3-highmem-highlssd-16', 'z3-highmem-highlssd-22', 'z3-highmem-highlssd-32', 'z3-highmem-highlssd-44', 'z3-highmem-highlssd-88', 'z3-highmem-standardlssd-14', 'z3-highmem-standardlssd-22', 'z3-highmem-standardlssd-44', 'z3-highmem-standardlssd-88', 'z3-highmem-standardlssd-176', 'n2-highmem-2xlssd-4', 'n2-highmem-2xlssd-8', 'n2-highmem-2xlssd-16', 'n2-highmem-2xlssd-32', 'n2-highmem-2xlssd-48', 'n2-highmem-2xlssd-64', 'n2-highmem-2xlssd-96', 'n2-standard-2xlssd-4', 'n2-standard-2xlssd-8', 'n2-standard-2xlssd-16', 'n2-standard-2xlssd-32', 'n2-standard-2xlssd-48', 'n2-standard-2xlssd-64', 'n2-standard-2xlssd-96', 'n2-highmem-4xlssd-2', 'n2-highmem-4xlssd-4', 'n2-highmem-4xlssd-8', 'n2-highmem-4xlssd-16', 'n2-highmem-4xlssd-32', 'n2-highmem-4xlssd-48', 'n2-highmem-8xlssd-2', 'n2-highmem-8xlssd-4', 'n2-highmem-8xlssd-8', 'n2-highmem-8xlssd-16', 'n2-highmem-8xlssd-32', 'n2-highmem-16xlssd-2', 'n2-highmem-16xlssd-4', 'n2-highmem-16xlssd-8', 'n2-highmem-16xlssd-16', 'n2-standard-4xlssd-2', 'n2-standard-4xlssd-4', 'n2-standard-4xlssd-8', 'n2-standard-4xlssd-16', 'n2-standard-4xlssd-32', 'n2-standard-4xlssd-48'. New sizes may be added, so clients must accept unknown values.",
+        "example": "m8gd.large"
       },
       "pgHaType": {
         "type": "string",
@@ -47420,6 +47353,12 @@
             "description": "Data warehouse containing this service",
             "type": "string"
           },
+          "dataWarehouseName": {
+            "description": "Name of the new data warehouse, with this service as its primary. Alphanumerical string with whitespaces up to 50 characters. Defaults to \"<service name> warehouse\". Must be unique in the organization (case-insensitive). Cannot be used with dataWarehouseId.",
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1
+          },
           "backupId": {
             "description": "Optional backup ID used as an initial state for the new service. When used the region and the tier of the new instance must be the same as the values of the original instance. If the backup is stored in your organization's own bucket, `backupEncryptionConfig` is required; it must be omitted otherwise.",
             "type": "string",
@@ -48323,13 +48262,6 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 40
-          },
-          "concurrency": {
-            "description": "DEPRECATED. Use the `object_storage_concurrency` pipe setting instead. Number of concurrency to scale to. Only for S3 pipes.",
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 34,
-            "deprecated": true
           },
           "replicaCpuMillicores": {
             "description": "CPU in millicores for each replica. Use to scale streaming pipes.",

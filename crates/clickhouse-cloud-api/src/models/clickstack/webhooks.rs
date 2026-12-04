@@ -70,6 +70,8 @@ pub struct ClickStackGenericWebhook {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<ClickStackGenericWebhookService>,
+    #[serde(rename = "titleEmoji", skip_serializing_if = "Option::is_none")]
+    pub title_emoji: Option<bool>,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<jiff::Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,6 +94,8 @@ pub struct ClickStackIncidentIOWebhook {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<ClickStackIncidentIOWebhookService>,
+    #[serde(rename = "titleEmoji", skip_serializing_if = "Option::is_none")]
+    pub title_emoji: Option<bool>,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<jiff::Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,6 +118,8 @@ pub struct ClickStackPagerDutyAPIWebhook {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<ClickStackPagerDutyAPIWebhookService>,
+    #[serde(rename = "titleEmoji", skip_serializing_if = "Option::is_none")]
+    pub title_emoji: Option<bool>,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<jiff::Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -136,6 +142,8 @@ pub struct ClickStackSlackAPIWebhook {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<ClickStackSlackAPIWebhookService>,
+    #[serde(rename = "titleEmoji", skip_serializing_if = "Option::is_none")]
+    pub title_emoji: Option<bool>,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<jiff::Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,6 +166,8 @@ pub struct ClickStackSlackWebhook {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<ClickStackSlackWebhookService>,
+    #[serde(rename = "titleEmoji", skip_serializing_if = "Option::is_none")]
+    pub title_emoji: Option<bool>,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<jiff::Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -203,6 +213,8 @@ pub struct ClickStackWebhookInput {
     #[serde(rename = "queryParams", skip_serializing_if = "Option::is_none")]
     pub query_params: Option<ClickStackWebhookInputQueryParams>,
     pub service: ClickStackWebhookInputService,
+    #[serde(rename = "titleEmoji", skip_serializing_if = "Option::is_none")]
+    pub title_emoji: Option<bool>,
     pub url: String,
 }
 

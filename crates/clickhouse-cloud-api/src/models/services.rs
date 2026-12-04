@@ -1858,6 +1858,10 @@ pub struct ServicePostRequest {
     pub compliance_type: Option<ServicePostRequestCompliancetype>,
     #[serde(rename = "dataWarehouseId", skip_serializing_if = "Option::is_none")]
     pub data_warehouse_id: Option<String>,
+    /// Name of the new data warehouse this service becomes the primary of.
+    /// Cannot be combined with `data_warehouse_id`.
+    #[serde(rename = "dataWarehouseName", skip_serializing_if = "Option::is_none")]
+    pub data_warehouse_name: Option<String>,
     /// When true, the service cannot be deleted: the delete endpoint returns
     /// 409 until deletion protection is turned off. Defaults to false. Setting
     /// it to true requires `control-plane:service:delete` granted for all
@@ -1936,6 +1940,7 @@ impl ServicePostRequest {
             byoc_id: None,
             compliance_type: None,
             data_warehouse_id: None,
+            data_warehouse_name: None,
             deletion_protection: None,
             enable_core_dumps: None,
             endpoints: None,

@@ -31,6 +31,48 @@ header is absent or unreadable. `Display` is unchanged (`API error (status 429):
 a status now needs a `RateLimited` arm (status 429) for rate limits. Every other
 status is still `Error::Api`.
 
+The vendored OpenAPI snapshot is refreshed from the live spec.
+
+**Breaking (`deprecated-fields` only):** `concurrency` is removed from
+`ClickPipeScaling`, `ClickPipeScalingResponse` and
+`ClickPipeScalingPatchRequest`, because the API no longer accepts or returns
+it. Callers that read or set it under the `deprecated-fields` feature must drop
+it and use the `object_storage_concurrency` pipe setting instead.
+`ClickPipeScaling::new` keeps its signature.
+
+**Breaking:** `ClickStackOnClickDashboard.filters` is now
+`Option<Vec<ClickStackOnClickDashboardFiltersItem>>`, and
+`ClickStackOnClickDashboardResponse.filters` is
+`Option<Vec<ClickStackOnClickDashboardFiltersItemResponse>>`. The item is a
+union selected by `kind`: `ClickStackOnClickFilterTemplate`
+(`expressionTemplate`) or the new `ClickStackOnClickVariableTemplate`
+(`variableTemplate`, with `variable_name` and `template`). Convert existing
+`ClickStackOnClickFilterTemplate` values with `.into()`.
+`ClickStackOnClickSearch.filters` is unchanged.
+
+These request structs gain an optional field, so struct-literal call sites must
+add `<field>: None`:
+- `ServicePostRequest`: `data_warehouse_name` (`dataWarehouseName`), the name of
+  a new data warehouse with the service as its primary. It cannot be combined
+  with `data_warehouse_id`.
+- `ClickPipePostPubSubServiceAccountSource` and
+  `ClickPipePostPubSubWorkloadIdentitySource`: `exactly_once` (`exactlyOnce`).
+  `ClickPipePubSubSource` returns it.
+- `ClickStackCreateAlertRequest` and `ClickStackUpdateAlertRequest`:
+  `renotify_interval_minutes` (`renotifyIntervalMinutes`).
+  `ClickStackAlertResponse` returns it.
+- `ClickStackWebhookInput`: `title_emoji` (`titleEmoji`). The five webhook
+  response structs return it.
+- `ClickStackBarBuilderChartConfig` and `ClickStackLineBuilderChartConfig`:
+  `enable_exemplars` (`enableExemplars`) and `exemplar_trace_source_id`
+  (`exemplarTraceSourceId`). Their `*Response` variants return both.
+- `ClickStackOnClickDashboard`: `include_current_filters`
+  (`includeCurrentFilters`). `ClickStackOnClickDashboardResponse` returns it.
+
+The `CLICK_PIPE_CREATE`, `CLICK_PIPE_UPDATE`, `CLICK_PIPE_DELETE`,
+`CLICK_PIPE_STATE_UPDATE` and `CLICK_PIPE_SCHEMA_DISCOVERY` operation
+descriptors now also list `sql-console:database:access`.
+
 ## 1.0.0
 
 The vendored OpenAPI snapshot is refreshed from the live spec.
