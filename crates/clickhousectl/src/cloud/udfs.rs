@@ -3,11 +3,16 @@ use clickhouse_cloud_api::meta::operations as op;
 
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("udf list", &[&op::UDF_LIST]),
-    Permission::api("udf get", &[&op::UDF_GET]),
+    Permission::api("udf get", &[&op::UDF_GET])
+        .when(&[Conditional::flag("version", &[&op::UDF_VERSION_LIST])]),
     Permission::api(
         "udf create",
         &[&op::UDF_UPLOAD_SESSION_CREATE, &op::UDF_CREATE],
-    ),
+    )
+    .when(&[Conditional::flag(
+        "wait",
+        &[&op::UDF_GET, &op::UDF_VERSION_LIST],
+    )]),
     Permission::api(
         "udf deploy",
         &[
@@ -31,6 +36,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("udf delete", &[&op::UDF_DELETE]),
     Permission::api("udf attach", &[&op::UDF_ATTACH]).when(&[
         Conditional::flag("wake", &[&op::INSTANCE_STATE_UPDATE, &op::INSTANCE_GET]),
+        Conditional::flag("wait", &[&op::UDF_ATTACHMENT_GET]),
         CLICKHOUSE_BY_NAME,
     ]),
     Permission::api("udf detach", &[&op::UDF_DETACH]).when(&[CLICKHOUSE_BY_NAME]),
@@ -40,7 +46,11 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api(
         "udf version create",
         &[&op::UDF_UPLOAD_SESSION_CREATE, &op::UDF_VERSION_CREATE],
-    ),
+    )
+    .when(&[Conditional::flag(
+        "wait",
+        &[&op::UDF_GET, &op::UDF_VERSION_LIST],
+    )]),
     Permission::api("udf version delete", &[&op::UDF_VERSION_DELETE]),
 ];
 
@@ -48,23 +58,26 @@ use crate::cloud::client::{
     CloudClient, CloudError, CloudErrorKind, ResourceKind, ResourceLookup, Result as CloudResult,
 };
 use crate::cloud::config::{deserialize_strict_config, read_config_value};
-use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, or_absent, print_human};
+use crate::cloud::output::{
+    CloudErrorCode, CloudErrorDetail, NextStep, json_with_next, or_absent, print_human,
+};
 use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
 use crate::cloud::types::DeleteResponse;
-use crate::cloud::wait::{Deadline, Outcome, PollProgress, Wait, WaitTimeout, wait_for};
+use crate::cloud::wait::{
+    Completion, Outcome, Subject, WAIT_TIMEOUT_HELP, WAIT_TRIGGER, Wait, WaitArgs, WaitTimeout,
+    Waiter, wait_for, wait_timeout_parser, wait_trigger_group,
+};
 use crate::failure::{ApiFailure, FailureKind};
 use crate::udf::{self, DEFINITION_FILE, SourceEntry, UdfDirArg, UdfInputError, UdfRuntimeKind};
 use clap::{Args, Subcommand};
 use clickhouse_cloud_api::models::*;
 use serde::Serialize;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use tabled::{Table, Tabled, settings::Style};
-
-const SERVICE_WAKE_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Args)]
 pub struct UdfArgs {
@@ -82,16 +95,23 @@ pub enum UdfCommands {
     /// List UDFs
     List(UdfPageArgs),
     /// Get UDF details
-    Get(UdfNameArgs),
+    Get {
+        #[command(flatten)]
+        name: UdfNameArgs,
+        /// UDF version number; omit for the latest
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        version: Option<i64>,
+    },
     /// Create a UDF
     #[command(
         override_usage = CREATE_USAGE,
-        after_help = "CONTEXT FOR AGENTS:\n  NAME/ must hold udf.json, the definition; symbolic links are rejected before any upload.\n  python3.11 archives need main.py at the root; native ones ship only amd64/main and arm64/main.\n  Returns while the build runs: poll `cloud udf get --udf NAME` until status is `ready` or `error`."
+        after_help = "CONTEXT FOR AGENTS:\n  NAME/ must hold udf.json, the definition; symbolic links are rejected before any upload.\n  python3.11 archives need main.py at the root; native ones ship only amd64/main and arm64/main.\n  Returns while the build runs: pass --wait, or poll `next` until status is `ready` or `error`.",
+        mut_arg("wait", |arg| arg.help("Wait until the build is ready (progress on stderr)"))
     )]
     Create(UdfCreateArgs),
     /// Deploy a UDF directory and attach it to a service
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy --udf NAME --clickhouse <ID_OR_NAME>`."
+        after_help = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed, all within --wait-timeout.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy --udf NAME --clickhouse <ID_OR_NAME>`."
     )]
     Deploy(UdfDeployArgs),
     /// Delete a UDF
@@ -101,7 +121,9 @@ pub enum UdfCommands {
     Delete(UdfNameArgs),
     /// Attach a UDF to a service
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Replaces the service's attached version; omission selects the latest ready version.\n  Fails on an idle service unless --wake; a stopped service must be started first.\n  Returns while it provisions: poll `cloud udf attachment get --udf NAME --clickhouse <ID_OR_NAME>` until `deployed`."
+        after_help = "CONTEXT FOR AGENTS:\n  Replaces the service's attached version; omission selects the latest ready version.\n  Fails on an idle service unless --wake, which waits within --wait-timeout for it to run; start a stopped one first.\n  Returns while it provisions: pass --wait, or poll `next` until `deployed` or `standby`.",
+        group(wait_trigger_group()),
+        mut_arg("wait", |arg| arg.help("Wait until the attachment is deployed or standby (progress on stderr)"))
     )]
     Attach {
         #[command(flatten)]
@@ -110,8 +132,10 @@ pub enum UdfCommands {
         #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
         version: Option<i64>,
         /// Wake an idle service before attaching
-        #[arg(long)]
+        #[arg(long, group = WAIT_TRIGGER)]
         wake: bool,
+        #[command(flatten)]
+        wait: WaitArgs,
     },
     /// Detach a UDF from a service
     Detach(UdfAttachmentArgs),
@@ -151,13 +175,16 @@ pub enum UdfVersionCommands {
     },
     /// Create a UDF version
     #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Supply the complete definition; omitted options use defaults, not previous values.\n  Without --artifact, archives NAME/ under --dir; its udf.json must name NAME.\n  Returns while the build runs: poll `cloud udf get --udf NAME` until status is `ready` or `error`."
+        after_help = "CONTEXT FOR AGENTS:\n  Supply the complete definition; omitted options use defaults, not previous values.\n  Without --artifact, archives NAME/ under --dir; its udf.json must name NAME.\n  Returns while the build runs: pass --wait, or poll `next` until status is `ready` or `error`.",
+        mut_arg("wait", |arg| arg.help("Wait until the build is ready (progress on stderr)"))
     )]
     Create {
         #[command(flatten)]
         name: UdfNameArgs,
         #[command(flatten)]
         input: UdfVersionInputArgs,
+        #[command(flatten)]
+        wait: WaitArgs,
     },
     /// Delete a UDF version
     #[command(
@@ -229,6 +256,8 @@ pub struct UdfCreateArgs {
         conflicts_with_all = ["name", "dir"]
     )]
     artifact: Option<PathBuf>,
+    #[command(flatten)]
+    wait: WaitArgs,
 }
 
 /// `version create --udf NAME [--dir PATH]` archives the directory holding `udf.json`;
@@ -259,14 +288,13 @@ pub struct UdfDeployArgs {
     service: ClickHouseSelector,
     #[command(flatten)]
     dir: UdfDirArg,
-    /// Seconds (1-86400) to wait for each of the build, wake and deployment
     #[arg(
         long,
         value_name = "SECONDS",
-        default_value_t = 1800,
-        value_parser = clap::value_parser!(u64).range(1..=86400)
+        value_parser = wait_timeout_parser(),
+        help = WAIT_TIMEOUT_HELP
     )]
-    timeout: u64,
+    wait_timeout: Option<u64>,
     /// Fail on an idle service instead of waking it
     #[arg(long)]
     no_wake: bool,
@@ -275,7 +303,7 @@ pub struct UdfDeployArgs {
 impl UdfArgs {
     pub fn is_write(&self) -> bool {
         match &self.command {
-            UdfCommands::List(_) | UdfCommands::Get(_) => false,
+            UdfCommands::List(_) | UdfCommands::Get { .. } => false,
             UdfCommands::Create(_)
             | UdfCommands::Deploy(_)
             | UdfCommands::Delete(_)
@@ -332,10 +360,18 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
             }
             let created = client.create_udf(&org, &request).await?;
             drop(artifact);
-            output(&created, json)
+            settle_build(
+                client,
+                &org,
+                created,
+                input.wait.waiter(json),
+                "create",
+                json,
+            )
+            .await
         }
         UdfCommands::Version {
-            command: UdfVersionCommands::Create { name, input },
+            command: UdfVersionCommands::Create { name, input, wait },
         } => {
             let source = match &input.artifact {
                 Some(_) => None,
@@ -376,7 +412,8 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
                 .create_udf_version(&org, &name.function_name, &request)
                 .await?;
             drop(artifact);
-            output(&created, json)
+            let waiter = wait.waiter(json);
+            settle_build(client, &org, created, waiter, "version create", json).await
         }
         UdfCommands::Deploy(args) => deploy(client, args, json).await,
         command => {
@@ -401,8 +438,14 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
                         print_udfs(data, "UDFs")
                     }
                 }
-                UdfCommands::Get(name) => {
-                    output(&client.get_udf(&org, &name.function_name).await?, json)
+                UdfCommands::Get { name, version } => {
+                    let udf = match version {
+                        Some(version) => {
+                            fetch_udf_version(client, &org, &name.function_name, version).await?
+                        }
+                        None => client.get_udf(&org, &name.function_name).await?,
+                    };
+                    output(&udf, json)
                 }
                 UdfCommands::Delete(name) => {
                     let data = client.delete_udf(&org, &name.function_name).await?;
@@ -417,23 +460,35 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
                     target,
                     version,
                     wake,
-                } => output(
-                    &attach_with_wake(
+                    wait,
+                } => {
+                    // One deadline covers the wake `--wake` waits for and, with `--wait`, the deployment.
+                    let waiter = wait.waiter(json);
+                    let name = target.name.function_name.as_str();
+                    let attachment = attach_with_wake(
                         client,
                         &org,
-                        &target.name.function_name,
+                        name,
                         &service,
                         version,
                         WakePolicy {
                             wake,
-                            timeout: WaitTimeout::Default(SERVICE_WAKE_TIMEOUT),
                             caller: AttachCaller::Attach,
+                            verbose: !json,
                         },
-                        !json,
+                        &waiter,
                     )
-                    .await?,
-                    json,
-                ),
+                    .await?;
+                    let completion = Completion::new(
+                        udf_attachment_subject(name, &service, "attach"),
+                        udf_attachment_next(&org, name, &service),
+                        || client.get_udf_attachment(&org, name, &service),
+                    );
+                    waiter
+                        .settle(attachment, completion)
+                        .await
+                        .print(|attachment, next| output_with_next(&attachment, next, json))
+                }
                 UdfCommands::Detach(target) => output(
                     &client
                         .detach_udf(&org, &target.name.function_name, &service)
@@ -503,6 +558,16 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
 fn output<T: Serialize>(data: &T, json: bool) -> CloudResult<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(data)?);
+    } else {
+        print_human(data)?;
+    }
+    Ok(())
+}
+
+/// [`output`], with the `next` hint in JSON while the change is still running.
+fn output_with_next<T: Serialize>(data: &T, next: Option<NextStep>, json: bool) -> CloudResult<()> {
+    if json {
+        println!("{}", json_with_next(data, next)?);
     } else {
         print_human(data)?;
     }
@@ -901,60 +966,25 @@ async fn upload_artifact(
     Ok(id)
 }
 
-async fn wait_with_progress<T, Fut, F, C>(
-    what: String,
-    timeout: WaitTimeout,
-    verbose: bool,
-    follow_up: &str,
-    fetch: F,
-    classify: C,
-) -> CloudResult<T>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = CloudResult<T>>,
-    C: Fn(&T) -> CloudResult<Outcome>,
-{
-    if verbose {
-        eprintln!(
-            "Waiting for {what} (up to {}s)",
-            timeout.resolve().as_secs()
-        );
-    }
-    let mut progress = PollProgress::default();
-    let wait = Wait {
-        what: &what,
-        // Each phase has its own bound until `udf deploy` moves onto one deadline.
-        deadline: Deadline::start(timeout),
-        hint: &check_hint(follow_up),
-        settle_first: false,
-    };
-    wait_for(wait, fetch, classify, |_, outcome| {
-        if verbose
-            && let Outcome::Pending(state) = outcome
-            && let Some(line) = progress.render(state, false)
-        {
-            eprintln!("{line}");
-        }
-    })
-    .await
-}
-
 fn check_hint(follow_up: &str) -> String {
     format!("it may still complete, check `{follow_up}`")
 }
 
+/// States `--wake`'s wait fails on: the service will not run without a start.
+const WAKE_FAILURE_STATES: &[ServiceState] = &[
+    ServiceState::Stopped,
+    ServiceState::Stopping,
+    ServiceState::Terminating,
+    ServiceState::Terminated,
+    ServiceState::Softdeleting,
+    ServiceState::Softdeleted,
+    ServiceState::Failed,
+];
+
 fn classify_wake_state(state: Option<&ServiceState>) -> CloudResult<Outcome> {
     match state {
         Some(ServiceState::Running) => Ok(Outcome::Done),
-        Some(
-            state @ (ServiceState::Stopped
-            | ServiceState::Stopping
-            | ServiceState::Terminating
-            | ServiceState::Terminated
-            | ServiceState::Softdeleting
-            | ServiceState::Softdeleted
-            | ServiceState::Failed),
-        ) => {
+        Some(state) if WAKE_FAILURE_STATES.contains(state) => {
             let code = match state {
                 ServiceState::Stopped | ServiceState::Stopping => CloudErrorCode::ServiceStopped,
                 _ => CloudErrorCode::ServiceNotRunning,
@@ -971,61 +1001,162 @@ fn classify_wake_state(state: Option<&ServiceState>) -> CloudResult<Outcome> {
     }
 }
 
+/// `--wake`'s wait for the service to run, on the command's one deadline. It
+/// fails on more states than `clickhouse wake --wait`, each with a code naming
+/// what to do next, so it keeps its own classifier.
 async fn wait_for_service_running(
     client: &CloudClient,
     org: &str,
     service: &str,
-    timeout: WaitTimeout,
-    verbose: bool,
+    waiter: &Waiter,
 ) -> CloudResult<Service> {
-    wait_with_progress(
+    let subject = Subject::new(
+        "clickhouse",
+        service,
+        "wake",
         format!("the wake of service {service}"),
-        timeout,
-        verbose,
-        &format!("clickhousectl cloud clickhouse get --clickhouse {service}"),
+    );
+    let next = NextStep::poll(
+        &["clickhouse", "get", "--clickhouse", service],
+        org,
+        "state",
+    )
+    .until(&[ServiceState::Running])
+    .fail_on(WAKE_FAILURE_STATES)
+    .every(5);
+    let mut progress = waiter.progress(&subject, &next);
+    let hint = check_hint(&format!(
+        "clickhousectl cloud clickhouse get --clickhouse {service}"
+    ));
+    let wait = Wait {
+        what: &subject.what,
+        deadline: waiter.deadline(),
+        hint: &hint,
+        settle_first: false,
+    };
+    wait_for(
+        wait,
         || client.get_service(org, service),
         |service| classify_wake_state(service.state.as_ref()),
+        |service, _| progress.state(&or_absent(service.state.as_ref()), None),
     )
     .await
 }
 
-fn classify_build_status(udf: &Udf) -> CloudResult<Outcome> {
-    match &udf.status {
-        Some(UdfStatus::Ready) => Ok(Outcome::Done),
-        Some(UdfStatus::Error) => Ok(Outcome::Failed(
-            udf.error
-                .clone()
-                .filter(|error| !error.trim().is_empty())
-                .unwrap_or_else(|| "the build reported an error without a message".into()),
-            CloudErrorCode::Other,
-        )),
-        Some(status @ (UdfStatus::Building | UdfStatus::Unknown(_))) => {
-            Ok(Outcome::Pending(status.to_string()))
+/// How `udf create` and `udf version create` complete, and the build phase of
+/// `udf deploy`: the version just created reads `ready`.
+fn udf_version_next(org: &str, name: &str, version: i64) -> NextStep {
+    let version = version.to_string();
+    NextStep::poll(
+        &["udf", "get", "--udf", name, "--version", &version],
+        org,
+        "status",
+    )
+    .until(&[UdfStatus::Ready])
+    .fail_on(&[UdfStatus::Error])
+    .every(5)
+}
+
+fn udf_version_subject(name: &str, version: i64, operation: &'static str) -> Subject {
+    Subject::new(
+        "udf",
+        name,
+        operation,
+        format!("the build of UDF {name} version {version}"),
+    )
+}
+
+/// The build probe: reads `version` exactly, keeping the last read so that a
+/// failed build can report the build's own error.
+async fn probe_udf_version(
+    client: &CloudClient,
+    org: &str,
+    name: &str,
+    version: i64,
+    last: &RefCell<Option<Udf>>,
+) -> CloudResult<Udf> {
+    let udf = fetch_udf_version(client, org, name, version).await?;
+    last.replace(Some(udf.clone()));
+    Ok(udf)
+}
+
+/// Adds the build's own error text to a build wait that ended on `error`.
+fn with_build_error(error: CloudError, last: Option<&Udf>) -> CloudError {
+    let reason = last
+        .and_then(|udf| udf.error.as_deref())
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty());
+    match reason {
+        Some(reason) if error.code() == CloudErrorCode::OperationFailed => {
+            with_resume(error, reason)
         }
-        None => Err(CloudError::new(
-            "UDF response omitted status; follow the build with `cloud udf get`",
-        )),
+        _ => error,
     }
 }
 
-fn classify_attachment_status(attachment: &UdfAttachment) -> CloudResult<Outcome> {
-    match &attachment.status {
-        Some(UdfAttachmentStatus::Deployed | UdfAttachmentStatus::Standby) => Ok(Outcome::Done),
-        Some(UdfAttachmentStatus::Error) => Ok(Outcome::Failed(
-            "the attachment entered the error state".into(),
-            CloudErrorCode::Other,
-        )),
-        Some(UdfAttachmentStatus::Deprovisioning) => Ok(Outcome::Failed(
-            "the attachment is being deprovisioned".into(),
-            CloudErrorCode::Other,
-        )),
-        Some(status @ (UdfAttachmentStatus::Provisioning | UdfAttachmentStatus::Unknown(_))) => {
-            Ok(Outcome::Pending(status.to_string()))
+/// `udf create` and `udf version create`: prints the created version with
+/// `next`, or with `--wait` the version once its build is ready.
+async fn settle_build(
+    client: &CloudClient,
+    org: &str,
+    created: Udf,
+    waiter: Waiter,
+    operation: &'static str,
+    json: bool,
+) -> CloudResult<()> {
+    let (name, version) = match build_identity(&created) {
+        Ok(identity) => identity,
+        // Nothing names the version to follow: print what was accepted.
+        Err(error) => {
+            output(&created, json)?;
+            return if waiter.requested() {
+                Err(error)
+            } else {
+                Ok(())
+            };
         }
-        None => Err(CloudError::new(
-            "attachment response omitted status; check `cloud udf attachment get`",
-        )),
-    }
+    };
+    let last = RefCell::new(None);
+    let completion = Completion::new(
+        udf_version_subject(&name, version, operation),
+        udf_version_next(org, &name, version),
+        || probe_udf_version(client, org, &name, version, &last),
+    );
+    waiter
+        .settle(created, completion)
+        .await
+        .print(|udf, next| output_with_next(&udf, next, json))
+        .map_err(|error| with_build_error(error, last.borrow().as_ref()))
+}
+
+/// How `udf attach` completes, and the deployment phase of `udf deploy`.
+fn udf_attachment_next(org: &str, name: &str, service: &str) -> NextStep {
+    use UdfAttachmentStatus::*;
+    NextStep::poll(
+        &[
+            "udf",
+            "attachment",
+            "get",
+            "--udf",
+            name,
+            "--clickhouse",
+            service,
+        ],
+        org,
+        "status",
+    )
+    .until(&[Deployed, Standby])
+    .fail_on(&[Error, Deprovisioning])
+    .every(5)
+}
+
+fn udf_attachment_subject(name: &str, service: &str, operation: &'static str) -> Subject {
+    Subject::new(
+        "udf",
+        name,
+        operation,
+        format!("the deployment of UDF {name} to service {service}"),
+    )
 }
 
 fn build_identity(udf: &Udf) -> CloudResult<(String, i64)> {
@@ -1062,49 +1193,15 @@ async fn fetch_udf_version(
         }
         cursor = page.next_cursor;
         if cursor.is_none() {
-            return Err(CloudError::new(format!(
-                "UDF {name} version {version} was not found while waiting for its build"
-            )));
+            let message = format!("UDF {name} version {version} was not found");
+            return Err(
+                CloudError::new(message.clone()).with_details(CloudErrorDetail::new(
+                    CloudErrorCode::ResourceNotFound,
+                    message,
+                )),
+            );
         }
     }
-}
-
-async fn wait_for_udf_version(
-    client: &CloudClient,
-    org: &str,
-    name: &str,
-    version: i64,
-    timeout: WaitTimeout,
-    verbose: bool,
-) -> CloudResult<Udf> {
-    wait_with_progress(
-        format!("the build of UDF {name} version {version}"),
-        timeout,
-        verbose,
-        &format!("clickhousectl cloud udf get --udf {name}"),
-        || fetch_udf_version(client, org, name, version),
-        classify_build_status,
-    )
-    .await
-}
-
-async fn wait_for_attachment(
-    client: &CloudClient,
-    org: &str,
-    name: &str,
-    service: &str,
-    timeout: WaitTimeout,
-    verbose: bool,
-) -> CloudResult<UdfAttachment> {
-    wait_with_progress(
-        format!("the deployment of UDF {name} to service {service}"),
-        timeout,
-        verbose,
-        &format!("clickhousectl cloud udf attachment get --udf {name} --clickhouse {service}"),
-        || client.get_udf_attachment(org, name, service),
-        classify_attachment_status,
-    )
-    .await
 }
 
 #[derive(Serialize)]
@@ -1117,7 +1214,6 @@ struct UdfDeployResult {
 /// Pins the newly built version when attaching so a concurrent/previous ready
 /// version cannot be attached instead.
 async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudResult<()> {
-    let verbose = !json;
     let name = args.name.as_str();
     let source = resolve_source(&args.dir, name)?;
     let definition = definition_source(None, Some(&source))?;
@@ -1132,8 +1228,8 @@ async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudR
         .map_err(definition_invalid)?;
     let runtime = create_request_runtime(&create_request)?;
     let artifact = Artifact::Packaged(package_source_dir(&source, runtime)?);
-    // `--timeout` was given (or defaulted) on the command line; the test override leaves it alone.
-    let timeout = WaitTimeout::Requested(Duration::from_secs(args.timeout));
+    // Deploy always waits: one deadline covers the build, the wake and the deployment.
+    let waiter = Waiter::new(false, WaitTimeout::from_flag(args.wait_timeout), json);
 
     let service = args.service.resolve(client).await?;
     let service = service.as_str();
@@ -1179,8 +1275,17 @@ async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudR
         service,
         version,
     };
-    let built = wait_for_udf_version(client, &org, &name, version, timeout, verbose)
+    let last = RefCell::new(None);
+    let build = Completion::new(
+        udf_version_subject(&name, version, "deploy"),
+        udf_version_next(&org, &name, version),
+        || probe_udf_version(client, &org, &name, version, &last),
+    );
+    let built = waiter
+        .run(build)
         .await
+        .map(|built| built.expect("a build wait has no completing error code"))
+        .map_err(|error| with_build_error(error, last.borrow().as_ref()))
         .map_err(|error| resume.after_build_wait(error))?;
     attach_with_wake(
         client,
@@ -1190,15 +1295,22 @@ async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudR
         Some(version),
         WakePolicy {
             wake: !args.no_wake,
-            timeout,
             caller: AttachCaller::Deploy,
+            verbose: !json,
         },
-        verbose,
+        &waiter,
     )
     .await
     .map_err(|error| resume.after_build(error))?;
-    let attachment = wait_for_attachment(client, &org, &name, service, timeout, verbose)
+    let deployment = Completion::new(
+        udf_attachment_subject(&name, service, "deploy"),
+        udf_attachment_next(&org, &name, service),
+        || client.get_udf_attachment(&org, &name, service),
+    );
+    let attachment = waiter
+        .run(deployment)
         .await
+        .map(|attachment| attachment.expect("a deployment wait has no completing error code"))
         .map_err(|error| resume.after_build(error))?;
 
     let result = UdfDeployResult {
@@ -1453,11 +1565,13 @@ fn attach_unavailable_error(
 #[derive(Clone, Copy)]
 struct WakePolicy {
     wake: bool,
-    timeout: WaitTimeout,
     caller: AttachCaller,
+    /// Say on stderr that the service is being woken (human mode).
+    verbose: bool,
 }
 
-/// Retries attach once after waking/waiting if `policy.wake` is set; does not wait for `deployed`.
+/// Retries attach once after waking/waiting if `policy.wake` is set, within
+/// `waiter`'s deadline; does not wait for `deployed`.
 async fn attach_with_wake(
     client: &CloudClient,
     org: &str,
@@ -1465,8 +1579,9 @@ async fn attach_with_wake(
     service: &str,
     version: Option<i64>,
     policy: WakePolicy,
-    verbose: bool,
+    waiter: &Waiter,
 ) -> CloudResult<UdfAttachment> {
+    let verbose = policy.verbose;
     let (response, error) = match client
         .attach_udf_checked(org, name, service, version)
         .await?
@@ -1501,7 +1616,7 @@ async fn attach_with_wake(
     } else if verbose {
         eprintln!("Service {service} is starting; waiting before attaching");
     }
-    wait_for_service_running(client, org, service, policy.timeout, verbose).await?;
+    wait_for_service_running(client, org, service, waiter).await?;
     match client
         .attach_udf_checked(org, name, service, version)
         .await?
@@ -1784,6 +1899,7 @@ mod tests {
     use clap::Parser;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
 
     fn definition(kind: &str, create: bool) -> Value {
         let mut value = json!({"type": kind, "runtime": "native", "arguments": [{"name": "x", "type": "UInt64"}], "returnType": "UInt64"});
@@ -2658,71 +2774,76 @@ mod tests {
     }
 
     #[test]
-    fn build_and_attachment_states_are_classified_closed() {
-        let udf = |status: Option<UdfStatus>, error: Option<&str>| Udf {
-            status,
+    fn build_and_deployment_next_steps_poll_the_exact_version_and_attachment() {
+        let build = udf_version_next("org-1", "my_udf", 3);
+        assert_eq!(
+            build.command,
+            "clickhousectl cloud udf get --udf my_udf --version 3 --org org-1 --json"
+        );
+        assert_eq!(build.field, "status");
+        assert_eq!(build.until, [json!("ready")]);
+        assert_eq!(build.fail_on, [json!("error")]);
+        assert_eq!(build.until_error_code, None);
+        // The poll command parses, and reads that version, not the latest.
+        let get = build.command.split_whitespace().skip(1).collect::<Vec<_>>();
+        let cli = Cli::try_parse_from(std::iter::once("chctl").chain(get)).unwrap();
+        let Commands::Cloud(cloud) = cli.command else {
+            panic!("cloud");
+        };
+        let CloudCommands::Udf(udf) = cloud.command else {
+            panic!("udf");
+        };
+        let UdfCommands::Get { name, version } = udf.command else {
+            panic!("udf get");
+        };
+        assert_eq!((name.function_name.as_str(), version), ("my_udf", Some(3)));
+
+        let deployment = udf_attachment_next("org-1", "my_udf", "svc-1");
+        assert_eq!(
+            deployment.command,
+            "clickhousectl cloud udf attachment get --udf my_udf --clickhouse svc-1 --org org-1 --json"
+        );
+        assert_eq!(deployment.field, "status");
+        assert_eq!(deployment.until, [json!("deployed"), json!("standby")]);
+        assert_eq!(
+            deployment.fail_on,
+            [json!("error"), json!("deprovisioning")]
+        );
+        assert_eq!(deployment.until_error_code, None);
+    }
+
+    #[test]
+    fn a_failed_build_wait_carries_the_build_error() {
+        let failed = || {
+            CloudError::new("the build failed: status is error").with_details(
+                CloudErrorDetail::new(
+                    CloudErrorCode::OperationFailed,
+                    "the build failed: status is error",
+                ),
+            )
+        };
+        let udf = |error: Option<&str>| Udf {
+            status: Some(UdfStatus::Error),
             error: error.map(str::to_owned),
             ..Default::default()
         };
-        assert_eq!(
-            outcome(classify_build_status(&udf(Some(UdfStatus::Ready), None))),
-            "done"
-        );
-        assert_eq!(
-            outcome(classify_build_status(&udf(Some(UdfStatus::Building), None))),
-            "pending:building"
-        );
-        assert_eq!(
-            outcome(classify_build_status(&udf(
-                Some(UdfStatus::Unknown("queued".into())),
-                None
-            ))),
-            "pending:queued"
-        );
-        assert_eq!(
-            outcome(classify_build_status(&udf(
-                Some(UdfStatus::Error),
-                Some("pip failed")
-            ))),
-            "failed:pip failed"
-        );
-        let blank = outcome(classify_build_status(&udf(
-            Some(UdfStatus::Error),
-            Some("  "),
-        )));
-        let reason = blank.strip_prefix("failed:").expect("a failed outcome");
-        assert!(!reason.trim().is_empty(), "{blank}");
-        assert!(outcome(classify_build_status(&udf(None, None))).starts_with("error:"));
-
-        let attachment = |status: Option<UdfAttachmentStatus>| UdfAttachment {
-            status,
-            ..Default::default()
-        };
-        for done in [UdfAttachmentStatus::Deployed, UdfAttachmentStatus::Standby] {
+        let error = with_build_error(failed(), Some(&udf(Some("pip failed\n"))));
+        assert_eq!(error.code(), CloudErrorCode::OperationFailed);
+        assert!(error.message.ends_with("\npip failed"), "{error}");
+        assert_eq!(error.details.unwrap().message, error.message);
+        for last in [None, Some(udf(None)), Some(udf(Some("  ")))] {
             assert_eq!(
-                outcome(classify_attachment_status(&attachment(Some(done)))),
-                "done"
+                with_build_error(failed(), last.as_ref()).message,
+                failed().message
             );
         }
+        // Only a build that ended on `error` has a build error to add.
+        let timeout =
+            CloudError::new("timed out").with_failure(ApiFailure::new(FailureKind::Timeout));
         assert_eq!(
-            outcome(classify_attachment_status(&attachment(Some(
-                UdfAttachmentStatus::Provisioning
-            )))),
-            "pending:provisioning"
+            with_build_error(timeout, Some(&udf(Some("pip failed")))).message,
+            "timed out"
         );
-        assert!(
-            outcome(classify_attachment_status(&attachment(Some(
-                UdfAttachmentStatus::Error
-            ))))
-            .starts_with("failed:")
-        );
-        assert!(
-            outcome(classify_attachment_status(&attachment(Some(
-                UdfAttachmentStatus::Deprovisioning
-            ))))
-            .starts_with("failed:")
-        );
-        assert!(outcome(classify_attachment_status(&attachment(None))).starts_with("error:"));
 
         assert_eq!(
             build_identity(&Udf {
@@ -2751,16 +2872,21 @@ mod tests {
         assert_eq!(args.name, "my_udf");
         assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.dir.dir, None);
-        assert_eq!(args.timeout, 1800);
+        assert_eq!(args.wait_timeout, None);
+        assert_eq!(
+            WaitTimeout::from_flag(args.wait_timeout),
+            WaitTimeout::Default(crate::cloud::wait::DEFAULT_WAIT_TIMEOUT)
+        );
         assert!(!args.no_wake);
 
+        // Deploy always waits, so --wait-timeout needs no --wait.
         let UdfCommands::Deploy(args) = parse_udf(&[
             "deploy",
             "--udf",
             "my_udf",
             "--dir",
             "funcs",
-            "--timeout",
+            "--wait-timeout",
             "30",
             "--no-wake",
         ])
@@ -2770,15 +2896,8 @@ mod tests {
         };
         assert!(args.service.clickhouse.is_none());
         assert_eq!(args.dir.dir, Some(PathBuf::from("funcs")));
-        assert_eq!(args.timeout, 30);
+        assert_eq!(args.wait_timeout, Some(30));
         assert!(args.no_wake);
-
-        let UdfCommands::Deploy(args) =
-            parse_udf(&["deploy", "--udf", "my_udf", "--timeout", "86400"]).command
-        else {
-            panic!("deploy");
-        };
-        assert_eq!(args.timeout, 86400);
 
         for (args, kind) in [
             (
@@ -2787,12 +2906,8 @@ mod tests {
             ),
             (vec!["deploy", "--udf", "../x"], ErrorKind::ValueValidation),
             (
-                vec!["deploy", "--udf", "my_udf", "--timeout", "0"],
-                ErrorKind::ValueValidation,
-            ),
-            (
-                vec!["deploy", "--udf", "my_udf", "--timeout", "86401"],
-                ErrorKind::ValueValidation,
+                vec!["deploy", "--udf", "my_udf", "--wait"],
+                ErrorKind::UnknownArgument,
             ),
         ] {
             let mut all = vec!["chctl", "cloud", "udf"];
@@ -2802,6 +2917,82 @@ mod tests {
                 kind,
                 "{args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn udf_wait_flags_need_a_wait_and_wake_starts_one() {
+        use clap::error::ErrorKind;
+        let UdfCommands::Attach { wake, wait, .. } = parse_udf(&[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--wake",
+            "--wait-timeout",
+            "30",
+        ])
+        .command
+        else {
+            panic!("attach");
+        };
+        assert!(wake);
+        assert_eq!(
+            wait,
+            WaitArgs {
+                wait: false,
+                wait_timeout: Some(30)
+            }
+        );
+        let UdfCommands::Attach { wake, wait, .. } =
+            parse_udf(&["attach", "--udf", "my_udf", "--wake", "--wait"]).command
+        else {
+            panic!("attach");
+        };
+        assert!(wake && wait.wait);
+
+        let UdfCommands::Create(input) = parse_udf(&[
+            "create",
+            "--name",
+            "my_udf",
+            "--wait",
+            "--wait-timeout",
+            "5",
+        ])
+        .command
+        else {
+            panic!("create");
+        };
+        assert_eq!(
+            input.wait,
+            WaitArgs {
+                wait: true,
+                wait_timeout: Some(5)
+            }
+        );
+        let UdfCommands::Version {
+            command: UdfVersionCommands::Create { wait, .. },
+        } = parse_udf(&["version", "create", "--udf", "my_udf", "--wait"]).command
+        else {
+            panic!("version create");
+        };
+        assert!(wait.wait);
+
+        for args in [
+            vec!["attach", "--udf", "my_udf", "--wait-timeout", "30"],
+            vec!["create", "--name", "my_udf", "--wait-timeout", "30"],
+            vec![
+                "version",
+                "create",
+                "--udf",
+                "my_udf",
+                "--wait-timeout",
+                "30",
+            ],
+        ] {
+            let mut all = vec!["chctl", "cloud", "udf"];
+            all.extend(args.iter().copied());
+            let error = Cli::try_parse_from(all).err().unwrap();
+            assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument, "{args:?}");
         }
     }
 
@@ -2847,7 +3038,7 @@ mod tests {
         assert_eq!(input.artifact, Some(PathBuf::from("code.zip")));
 
         let UdfCommands::Version {
-            command: UdfVersionCommands::Create { input, name },
+            command: UdfVersionCommands::Create { input, name, .. },
         } = parse_udf(&["version", "create", "--udf", "my_udf", "--dir", "funcs"]).command
         else {
             panic!("version create");
@@ -2860,6 +3051,7 @@ mod tests {
             target,
             wake,
             version,
+            ..
         } = parse_udf(&[
             "attach",
             "--udf",
