@@ -22,6 +22,10 @@ pub struct CloudError {
     pub failure: Option<ApiFailure>,
     /// Optional machine-readable error detail emitted in `--json` mode instead of bare prose.
     pub details: Option<Box<CloudErrorDetail>>,
+    /// The delay a rate-limited (429) response asked for in `Retry-After`. Only the wait loop
+    /// reads it; it never reaches a message, a JSON error or telemetry. Boundaries that
+    /// rewrite an error carry it across with `..error`, as they do `failure`.
+    pub retry_after: Option<std::time::Duration>,
 }
 
 impl CloudError {
@@ -31,6 +35,7 @@ impl CloudError {
             kind: CloudErrorKind::Generic,
             failure: None,
             details: None,
+            retry_after: None,
         }
     }
 
@@ -40,6 +45,7 @@ impl CloudError {
             kind: CloudErrorKind::Auth,
             failure: None,
             details: None,
+            retry_after: None,
         }
     }
 
@@ -1248,8 +1254,16 @@ impl CloudClient {
         org_id: Option<&str>,
     ) -> CloudError {
         let failure = crate::failure::classify_api_error(&err);
-        self.convert_error_message(err, org_id)
-            .with_failure(failure)
+        let retry_after = match &err {
+            clickhouse_cloud_api::Error::RateLimited { retry_after, .. } => *retry_after,
+            _ => None,
+        };
+        CloudError {
+            retry_after,
+            ..self
+                .convert_error_message(err, org_id)
+                .with_failure(failure)
+        }
     }
 
     fn convert_error_message(
@@ -1897,7 +1911,26 @@ mod tests {
             assert_eq!(err.failure, as_api.failure);
             assert_eq!(err.details, as_api.details);
             assert_eq!(err.kind, CloudErrorKind::Generic);
+            assert_eq!(
+                err.retry_after, retry_after,
+                "the delay is kept for the wait loop"
+            );
         }
+        assert_eq!(as_api.retry_after, None);
+    }
+
+    #[test]
+    fn a_rewritten_lookup_error_keeps_the_rate_limit_delay() {
+        let delay = Some(std::time::Duration::from_secs(7));
+        let err = test_client().convert_error_for_resource(
+            clickhouse_cloud_api::Error::RateLimited {
+                message: "TOO_MANY_REQUESTS".into(),
+                retry_after: delay,
+            },
+            ResourceLookup::in_org(ResourceKind::Service, "svc-1", "org-1"),
+        );
+        assert_eq!(err.retry_after, delay);
+        assert_eq!(err.failure.unwrap().kind, FailureKind::RateLimited);
     }
 
     #[test]

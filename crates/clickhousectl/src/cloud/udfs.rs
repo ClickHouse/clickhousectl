@@ -50,8 +50,9 @@ use crate::cloud::client::{
 use crate::cloud::config::{deserialize_strict_config, read_config_value};
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, or_absent, print_human};
 use crate::cloud::selectors::ClickHouseSelector;
-use crate::cloud::shared::{Outcome, POLL_INTERVAL, PollProgress, Wait, resolve_org_id, wait_for};
+use crate::cloud::shared::resolve_org_id;
 use crate::cloud::types::DeleteResponse;
+use crate::cloud::wait::{Outcome, PollProgress, Wait, WaitTimeout, wait_for};
 use crate::failure::{ApiFailure, FailureKind};
 use crate::udf::{self, DEFINITION_FILE, SourceEntry, UdfDirArg, UdfInputError, UdfRuntimeKind};
 use clap::{Args, Subcommand};
@@ -425,7 +426,7 @@ pub async fn run(client: &CloudClient, args: UdfArgs, json: bool) -> CloudResult
                         version,
                         WakePolicy {
                             wake,
-                            timeout: SERVICE_WAKE_TIMEOUT,
+                            timeout: WaitTimeout::Default(SERVICE_WAKE_TIMEOUT),
                             caller: AttachCaller::Attach,
                         },
                         !json,
@@ -902,7 +903,7 @@ async fn upload_artifact(
 
 async fn wait_with_progress<T, Fut, F, C>(
     what: String,
-    timeout: Duration,
+    timeout: WaitTimeout,
     verbose: bool,
     follow_up: &str,
     fetch: F,
@@ -914,17 +915,16 @@ where
     C: Fn(&T) -> CloudResult<Outcome>,
 {
     if verbose {
-        eprintln!("Waiting for {what} (up to {}s)", timeout.as_secs());
+        eprintln!(
+            "Waiting for {what} (up to {}s)",
+            timeout.resolve().as_secs()
+        );
     }
     let mut progress = PollProgress::default();
     let wait = Wait {
         what: &what,
         timeout,
         hint: &check_hint(follow_up),
-        interval: crate::timing::duration_override(
-            crate::timing::UDF_POLL_INTERVAL_ENV,
-            POLL_INTERVAL,
-        ),
         settle_first: false,
     };
     wait_for(wait, fetch, classify, |_, outcome| {
@@ -974,7 +974,7 @@ async fn wait_for_service_running(
     client: &CloudClient,
     org: &str,
     service: &str,
-    timeout: Duration,
+    timeout: WaitTimeout,
     verbose: bool,
 ) -> CloudResult<Service> {
     wait_with_progress(
@@ -1073,7 +1073,7 @@ async fn wait_for_udf_version(
     org: &str,
     name: &str,
     version: i64,
-    timeout: Duration,
+    timeout: WaitTimeout,
     verbose: bool,
 ) -> CloudResult<Udf> {
     wait_with_progress(
@@ -1092,7 +1092,7 @@ async fn wait_for_attachment(
     org: &str,
     name: &str,
     service: &str,
-    timeout: Duration,
+    timeout: WaitTimeout,
     verbose: bool,
 ) -> CloudResult<UdfAttachment> {
     wait_with_progress(
@@ -1131,7 +1131,8 @@ async fn deploy(client: &CloudClient, args: UdfDeployArgs, json: bool) -> CloudR
         .map_err(definition_invalid)?;
     let runtime = create_request_runtime(&create_request)?;
     let artifact = Artifact::Packaged(package_source_dir(&source, runtime)?);
-    let timeout = Duration::from_secs(args.timeout);
+    // `--timeout` was given (or defaulted) on the command line; the test override leaves it alone.
+    let timeout = WaitTimeout::Requested(Duration::from_secs(args.timeout));
 
     let service = args.service.resolve(client).await?;
     let service = service.as_str();
@@ -1451,7 +1452,7 @@ fn attach_unavailable_error(
 #[derive(Clone, Copy)]
 struct WakePolicy {
     wake: bool,
-    timeout: Duration,
+    timeout: WaitTimeout,
     caller: AttachCaller,
 }
 
@@ -1778,7 +1779,7 @@ mod tests {
     use crate::cli::{Cli, Commands};
     use crate::cloud::cli::CloudCommands;
     use crate::cloud::client::CloudErrorKind;
-    use crate::cloud::shared::wait_timeout_error;
+    use crate::cloud::wait::wait_timeout_error;
     use clap::Parser;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;

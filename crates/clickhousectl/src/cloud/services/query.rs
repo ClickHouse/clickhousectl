@@ -1,3 +1,4 @@
+use crate::backoff::Backoff;
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file_bytes};
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, or_absent};
 use crate::cloud::selectors::{CLICKHOUSE, ClickHouseSelector, ServiceSelection};
@@ -171,12 +172,12 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, clickhouse_cloud_api::Error>>,
 {
-    let deadline = tokio::time::Instant::now() + readiness.timeout;
-    let mut backoff = readiness.initial_backoff;
+    let mut backoff = Backoff::new(readiness.initial_backoff, readiness.max_backoff)
+        .with_deadline(tokio::time::Instant::now() + readiness.timeout);
     let mut waiting = false;
 
     loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = backoff.remaining();
         if remaining.is_zero() {
             return Err(QueryReadinessError::TimedOut(readiness.timeout));
         }
@@ -189,8 +190,7 @@ where
             Err(_) => return Err(QueryReadinessError::TimedOut(readiness.timeout)),
         }
 
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
+        if backoff.expired() {
             return Err(QueryReadinessError::TimedOut(readiness.timeout));
         }
         if !waiting {
@@ -198,8 +198,7 @@ where
             waiting = true;
         }
         failure::note_retry();
-        tokio::time::sleep(backoff.min(remaining)).await;
-        backoff = backoff.saturating_mul(2).min(readiness.max_backoff);
+        tokio::time::sleep(backoff.next_delay()).await;
     }
 }
 

@@ -6,8 +6,8 @@ use crate::cloud::output::{
     ABSENT, CloudErrorCode, CloudErrorDetail, NextStep, cloud_command, json_with_next, or_absent,
     print_human, yes_no,
 };
-use crate::cloud::shared::{Outcome, POLL_INTERVAL, PollProgress, Wait, wait_for};
 use crate::cloud::shared::{parse_ip_access_entries, parse_serde_enum, parse_tags, resolve_org_id};
+use crate::cloud::wait::{Outcome, PollProgress, Wait, WaitTimeout, wait_for};
 use crate::failure::{ApiFailure, FailureKind};
 use clickhouse_cloud_api::models::{
     AutoscalingMode, BackupEncryptionConfig, InstancePrivateEndpointsPatch, InstanceTagsPatch,
@@ -1100,15 +1100,8 @@ pub(super) async fn service_delete(
             );
             let wait = Wait {
                 what: &what,
-                timeout: crate::timing::duration_override(
-                    crate::timing::SERVICE_STOP_TIMEOUT_ENV,
-                    SERVICE_STOP_TIMEOUT,
-                ),
+                timeout: WaitTimeout::Default(SERVICE_STOP_TIMEOUT),
                 hint: &hint,
-                interval: crate::timing::duration_override(
-                    crate::timing::SERVICE_STOP_POLL_INTERVAL_ENV,
-                    POLL_INTERVAL,
-                ),
                 // The stop was just requested; an idle service may still read
                 // `idle` on an immediate probe.
                 settle_first: true,

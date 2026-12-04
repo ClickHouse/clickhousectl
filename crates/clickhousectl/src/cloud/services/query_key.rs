@@ -2,6 +2,7 @@
 //! use (creating the endpoint with `sql_console_admin` if absent, or preserving
 //! existing roles) without creating keys or writing local state.
 
+use crate::backoff::Backoff;
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::credentials;
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail};
@@ -66,8 +67,8 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, clickhouse_cloud_api::Error>>,
 {
-    let deadline = tokio::time::Instant::now() + propagation.timeout;
-    let mut backoff = propagation.initial_backoff;
+    let mut backoff = Backoff::new(propagation.initial_backoff, propagation.max_backoff)
+        .with_deadline(tokio::time::Instant::now() + propagation.timeout);
     let mut waiting = false;
 
     loop {
@@ -76,8 +77,7 @@ where
             Err(error) if key_propagation_error(&error) => error,
             Err(error) => return Err(error),
         };
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
+        if backoff.expired() {
             return Err(error);
         }
         if !waiting {
@@ -85,8 +85,7 @@ where
             waiting = true;
         }
         crate::failure::note_retry();
-        tokio::time::sleep(backoff.min(remaining)).await;
-        backoff = backoff.saturating_mul(2).min(propagation.max_backoff);
+        tokio::time::sleep(backoff.next_delay()).await;
     }
 }
 

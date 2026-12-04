@@ -30,7 +30,7 @@ fn udf_test_command(
     cmd.env("HOME", home)
         .env("DO_NOT_TRACK", "1")
         // Waits poll the service; skip the shipped 5 s gap between polls.
-        .env("CHCTL_UDF_POLL_INTERVAL_MS", "100")
+        .env("CHCTL_WAIT_POLL_INTERVAL_MS", "100")
         .current_dir(project)
         .args(["cloud", "--url", &server.uri()]);
     if !oauth {

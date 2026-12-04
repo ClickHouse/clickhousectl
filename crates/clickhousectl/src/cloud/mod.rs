@@ -24,6 +24,7 @@ pub mod services;
 mod shared;
 pub mod types;
 pub mod udfs;
+mod wait;
 
 #[cfg(test)]
 mod types_test;

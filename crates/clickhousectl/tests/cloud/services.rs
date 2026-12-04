@@ -678,7 +678,7 @@ fn spawn_service_delete_with_env(
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         // A forced delete of a running service polls the stop; keep the
         // test from waiting out the shipped 5 s interval.
-        .env("CHCTL_SERVICE_STOP_POLL_INTERVAL_MS", "100")
+        .env("CHCTL_WAIT_POLL_INTERVAL_MS", "100")
         .envs(env.iter().copied())
         .current_dir(project_dir)
         .args(args)
@@ -934,6 +934,74 @@ async fn forced_service_delete_reports_only_poll_state_transitions_when_redirect
 }
 
 #[tokio::test]
+async fn forced_service_delete_waits_out_a_rate_limited_stop_probe() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let mock = MockServer::start().await;
+    // The pre-stop read, a rate-limited first probe, then the stopped service.
+    let request_index = Arc::new(AtomicUsize::new(0));
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/{TEST_SERVICE_ID}"
+        )))
+        .respond_with(move |_: &wiremock::Request| {
+            let index = request_index.fetch_add(1, Ordering::SeqCst);
+            let service = |state: &str| {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "result": {"id": TEST_SERVICE_ID, "name": "demo", "state": state},
+                    "status": 200,
+                    "requestId": format!("stub-service-get-{index}"),
+                }))
+            };
+            match index {
+                0 => service("running"),
+                1 => ResponseTemplate::new(429)
+                    .insert_header("Retry-After", "1")
+                    .set_body_json(serde_json::json!({
+                        "status": 429,
+                        "error": "TOO_MANY_REQUESTS",
+                    })),
+                _ => service("stopped"),
+            }
+        })
+        .expect(3)
+        .mount(&mock)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/{TEST_SERVICE_ID}/state"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"id": TEST_SERVICE_ID, "name": "demo", "state": "stopping"},
+            "status": 200,
+            "requestId": "stub-service-stop",
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_forced_delete_call(&mock, 1).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let output = invoke_service_delete(&mock, dir.path(), true);
+    assert_success(&output);
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(1),
+        "the probe after the 429 waits for Retry-After"
+    );
+    serde_json::from_slice::<Value>(&output.stdout).expect("stdout stays one JSON value");
+    let shape = received_request_shape(&mock).await;
+    assert_eq!(
+        shape.last().map(|(method, _)| method.as_str()),
+        Some("DELETE"),
+        "{shape:?}"
+    );
+}
+
+#[tokio::test]
 async fn forced_service_delete_survives_a_closed_stderr_while_stopping() {
     let mock = MockServer::start().await;
     mount_forced_delete_stop_sequence(&mock, &["running", "stopping", "stopped"]).await;
@@ -997,7 +1065,7 @@ async fn forced_service_delete_times_out_waiting_for_the_stop() {
         true,
         Stdio::piped(),
         Stdio::piped(),
-        &[("CHCTL_SERVICE_STOP_TIMEOUT_MS", "0")],
+        &[("CHCTL_WAIT_TIMEOUT_MS", "0")],
     )
     .wait_with_output()
     .expect("failed to run clickhousectl");
