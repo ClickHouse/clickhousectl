@@ -584,7 +584,6 @@ class DriftScriptTests(unittest.TestCase):
 
     def test_dry_run_and_unreachable_spec_write_no_github_outputs(self):
         report = {"schema_version": 13, "findings": [{"kind": "missing_struct_field"}]}
-        # An unreachable spec fails the run instead of passing silently.
         cases = (
             ([str(SCRIPT), "--dry-run"], {}, None),
             ([str(SCRIPT)], None, 1),
@@ -638,8 +637,6 @@ class DriftScriptTests(unittest.TestCase):
         self.assertEqual(drift.split_issue_body(body), [body])
 
     def test_split_issue_body_breaks_between_blocks_and_loses_nothing(self):
-        # Many small self-contained sections: every chunk boundary should land
-        # between blocks, never inside a fence or <details> block.
         section = "\n".join(
             ["## Section", "", "<details>", "```json"]
             + ['{"filler": "%s"}' % ("x" * 60) for _ in range(50)]
@@ -658,7 +655,6 @@ class DriftScriptTests(unittest.TestCase):
             self.assertTrue(chunk.endswith(drift.CONTINUATION_NOTICE))
         for chunk in chunks[1:]:
             self.assertTrue(chunk.startswith(drift.CONTINUATION_HEADER))
-        # No content is dropped: every original line survives in some chunk.
         rejoined = "\n".join(chunks)
         for line in body.splitlines():
             self.assertIn(line, rejoined)
@@ -674,7 +670,6 @@ class DriftScriptTests(unittest.TestCase):
         self.assertGreater(len(chunks), 1)
         for chunk in chunks:
             self.assertLessEqual(len(chunk), drift.MAX_ISSUE_BODY_CHARS)
-        # The first cut lands inside the fenced block; both must be re-closed.
         first = chunks[0][: -len(drift.CONTINUATION_NOTICE)]
         self.assertTrue(first.endswith("```\n</details>"))
         rejoined = "\n".join(chunks)
@@ -682,8 +677,6 @@ class DriftScriptTests(unittest.TestCase):
             self.assertIn(line, rejoined)
 
     def test_split_issue_body_truncates_oversized_single_line(self):
-        # A single line longer than the whole budget cannot break at a line
-        # boundary, so it must be hard-truncated to keep every chunk in bounds.
         huge = "x" * (drift.MAX_ISSUE_BODY_CHARS + 5_000)
         body = "\n".join(["intro line", huge, "tail line"])
         self.assertGreater(len(body), drift.MAX_ISSUE_BODY_CHARS)
@@ -695,8 +688,6 @@ class DriftScriptTests(unittest.TestCase):
         self.assertIn("… [line truncated]", "\n".join(chunks))
 
     def test_split_issue_body_no_notice_when_final_line_is_oversized(self):
-        # The forced truncation branch consumes the last line here; the final
-        # chunk must not falsely advertise that the report continues.
         huge = "y" * (drift.MAX_ISSUE_BODY_CHARS + 5_000)
         body = "\n".join(["intro line", huge])
         self.assertGreater(len(body), drift.MAX_ISSUE_BODY_CHARS)
@@ -736,7 +727,6 @@ class DriftScriptTests(unittest.TestCase):
             )
             self.assertLessEqual(len(comment_kwargs["input"]), drift.MAX_ISSUE_BODY_CHARS)
             seen += comment_kwargs["input"]
-        # Nothing was dropped across the issue body and its comments.
         for line in body.splitlines():
             self.assertIn(line, seen)
 
@@ -749,10 +739,8 @@ class DriftScriptTests(unittest.TestCase):
                     stdout="https://github.com/ClickHouse/clickhousectl/issues/999\n",
                     stderr="",
                 )
-            # The fallback truncation comment must succeed (best effort).
             if "incomplete" in kwargs.get("input", ""):
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
-            # Every real continuation chunk fails, including the retry.
             raise drift.subprocess.CalledProcessError(1, cmd)
 
         run.side_effect = fake_run
@@ -769,10 +757,8 @@ class DriftScriptTests(unittest.TestCase):
         ]
         non_fallback = [i for i in comment_inputs if "incomplete" not in i]
         fallback = [i for i in comment_inputs if "incomplete" in i]
-        # The failing chunk was attempted twice (initial + one retry)...
         self.assertEqual(len(non_fallback), 2)
         self.assertEqual(non_fallback[0], non_fallback[1])
-        # ...then a best-effort truncation notice was posted before raising.
         self.assertEqual(len(fallback), 1)
 
     @mock.patch.object(drift.subprocess, "run")
@@ -787,7 +773,6 @@ class DriftScriptTests(unittest.TestCase):
                     stderr="",
                 )
             chunk = kwargs.get("input", "")
-            # Fail each chunk's first attempt, then succeed on the retry.
             if chunk not in failed_once:
                 failed_once.add(chunk)
                 raise drift.subprocess.CalledProcessError(1, cmd)
@@ -797,7 +782,6 @@ class DriftScriptTests(unittest.TestCase):
         body = "\n".join("line %d" % i for i in range(20_000))
         self.assertGreater(len(body), drift.MAX_ISSUE_BODY_CHARS)
 
-        # Transient failures must not raise or leave a truncation notice.
         drift.create_issue("title", body)
         comment_inputs = [
             c.kwargs.get("input", "")

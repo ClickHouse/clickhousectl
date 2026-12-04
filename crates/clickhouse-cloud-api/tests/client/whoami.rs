@@ -4,10 +4,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_json, setup};
 
-// ===========================================================================
-// Whoami
-// ===========================================================================
-
 #[tokio::test]
 async fn whoami_get_parses_user_identity_with_bearer_auth() {
     let server = MockServer::start().await;

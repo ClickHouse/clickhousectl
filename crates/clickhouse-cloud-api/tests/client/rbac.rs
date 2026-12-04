@@ -3,10 +3,6 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::setup;
 
-// ===========================================================================
-// Organization roles
-// ===========================================================================
-
 #[tokio::test]
 async fn list_roles_pagination_encodes_parameters_and_preserves_envelope() {
     let (server, client) = setup().await;

@@ -4,46 +4,34 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// The directory that marks a project root and holds its runtime state.
 pub const PROJECT_STATE_DIR: &str = ".clickhouse";
 
-/// Whether a `.clickhouse/` marker selected the project root.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectRootKind {
-    /// The root holds a `.clickhouse/` directory: the current directory's own,
-    /// or the nearest qualifying one in an ancestor.
+    /// Selected by a `.clickhouse/` marker in `cwd` or a qualifying ancestor.
     Marked,
-    /// No marker was found, so the current directory stands in as the root.
-    /// Read-only commands report an empty project; commands that create state
-    /// create `.clickhouse/` here.
+    /// No marker found; `cwd` acts as root (state-creating commands create `.clickhouse/` here).
     Unmarked,
-    /// [`PROJECT_DIR_ENV`] named the root, whether or not it holds
-    /// `.clickhouse/` yet. Discovery does not run, and changing directory
-    /// never selects another project.
+    /// Explicitly named by [`PROJECT_DIR_ENV`]; bypasses discovery whether or not `.clickhouse/` exists.
     Override,
 }
 
-/// Names the project root explicitly, replacing discovery (#250).
+/// Explicit project-root override, bypassing `.clickhouse/` discovery.
 pub const PROJECT_DIR_ENV: &str = "CLICKHOUSECTL_PROJECT_DIR";
 
-/// Why [`PROJECT_DIR_ENV`] was refused. Carried inside the `io::Error` that
-/// [`project_root`] returns, so every caller's `?` keeps working and
-/// `From<io::Error> for Error` turns it back into its own variant.
+/// Wrapped inside `io::Error` by [`project_root`] so `?` propagates cleanly and
+/// `From<io::Error> for Error` splits it into `Error::InvalidProjectDir`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{PROJECT_DIR_ENV}={value} {reason}; set it to an existing project directory or unset it")]
 pub struct ProjectDirOverrideError {
-    /// The variable's value as given.
     pub value: String,
     pub reason: ProjectDirOverrideReason,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectDirOverrideReason {
-    /// The path does not exist or cannot be resolved.
     Missing,
-    /// The path exists but is not a directory.
     NotADirectory,
-    /// The path is the home directory, whose `.clickhouse/` is the global one.
     HomeDirectory,
 }
 
@@ -59,42 +47,32 @@ impl std::fmt::Display for ProjectDirOverrideReason {
     }
 }
 
-/// The project this invocation acts on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRoot {
-    /// Canonical directory containing (or that would contain) `.clickhouse/`.
+    /// Canonical directory containing (or that will contain) `.clickhouse/`.
     pub dir: PathBuf,
     pub kind: ProjectRootKind,
 }
 
 impl ProjectRoot {
-    /// A project was found or named: a `.clickhouse/` marker or the
-    /// [`PROJECT_DIR_ENV`] override. False only when the current directory
-    /// stands in because nothing was found, the one case where changing
-    /// directory can select a project.
+    /// True when selected by a `.clickhouse/` marker or [`PROJECT_DIR_ENV`];
+    /// false only when falling back to an unmarked `cwd`.
     pub fn is_marked(&self) -> bool {
         self.kind != ProjectRootKind::Unmarked
     }
 
-    /// `<root>/.clickhouse`, which may not exist yet.
     pub fn state_dir(&self) -> PathBuf {
         self.dir.join(PROJECT_STATE_DIR)
     }
 }
 
-/// Find the project root for `cwd`, the git way: the nearest directory holding
-/// `.clickhouse/`.
+/// Discover the nearest `.clickhouse/` project root for `cwd`.
 ///
-/// `cwd`'s own `.clickhouse` directory always wins, including when `cwd` is the
-/// home directory. Ancestors are searched nearest first, but only below `home`:
-/// `~/.clickhouse` is the global directory (installed versions, tokens,
-/// configs), never a project for the directories beneath it, and nothing above
-/// home is considered. An ancestor's marker counts only when it is a real
-/// directory (not a symlink) for which `owned` holds, so a `.clickhouse/`
-/// another user planted in a shared parent such as `/tmp` is never adopted.
-/// Without a match the root is `cwd`, unmarked.
-///
-/// `cwd` and `home` must be canonical for the home comparison to hold.
+/// `cwd`'s own `.clickhouse/` always wins (even when `cwd == home`). Ancestors
+/// are walked below `home` only (`~/.clickhouse` is global, never an ancestor
+/// project) and must be real non-symlink directories satisfying `owned` so
+/// markers planted in shared parents like `/tmp` are ignored. `cwd` and `home`
+/// must be canonical.
 pub fn discover_project_root(
     cwd: &Path,
     home: Option<&Path>,
@@ -127,20 +105,15 @@ pub fn discover_project_root(
     }
 }
 
-/// Owned by the effective user, the only owner whose marker is trusted.
 fn owned_by_current_user(_path: &Path, metadata: &Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid has no preconditions and cannot fail.
     metadata.uid() == unsafe { libc::geteuid() }
 }
 
-/// The root [`PROJECT_DIR_ENV`] names, or `None` when it is unset or empty.
-///
-/// A relative value is resolved against `cwd`, then canonicalized. It must be
-/// an existing directory other than `home` (canonical), whose `.clickhouse/`
-/// is the global directory. Unlike an ancestor marker in discovery, the
-/// directory is not checked for ownership or symlinks: it was named
-/// explicitly, as the current directory is, rather than adopted silently.
+/// Resolve [`PROJECT_DIR_ENV`] against `cwd` (must be an existing directory
+/// other than canonical `home`). Ownership and symlinks are not checked since
+/// the path was named explicitly rather than discovered from an ancestor.
 pub fn override_project_root(
     value: Option<&std::ffi::OsStr>,
     cwd: &Path,
@@ -174,7 +147,6 @@ pub fn override_project_root(
     }))
 }
 
-/// The override when [`PROJECT_DIR_ENV`] is set, else discovery from `cwd`.
 fn resolve_project_root(
     value: Option<&std::ffi::OsStr>,
     cwd: &Path,
@@ -189,10 +161,9 @@ fn resolve_project_root(
 
 static PROJECT_ROOT: OnceLock<ProjectRoot> = OnceLock::new();
 
-/// The project root of this invocation, resolved on first use and then fixed
-/// for the rest of the process, so a concurrent `local init` in an ancestor
-/// cannot move a command's state half-way through. A refused
-/// [`PROJECT_DIR_ENV`] is an error, not cached, on every call.
+/// Cached per-process project root so a concurrent `local init` in an
+/// ancestor cannot shift state mid-command. Invalid [`PROJECT_DIR_ENV`] values
+/// are never cached.
 pub fn project_root() -> std::io::Result<&'static ProjectRoot> {
     if let Some(root) = PROJECT_ROOT.get() {
         return Ok(root);
@@ -208,41 +179,29 @@ pub fn project_root() -> std::io::Result<&'static ProjectRoot> {
     Ok(PROJECT_ROOT.get_or_init(|| root))
 }
 
-/// The home directory, canonical as discovery compares it, or `None` when it
-/// is unknown or cannot be resolved.
 fn canonical_home() -> Option<PathBuf> {
     dirs::home_dir().and_then(|home| home.canonicalize().ok())
 }
 
-/// Whether this invocation's project root is the home directory, whose
-/// `.clickhouse/` is the global one (installed versions, tokens, configs)
-/// rather than a project's. Discovery selects it when the current directory
-/// is home itself.
+/// True when the project root is `home` itself (where `.clickhouse/` is global).
 pub fn project_root_is_home() -> std::io::Result<bool> {
     let root = project_root()?;
     Ok(canonical_home().is_some_and(|home| root.dir == home))
 }
 
-/// `<project root>/.clickhouse`: where this invocation's project state lives.
-/// Fails when the current directory cannot be resolved, for example when it
-/// was deleted underneath the process.
 pub fn local_dir() -> std::io::Result<PathBuf> {
     Ok(project_root()?.state_dir())
 }
 
-/// The project that encloses the current directory when `local init` would
-/// create a nested one here: the current directory has no `.clickhouse/` and an
-/// ancestor project was found. Never with [`PROJECT_DIR_ENV`] set, since `init`
-/// then initializes the named root.
+/// Enclosing ancestor project if `local init` would create a nested project in
+/// `cwd` (always `None` under [`PROJECT_DIR_ENV`]).
 pub fn enclosing_project() -> Result<Option<PathBuf>> {
     let root = project_root()?;
     let cwd = std::env::current_dir()?.canonicalize()?;
     Ok((root.kind == ProjectRootKind::Marked && root.dir != cwd).then(|| root.dir.clone()))
 }
 
-/// The directory `local init` initializes: the [`PROJECT_DIR_ENV`] root when
-/// set, so later commands find what it created, else the exact current
-/// directory.
+/// Target for `local init`: [`PROJECT_DIR_ENV`] when set, otherwise `cwd`.
 pub fn init_dir() -> Result<PathBuf> {
     let root = project_root()?;
     if root.kind == ProjectRootKind::Override {
@@ -251,9 +210,7 @@ pub fn init_dir() -> Result<PathBuf> {
     Ok(std::env::current_dir()?)
 }
 
-/// Which project-local paths `init()` created during this invocation. The
-/// caller renders this in both the human-readable and `--json` output, so
-/// `init()` itself prints nothing.
+/// Created paths returned to the caller; `init()` itself prints nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InitResult {
     pub clickhouse_dir_created: bool,
@@ -268,9 +225,8 @@ pub struct RuntimeIgnoreResult {
     pub gitignore_created: bool,
 }
 
-/// Ensure project-local runtime state is ignored without replacing a custom
-/// ignore file. The create-new write also preserves a file created by a
-/// concurrent process, and every other I/O failure reaches the caller.
+/// Create `.clickhouse/.gitignore` with `create_new(true)` so existing or
+/// concurrently created custom ignore files are never overwritten.
 pub fn ensure_runtime_gitignore() -> Result<RuntimeIgnoreResult> {
     ensure_runtime_gitignore_in(&local_dir()?)
 }
@@ -301,8 +257,7 @@ fn ensure_runtime_gitignore_in(dir: &Path) -> Result<RuntimeIgnoreResult> {
     })
 }
 
-/// Subdirectories `local init` creates under `clickhouse/`. `config.d` is the
-/// project's always-applied server config layer.
+/// Subdirectories created under `clickhouse/`; `config.d` is the project's server config layer.
 pub const CLICKHOUSE_SCAFFOLD: [&str; 6] = [
     "tables",
     "materialized_views",
@@ -312,8 +267,7 @@ pub const CLICKHOUSE_SCAFFOLD: [&str; 6] = [
     "config.d",
 ];
 
-/// Initialize [`init_dir`], like `git init`: inside another project this
-/// creates a nested one, which then wins for this directory.
+/// Initialize [`init_dir`]; inside an existing project this creates a nested one.
 pub fn init() -> Result<InitResult> {
     let dir = init_dir()?;
     let runtime_ignore = ensure_runtime_gitignore_in(&dir.join(PROJECT_STATE_DIR))?;
@@ -368,14 +322,12 @@ mod tests {
             }
         }
 
-        /// Create `relative` and return its path.
         fn dir(&self, relative: &str) -> PathBuf {
             let path = self.path(relative);
             std::fs::create_dir_all(&path).unwrap();
             path
         }
 
-        /// Mark `relative` as a project and return its path.
         fn mark(&self, relative: &str) -> PathBuf {
             let dir = self.dir(relative);
             std::fs::create_dir(dir.join(PROJECT_STATE_DIR)).unwrap();
@@ -461,7 +413,6 @@ mod tests {
             discover_project_root(&cwd, Some(&home), all_owned),
             unmarked(cwd)
         );
-        // From home itself, too.
         assert_eq!(
             discover_project_root(&home, Some(&home), all_owned),
             unmarked(home.clone())
@@ -595,7 +546,6 @@ mod tests {
             (tree.path("missing"), ProjectDirOverrideReason::Missing),
             (tree.path("file"), ProjectDirOverrideReason::NotADirectory),
             (home.clone(), ProjectDirOverrideReason::HomeDirectory),
-            // A spelling of home that only canonicalization reveals.
             (
                 tree.path("work/../home/."),
                 ProjectDirOverrideReason::HomeDirectory,
@@ -634,8 +584,6 @@ mod tests {
         let subdirs = ["tables", "queries"];
 
         assert!(create_project_scaffold(dir.clone(), &subdirs).unwrap());
-        // Running again over an existing scaffold must not error, and must
-        // report that nothing new was created.
         assert!(!create_project_scaffold(dir.clone(), &subdirs).unwrap());
 
         assert!(dir.join("tables").join(".gitkeep").is_file());

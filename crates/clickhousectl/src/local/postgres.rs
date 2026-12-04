@@ -1,8 +1,5 @@
-//! Handlers for `clickhousectl local postgres ...` subcommands.
-//!
-//! All Docker work goes through `local::docker`. State is reused from
-//! `local::server` — Postgres entries land in the same metadata directory and
-//! show up alongside ClickHouse in `local status`.
+//! `local postgres` subcommands. Docker calls go through `local::docker`, and
+//! instance state shares `.clickhouse/servers/` metadata with `local::server`.
 
 use crate::error::{Error, PortKind, Result, StartupKind};
 use crate::local::cli::PostgresCommands;
@@ -20,24 +17,17 @@ use std::time::Duration;
 const DEFAULT_PG_PORT: u16 = 5432;
 const DEFAULT_USER: &str = "postgres";
 const DEFAULT_DATABASE: &str = "postgres";
-/// Default image tag when `--version` is not given. Within the supported
-/// range; users can override with any 17/18 tag (`17`, `17.0`, `18-bookworm`, etc).
 pub const DEFAULT_PG_TAG: &str = "18";
 const READINESS_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const READINESS_LOG_LINES: usize = 50;
 const READINESS_LOG_BYTES: usize = 16 * 1024;
 const READINESS_LOG_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Extract the major-version digits from a Postgres image tag. `17-alpine` →
-/// `"17"`, `17.0` → `"17"`, `18-bookworm` → `"18"`. Validation is the caller's
-/// responsibility (`validate_pg_tag`) — this only parses.
 pub(crate) fn pg_major_from_tag(tag: &str) -> String {
     tag.chars().take_while(|c| c.is_ascii_digit()).collect()
 }
 
-/// Accept Postgres image tags in the form `17|18[.<minor>][-<variant>]`.
-/// The variant follows Docker's tag character grammar. Examples that pass:
-/// `17`, `17.0`, `17-alpine`, `18-bookworm`, `18.1-alpine3.20`.
+/// Accept Postgres tags matching `17|18[.<minor>][-<variant>]` (Docker tag grammar).
 pub(crate) fn validate_pg_tag(tag: &str) -> Result<()> {
     let valid = tag.len() <= 128 && tag.is_ascii() && {
         let (version, variant) = match tag.split_once('-') {
@@ -309,7 +299,6 @@ async fn start(
         }
         crate::init::ensure_runtime_gitignore()?;
 
-        // Resume path: an instance for this exact (name, major) already exists.
         if let Some(prior) = prior {
             let cid = prior.container_id.as_deref().unwrap_or("");
             let inspected = if cid.is_empty() {
@@ -344,7 +333,6 @@ async fn start(
             return resume_existing(&docker, prior, wait_timeout, json, metadata_lock).await;
         }
 
-        // Fresh create.
         let host_port = match host_port {
             Some(port) => port,
             None => resolve_port(None)?,
@@ -547,8 +535,6 @@ async fn rollback_failed_fresh_start(
     }
 }
 
-/// Default user-facing name when NAME is omitted: `"default"` if no
-/// postgres "default" is running, otherwise a random adjective-noun.
 fn default_pg_name_locked(metadata_lock: &server::MetadataLock) -> Result<String> {
     default_pg_name_locked_with(metadata_lock, docker::is_container_running_blocking)
 }
@@ -567,8 +553,6 @@ fn default_pg_name_locked_with(
     Ok("default".into())
 }
 
-/// Resolve the image tag for a user-facing name. The caller invokes this both
-/// before Docker image preparation and under the final metadata lock.
 fn resolve_pg_start_version_locked(
     user_name: &str,
     version: Option<&str>,
@@ -602,9 +586,6 @@ fn resolve_pg_start_version_locked(
     }
 }
 
-/// Lock project metadata, recover orphans, and resolve the target under that
-/// lock. A project with neither server state nor an orphan has no target, so
-/// this then creates no `.clickhouse/servers/`.
 fn lock_and_resolve_pg_target(
     user_name: &str,
     version: Option<&str>,
@@ -616,11 +597,8 @@ fn lock_and_resolve_pg_target(
     Ok((target, metadata_lock))
 }
 
-/// Lock project metadata, pick the instance name by the shared rule
-/// ([`super::select_server`], #1064), then its major version with `--version`
-/// as [`resolve_pg_target_locked`] does. `Ok(None)` means NAME was omitted and
-/// this project has no Postgres instances. `usage` is the command with a
-/// `<name>` placeholder, suggested when several names leave it ambiguous.
+/// Resolve the target Postgres instance under the metadata lock.
+/// Returns `Ok(None)` when `explicit` is `None` and the project has no Postgres instances.
 fn lock_and_select_pg_target(
     explicit: Option<String>,
     version: Option<&str>,
@@ -653,7 +631,6 @@ fn lock_and_select_pg_target(
     }))
 }
 
-/// The instance a command acts on, and how its name was chosen.
 struct PgSelection {
     /// The user-facing name, without the `-pg<major>` suffix.
     name: String,
@@ -662,8 +639,6 @@ struct PgSelection {
     metadata_lock: server::MetadataLock,
 }
 
-/// [`lock_and_select_pg_target`] for commands that need an instance: with
-/// none, `default` is reported missing, as for an explicit name.
 fn lock_and_require_pg_target(
     explicit: Option<String>,
     version: Option<&str>,
@@ -673,7 +648,6 @@ fn lock_and_require_pg_target(
         .ok_or_else(|| missing_pg_target("default", version))
 }
 
-/// The error for a `[NAME] [--version <V>]` selection that matches nothing.
 fn missing_pg_target(user_name: &str, version: Option<&str>) -> Error {
     match version {
         Some(v) => match validate_pg_tag(v) {
@@ -686,9 +660,6 @@ fn missing_pg_target(user_name: &str, version: Option<&str>) -> Error {
     }
 }
 
-/// Resolve `[NAME] [--version <V>]` to a single Postgres instance on disk.
-/// If `version` is given, target the (X, major(V)) pair directly. Otherwise:
-/// 0 instances → ServerNotFound; 1 → use it; >1 → ask for `--version`.
 fn resolve_pg_target_locked(
     user_name: &str,
     version: Option<&str>,
@@ -717,9 +688,8 @@ fn resolve_pg_target_locked(
     }
 }
 
-/// Resume an existing stopped Postgres container. Reads credentials from the
-/// container's persisted env (the source of truth — PGDATA was initialized
-/// for them) and refreshes the metadata.
+/// Resume a stopped Postgres container, reading credentials from its persisted
+/// env (which PGDATA was initialized with).
 async fn resume_existing(
     docker: &bollard::Docker,
     prior: ServerInfo,
@@ -730,9 +700,8 @@ async fn resume_existing(
     let container_id = prior.container_id.clone().expect("checked by caller");
     let display_name = user_name_from_key(&prior.name).to_string();
 
-    // The container keeps the host port it was created with. Starting it
-    // while another process holds that port either fails opaquely or starts
-    // it unpublished, so check first and confirm the binding after (#1227).
+    // A stopped container keeps its original host port; starting it while
+    // another process holds that port fails opaquely or leaves it unpublished.
     ensure_resume_port_free(&display_name, prior.tcp_port)?;
     docker::start_existing(docker, &container_id).await?;
     if let Err(primary) =
@@ -775,8 +744,6 @@ async fn resume_existing(
     Ok(())
 }
 
-/// A stopped container cannot move to another host port, so a resume whose
-/// stored port is taken fails instead of starting unpublished (#1227).
 fn ensure_resume_port_free(name: &str, port: u16) -> Result<()> {
     if server::is_port_available(port) {
         Ok(())
@@ -788,7 +755,6 @@ fn ensure_resume_port_free(name: &str, port: u16) -> Result<()> {
     }
 }
 
-/// Confirm Docker published `port` for a container it just started (#1227).
 async fn ensure_port_published(
     docker: &bollard::Docker,
     container_id: &str,
@@ -808,8 +774,6 @@ async fn ensure_port_published(
     }
 }
 
-/// Stop a resumed container after a later resume step failed, keeping the
-/// step's error as the primary one.
 async fn stop_failed_resume(
     docker: &bollard::Docker,
     container_id: &str,
@@ -827,8 +791,7 @@ async fn stop_failed_resume(
     }
 }
 
-/// Extract the user-facing name from a disk key. `dev-pg16` → `dev`;
-/// anything that doesn't match the suffix shape passes through unchanged.
+/// Strip a `-pg<digits>` suffix from a disk key, passing other strings through unchanged.
 pub(crate) fn user_name_from_key(key: &str) -> &str {
     if let Some(idx) = key.rfind("-pg") {
         let suffix = &key[idx + 3..];
@@ -1109,8 +1072,7 @@ fn resolve_port(explicit: Option<u16>) -> Result<u16> {
 }
 
 fn generate_password() -> String {
-    // 24 alphanumeric chars. Stored only in the container env, from which
-    // other processes (and `dotenv`) recover the value.
+    // Stored only in the container env, where other commands (e.g. `dotenv`) read it.
     Alphanumeric.sample_string(&mut rand::rng(), 24)
 }
 
@@ -1122,7 +1084,6 @@ async fn stop(name: Option<String>, version: Option<&str>, json: bool) -> Result
         ..
     }) = lock_and_select_pg_target(name, version, "clickhousectl local postgres stop <name>")?
     else {
-        // As for ClickHouse: with no instance there is nothing to stop.
         let project = crate::init::project_root()?;
         let project_state_missing = !project.is_marked();
         let out = output::ServerStopNoopOutput {
@@ -1140,8 +1101,6 @@ async fn stop(name: Option<String>, version: Option<&str>, json: bool) -> Result
         output::print_output(&out, json);
         return Ok(());
     };
-    // `stop` is idempotent, as for ClickHouse: an instance that exists but
-    // is not running is already in the desired end state.
     let already_stopped = !server::is_server_running_locked(&target.name, &metadata_lock)?;
     if !already_stopped {
         if !json {
@@ -1202,11 +1161,7 @@ fn remove(name: &str, version: Option<&str>, json: bool) -> Result<()> {
         let _ = docker::stop_and_remove_blocking(cid);
     }
 
-    // Postgres data dir lives at .clickhouse/servers/<key>/data/. Remove the
-    // <key>/ wrapper so the (name, version) pair leaves no on-disk state.
-    // On Linux the bind-mounted PGDATA contains files owned by uid 999, so
-    // a plain rm fails — `remove_host_dir_blocking` falls back to a
-    // privileged container in that case.
+    // Remove the `<key>/` wrapper around `data/` so no on-disk state remains.
     let pg_dir = server::servers_dir_join(&key)?;
     docker::remove_host_dir_blocking(&pg_dir)?;
     server::try_remove_server_info_locked(&key, &metadata_lock)?;
@@ -1229,12 +1184,8 @@ async fn client(
     extra_args: Vec<String>,
 ) -> Result<()> {
     if host.is_some() || port.is_some() {
-        // Direct connect — no server lookup; require host psql. Probing before
-        // the handoff (the same probe the managed path already uses to choose
-        // between host psql and `docker exec`) keeps a missing `psql` an
-        // ordinary error event instead of a censored `exec_attempt` (#471).
-        // `PostgresUsage`, not `Postgres`: this text is composed here, so it
-        // renders verbatim in `--json` and the repair hint reaches agents.
+        // Probe before `exec` so a missing `psql` returns a structured error
+        // (`PostgresUsage` renders verbatim in `--json`) instead of failing post-handoff.
         if !host_has_psql() {
             return Err(Error::PostgresUsage(
                 "could not execute psql: not found on PATH (install the PostgreSQL client tools)"
@@ -1277,7 +1228,6 @@ async fn client(
         .ok_or_else(|| Error::DockerError("missing container_id".into()))?;
     let (user, password, database) = read_pg_env(&docker, container_id).await;
 
-    // Prefer host psql; fall back to docker exec.
     if host_has_psql() {
         return exec_host_psql(
             "127.0.0.1",
@@ -1299,8 +1249,7 @@ async fn client(
         psql_args.push("-c".into());
         psql_args.push(q);
     }
-    // Host paths do not exist inside the container. Stream the selected file
-    // through psql's explicit stdin file argument, after any -c command.
+    // Host paths do not exist inside the container; stream `--file` via stdin (`-f -`).
     let input: Option<Box<dyn std::io::Read + Send>> = match queries_file {
         Some(file) => {
             let reader: Box<dyn std::io::Read + Send> = if file == "-" {
@@ -1327,16 +1276,12 @@ async fn client(
     psql_args.extend(extra_args);
 
     if !interactive {
-        // Non-interactive: no TTY, no raw mode, output goes to stdout/stderr
-        // so the caller can pipe / capture / redirect.
         docker::exec_psql_one_shot(&docker, container_id, &psql_args, input).await
     } else {
         docker::exec_psql_in_container(&docker, container_id, &psql_args).await
     }
 }
 
-/// Read POSTGRES_USER/PASSWORD/DB from the container's effective env so we
-/// don't lose track of user-provided values across recoveries.
 async fn read_pg_env(docker: &bollard::Docker, id: &str) -> (String, String, String) {
     let inspect = docker.inspect_container(id, None).await.ok();
     let env: Vec<String> = inspect
@@ -1406,13 +1351,8 @@ fn exec_host_psql(
         cmd.args(ON_ERROR_STOP);
     }
     cmd.args(&extra_args);
-    // `exec()` replaces the process image on success, so `main`'s telemetry
-    // tail never runs for this invocation; record the censored handoff attempt
-    // now (#320, #471). Both callers probe for `psql` first, so only a race
-    // (or a `PATH` entry that is not launchable) can fail below this line;
-    // `psql` itself then inherits this process's stdio, process group, session
-    // and controlling TTY unchanged, which is why the handoff stays an
-    // `exec()`.
+    // `exec()` replaces the process image (preserving TTY/process group for `psql`),
+    // so flush telemetry/debug logs here since `main`'s tail will not run on success.
     #[cfg(feature = "telemetry")]
     crate::telemetry::finalize_before_exec();
     #[cfg(feature = "debug-log")]
@@ -1437,7 +1377,6 @@ fn dotenv(name: Option<&str>, version: Option<&str>, use_local: bool, json: bool
     }
     drop(metadata_lock);
 
-    // Read user/password/db from the container env so we always emit accurate creds.
     let (user, password, database) = docker::block_on(read_pg_env_for_dotenv(
         info.container_id.as_deref().unwrap_or_default(),
     ));
@@ -1730,7 +1669,6 @@ mod tests {
         );
         let error = error.to_string();
         assert!(error.contains(&READINESS_LOG_LINES.to_string()), "{error}");
-        // The container's own log text is carried through.
         assert!(error.contains("FATAL: database system is not ready"));
     }
 
@@ -1755,8 +1693,6 @@ mod tests {
         )
         .await;
 
-        // Each fallback names the command that fetches the logs, and the
-        // stall is told apart from an empty or failed read.
         for fallback in [&logs, &empty, &failed] {
             assert!(
                 fallback.contains("`docker logs test-container`"),

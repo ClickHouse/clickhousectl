@@ -4,22 +4,8 @@ use clickhouse_cloud_api::models::*;
 use common::support::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Org-scoped live integration suite.
-///
-/// Single `#[tokio::test]` lifecycle that exercises org-level endpoints
-/// (members, invitations, custom roles, activity, prometheus, private
-/// endpoint config, openapi keys) without provisioning a ClickHouse or
-/// Postgres service. The shape mirrors `integration_test.rs` and
-/// `integration_postgres_test.rs`:
-///
-/// - `TestContext::from_env()` builds the shared run config.
-/// - `FailureRecorder` accumulates non-blocking failures so one CI run
-///   reports every broken endpoint, not just the first.
-/// - `CleanupRegistry` records every created resource so teardown runs
-///   even if the test body panics.
-///
-/// Test phases land in issues #153 through #157 — this file currently
-/// holds only the lifecycle scaffold and an org access sanity check.
+/// Org-scoped live integration suite (members, invitations, roles, activity,
+/// observability, BYOC read-only checks, and OpenAPI keys) without provisioning a service.
 #[tokio::test]
 #[ignore = "requires live ClickHouse Cloud credentials and a secondary user fixture"]
 async fn cloud_org_lifecycle() -> TestResult<()> {
@@ -30,13 +16,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
     let test_result = async {
         log_run_header("cloud_org_lifecycle", &ctx);
         let mut failures = FailureRecorder::default();
-
-        // ── Org Access ──────────────────────────────────────────────
-        //
-        // Confirm the API key can reach the configured org before any
-        // downstream phase tries to mutate org-scoped resources. Phase
-        // bodies for members, invitations, roles, activity, prometheus
-        // and private endpoint config are added in #153–#157.
 
         log_phase("Org Access");
         let org = failures
@@ -52,17 +31,11 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             .await?
             .expect("blocking steps always return a value");
         assert_eq!(field_string(org.id), ctx.org_id);
-        // BYOC infrastructure is a pre-existing org fixture, never provisioned
-        // here; the BYOC read steps below skip when the org has none.
+        // BYOC infrastructure is a pre-existing org fixture; read steps skip if absent.
         let byoc_infrastructure_id = org
             .byoc_config
             .as_deref()
             .and_then(|configs| configs.iter().find_map(|config| config.id.clone()));
-
-        // ── Whoami ──────────────────────────────────────────────────
-        //
-        // The suite authenticates with an organization API key, so the
-        // caller must resolve to the key identity owned by this org.
 
         log_phase("Whoami");
         let whoami = failures
@@ -85,8 +58,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 "whoami API key identity carried no keyId"
             );
         }
-
-        // ── Notification Types ──────────────────────────────────────
 
         log_phase("Notification Types");
         failures
@@ -116,7 +87,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // This read-only step permits an empty notification history.
         failures
             .run(&ctx, StepKind::NonBlocking, "list notifications", || {
                 let client = client.clone();
@@ -140,11 +110,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // ── Public Previews ─────────────────────────────────────────
-        //
-        // Read-only: toggling a preview changes org-wide behaviour, so
-        // `organization_public_preview_patch` is covered offline only.
-
+        // Read-only: toggling a public preview mutates org-wide behavior.
         log_phase("Public Previews");
         failures
             .run(&ctx, StepKind::NonBlocking, "list organization previews", || {
@@ -165,17 +131,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // ── Members ─────────────────────────────────────────────────
-        //
-        // Cover `member_get_list`, `member_get`, and `member_update`
-        // against the configured secondary user. The pre-test role is
-        // captured and registered with the cleanup registry *before*
-        // any mutating call, so teardown restores the original role
-        // even if the assertions below blow up.
-        //
-        // `member_delete` is deliberately out of scope (would kick the
-        // test fixture from the org) per #151.
-
+        // `member_delete` is intentionally omitted so the secondary user fixture stays in the org.
         log_phase("Members");
         let secondary_user_id = ctx.secondary_user_id()?.to_string();
 
@@ -199,10 +155,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 secondary_present,
                 "member list did not include configured secondary user"
             );
-            // The list must surface at least two distinct users — the API
-            // key's owner plus the secondary fixture. We don't pin the
-            // exact primary id (varies per fixture), just that the list
-            // is wider than the secondary user alone.
             let distinct_users = members
                 .iter()
                 .filter_map(|m| m.user_id.as_deref())
@@ -226,10 +178,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // Read-only: the suite authenticates as an API key, which has no
-        // member of its own, and the secondary user's settings are not
-        // ours to change. `member_notification_settings_update` is covered
-        // offline only.
+        // Read-only: the API key has no member of its own and we don't mutate the secondary user's settings.
         failures
             .run(
                 &ctx,
@@ -279,16 +228,8 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 "secondary member email was absent or empty"
             );
 
-            // Custom Roles round-trip. Orgs that have migrated to Custom
-            // Roles reject the legacy `role` enum on PATCH ("Organization
-            // has migrated to Custom Roles. Use 'assignedRoleIds' instead
-            // of 'role'."), so the round-trip swaps the secondary user's
-            // assignedRoleIds and restores the original set.
-            //
-            // The teardown task is registered before the mutating call so
-            // a panic between here and the next assertion can't leave the
-            // fixture with the wrong assignments.
-
+            // Orgs migrated to Custom Roles reject the legacy `role` enum on PATCH;
+            // round-trip `assignedRoleIds` instead.
             let original_role_ids: Vec<String> = secondary_member
                 .assigned_roles
                 .iter()
@@ -336,12 +277,8 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                         original_role_ids, target_role_ids, original_role_ids,
                     );
 
-                    // The PATCH response body can echo the *pre-change*
-                    // state (the API treats the update as eventually
-                    // consistent), so we don't assert on its body — we
-                    // only require it to return a result. The subsequent
-                    // GET poll is the source of truth for whether the
-                    // update propagated.
+                    // PATCH can echo pre-change state due to eventual consistency;
+                    // poll GET below to verify propagation.
                     let target_for_patch = target_role_ids.clone();
                     failures
                         .run(
@@ -386,9 +323,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                                     target_for_get.into_iter().collect();
                                 let interval = ctx.poll_interval;
                                 async move {
-                                    // Poll for propagation. The PATCH is
-                                    // accepted immediately but the GET
-                                    // endpoint may lag by a few seconds.
                                     poll_until(
                                         "member assignedRoleIds reflects flip",
                                         std::time::Duration::from_secs(30),
@@ -426,12 +360,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                         )
                         .await?;
 
-                    // Eager restore (best-effort). The cleanup registry
-                    // still owns the safety net; this just keeps the org
-                    // clean if the remaining test body needs to read the
-                    // original assignments. Same eventual-consistency
-                    // caveat applies — assert via poll, not the PATCH
-                    // response.
                     let original_for_restore = original_role_ids.clone();
                     failures
                         .run(
@@ -496,8 +424,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                             },
                         )
                         .await?;
-                    // Eager restore succeeded — drop the registry entry so
-                    // cleanup doesn't issue a redundant PATCH at teardown.
                     cleanup.unregister_member_role_restore(&secondary_user_id);
                 } else {
                     eprintln!(
@@ -509,19 +435,8 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             }
         }
 
-        // ── Invitations ─────────────────────────────────────────────
-        //
-        // Cover the full invitation CRUD against a synthetic recipient.
-        // We address invitations to
-        // `alasdair.brown+clickhousectl_{run_id}@clickhouse.com` — Gmail
-        // catch-all aliasing means the message lands in a real inbox
-        // but is never acted on, and the run-id keeps two CI runs from
-        // colliding. The invitation is cancelled (deleted) before the
-        // recipient could realistically accept; the cleanup registry
-        // is the safety net if the test body fails before cancellation.
-        //
-        // Invitation accept is UI-only and out of scope per #151.
-
+        // Uses a catch-all alias keyed by `run_id` so concurrent CI runs don't collide.
+        // Invitation acceptance is UI-only and not exercised here.
         log_phase("Invitations");
         let invitation_email = format!(
             "alasdair.brown+clickhousectl_{}@clickhouse.com",
@@ -649,17 +564,9 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 )
                 .await?;
             if delete_result.is_some() {
-                // Successful eager cancel — drop the registry entry so
-                // teardown doesn't issue a redundant 404.
                 cleanup.unregister_invitation(&invitation_id);
             }
         }
-
-        // ── Org Observability ───────────────────────────────────────
-        //
-        // Read-only checks against org-scoped endpoints that don't
-        // require any fixture beyond the org itself. Both steps are
-        // NonBlocking — they exist purely to detect live API drift.
 
         log_phase("Org Observability");
 
@@ -668,13 +575,8 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 let client = client.clone();
                 let org_id = ctx.org_id.clone();
                 async move {
-                    // The org-level prometheus exporter returns empty
-                    // output when no service in the org is emitting metrics
-                    // at request time. This suite deliberately does not
-                    // provision a service, so empty output is a valid
-                    // response — coverage here is that the call succeeds.
-                    // The service-level prometheus endpoint is covered with
-                    // a non-empty assertion in integration_test.rs.
+                    // Org prometheus returns empty when no service is emitting metrics;
+                    // this suite provisions no service, so a successful call (even empty) is valid.
                     let _metrics = client.organization_prometheus_get(&org_id, None).await?;
                     Ok(())
                 }
@@ -692,16 +594,8 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                     let cloud_provider = ctx.provider.clone();
                     let region_id = ctx.region.clone();
                     async move {
-                        // Deprecated endpoint. The API requires an existing
-                        // instance in the requested provider+region before
-                        // it returns a config, but this suite is
-                        // deliberately service-less. Treat the
-                        // "no created instances" 400 as the expected
-                        // response: it still proves auth, routing and the
-                        // 400 deserialization path. Any other response
-                        // (including a 200) is fine too — the integration
-                        // service suite covers the populated path with a
-                        // real instance.
+                        // Deprecated endpoint: requires an existing instance in the provider+region,
+                        // so a "no created instances" 400 is valid in this service-less suite.
                         #[allow(deprecated)]
                         let result = client
                             .organization_private_endpoint_config_get_list(
@@ -726,12 +620,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 },
             )
             .await?;
-
-        // ── BYOC Infrastructure ─────────────────────────────────────
-        //
-        // Read-only checks against the org's first BYOC infrastructure.
-        // Skipped when the org has no BYOC infrastructure, which is the
-        // usual case for the CI org.
 
         log_phase("BYOC Infrastructure");
         match byoc_infrastructure_id {
@@ -759,9 +647,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                                         resp.result.ok_or("private endpoint config returned no result")?;
                                         Ok(())
                                     }
-                                    // Infrastructure without private link has no
-                                    // endpoint service; a 400 still proves routing,
-                                    // auth and error decoding.
+                                    // 400 is expected when private link isn't enabled on the BYOC infrastructure.
                                     Err(clickhouse_cloud_api::Error::Api { status: 400, message }) => {
                                         eprintln!(
                                             "  expected 400 (private link not enabled?): {message}"
@@ -790,8 +676,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                     })
                     .await?;
 
-                // Read-only: changing who may access customer
-                // infrastructure is never done from a test.
+                // Read-only: never mutate customer-authorized BYOC access in tests.
                 failures
                     .run(
                         &ctx,
@@ -823,24 +708,11 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             }
         }
 
-        // ── Custom Roles CRUD ───────────────────────────────────────
-        //
-        // Exercise the custom org role lifecycle without touching the
-        // secondary user fixture: create a synthetic role whose name
-        // embeds `ctx.run_id` so concurrent CI runs don't collide,
-        // register it for teardown immediately, then verify it appears
-        // in list/get, patch a benign field, and finally delete it.
-        // Every step is NonBlocking — no later phase depends on the
-        // role existing.
-
         log_phase("Custom Roles CRUD");
 
         let role_name = format!("clickhousectl-it-role-{}", ctx.run_id);
-        // Permissions on a single policy must share a resource scope; the
-        // API rejects mixed-scope policies ("All permissions in a policy
-        // must target the same resource scope"). The create step uses one
-        // org-scoped policy; the patch step extends to a second
-        // service-scoped policy, exercising the multi-policy code path.
+        // Each RBAC policy must target a single resource scope; create uses an
+        // org-scoped policy and PATCH adds a separate service-scoped policy.
         let initial_org_permissions = vec!["control-plane:organization:view".to_string()];
         let patched_service_permissions = vec!["control-plane:service:view".to_string()];
         let all_patched_permissions: Vec<String> = initial_org_permissions
@@ -849,8 +721,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             .cloned()
             .collect();
 
-        // List roles before creation so we can sanity-check that the
-        // created role is genuinely new (id absent from the pre-state).
         let pre_role_ids = failures
             .run(
                 &ctx,
@@ -875,10 +745,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 let role_name = role_name.clone();
                 let permissions = initial_org_permissions.clone();
                 async move {
-                    // Org-scoped resources must reference the literal org
-                    // id; the API rejects `organization/*` ("Organization *
-                    // must match the role's organization") even though
-                    // `instance/*` is a valid wildcard form.
+                    // Org-scoped policies require the literal `organization/{org_id}`; `organization/*` is rejected.
                     let resource = format!("organization/{org_id}");
                     let body = RoleCreateRequest {
                         name: role_name.clone(),
@@ -906,8 +773,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // Register for cleanup before any further mutation so a failure
-        // mid-phase still reclaims the resource via teardown.
         let role_id = if let Some(role) = created_role.as_ref() {
             let role_id = require_field(role.id.clone(), "id")?;
             cleanup.register_role(role_id.clone());
@@ -1013,12 +878,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // Patch the role: extend the permissions to a second policy
-            // with a different resource scope. PATCH replaces the full
-            // policy set, so we send name + actors unchanged plus two
-            // policies — one org-scoped (kept from create) and one
-            // service-scoped (new). Mixing scopes inside a single policy
-            // is rejected by the API.
+            // PATCH replaces the full policy set, so resend the org policy alongside the new service policy.
             let role_id_clone = role_id.clone();
             let role_name_clone = role_name.clone();
             let org_perms_clone = initial_org_permissions.clone();
@@ -1064,9 +924,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // Verify the patch via GET — the API may return the new
-            // permissions in the PATCH response, but a follow-up GET is
-            // what real callers will observe.
             let role_id_clone = role_id.clone();
             let expected_all_clone = all_patched_permissions.clone();
             failures
@@ -1105,9 +962,7 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // The API contract says every RoleUpdateRequest field is
-            // optional. Exercise a name-only PATCH and prove omitted actors
-            // and policies are preserved rather than replaced with defaults.
+            // Verify a name-only PATCH preserves omitted `actors` and `policies`.
             let role_id_clone = role_id.clone();
             let renamed_role_name = format!("{role_name}-renamed");
             failures
@@ -1166,9 +1021,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // Delete the role and confirm via GET → 404. Unregister
-            // cleanup on success; leave the registration in place on
-            // failure so teardown can still try.
             let role_id_clone = role_id.clone();
             let delete_ok = failures
                 .run(&ctx, StepKind::NonBlocking, "delete custom role", || {
@@ -1217,32 +1069,11 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             }
         }
 
-        // ── Activity Log ────────────────────────────────────────────
-        //
-        // Exercises `activity_get_list` and `activity_get`.
-        //
-        // Dependency note: per issue #151, this phase is intended to run
-        // *after* the Custom Roles phase (#154) so there is a known recent
-        // event (role create + delete) attributable to this test run.
-        // Until #154 lands, the phase still runs but degrades to "any
-        // entry within the test window" — see the polling check below.
-        // When #154 is added, its phase block should be inserted directly
-        // above this one to preserve the ordering.
-        //
-        // Activity log writes are eventually consistent. We poll
-        // `activity_get_list` for up to ~30s for an entry whose
-        // `created_at` falls within the current test window. On miss the
-        // step records a NonBlocking FailureRecorder entry rather than
-        // failing the run — other org activity may not always be
-        // present in short windows on a quiet org.
-
+        // Runs after Custom Roles so recent role mutations exist in the org. Activity
+        // writes are eventually consistent, so poll up to 30s within the test window.
         log_phase("Activity Log");
 
-        // Capture the test window start before the first list call so any
-        // role create/delete events from #154 (or other concurrent org
-        // activity) recorded above are eligible. Subtract a small slack
-        // window to absorb minor clock skew between the test host and the
-        // control plane.
+        // 10-minute slack absorbs clock skew and includes the preceding phases' events.
         let window_start_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -1260,10 +1091,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                     let client = client.clone();
                     let org_id = ctx.org_id.clone();
                     async move {
-                        // Poll with a Some/None pattern via poll_until; on
-                        // timeout we map the polling error into a clean
-                        // NonBlocking failure message so the FailureRecorder
-                        // summary is readable.
                         match poll_until(
                             "activity entry within test window",
                             activity_poll_budget,
@@ -1346,14 +1173,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 .await?;
         }
 
-        // ── OpenAPI Key Lifecycle ────────────────────────────────────
-        //
-        // Covers `openapi_key_create`, `openapi_key_get`,
-        // `openapi_key_get_list`, `openapi_key_update`, and
-        // `openapi_key_delete` against the live API. This key is
-        // independent of the service-suite key in `integration_test.rs`
-        // so failures in one suite cannot poison the other.
-
         log_phase("OpenAPI Key Lifecycle");
 
         let key_name = format!("clickhousectl-org-it-{}", ctx.run_id);
@@ -1402,7 +1221,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             let api_key_uuid = field_string(created_key.key.and_then(|key| key.id));
             cleanup.register_api_key(api_key_uuid.clone());
 
-            // openapi_key_get — assert fields match what create returned.
             let api_key_uuid_for_get = api_key_uuid.clone();
             let expected_name = key_name.clone();
             failures
@@ -1442,7 +1260,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 })
                 .await?;
 
-            // openapi_key_get_list — assert the new key appears.
             let api_key_uuid_for_list = api_key_uuid.clone();
             failures
                 .run(&ctx, StepKind::NonBlocking, "openapi_key_get_list", || {
@@ -1463,8 +1280,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 })
                 .await?;
 
-            // openapi_key_update — round-trip state enabled -> disabled,
-            // verify via GET, then restore to enabled and re-verify.
             let api_key_uuid_for_update = api_key_uuid.clone();
             failures
                 .run(
@@ -1494,7 +1309,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                                 .into());
                             }
 
-                            // Verify the disabled state via a fresh GET.
                             let resp = client.openapi_key_get(&org_id, &api_key_uuid).await?;
                             let key = resp
                                 .result
@@ -1507,7 +1321,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                                 .into());
                             }
 
-                            // Restore to enabled so the round-trip is symmetric.
                             let enable_req = ApiKeyPatchRequest {
                                 state: Some(ApiKeyPatchRequestState::Enabled),
                                 ..ApiKeyPatchRequest::default()
@@ -1567,10 +1380,6 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                 })
                 .await?;
 
-            // openapi_key_delete — end of phase. On success, drop it from
-            // the cleanup registry; if delete fails (or never runs because
-            // an earlier blocking step bailed) the registry teardown will
-            // mop up with a 404-tolerant best-effort delete.
             let api_key_uuid_for_delete = api_key_uuid.clone();
             let deleted = failures
                 .run(&ctx, StepKind::NonBlocking, "openapi_key_delete", || {

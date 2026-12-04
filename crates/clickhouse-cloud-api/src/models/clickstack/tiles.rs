@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 
 /// `ClickStackBarChartConfig` - one of multiple variants.
 ///
-/// Dispatched on the `configType` field (absent or non-string dispatches to the
-/// builder variant, unless the payload carries a raw-SQL- or PromQL-only key); see the
-/// `discriminated_union!` invocation below for the wire values.
+/// Dispatched on the `configType` field (`"sql"`, `"promql"`; absent or
+/// non-string dispatches to the builder variant, unless the payload carries a
+/// raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackBarChartConfig {
@@ -103,9 +103,9 @@ impl std::fmt::Display for ClickStackBarChartConfigResponse {
 
 /// `ClickStackCategoricalBarChartConfig` - one of multiple variants.
 ///
-/// Dispatched on the `configType` field (absent or non-string dispatches to the
-/// builder variant, unless the payload carries a raw-SQL- or PromQL-only key); see the
-/// `discriminated_union!` invocation below for the wire values.
+/// Dispatched on the `configType` field (`"sql"`, `"promql"`; absent or
+/// non-string dispatches to the builder variant, unless the payload carries a
+/// raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackCategoricalBarChartConfig {
@@ -202,8 +202,8 @@ impl std::fmt::Display for ClickStackCategoricalBarChartConfigResponse {
 
 /// `ClickStackDashboardChartSeries` - one of multiple variants.
 ///
-/// Dispatched on the `type` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `type` field (`"time"`, `"table"`, `"number"`,
+/// `"search"`, `"markdown"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackDashboardChartSeries {
@@ -244,8 +244,7 @@ impl std::fmt::Display for ClickStackDashboardChartSeries {
 
 /// `ClickStackHeatmapChartConfig` - one of multiple variants.
 ///
-/// Dispatched on two keys, so its `Deserialize` is hand-written by
-/// `heatmap_chart_config_union!` below rather than `discriminated_union!`:
+/// Dispatched on `configType` and `heatmapMode`:
 ///
 /// * `configType: "promql"` selects the PromQL variant, whatever its
 ///   `heatmapMode`, because the PromQL variant shares the builder variants'
@@ -272,12 +271,6 @@ pub enum ClickStackHeatmapChartConfig {
     Unknown(serde_json::Value),
 }
 
-/// Generates the two-key `Deserialize` impl shared by
-/// [`ClickStackHeatmapChartConfig`] and [`ClickStackHeatmapChartConfigResponse`].
-///
-/// Like `discriminated_union!`, it reads the raw JSON rather than trying each
-/// variant's shape, and a payload that does not fit the variant its keys select
-/// lands in `Unknown` with the raw JSON intact.
 macro_rules! heatmap_chart_config_union {
     ($enum:ident) => {
         impl<'de> Deserialize<'de> for $enum {
@@ -381,9 +374,9 @@ impl std::fmt::Display for ClickStackHeatmapChartConfigResponse {
 
 /// `ClickStackLineChartConfig` - one of multiple variants.
 ///
-/// Dispatched on the `configType` field (absent or non-string dispatches to the
-/// builder variant, unless the payload carries a raw-SQL- or PromQL-only key); see the
-/// `discriminated_union!` invocation below for the wire values.
+/// Dispatched on the `configType` field (`"sql"`, `"promql"`; absent or
+/// non-string dispatches to the builder variant, unless the payload carries a
+/// raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackLineChartConfig {
@@ -480,9 +473,9 @@ impl std::fmt::Display for ClickStackLineChartConfigResponse {
 
 /// `ClickStackNumberChartConfig` - one of multiple variants.
 ///
-/// Dispatched on the `configType` field (absent or non-string dispatches to the
-/// builder variant, unless the payload carries a raw-SQL- or PromQL-only key); see the
-/// `discriminated_union!` invocation below for the wire values.
+/// Dispatched on the `configType` field (`"sql"`, `"promql"`; absent or
+/// non-string dispatches to the builder variant, unless the payload carries a
+/// raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackNumberChartConfig {
@@ -579,8 +572,7 @@ impl std::fmt::Display for ClickStackNumberChartConfigResponse {
 
 /// `ClickStackOnClick` - one of multiple variants.
 ///
-/// Dispatched on the `type` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `type` field (`"search"`, `"dashboard"`, `"external"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackOnClick {
@@ -669,8 +661,7 @@ impl std::fmt::Display for ClickStackOnClickResponse {
 
 /// `ClickStackOnClickTarget` - one of multiple variants.
 ///
-/// Dispatched on the `mode` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `mode` field (`"id"`, `"template"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackOnClickTarget {
@@ -761,9 +752,9 @@ impl std::fmt::Display for ClickStackOnClickTargetResponse {
 
 /// `ClickStackPieChartConfig` - one of multiple variants.
 ///
-/// Dispatched on the `configType` field (absent or non-string dispatches to the
-/// builder variant, unless the payload carries a raw-SQL- or PromQL-only key); see the
-/// `discriminated_union!` invocation below for the wire values.
+/// Dispatched on the `configType` field (`"sql"`, `"promql"`; absent or
+/// non-string dispatches to the builder variant, unless the payload carries a
+/// raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackPieChartConfig {
@@ -852,9 +843,9 @@ impl std::fmt::Display for ClickStackPieChartConfigResponse {
 
 /// `ClickStackStackedLineChartConfig` - one of multiple variants.
 ///
-/// Dispatched on the `configType` field (absent or non-string dispatches to the
-/// builder variant, unless the payload carries a raw-SQL- or PromQL-only key); see the
-/// `discriminated_union!` invocation below for the wire values.
+/// Dispatched on the `configType` field (`"sql"`, `"promql"`; absent or
+/// non-string dispatches to the builder variant, unless the payload carries a
+/// raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackStackedLineChartConfig {
@@ -950,9 +941,9 @@ impl std::fmt::Display for ClickStackStackedLineChartConfigResponse {
 
 /// `ClickStackTableChartConfig` - one of multiple variants.
 ///
-/// Dispatched on the `configType` field (absent or non-string dispatches to the
-/// builder variant, unless the payload carries a raw-SQL- or PromQL-only key); see the
-/// `discriminated_union!` invocation below for the wire values.
+/// Dispatched on the `configType` field (`"sql"`, `"promql"`; absent or
+/// non-string dispatches to the builder variant, unless the payload carries a
+/// raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackTableChartConfig {
@@ -1049,8 +1040,9 @@ impl std::fmt::Display for ClickStackTableChartConfigResponse {
 
 /// `ClickStackTileConfig` - one of multiple variants.
 ///
-/// Dispatched on the `displayType` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `displayType` field (`"line"`, `"stacked_bar"`,
+/// `"stacked_line"`, `"bar"`, `"table"`, `"number"`, `"pie"`, `"heatmap"`,
+/// `"search"`, `"event_patterns"`, `"markdown"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackTileConfig {

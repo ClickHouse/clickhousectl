@@ -15,8 +15,6 @@ pub(in crate::cloud::clickpipes) const PUBSUB_FORMATS: &[&str] =
     &["JSONEachRow", "Avro", "Protobuf"];
 pub(in crate::cloud::clickpipes) const PUBSUB_SEEK_TYPES: &[&str] =
     &["latest", "earliest", "timestamp"];
-/// `maxLength` of the Pub/Sub subscription filter in the spec, so an over-long
-/// CEL expression is a usage error instead of a rejected request.
 const PUBSUB_FILTER_MAX_LENGTH: usize = 256;
 
 fn parse_pubsub_authentication(value: &str) -> CloudResult<GcpAuthentication> {
@@ -145,10 +143,7 @@ pub struct PubSubCreateArgs {
     pub destination: StreamingDestinationArgs,
 }
 
-/// Validate a Pub/Sub subscription filter against the spec's 256-character
-/// limit, so an over-long CEL expression is a clap usage error instead of a
-/// request the API rejects. The message reports the length only, never the
-/// expression, which can name topic attributes.
+/// Report only the length on overflow so the CEL filter expression is never echoed.
 fn parse_pubsub_filter(value: &str) -> Result<String, String> {
     let length = value.chars().count();
     if length > PUBSUB_FILTER_MAX_LENGTH {
@@ -159,9 +154,6 @@ fn parse_pubsub_filter(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// Parse `--seek-timestamp` into the library's UTC timestamp. clap already
-/// validates the format with `parse_datetime`, so this keeps the builder total
-/// rather than being a second gate the user can hit.
 fn parse_pubsub_seek_timestamp(value: &str) -> CloudResult<jiff::Timestamp> {
     crate::cloud::shared::parse_rfc3339(value).map_err(|error| {
             CloudError::usage(format!(
@@ -170,10 +162,6 @@ fn parse_pubsub_seek_timestamp(value: &str) -> CloudResult<jiff::Timestamp> {
         })
 }
 
-/// Check the Pub/Sub seek and authentication rules clap cannot express. No
-/// I/O, so it runs before credentials or network access, and again in the
-/// builder. Returns the seek type and, for `SERVICE_ACCOUNT`, the key file
-/// path; `None` means workload identity.
 pub(in crate::cloud::clickpipes) fn validate_pubsub_source_args(
     args: &PubSubSourceFields,
 ) -> CloudResult<(
@@ -183,9 +171,6 @@ pub(in crate::cloud::clickpipes) fn validate_pubsub_source_args(
     use clickhouse_cloud_api::models::ClickPipePostPubSubSourceSeektype;
 
     let seek_type: ClickPipePostPubSubSourceSeektype = parse_enum(&args.seek_type)?;
-    // The API rejects a seekTimestamp that does not match the seek type. clap
-    // can require the flag for `timestamp` but cannot forbid it for the other
-    // values, so the inverse relationship is checked here.
     if args.seek_timestamp.is_some() && seek_type != ClickPipePostPubSubSourceSeektype::Timestamp {
         return Err(CloudError::usage(format!(
             "--seek-timestamp can only be used with --seek-type timestamp, not --seek-type {}",
@@ -213,11 +198,6 @@ pub(in crate::cloud::clickpipes) fn validate_pubsub_source_args(
     Ok((seek_type, service_account_file))
 }
 
-/// Build a `ClickPipePostPubSubSource` from the CLI args, reading the GCP
-/// service-account key up front so a bad path or an unreadable key fails
-/// before any network call. Shared by the `clickpipe create pubsub` and
-/// `clickpipe schema-discover pubsub <SERVICE_ID>` handlers, so discovery and
-/// creation send an identical `pubsub` source.
 fn build_pubsub_source(
     args: &PubSubSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostPubSubSource> {
@@ -272,8 +252,6 @@ fn build_pubsub_source(
     }
 }
 
-/// Build the schema-discovery request body for a Pub/Sub source, from the same
-/// helper `clickpipe create pubsub` uses; every other source key is absent.
 pub(in crate::cloud::clickpipes) fn build_pubsub_schema_discovery_request(
     args: &PubSubSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipeSchemaDiscoveryRequest> {
@@ -298,8 +276,6 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_pubsub(
 ) -> CloudResult<()> {
     use clickhouse_cloud_api::models::{ClickPipePostRequest, ClickPipePostSource};
 
-    // Validate args and build the source before any network call so bad
-    // invocations fail fast.
     let request_args = build_create_request_args(&args.request, ClickPipeSourceKind::PubSub)?;
     let parsed_columns = args.destination.parsed_columns()?;
     let source = build_pubsub_source(&args.source)?;
@@ -407,7 +383,6 @@ mod tests {
             vec!["analytics_reader"]
         );
 
-        // Defaults: only --auth has one, and the optional fields stay unset.
         let args = parse_pubsub_create(&pubsub_source_flags("./sa-key.json"));
         assert_eq!(args.source.auth, "SERVICE_ACCOUNT");
         assert_eq!(args.source.seek_timestamp, None);
@@ -419,8 +394,6 @@ mod tests {
 
     #[test]
     fn pubsub_create_requires_every_strict_source_field() {
-        // Each field the library types as `T` is a required flag, so dropping
-        // one is a usage error rather than a request the API rejects.
         for omitted in ["--topic", "--project-id", "--format", "--seek-type"] {
             let flags = pubsub_source_flags("./sa-key.json");
             let index = flags
@@ -457,7 +430,6 @@ mod tests {
     fn pubsub_seek_timestamp_pairs_with_the_timestamp_seek_type() {
         let (_dir, key_path) = service_account_key_file();
 
-        // `--seek-type timestamp` without the companion flag is a clap error.
         let mut flags = pubsub_source_flags(&key_path);
         let index = flags
             .iter()
@@ -482,7 +454,6 @@ mod tests {
         assert_eq!(error.exit_code(), 2, "{error}");
         assert!(error.to_string().contains("--seek-timestamp"), "{error}");
 
-        // With it, the pair parses and builds.
         let mut with_timestamp = flags.clone();
         with_timestamp.extend(["--seek-timestamp", "2026-04-10T12:00:00Z"]);
         let built = build_pubsub_source(&parse_pubsub_create(&with_timestamp).source)
@@ -495,8 +466,6 @@ mod tests {
             Some("2026-04-10T12:00:00Z".parse::<jiff::Timestamp>().unwrap())
         );
 
-        // clap cannot express the inverse relationship, so the builder refuses
-        // a timestamp given for another seek type before any network call.
         let mut mismatched = pubsub_source_flags(&key_path);
         mismatched.extend(["--seek-timestamp", "2026-04-10T12:00:00Z"]);
         let error = build_pubsub_source(&parse_pubsub_create(&mismatched).source)
@@ -510,7 +479,6 @@ mod tests {
             ],
         );
 
-        // A malformed timestamp never reaches the builder.
         let mut malformed = flags;
         malformed.extend(["--seek-timestamp", "yesterday"]);
         let mut args = vec![
@@ -563,7 +531,6 @@ mod tests {
             assert_rejected(&args);
         }
 
-        // The filter's 256-character limit is enforced at parse time.
         let at_limit = "a".repeat(PUBSUB_FILTER_MAX_LENGTH);
         let mut flags = pubsub_source_flags("./sa-key.json");
         flags.extend(["--filter", &at_limit]);
@@ -591,7 +558,6 @@ mod tests {
         args.extend(flags);
         let error = clickpipe_parse_error(&args);
         assert_eq!(error.exit_code(), 2, "{error}");
-        // The error names the flag and the rejected length.
         let message = error.to_string();
         assert_names(&message, &["--filter"]);
         assert!(
@@ -672,7 +638,6 @@ mod tests {
             ClickPipePostPubSubSourceSeektype::Earliest
         );
         assert_eq!(source.seek_timestamp, None);
-        // The key file is read and base64-encoded; the path is never sent.
         assert_eq!(
             source.service_account_key.service_account_file,
             SERVICE_ACCOUNT_KEY_BASE64
@@ -720,7 +685,6 @@ mod tests {
             source.seek_type,
             ClickPipePostPubSubSourceSeektype::Timestamp
         );
-        // The offset is normalized to UTC for the wire.
         assert_eq!(
             source.seek_timestamp,
             Some("2026-04-10T10:00:00Z".parse::<jiff::Timestamp>().unwrap())
@@ -752,7 +716,6 @@ mod tests {
         assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
         assert_names(&error.to_string(), &[&format!("'{empty_path}'")]);
 
-        // The happy path still reads the same file the other tests use.
         let args = parse_pubsub_create(&pubsub_source_flags(&key_path));
         assert!(build_pubsub_source(&args.source).is_ok());
     }
@@ -768,7 +731,6 @@ mod tests {
         let request = build_pubsub_schema_discovery_request(&args)
             .expect("minimal pubsub discovery request builds");
 
-        // Only the pubsub source is populated.
         assert!(request.source.kafka.is_none());
         assert!(request.source.kinesis.is_none());
         assert!(request.source.object_storage.is_none());
@@ -874,7 +836,6 @@ mod tests {
             "--service-account-file",
             "/missing/must-not-be-read.json",
         ]);
-        // Rejected before the key file is read, so the error is not an I/O one.
         assert_names(
             &build_pubsub_source(&workload_with_key.source)
                 .unwrap_err()

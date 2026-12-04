@@ -11,18 +11,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-// ── Service query auth modes (issue #247) ──────────────────────────────────
-//
-// `cloud clickhouse query` has two auth paths:
-//   - API key auth: the active API key is tried directly, and bound to the
-//     endpoint only if the endpoint rejects it (#1043).
-//   - OAuth: the user's own bearer token is sent directly to the query host
-//     — no key lookup and, crucially, NO binding calls (the endpoint upsert
-//     needs write access an OAuth token doesn't have).
-// Both tests run the binary against two mocks: one impersonating the
-// control plane (service lookup), one impersonating the query host (wired
-// up via CLICKHOUSE_CLOUD_QUERY_HOST, which overrides host derivation).
-
 async fn start_mock_query_host() -> MockServer {
     let mock = MockServer::start().await;
     Mock::given(method("POST"))
@@ -82,9 +70,7 @@ async fn invoke_oauth_service_query_response(
         .env_remove("CLICKHOUSE_CLOUD_API_KEY")
         .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host.uri())
-        // Pin stdin: `--query` now refuses to run when bytes are waiting on a
-        // non-terminal stdin (#641), so these tests must not inherit whatever
-        // the test runner happens to have there.
+        // Pin stdin to null so `--query` does not see inherited test-runner stdin.
         .stdin(Stdio::null())
         .output()
         .expect("failed to spawn clickhousectl");
@@ -92,34 +78,16 @@ async fn invoke_oauth_service_query_response(
     (output, query_host)
 }
 
-// ── `--query` versus stdin (issue #641) ────────────────────────────────────
-//
-// `--query` sends one request body, so a redirected data file can never be
-// part of it. Rather than discard it silently, the CLI refuses before any
-// network call. An empty non-terminal stdin (`</dev/null`, CI, an agent
-// harness) is not data and must keep working, including when the writer is
-// held open and never writes.
-
-/// How a test drives the child's stdin.
 enum StdinPlan<'a> {
-    /// Closed immediately, the `< /dev/null` shape.
     Null,
-    /// A regular file with content already in it, the `< data.csv` shape.
     File(std::fs::File),
-    /// Written and closed as soon as the child is spawned.
     Write(&'a [u8]),
-    /// A pipe whose writer waits before producing, the `producer |
-    /// clickhousectl` race: the shell starts both at once, so the data can
-    /// arrive after the CLI has already looked at stdin.
+    /// Models the `producer | clickhousectl` race where bytes arrive after startup.
     WriteAfter(&'a [u8], std::time::Duration),
-    /// A pipe that is held open and never written to: a harness that wired up
-    /// stdin and produced nothing. The CLI must not hang on it.
+    /// Pipe held open with no writes (e.g. a test/agent harness); must not hang.
     IdleOpen,
 }
 
-/// Run `cloud clickhouse query` over OAuth with a caller-chosen stdin. Returns
-/// the process output plus both mocks so a test can assert that nothing was
-/// requested at all.
 async fn invoke_oauth_service_query_with_stdin(
     sql_args: &[&str],
     stdin_plan: StdinPlan<'_>,
@@ -194,7 +162,6 @@ async fn invoke_oauth_service_query_with_stdin(
     (output, control, query_host)
 }
 
-/// The `sql` field of a recorded Query API request body.
 fn query_sql_of(request: &wiremock::Request) -> String {
     let body: Value = serde_json::from_slice(&request.body).expect("query body is JSON");
     body["sql"].as_str().expect("sql field").to_string()
@@ -219,21 +186,12 @@ async fn service_query_refuses_data_on_stdin_before_any_request() {
     assert!(stderr.contains("cat - data.csv"), "{stderr}");
     assert!(stderr.contains("--queries-file -"), "{stderr}");
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
-    // The refusal happens while reading the SQL, so neither the control plane
-    // nor the query host is contacted.
     assert!(control.received_requests().await.unwrap().is_empty());
     assert!(query_host.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn service_query_refuses_data_that_arrives_after_the_check_starts() {
-    // `cat data.csv | clickhousectl ... --query ...`: the shell starts both
-    // processes at once, so the first byte can land after the CLI has begun
-    // looking at stdin. A zero-timeout readiness check would call that "no
-    // input" and send the empty INSERT, which is #641 all over again. The
-    // interleaving here depends on process startup, so the readiness timeout
-    // itself is pinned deterministically by the pipe-level unit tests in
-    // `cloud::services`; this is the end-to-end guard.
     let (output, control, query_host) = invoke_oauth_service_query_with_stdin(
         &["--query", "INSERT INTO trips FORMAT CSV"],
         StdinPlan::WriteAfter(b"1,alice\n2,bob\n", std::time::Duration::from_millis(150)),
@@ -242,7 +200,6 @@ async fn service_query_refuses_data_that_arrives_after_the_check_starts() {
 
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // The same refusal as data present at startup: the flag and the way out.
     assert!(stderr.contains("--query"), "{stderr}");
     assert!(stderr.contains("--queries-file -"), "{stderr}");
     assert!(control.received_requests().await.unwrap().is_empty());
@@ -251,8 +208,6 @@ async fn service_query_refuses_data_that_arrives_after_the_check_starts() {
 
 #[tokio::test]
 async fn service_query_does_not_hang_on_a_pipe_nobody_writes_to() {
-    // The writer stays open for the whole run and never produces a byte. The
-    // bounded first-byte wait must expire and the query must still be sent.
     let (output, _control, query_host) =
         invoke_oauth_service_query_with_stdin(&["--query", "SELECT 1"], StdinPlan::IdleOpen).await;
 
@@ -302,7 +257,6 @@ fn assert_invalid_utf8_query_input(output: &std::process::Output) {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // The native-client way out, by its commands.
     for expected in [
         "clickhousectl local use latest",
         "clickhousectl cloud clickhouse client <service-id> --query",
@@ -445,8 +399,6 @@ async fn service_query_runs_with_each_selector_form() {
     std::fs::create_dir(&home_dir).unwrap();
     let url = control.uri();
 
-    // Selector validation (exactly one of --name, --id or the positional ID)
-    // is clap's; see `rejects_service_query_without_name_or_id`.
     for selector in [
         vec!["--name", "demo"],
         vec!["--id", TEST_SERVICE_ID],
@@ -504,8 +456,7 @@ async fn service_query_accepts_independent_sql_sources_and_stdin_fallback() {
             .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
             .env("CLICKHOUSE_CLOUD_QUERY_HOST", &query_host_url)
             .current_dir(dir.path())
-            // Explicit so the inline and file cases below never inherit the
-            // test runner's stdin, which `--query` now refuses (#641).
+            // Pin stdin to null so `--query` does not see inherited test-runner stdin.
             .stdin(Stdio::null())
             .args([
                 "cloud",
@@ -563,10 +514,6 @@ async fn service_query_accepts_independent_sql_sources_and_stdin_fallback() {
     assert_eq!(sql, ["SELECT 1", "SELECT 2\n", "SELECT 3\n"]);
 }
 
-/// SQL error 164 on the OAuth login: with no project in or above the working
-/// directory the hint names that directory and points back to the project a
-/// key was requested from; with the project named by
-/// `CLICKHOUSECTL_PROJECT_DIR` it names no directory.
 #[tokio::test]
 async fn readonly_sql_error_on_oauth_names_the_directory_searched() {
     for named_project in [false, true] {
@@ -634,7 +581,6 @@ async fn readonly_sql_error_on_oauth_names_the_directory_searched() {
             )
         };
         assert!(stderr.contains(&expected), "{named_project}: {stderr}");
-        // Nothing was written: the hint never creates a project.
         assert!(!dir.path().join(".clickhouse").exists());
     }
 }
@@ -644,9 +590,6 @@ async fn service_query_with_oauth_sends_bearer_and_never_provisions() {
     let control = start_mock_control_plane_with_service().await;
     let query_host = start_mock_query_host().await;
 
-    // OAuth tokens are the lowest-precedence credential tier, so clear the
-    // API key env vars. Tokens now live in the global ~/.clickhouse/tokens.json
-    // (issue #277), so point HOME at a temp dir and write them there.
     let dir = tempfile::tempdir().unwrap();
     let home_dir = dir.path().join("home");
     let ch_dir = home_dir.join(".clickhouse");
@@ -691,9 +634,7 @@ async fn service_query_with_oauth_sends_bearer_and_never_provisions() {
         .expect("failed to spawn clickhousectl");
     assert_success(&output);
 
-    // The query request must carry the OAuth bearer token, not Basic auth,
-    // and no `auth-provider: custom` marker (that header means "custom
-    // Query API key").
+    // OAuth queries use Bearer auth without `auth-provider: custom` (the Query API key marker).
     let query_requests = query_host.received_requests().await.unwrap();
     assert_eq!(query_requests.len(), 1);
     let run = &query_requests[0];
@@ -704,8 +645,6 @@ async fn service_query_with_oauth_sends_bearer_and_never_provisions() {
         "auth-provider header must not accompany a bearer token",
     );
 
-    // No provisioning: key creation and query-endpoint upsert are both
-    // POSTs, so the control plane must see only GETs.
     let control_requests = control.received_requests().await.unwrap();
     assert!(
         control_requests
@@ -718,16 +657,13 @@ async fn service_query_with_oauth_sends_bearer_and_never_provisions() {
             .collect::<Vec<_>>(),
     );
 
-    // And no Query API key may be written locally for the OAuth path.
     assert!(
         !ch_dir.join("credentials.json").exists(),
         "OAuth service query wrote .clickhouse/credentials.json",
     );
-    // Nor any project state: a `.clickhouse/` here would turn the working
-    // directory into a project root for everything beneath it (#1444).
+    // Creating `.clickhouse/` here would turn cwd into a project root.
     assert!(!dir.path().join(".clickhouse").exists());
 
-    // The query result streams through to stdout untouched.
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
 }
 
@@ -795,9 +731,6 @@ async fn service_query_uses_an_already_authorized_api_key_without_provisioning()
     assert!(!dir.path().join(".clickhouse/credentials.json").exists());
 }
 
-/// A per-service key stored by an earlier version is ignored (#1325): the
-/// query authenticates with the management key, the record is dropped while
-/// another service's record is kept, and stderr names the key that is left.
 #[tokio::test]
 async fn a_stored_query_key_record_is_ignored_dropped_and_reported() {
     let control = start_mock_control_plane_with_service().await;
@@ -858,19 +791,6 @@ async fn a_stored_query_key_record_is_ignored_dropped_and_reported() {
     assert_eq!(stored, preserved);
 }
 
-// ── Key propagation (issue #658) ────────────────────────────────────────────
-//
-// The endpoint upsert can reject a key with
-// `400 OpenAPI key <id> does not belong to the organization` while
-// `GET /keys/{id}` already returns it, so the first-use bind of the caller's
-// key waits that out: the upsert alone is retried, with the same body, inside
-// a bounded window; the notice below is printed once; a success ends the
-// wait. The condition is structural (a typed `Error::Api` with status 400),
-// never the message text.
-
-/// The CLI's own progress lines on stderr, in order: every line before an
-/// `Error: ` line or a JSON error object, without the credential `note:`
-/// lines. Notices are counted and ordered here rather than matched by wording.
 fn progress_lines(output: &std::process::Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stderr)
         .lines()
@@ -891,7 +811,6 @@ fn key_not_in_organization_response(api_key_uuid: &str) -> ResponseTemplate {
 
 #[tokio::test]
 async fn first_use_bind_waits_for_the_endpoint_to_accept_the_caller_key() {
-    // A transient 400 from the first-use upsert is waited out.
     let control = start_mock_control_plane_with_service().await;
     mount_whoami(&control, caller_api_key_identity(FIRST_USE_ORG_ID)).await;
     mount_first_use_endpoint_get(&control, None).await;
@@ -943,8 +862,6 @@ async fn first_use_bind_waits_for_the_endpoint_to_accept_the_caller_key() {
     assert!(!project.path().join(".clickhouse/credentials.json").exists());
 }
 
-/// A service with a stored record of its own in the credentials file, which
-/// a query of another service leaves untouched.
 const PRESERVED_QUERY_SERVICE_ID: &str = "preserved-service";
 
 /// Shortens the 120 s readiness window for tests that wait all of it out.
@@ -985,15 +902,6 @@ fn write_preserved_query_credentials(project_dir: &Path) -> Value {
     credentials
 }
 
-// ── First use: bind the caller's own API key (issue #1043) ──────────────────
-//
-// With no stored record, a query the endpoint rejects for the caller's own
-// API key makes the CLI identify that key with `whoami`, merge its resource
-// UUID into the endpoint's `openApiKeys` (pruning bindings to keys the org
-// reports deleted) and re-run the query with the same credentials. No key is
-// created and nothing is written to `credentials.json`. `whoami` answers with
-// a UUID organization, so these tests resolve a UUID org rather than `org-1`.
-
 const OTHER_ORG_ID: &str = "5fae43a3-1043-4000-8000-0000000000f2";
 const CALLER_KEY_UUID: &str = "cccccccc-1043-4000-8000-00000000ca11";
 const BOUND_KEY_A: &str = "aaaaaaaa-1043-4000-8000-00000000000a";
@@ -1026,7 +934,6 @@ async fn mount_whoami(control: &MockServer, identity: Value) {
         .await;
 }
 
-/// `GET /keys/{uuid}` for a key bound to the endpoint, answering `status`.
 async fn mount_bound_key_lookup(control: &MockServer, api_key_uuid: &str, status: u16) {
     let response = if status == 200 {
         ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1049,7 +956,6 @@ async fn mount_bound_key_lookup(control: &MockServer, api_key_uuid: &str, status
         .await;
 }
 
-/// The endpoint GET: absent (`None`, a 404) or reporting `open_api_keys`.
 async fn mount_first_use_endpoint_get(control: &MockServer, open_api_keys: Option<Value>) {
     let response = match open_api_keys {
         None => ResponseTemplate::new(404).set_body_json(serde_json::json!({
@@ -1091,8 +997,6 @@ fn endpoint_upsert_ok() -> ResponseTemplate {
     }))
 }
 
-/// Everything a successful first-use bind needs: the caller's identity, an
-/// absent endpoint and an upsert that creates it. Returns the endpoint path.
 async fn mount_successful_caller_key_bind(control: &MockServer) -> String {
     mount_whoami(control, caller_api_key_identity(FIRST_USE_ORG_ID)).await;
     mount_first_use_endpoint_get(control, None).await;
@@ -1105,8 +1009,6 @@ async fn mount_successful_caller_key_bind(control: &MockServer) -> String {
     first_use_endpoint_path()
 }
 
-/// A query host that rejects the caller's own key until it is bound: the
-/// first statement is refused with `401`, every later one answers `1`.
 async fn start_query_host_rejecting_the_first_query() -> MockServer {
     let mock = MockServer::start().await;
     let caller_auth = query_test_basic_auth("fake-key-for-tests:fake-secret-for-tests");
@@ -1153,7 +1055,6 @@ async fn run_first_use_query(
     (project, output)
 }
 
-/// The control-plane requests other than reads: what the run changed.
 async fn control_plane_writes(control: &MockServer) -> Vec<String> {
     control
         .received_requests()
@@ -1165,10 +1066,6 @@ async fn control_plane_writes(control: &MockServer) -> Vec<String> {
         .collect()
 }
 
-/// Bind against an endpoint reporting `existing_keys` (or none, `None`) and
-/// return the single upsert body, after asserting the common contract: the
-/// query succeeds with the caller's own key, nothing but the upsert is
-/// written, and no local record appears.
 async fn assert_first_use_binds(
     control: &MockServer,
     existing_keys: Option<Value>,
@@ -1181,14 +1078,12 @@ async fn assert_first_use_binds(
     let (project, output) = run_first_use_query(control, &query_host, &[]).await;
     assert_success(&output);
     assert_eq!(output.stdout, b"1\n");
-    // The bind notice names the service.
     let progress = progress_lines(&output);
     assert!(
         progress.first().is_some_and(|line| line.contains("'demo'")),
         "{progress:#?}"
     );
 
-    // Every query, before and after the bind, used the caller's own key.
     let caller_auth = query_test_basic_auth("fake-key-for-tests:fake-secret-for-tests");
     let queries = query_host.received_requests().await.unwrap();
     assert!(queries.len() >= 2, "the query must be re-run after binding");
@@ -1240,12 +1135,10 @@ async fn first_use_binds_the_caller_key_alongside_the_existing_bindings() {
         })
     );
 
-    // Every call the run made is one `clickhouse query --help` advertises.
     let help_mock = MockServer::start().await;
     let help = permission_help(&help_mock, &["clickhouse", "query"], "--help");
-    // The bound-key lookup is declared as tolerated: it only prunes deleted
-    // keys and keeps a binding when refused, so help does not list
-    // `view-api-keys` (checked on real Cloud, 2026-11-19).
+    // `openapiKeyGet` is best-effort (prunes deleted keys; ignored on refusal),
+    // so help intentionally omits `control-plane:organization:view-api-keys`.
     let tolerated: &[&str] = &["openapiKeyGet"];
     assert_observed_permissions_advertised_except(&control, &help, tolerated).await;
 }
@@ -1262,7 +1155,6 @@ async fn first_use_creates_an_absent_endpoint_binding_only_the_caller_key() {
             "roles": ["sql_console_admin"],
         })
     );
-    // An explicitly empty key list is a real answer and binds the same way.
     let control = start_mock_control_plane_with_service().await;
     let (_project, body) = assert_first_use_binds(&control, Some(serde_json::json!([]))).await;
     assert_eq!(body["openApiKeys"], serde_json::json!([CALLER_KEY_UUID]));
@@ -1270,9 +1162,8 @@ async fn first_use_creates_an_absent_endpoint_binding_only_the_caller_key() {
 
 #[tokio::test]
 async fn first_use_prunes_only_bound_keys_the_organization_reports_deleted() {
-    // A deleted key's UUID left bound makes every upsert fail (#659), so a
-    // confirmed 404 drops it; a lookup that failed for any other reason says
-    // nothing about the key, so it stays bound.
+    // A bound deleted key causes upserts to fail, so confirmed 404s are pruned;
+    // inconclusive lookup failures (e.g. 500) leave the key bound.
     let control = start_mock_control_plane_with_service().await;
     mount_bound_key_lookup(&control, BOUND_KEY_A, 200).await;
     mount_bound_key_lookup(&control, DELETED_BOUND_KEY, 404).await;
@@ -1294,9 +1185,7 @@ async fn first_use_prunes_only_bound_keys_the_organization_reports_deleted() {
 
 #[tokio::test]
 async fn first_use_never_looks_up_the_caller_key_it_is_binding() {
-    // The caller is already bound next to a deleted key: pruning that key is
-    // a real change, so the upsert runs, and the caller's own key is neither
-    // looked up nor dropped.
+    // Pruning the deleted neighbor forces an upsert while verifying the caller key is never looked up.
     let control = start_mock_control_plane_with_service().await;
     mount_bound_key_lookup(&control, DELETED_BOUND_KEY, 404).await;
     let (_project, body) = assert_first_use_binds(
@@ -1359,9 +1248,6 @@ async fn first_use_keeps_an_existing_endpoints_roles_and_origins() {
 
 #[tokio::test]
 async fn first_use_echoes_absent_allowed_origins_as_absent() {
-    // `allowedOrigins` is optional on the read and the upsert, so an endpoint
-    // that reports none is rebound without one rather than refused or given
-    // the new-endpoint default.
     let control = start_mock_control_plane_with_service().await;
     mount_whoami(&control, caller_api_key_identity(FIRST_USE_ORG_ID)).await;
     mount_bound_key_lookup(&control, BOUND_KEY_A, 200).await;
@@ -1402,9 +1288,7 @@ async fn first_use_echoes_absent_allowed_origins_as_absent() {
     );
 }
 
-/// The control plane of a first use whose endpoint already binds the caller
-/// (listed in uppercase: still the same key) next to a live key, so the bind
-/// has nothing to change.
+/// Endpoint already binds the caller (in uppercase, testing case-insensitive UUID matching).
 async fn start_control_plane_already_binding_the_caller() -> MockServer {
     let control = start_mock_control_plane_with_service().await;
     mount_whoami(&control, caller_api_key_identity(FIRST_USE_ORG_ID)).await;
@@ -1423,8 +1307,6 @@ async fn start_control_plane_already_binding_the_caller() -> MockServer {
 
 #[tokio::test]
 async fn first_use_waits_for_an_already_bound_caller_key_without_rebinding() {
-    // A concurrent run may have just bound the key: rebinding would change
-    // nothing, so the run writes nothing and waits for the endpoint instead.
     let control = start_control_plane_already_binding_the_caller().await;
     let query_host = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1444,8 +1326,7 @@ async fn first_use_waits_for_an_already_bound_caller_key_without_rebinding() {
 
     assert_success(&output);
     assert_eq!(output.stdout, b"1\n");
-    // The bind notice, then the readiness wait (the only line not naming the
-    // service).
+    // Bind notice (names service), then readiness wait notice.
     let progress = progress_lines(&output);
     assert_eq!(progress.len(), 2, "{progress:#?}");
     assert!(!progress[1].contains("'demo'"), "{progress:#?}");
@@ -1455,8 +1336,6 @@ async fn first_use_waits_for_an_already_bound_caller_key_without_rebinding() {
 
 #[tokio::test]
 async fn first_use_fails_when_an_already_bound_caller_key_is_rejected_for_the_whole_window() {
-    // Rebinding a key the endpoint already lists changes nothing, so the run
-    // makes no upsert, waits out the readiness window, and says where to look.
     let control = start_control_plane_already_binding_the_caller().await;
     let query_host = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1480,7 +1359,6 @@ async fn first_use_fails_when_an_already_bound_caller_key_is_rejected_for_the_wh
     assert_eq!(envelope["error"]["code"], "query_key_bound_rejected");
     assert_eq!(envelope["error"]["api_key_id"], CALLER_KEY_UUID);
     let message = envelope["error"]["message"].as_str().unwrap();
-    // The key, the waited-out window, and where to look.
     for fragment in [
         CALLER_KEY_UUID,
         "2s",
@@ -1505,8 +1383,6 @@ async fn first_use_refuses_a_caller_that_is_not_an_api_key_of_the_resolved_org()
         "email": "ada@example.com",
     });
     let robot = serde_json::json!({ "actorType": "robot", "robotId": "r2" });
-    // Which identity was refused is unit-tested beside `caller_key_uuid`; a
-    // key of another organization names both organizations.
     for (identity, expected) in [
         (user, vec![]),
         (robot, vec![]),
@@ -1536,7 +1412,6 @@ async fn first_use_refuses_a_caller_that_is_not_an_api_key_of_the_resolved_org()
             for fragment in &expected {
                 assert!(message.contains(fragment.as_str()), "{message}");
             }
-            // Refused before the lock and before any endpoint read or write.
             assert!(control_plane_writes(&control).await.is_empty());
             assert_eq!(
                 control_plane_requests_to(&control, &first_use_endpoint_path()).await,
@@ -1569,9 +1444,8 @@ async fn first_use_with_no_auto_enable_refuses_before_identifying_the_key() {
 
 #[tokio::test]
 async fn a_statement_refused_by_an_endpoint_that_accepts_the_key_is_a_query_failure() {
-    // The endpoint answers the `SELECT 1` probe, so the 403 refused the
-    // statement (a role missing a grant), not the key (#1240): no bind, no
-    // re-run, and the same failure with or without `--no-auto-enable`.
+    // The `SELECT 1` probe succeeds, distinguishing a statement-level 403 (missing
+    // grant) from an unbound key, so no bind or retry runs.
     const STATEMENT: &str = "INSERT INTO t VALUES (1)";
     for extra in [None, Some("--no-auto-enable")] {
         let control = start_mock_control_plane_with_service().await;
@@ -1624,10 +1498,8 @@ async fn a_statement_refused_by_an_endpoint_that_accepts_the_key_is_a_query_fail
 
 #[tokio::test]
 async fn first_use_refuses_to_rebind_an_endpoint_whose_settings_are_unknown() {
-    // A 200 endpoint GET that omits `openApiKeys` leaves the bound keys
-    // unknown: the upsert replaces the list wholesale, so binding on top of an
-    // assumed-empty list would revoke them. An omitted `roles` cannot be
-    // echoed back, and a default would rewrite it.
+    // Endpoint upserts replace `openApiKeys` and `roles` wholesale, so missing
+    // fields on GET must fail rather than defaulting and revoking existing access.
     let complete = serde_json::json!({
         "id": "ep-1",
         "allowedOrigins": "*",
@@ -1677,8 +1549,6 @@ async fn a_failed_first_use_bind_has_nothing_to_roll_back() {
 
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("upsert failed"));
-    // The one write is the failed upsert: no key was created, so none is
-    // deleted, and nothing local was recorded.
     assert_eq!(
         control_plane_writes(&control).await,
         [format!("POST {}", first_use_endpoint_path())]
@@ -1695,9 +1565,6 @@ fn structured_error(output: &std::process::Output) -> Value {
         .unwrap_or_else(|e| panic!("stderr does not end in one JSON object ({e}): {stderr}"))
 }
 
-/// A key without write access cannot bind itself (#1325): the `403` keeps
-/// exit 1 (it is not an auth failure), nothing else is written, and the JSON
-/// error names the key and the endpoint to inspect.
 #[tokio::test]
 async fn a_forbidden_first_use_bind_exits_1_with_its_own_code() {
     let control = start_mock_control_plane_with_service().await;
@@ -1748,10 +1615,6 @@ impl Drop for WritableOnDrop<'_> {
     }
 }
 
-/// A first-use query binds the caller's key without touching the disk
-/// (#1450): with inline `--api-key`/`--api-secret` it succeeds from a
-/// read-only directory that is not a project, and leaves no `.clickhouse/`
-/// behind to mark it as one.
 #[cfg(unix)]
 #[tokio::test]
 async fn first_use_query_from_a_read_only_directory_writes_nothing_locally() {
@@ -1861,7 +1724,6 @@ async fn concurrent_first_use_binds_converge_and_leave_credentials_untouched() {
         .mount(&control)
         .await;
 
-    // The query host rejects the caller's key until the endpoint is bound.
     let query_host = MockServer::start().await;
     let query_flag = Arc::clone(&endpoint_bound);
     Mock::given(method("POST"))
@@ -1904,9 +1766,8 @@ async fn concurrent_first_use_binds_converge_and_leave_credentials_untouched() {
         })
         .map(|request| serde_json::from_slice(&request.body).unwrap())
         .collect();
-    // Runs that read before any bind landed each upsert; the rest find the
-    // caller already bound and write nothing. Every upsert binds the same key,
-    // so the binds converge on one binding however they interleave.
+    // Concurrent runs racing before the first upsert lands may each upsert the
+    // same key, so total upserts is in `1..=PROCESS_COUNT` and converges identically.
     assert!((1..=PROCESS_COUNT).contains(&upserts.len()), "{upserts:#?}");
     for upsert in &upserts {
         assert_eq!(
@@ -2105,7 +1966,6 @@ async fn first_use_query_fails_immediately_when_the_service_is_stopped() {
         elapsed < Duration::from_secs(5),
         "stopped-service recognition unexpectedly waited: {elapsed:?}"
     );
-    // The bind notice, then exactly the stopped-service error and its start command.
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<&str> = stderr.lines().collect();
     assert_eq!(lines.len(), 2, "{stderr}");
@@ -2118,13 +1978,6 @@ async fn first_use_query_fails_immediately_when_the_service_is_stopped() {
         "{stderr}"
     );
 }
-
-// ── Idled / stopped services ───────────────────────────────────────────────
-//
-// An idled service answers 206 `Confirm wake service`, which the CLI retries
-// with `wake-service: true`. A stopped service currently answers 404 with an
-// unavailable-service error; the CLI must not treat that 404 as a missing
-// query endpoint and must instead fail with a hint to start the service.
 
 async fn invoke_oauth_service_query_error(body: &str) -> std::process::Output {
     let control = start_mock_control_plane_with_service().await;
@@ -2174,7 +2027,6 @@ async fn service_query_renders_documented_sql_error() {
         r#"{"error":{"code":"62","details":"Syntax error near FROM"}}"#,
     )
     .await;
-    // One error line carrying the server's code and details.
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
@@ -2198,7 +2050,6 @@ async fn service_query_preserves_non_json_error_and_status() {
     assert_query_http_error(&output, 400, "upstream proxy failed");
 }
 
-/// One error line carrying the status and the response body verbatim.
 fn assert_query_http_error(output: &std::process::Output, status: u16, body: &str) {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2212,9 +2063,7 @@ fn assert_query_http_error(output: &std::process::Output, status: u16, body: &st
 async fn service_query_resends_with_wake_header_when_service_is_idle() {
     let control = start_mock_control_plane_with_service().await;
 
-    // Query host that refuses attempts without the wake confirmation: the
-    // header-matched mock (higher priority) runs the query, the fallback
-    // answers 206 `Confirm wake service`.
+    // Header-matched mock takes priority over the 206 wake-confirmation fallback.
     let query_host = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path(format!("/service/{TEST_SERVICE_ID}/run")))
@@ -2265,8 +2114,6 @@ async fn service_query_resends_with_wake_header_when_service_is_idle() {
         .expect("failed to spawn clickhousectl");
     assert_success(&output);
 
-    // Exactly two attempts: the refused one without the wake header, then
-    // the resend carrying the wake confirmation.
     let query_requests = query_host.received_requests().await.unwrap();
     assert_eq!(query_requests.len(), 2);
     assert!(
@@ -2278,8 +2125,6 @@ async fn service_query_resends_with_wake_header_when_service_is_idle() {
         "true"
     );
 
-    // The 206 body must not leak into the query output, and the user is
-    // told about the wake on stderr, by service name.
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("demo"), "{stderr}");
@@ -2343,8 +2188,7 @@ async fn service_query_fails_with_start_hint_when_service_is_stopped() {
         "{stderr}"
     );
 
-    // The stopped response is terminal: no wake resend and no endpoint/key
-    // provisioning despite its HTTP 404 status.
+    // Stopped-service 404 is terminal: no wake retry and no endpoint provisioning.
     let query_requests = query_host.received_requests().await.unwrap();
     assert_eq!(query_requests.len(), 1);
     let control_requests = control.received_requests().await.unwrap();
@@ -2361,21 +2205,10 @@ async fn service_query_fails_with_start_hint_when_service_is_stopped() {
     assert!(!dir.path().join(".clickhouse/credentials.json").exists());
 }
 
-// ── the Query API gateway timeout (issue #644) ─────────────────────────────
-//
-// The gateway stops waiting after roughly 30 seconds and answers HTTP 500
-// with `{"error":"Timeout error."}`. The statement keeps running on the
-// service, so the CLI must (a) say so, (b) point at `system.processes` before
-// a rerun, (c) hand over the native-protocol command built from the service's
-// own `nativesecure` endpoint, and (d) never resend the statement itself.
-
-/// The gateway's timeout body, verbatim.
 const QUERY_GATEWAY_TIMEOUT_BODY: &str = r#"{"error":"Timeout error."}"#;
 
 const QUERY_TEST_NATIVE_HOST: &str = "demo.gcp.clickhouse.cloud";
 
-/// A control plane whose `GET service` response carries both endpoints, the
-/// shape a real service has.
 async fn start_mock_control_plane_with_native_endpoint() -> MockServer {
     start_mock_control_plane_with_query_state(Some("running")).await
 }
@@ -2424,8 +2257,6 @@ async fn query_gateway_timeout_hints_the_native_client_without_retrying() {
     .await;
 
     assert_eq!(output.status.code(), Some(1));
-    // The gateway diagnosis, by the statement it suggests checking and the
-    // native-protocol commands.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("SELECT query_id, elapsed FROM system.processes"),
@@ -2435,7 +2266,6 @@ async fn query_gateway_timeout_hints_the_native_client_without_retrying() {
         stderr.contains("clickhousectl local use latest"),
         "{stderr}"
     );
-    // The rerun names the same service and org; it needs no password.
     assert!(
         stderr.contains(&format!(
             "clickhousectl cloud clickhouse client {TEST_SERVICE_ID} --org-id org-1 \
@@ -2443,18 +2273,14 @@ async fn query_gateway_timeout_hints_the_native_client_without_retrying() {
         )),
         "{stderr}"
     );
-    // The user's SQL is never echoed back, and no credential appears.
     assert!(!stderr.contains("SELECT 1"), "{stderr}");
     assert!(!stderr.contains("fake-secret-for-tests"), "{stderr}");
-    // The anonymous 500 the old code surfaced is gone.
     assert!(
         !stderr.contains("Internal Server Error"),
         "the gateway timeout must not be reported as a bare 500: {stderr}"
     );
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
 
-    // Exactly one attempt: a statement that may still be running is never
-    // resent.
     assert_eq!(
         query_host.received_requests().await.unwrap().len(),
         1,
@@ -2497,13 +2323,6 @@ async fn query_gateway_timeout_json_emits_a_structured_error() {
     );
 }
 
-// ── cloud clickhouse client (#1154) ────────────────────────────────────────
-
-/// `cloud clickhouse client` looks the service's native endpoint up with the
-/// Cloud credentials, then execs the installed `clickhouse client` with that
-/// host and port, `--secure --login`, the queries, and the passthrough last.
-/// The fake client prints its argv, so the handoff is observed exactly; no
-/// credential reaches it on the command line.
 #[tokio::test]
 async fn service_client_execs_the_installed_client_against_the_native_endpoint() {
     let control = start_mock_control_plane_with_native_endpoint().await;
@@ -2559,8 +2378,6 @@ async fn service_client_execs_the_installed_client_against_the_native_endpoint()
     assert_observed_permissions_advertised(&control, &help).await;
 }
 
-/// #1443: a local build too old for `--login` fails before any API call with
-/// the typed code and the install command in the Cloud JSON envelope.
 #[tokio::test]
 async fn service_client_too_old_build_reports_a_typed_json_error() {
     let control = MockServer::start().await;
@@ -2603,8 +2420,6 @@ async fn service_client_too_old_build_reports_a_typed_json_error() {
     );
     assert!(control.received_requests().await.unwrap().is_empty());
 }
-
-// ── Query timeout diagnosis after an idle/wake observation (#826) ─────────
 
 async fn invoke_service_query_for_timeout_test(
     control: &MockServer,
@@ -2649,8 +2464,7 @@ fn assert_query_wake_timeout_in_org(output: &std::process::Output, json: bool, o
     assert!(output.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&output.stderr);
     let message = if json {
-        // An explicit wake confirmation retains its existing progress notice
-        // before the structured error; a pre-query state adds no notice.
+        // Explicit wake confirmation emits a progress line before the JSON error.
         let envelope: Value = serde_json::from_str(&stderr[stderr.find('{').unwrap()..]).unwrap();
         let error = &envelope["error"];
         assert_eq!(error["code"], "query_timeout");
@@ -2664,8 +2478,6 @@ fn assert_query_wake_timeout_in_org(output: &std::process::Output, json: bool, o
     } else {
         stderr.to_string()
     };
-    // The wake diagnosis points at the service state, never at the gateway
-    // diagnosis's statement check or native client.
     assert!(
         message.contains(&format!(
             "`clickhousectl cloud clickhouse get {TEST_SERVICE_ID} --org-id {org_id}`"
@@ -2707,7 +2519,6 @@ async fn query_timeout_uses_existing_idle_or_awaking_state_without_retry_or_pref
                 } else {
                     assert_eq!(output.status.code(), Some(1));
                     assert!(output.stdout.is_empty());
-                    // The gateway diagnosis.
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     assert!(stderr.contains("system.processes"), "{stderr}");
                     if json {
@@ -2781,8 +2592,6 @@ async fn query_timeout_after_first_use_bind_idle_probe_submits_user_sql_once() {
     mount_successful_caller_key_bind(&control).await;
     let query_host = MockServer::start().await;
     let caller_auth = query_test_basic_auth("fake-key-for-tests:fake-secret-for-tests");
-    // The caller's key is refused until the bind; the later attempts use
-    // the same key.
     Mock::given(method("POST"))
         .and(path(format!("/service/{TEST_SERVICE_ID}/run")))
         .respond_with(ResponseTemplate::new(401).set_body_string("not authorized"))
@@ -2858,8 +2667,6 @@ async fn query_on_idle_service_can_succeed_without_a_wake_confirmation() {
     }
 }
 
-/// The control case: a 500 that is *not* the gateway timeout keeps the
-/// generic API error, in both output modes.
 #[tokio::test]
 async fn other_query_500s_keep_the_generic_api_error() {
     let control = start_mock_control_plane_with_native_endpoint().await;
@@ -2877,7 +2684,6 @@ async fn other_query_500s_keep_the_generic_api_error() {
     assert!(!stderr.contains("clickhouse client"), "{stderr}");
     assert_eq!(query_host.received_requests().await.unwrap().len(), 1);
 
-    // JSON mode preserves the message and classifies the typed HTTP failure.
     let (json_output, _) = invoke_service_query_against_failing_query_host(
         &control,
         500,

@@ -4,10 +4,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_empty, ok_json, setup};
 
-// ===========================================================================
-// Members
-// ===========================================================================
-
 #[tokio::test]
 async fn list_members() {
     let mock_server = MockServer::start().await;
@@ -107,10 +103,6 @@ async fn delete_member() {
     let resp = c.member_delete("org-1", "user-1").await.unwrap();
     assert_eq!(resp.status, Some(200));
 }
-
-// ===========================================================================
-// Member notification settings
-// ===========================================================================
 
 #[tokio::test]
 async fn member_notification_settings_get_list_preserves_filters_cursor_and_envelope() {

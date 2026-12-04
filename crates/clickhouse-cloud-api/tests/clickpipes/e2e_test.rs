@@ -1,13 +1,8 @@
 //! Multi-source ClickPipes E2E driver.
 //!
-//! Provisions one ClickHouse Cloud service, then runs every per-source stage
-//! against it in parallel via `tokio::join!`. Stages fail independently — one
-//! bad source is recorded but doesn't abort the rest of the run.
-//!
-//! For debugging a single source in isolation, use the per-source test
-//! binaries (`clickpipe_s3_test`, `clickpipe_kafka_test`,
-//! `clickpipe_kinesis_test`, `clickpipe_mysql_test`). They use the same
-//! harness but with their own freshly-provisioned CHC service.
+//! Provisions one ClickHouse Cloud service and runs all source stages in
+//! parallel; stages fail independently. Use the per-source `clickpipe_*_test`
+//! binaries to debug a single source in isolation.
 
 #[path = "../common/mod.rs"]
 mod common;

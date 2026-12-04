@@ -66,8 +66,6 @@ async fn list_saved_query_endpoints(
     Err("Query API endpoint pagination exceeded 100 pages on a disposable service".into())
 }
 
-/// Reuse the lifecycle's disposable service and API key. Register each newly
-/// created ID before assertions so the outer teardown also covers early failures.
 async fn cloud_saved_query_endpoint_lifecycle(
     client: &Client,
     cleanup: &mut CleanupRegistry,
@@ -183,9 +181,8 @@ async fn cloud_saved_query_endpoint_lifecycle(
     Ok(())
 }
 
-/// A stable public JWKS with RS256 keys; the server fetches and validates it on
-/// create and update. Google's issuer matches the key set, so the provider is a
-/// realistic configuration even though no token is ever presented.
+/// Stable public RS256 JWKS validated by the server on create/update; paired
+/// with Google's matching issuer even though no token is presented.
 const JWT_PROVIDER_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
 const JWT_PROVIDER_ISSUER: &str = "https://accounts.google.com";
 
@@ -205,8 +202,6 @@ fn assert_jwt_provider(
     Ok(())
 }
 
-/// Exercise every JWT provider operation on the disposable service. Register
-/// the provider before assertions so the outer teardown covers early failures.
 async fn cloud_jwt_provider_lifecycle(
     client: &Client,
     cleanup: &mut CleanupRegistry,
@@ -317,7 +312,6 @@ fn assert_saved_query(
     Ok(())
 }
 
-/// Page through a disposable service's saved queries using the envelope cursor.
 async fn list_saved_queries(
     client: &Client,
     org: &str,
@@ -356,8 +350,6 @@ async fn list_saved_queries(
     Err("saved query pagination exceeded 100 pages on a disposable service".into())
 }
 
-/// Reuse the lifecycle's disposable service. Register each newly created ID
-/// before assertions so the outer teardown also covers early failures.
 async fn cloud_saved_query_lifecycle(
     client: &Client,
     cleanup: &mut CleanupRegistry,
@@ -395,7 +387,6 @@ async fn cloud_saved_query_lifecycle(
         assert_saved_query(&fetched, &request)?;
     }
 
-    // A duplicate name is a documented 409.
     match client.saved_query_create(org, service, &request).await {
         Err(clickhouse_cloud_api::Error::Api { status: 409, .. }) => {}
         Ok(response) => {
@@ -477,7 +468,6 @@ async fn cloud_saved_query_lifecycle(
     Ok(())
 }
 
-/// Use the lifecycle's disposable service and restore its seeded overrides.
 async fn cloud_clickhouse_settings_native_contract(
     client: &Client,
     org: &str,
@@ -573,9 +563,6 @@ async fn cloud_clickhouse_settings_native_contract(
     outcome
 }
 
-/// The service is already registered for deletion by the outer lifecycle.
-/// Return errors instead of panicking so teardown runs after a failed mutation
-/// or readback; the final successful transition leaves snapshots disabled.
 async fn cloud_snapshot_configuration_lifecycle(
     client: &Client,
     org: &str,
@@ -669,7 +656,6 @@ async fn snapshot_configuration_lifecycle_checks_every_transition_and_rejects_ba
                 .mount(&server)
                 .await;
             let readback = if corrupt_readback && index == 0 {
-                // A successful HTTP status must not hide a dropped write.
                 serde_json::json!({"enabled": false, "gap": 30.0, "timeFrame": 1440.0})
             } else {
                 result
@@ -796,11 +782,8 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
         let mut failures = FailureRecorder::default();
         let base_memory_gb = 8.0_f64;
         let scaled_memory_gb = 16.0_f64;
-        // The deprecated `instance_scaling_update` endpoint validates
-        // `minTotalMemoryGb`/`maxTotalMemoryGb` as multiples of 12, unlike
-        // the modern `instance_replica_scaling_update` endpoint which
-        // accepts multiples of 4. Use a dedicated pair of values for the
-        // deprecated round-trip to satisfy that constraint.
+        // Deprecated `instance_scaling_update` requires multiples of 12 GB (unlike
+        // `instance_replica_scaling_update`, which accepts multiples of 4 GB).
         #[cfg(feature = "deprecated-fields")]
         let deprecated_base_total_memory_gb = 12.0_f64;
         #[cfg(feature = "deprecated-fields")]
@@ -809,8 +792,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
         let scaled_replicas = 3_i64;
         let primary_ip = "203.0.113.10/32";
         let secondary_ip = "203.0.113.11/32";
-
-        // ── Org Checks ──────────────────────────────────────────────
 
         log_phase("Org Checks");
         let org = failures
@@ -911,8 +892,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 }
             })
             .await?;
-
-        // ── 1. Provision ─────────────────────────────────────────────
 
         log_phase("Provision Service");
 
@@ -1077,8 +1056,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                         .await?
                         .result
                         .ok_or("snapshot list returned no result")?;
-                    // Fresh services may have no snapshots yet. Exercise get
-                    // whenever one exists without waiting for a scheduled backup.
+                    // Fresh services may have no snapshots yet; only exercise get if one exists.
                     if let Some(snapshot) = snapshots.first() {
                         let id = snapshot.id.ok_or("snapshot list item omitted id")?;
                         let fetched = client
@@ -1102,13 +1080,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 || cloud_snapshot_configuration_lifecycle(&client, &ctx.org_id, &service_id),
             )
             .await?;
-
-        // ── 2. Query API Endpoint ────────────────────────────────────
-        //
-        // Exercise the path that `cloud service query` uses: create a
-        // dedicated API key, bind it to the service's query endpoint with
-        // role `sql_console_admin`, run `SELECT 1` over HTTP via
-        // queries.clickhouse.cloud, and assert the result.
 
         log_phase("Query API Endpoint");
 
@@ -1140,23 +1111,15 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             })
             .await?
             .expect("blocking steps always return a value");
-        // `query_key.key_id` is the credential id used for HTTP auth on the
-        // query endpoint. Management endpoints (GET/DELETE /keys/{id}) and the
-        // endpoint binding's `openApiKeys` array reference the API key's
-        // resource UUID instead — `query_key.key.id`.
-        // Every response field is `Option<T>`: require the credential pair and
-        // the key's resource UUID once here rather than at each use below.
+        // `key_id` is for Query API HTTP Basic auth; management endpoints and
+        // `openApiKeys` bindings use the key's resource UUID (`key.id`).
         let key_id = require_field(query_key.key_id.clone(), "keyId")?;
         let key_secret = require_field(query_key.key_secret.clone(), "keySecret")?;
         let api_key_uuid =
             require_field(query_key.key.as_ref().and_then(|key| key.id), "key.id")?.to_string();
         cleanup.register_api_key(api_key_uuid.clone());
 
-        // Before binding the key to a query endpoint, calling the Query API
-        // must fail. We don't pin the exact status (the control plane can
-        // return 401/403/404 here depending on which check trips first); we
-        // just require a 4xx so the test catches the regression where the
-        // endpoint silently works without a binding.
+        // Before binding, the Query API may return 401/403/404; require any 4xx.
         failures
             .run(
                 &ctx,
@@ -1233,14 +1196,8 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?
             .expect("blocking steps always return a value");
-        // Register the binding for cleanup BEFORE doing anything else with it.
-        // The registry deletes query endpoints before API keys, so a panic
-        // mid-phase still leaves the org tidy.
         cleanup.register_query_endpoint(service_id.clone());
 
-        // GET the binding back and assert it matches the upsert. Catches
-        // regressions where the control plane stores something different from
-        // what we sent (roles silently demoted, openApiKeys dropped, etc).
         failures
             .run(
                 &ctx,
@@ -1303,9 +1260,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Endpoint propagation can lag a few seconds behind the upsert; poll
-        // for the first successful query rather than asserting on the first
-        // try.
+        // Endpoint propagation can lag behind upsert; poll until 401/403/404 clears.
         failures
             .run(&ctx, StepKind::Blocking, "run SELECT 1 via Query API", || {
                 let client = client.clone();
@@ -1352,7 +1307,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                                     Err(clickhouse_cloud_api::Error::Api {
                                         status, message,
                                     }) if status == 401 || status == 403 || status == 404 => {
-                                        // Propagation delay — keep polling.
                                         eprintln!(
                                             "  query endpoint not ready yet ({status}): {message}"
                                         );
@@ -1368,11 +1322,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // The query endpoint binding uses `sql_console_admin`, so the key
-        // must be able to write — `cloud service query` is the canonical
-        // path for INSERTs and DDL, not just SELECT. Walk through
-        // CREATE TABLE / INSERT / SELECT to catch regressions where the
-        // role on the binding is silently demoted to read-only.
+        // Verify `sql_console_admin` grants DDL/DML writes, not just read-only SELECT.
         failures
             .run(
                 &ctx,
@@ -1445,9 +1395,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                             )
                             .into());
                         }
-                        // Tidy up: the service is about to be deleted anyway,
-                        // but leaving artifacts behind makes debugging harder
-                        // if cleanup ever short-circuits.
                         exec(
                             &client,
                             &service_id,
@@ -1462,10 +1409,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Re-upserting the same endpoint must be idempotent: the resource id
-        // should not change, and the existing credentials should keep working.
-        // Catches regressions where the control plane rotates the binding or
-        // strips `openApiKeys` on a no-op write.
         failures
             .run(
                 &ctx,
@@ -1566,8 +1509,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Delete the binding BEFORE the API key so we can distinguish
-        // "binding cleanup works" from "API key was already gone."
+        // Delete the binding before the API key to test binding cleanup independently.
         failures
             .run(&ctx, StepKind::NonBlocking, "delete query endpoint", || {
                 let client = client.clone();
@@ -1583,9 +1525,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             .await?;
         cleanup.unregister_query_endpoint(&service_id);
 
-        // GET must now report the binding is gone. The control plane returns
-        // 404 once the binding is deleted; accept any 4xx in case the exact
-        // status drifts, but require an error rather than a stale 200.
         failures
             .run(
                 &ctx,
@@ -1625,8 +1564,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Saved Query API endpoint management is independent of the instance
-        // binding above. Reuse its key only after those assertions complete.
+        // Saved Query API endpoints are independent of the instance binding above.
         log_phase("Saved Query API Endpoints");
         failures
             .run(
@@ -1646,7 +1584,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Saved queries are service-scoped and independent of API keys.
         log_phase("Saved Queries");
         failures
             .run(
@@ -1665,7 +1602,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // JWT providers are service-scoped and independent of API keys.
         log_phase("JWT Providers");
         failures
             .run(
@@ -1688,8 +1624,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
         cleanup.unregister_api_key(&api_key_uuid);
-
-        // ── 3. Stop / Start ──────────────────────────────────────────
 
         log_phase("Stop And Start");
         failures
@@ -1767,8 +1701,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 }
             })
             .await?;
-
-        // ── 4. Rename & Settings ─────────────────────────────────────
 
         log_phase("Rename And Settings");
         failures
@@ -1979,20 +1911,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // ── 5. ClickHouse Settings ───────────────────────────────────
-        //
-        // Round-trip a service-level ClickHouse setting through the four
-        // settings endpoints (`schema`, `list`, `update`, `get`) and capture
-        // the original value so cleanup can restore it.
-        //
-        // The schema endpoint does not expose a "restartRequired" flag, so we
-        // pick from a curated allowlist of well-known runtime-changeable
-        // settings (no restart required). We intersect the allowlist with the
-        // schema returned at test time, so we only touch a setting the cloud
-        // control plane currently advertises as configurable. If none of the
-        // allowlisted settings appear in the schema this phase records a
-        // non-blocking failure rather than guessing at an unknown setting.
-
         log_phase("ClickHouse Settings");
 
         failures
@@ -2030,17 +1948,8 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             .await?;
 
         if let Some(schema) = settings_schema {
-            // Curated allowlist of ClickHouse settings that are safe to mutate
-            // on a running service and do not require a restart. All of these
-            // are per-query / per-user runtime knobs — changing them does not
-            // bounce the server. Ordered by preference; first match wins.
-            //
-            // Hardcoded because the schema endpoint does not carry a
-            // restart-required marker today; using a curated list is the
-            // conservative alternative to picking blindly. The cloud schema
-            // exposes a curated subset of OSS settings, so we list multiple
-            // alternatives — if the cloud control plane stops exposing one,
-            // the next match is used.
+            // Runtime-changeable settings (no restart required); the schema endpoint does
+            // not expose a restart-required flag, so intersect with this allowlist.
             const NO_RESTART_CANDIDATES: &[&str] = &[
                 "max_concurrent_queries_for_user",
                 "max_threads",
@@ -2114,16 +2023,13 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 if let Some(original) = original_value {
                     eprintln!("  current value: {original}");
 
-                    // Integer settings may arrive as a JSON number or string.
-                    // Send a numeric update and preserve the original JSON type
-                    // separately for cleanup.
+                    // Integer settings may arrive as a JSON number or string; send a numeric
+                    // update and keep the original JSON value verbatim for restore.
                     let current = original.as_u64().or_else(|| {
                         original.as_str().and_then(|value| value.parse::<u64>().ok())
                     });
                     let new_value = serde_json::json!(current.unwrap_or(0).saturating_add(1));
 
-                    // Register the restore BEFORE attempting the mutation so
-                    // a failed mid-mutation still triggers a cleanup attempt.
                     cleanup.register_clickhouse_setting_restore(
                         service_id.clone(),
                         setting_name.clone(),
@@ -2180,11 +2086,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                                     let expected = new_value.clone();
                                     let interval = ctx.poll_interval;
                                     async move {
-                                        // The control plane may take a few
-                                        // seconds to propagate the change to
-                                        // the per-setting GET endpoint, so
-                                        // poll briefly rather than asserting
-                                        // on the first read.
+                                        // Setting updates propagate asynchronously to per-setting GET; poll briefly.
                                         poll_until(
                                             "clickhouse setting reflects update",
                                             std::time::Duration::from_secs(60),
@@ -2243,14 +2145,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                         .await?;
                 }
             } else {
-                // The schema endpoint was reachable (proven by the prior
-                // step) but none of the curated no-restart-required
-                // candidates are exposed. Rather than recording a hard
-                // failure that would abort the run in fail-fast mode, log
-                // the schema's setting names so the allowlist can be
-                // updated, and skip the mutation phase. The earlier
-                // `clickhouse settings schema get` step still records
-                // coverage of the schema endpoint.
+                // None of the safe allowlisted settings are exposed; log the schema and skip.
                 let exposed: Vec<&str> = schema
                     .settings
                     .iter()
@@ -2267,28 +2162,9 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             }
         }
 
-        // ── 6. Private Endpoints ─────────────────────────────────────
-        //
-        // Cover `instance_private_endpoint_create` and
-        // `instance_private_endpoint_config_get` against the live service.
-        //
-        // `instance_private_endpoint_config_get` should always succeed: it
-        // returns the service-side endpoint service id + private DNS hostname
-        // and does not need a real provider-side endpoint to exist.
-        //
-        // `instance_private_endpoint_create` requires a `ServicPrivateEndpointePostRequest`
-        // whose `id` is a provider-specific identifier (AWS `vpce-…`, GCP
-        // numeric PSC id, Azure GUID). The control plane validates that id
-        // against the underlying provider, so a synthetic value with no real
-        // cloud resource behind it is expected to be rejected with a 4xx.
-        //
-        // The assertion is therefore: the call must either succeed (in which
-        // case we register inline cleanup, re-read config, and remove the
-        // binding) OR fail with an unambiguous 4xx structured error. Any
-        // other outcome — 5xx, network error, or a 200 with malformed payload
-        // — is treated as a real failure recorded via FailureRecorder. This
-        // is the "assertion-on-error" fallback called out in issue #160.
-
+        // `instance_private_endpoint_create` validates the provider endpoint ID against
+        // the underlying cloud, so a synthetic ID is expected to fail with a structured
+        // 4xx (if it unexpectedly succeeds, we detach it inline).
         log_phase("Private Endpoints");
 
         failures
@@ -2330,18 +2206,12 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Build a provider-shaped but synthetic endpoint id. `ctx.run_id`
-        // is embedded so concurrent test runs and post-mortems can trace
-        // which run wrote which (rejected) id.
         let synthetic_endpoint_id = synthetic_private_endpoint_id(&ctx);
         let create_body = ServicPrivateEndpointePostRequest {
             id: synthetic_endpoint_id.clone(),
             description: Some(format!("clickhousectl-it private endpoint {}", ctx.run_id)),
         };
 
-        // The endpoint we just attempted to attach (only set if create
-        // succeeded). Hosts the inline cleanup that fires after the
-        // re-read of `private_endpoint_config_get`.
         let mut created_endpoint_id: Option<String> = None;
 
         failures
@@ -2390,10 +2260,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                             Err(clickhouse_cloud_api::Error::Api { status, message })
                                 if (400..500).contains(&status) =>
                             {
-                                // Expected path: the API rejected the
-                                // synthetic id because no real cloud resource
-                                // backs it. The structured error shape
-                                // (status + message) is what we assert on.
                                 eprintln!(
                                     "  private endpoint create correctly rejected \
                                      synthetic id with {status}: {message}"
@@ -2418,10 +2284,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Re-read the config endpoint after the create attempt: even when
-        // the create is rejected we want a second `config_get` call in the
-        // mix so transient deserialization regressions on the GET path
-        // surface.
         failures
             .run(
                 &ctx,
@@ -2443,10 +2305,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // If create succeeded, the synthetic endpoint is now associated with
-        // the service via `privateEndpointIds`. Detach it inline so the
-        // service can later be deleted cleanly — the service delete path
-        // does not implicitly free a private endpoint binding.
+        // Service deletion does not implicitly detach private endpoint bindings.
         if let Some(endpoint_id) = created_endpoint_id.clone() {
             failures
                 .run(
@@ -2480,8 +2339,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 )
                 .await?;
         }
-
-        // ── 7. IP Access ─────────────────────────────────────────────
 
         log_phase("IP Access");
         failures
@@ -2686,8 +2543,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // ── 8. Scaling ───────────────────────────────────────────────
-
         log_phase("Scaling");
         failures
             .run(&ctx, StepKind::Blocking, "scale out to 3 replicas", || {
@@ -2785,20 +2640,8 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // Vertical scaling round-trip via the deprecated
-        // `instance_scaling_update` endpoint (PATCH /scaling). This is
-        // distinct from `instance_replica_scaling_update` (PATCH
-        // /replicaScaling) exercised above: the deprecated endpoint takes
-        // `minTotalMemoryGb` / `maxTotalMemoryGb` and only the vertical
-        // axis. The deprecated endpoint additionally requires the totals to
-        // be multiples of 12, so we first move via the modern endpoint to
-        // `deprecated_base_total_memory_gb` before the round-trip. We stay
-        // at 1 replica so the total-memory body maps directly to
-        // per-replica memory.
-        //
-        // The whole deprecated vertical-scaling phase is gated on the
-        // `deprecated-fields` feature: the post-scale verification reads
-        // `min/max_total_memory_gb`, which only exist with the feature on.
+        // Deprecated `PATCH /scaling` takes total memory (multiples of 12 GB); stay at
+        // 1 replica so total memory equals per-replica memory.
         #[cfg(feature = "deprecated-fields")]
         {
         failures
@@ -2848,8 +2691,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?
             .expect("blocking steps always return a value");
-        // Sanity: the deprecated body's totals only equal per-replica when
-        // num_replicas == 1. We rely on the previous step landing us there.
         assert_eq!(pre_vertical.num_replicas, Some(base_replicas));
         let pre_min_total = pre_vertical
             .min_total_memory_gb
@@ -2915,22 +2756,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             .await?;
         }
 
-        // ── 9. Scaling Schedule (Beta) ───────────────────────────────
-        //
-        // Exercise the Beta scaling_schedule_{get,upsert,delete} trio
-        // for shape coverage. Schedule entries are chosen to be inert:
-        //
-        //  - replica counts and memory match the current service state
-        //    (1 replica, 8 GB), so even if an entry happens to be active
-        //    during the test run it cannot drive any real scaling action;
-        //  - the upsert window covers a single hour (1 a.m. – 2 a.m. UTC)
-        //    on Sunday only, with the same inert replica config so the
-        //    entry's effect is always a no-op regardless of when the
-        //    suite runs.
-        //
-        // The pre-state (typically an empty schedule) is captured here
-        // and restored as a cleanup step, not a test-body step.
-
+        // Inert 1-hour Sunday UTC schedule window to exercise scaling_schedule_{get,upsert,delete}.
         log_phase("Scaling Schedule");
 
         let pre_schedule = failures
@@ -2943,11 +2769,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                     let org_id = ctx.org_id.clone();
                     let service_id = service_id.clone();
                     async move {
-                        // A freshly-created service has no autoscaling schedule
-                        // configured, and the API responds with 404 rather than
-                        // an empty `ScalingSchedule`. Treat that as the canonical
-                        // empty pre-state so the round-trip can still exercise
-                        // upsert/replace; any other error still surfaces.
+                        // Fresh services return 404 when no schedule is configured; treat as empty pre-state.
                         match client.scaling_schedule_get(&org_id, &service_id).await {
                             Ok(resp) => resp
                                 .result
@@ -2962,14 +2784,8 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Only run the round-trip if we successfully captured the
-        // pre-state. If the initial GET failed, restoring afterwards
-        // would risk leaving a synthetic schedule on the service.
         if let Some(pre_state) = pre_schedule {
-            // Skip restore registration when pre-state is empty: the API
-            // rejects upserts with an empty `entries` array, and there is
-            // nothing meaningful to restore. Cleanup of synthetic entries
-            // is still covered by the service-delete teardown below.
+            // The API rejects upserts with empty `entries`, so only register restore when non-empty.
             if pre_state.entries.iter().flatten().count() > 0 {
                 cleanup
                     .register_scaling_schedule_restore(service_id.clone(), pre_state.clone());
@@ -2979,7 +2795,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 pre_state.entries.iter().flatten().count()
             );
 
-            // 9a. Upsert a synthetic-but-inert schedule.
             let upsert_entry = ScalingScheduleEntryRequest {
                 name: "clickhousectl-it-upsert-window".to_string(),
                 weekdays: vec![0], // Sunday only
@@ -3022,7 +2837,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // 9b. GET and confirm the upsert is visible.
             if upserted.is_some() {
                 failures
                     .run(
@@ -3073,7 +2887,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                     .await?;
             }
 
-            // 9c. Delete the schedule.
             let deleted = failures
                 .run(
                     &ctx,
@@ -3093,7 +2906,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // 9d. GET should now return 404 (no schedule configured).
             if deleted.is_some() {
                 failures
                     .run(
@@ -3126,13 +2938,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             }
         }
 
-        // ── Replica Aware Routing ────────────────────────────────────
-        //
-        // Read the current sticky-routing state, then PATCH the same values
-        // back so the service ends exactly as it started. The update requires
-        // an organization feature flag; a 400 when it is off still proves
-        // routing, auth and error decoding.
-
+        // No-op PATCH with current state; 400 is valid when the org feature flag is off.
         log_phase("Replica Aware Routing");
 
         let routing = failures
@@ -3210,19 +3016,8 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 .await?;
         }
 
-        // ── 10. Upgrade Window ───────────────────────────────────────
-        //
-        // The upgrade window controls when ClickHouse Cloud is allowed to
-        // upgrade the service. A freshly-created service typically has no
-        // window configured (GET returns 404). We exercise the full
-        // GET/PUT/GET/DELETE/GET round-trip, with `weekday: 0`,
-        // `startHourUtc: 0` (Sunday 00:00 UTC — the spec restricts
-        // `startHourUtc` to {0, 6, 12, 18} and `weekday` to 0..=6).
-        //
-        // If the service did already have a window, we snapshot it for
-        // restore on cleanup so the post-test state equals the pre-test
-        // state on the off chance that the service survives teardown.
-
+        // Fresh services return 404 when no upgrade window is configured; `weekday`
+        // is 0..=6 and `startHourUtc` is one of {0, 6, 12, 18}.
         log_phase("Upgrade Window");
 
         let pre_window = failures
@@ -3240,8 +3035,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                                 .result
                                 .map(Some)
                                 .ok_or_else(|| "upgrade_window get returned no result".into()),
-                            // Freshly-provisioned services usually 404; treat
-                            // that as the canonical empty pre-state.
                             Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => {
                                 Ok(None)
                             }
@@ -3253,9 +3046,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             .await?;
 
         if let Some(pre_state) = pre_window {
-            // Only register a restore if the service had a real pre-existing
-            // window. If the pre-state was 404, the DELETE step in this phase
-            // returns the service to its original empty state on its own.
             if let Some(window) = pre_state {
                 eprintln!(
                     "  captured upgrade_window pre-state: weekday={:?}, startHourUtc={:?}",
@@ -3266,7 +3056,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 eprintln!("  captured upgrade_window pre-state: (none)");
             }
 
-            // 10a. PUT a known-valid window.
             let put_body = UpgradeWindowPutRequest {
                 weekday: 0,
                 start_hour_utc: UpgradeWindowStartHourUtc::Hour0,
@@ -3292,7 +3081,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // 10b. GET reflects upsert.
             if put_window.is_some() {
                 failures
                     .run(
@@ -3329,7 +3117,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                     .await?;
             }
 
-            // 10c. DELETE.
             let deleted = failures
                 .run(
                     &ctx,
@@ -3347,7 +3134,6 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 )
                 .await?;
 
-            // 10d. GET should now return 404 (no window configured).
             if deleted.is_some() {
                 failures
                     .run(
@@ -3380,16 +3166,7 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             }
         }
 
-        // ── 11. Password ─────────────────────────────────────────────
-        //
-        // `instance_password_update` rotates the service password. The
-        // query path used by the rest of the suite is openapi-key-based,
-        // so the rotated password is not consumed anywhere — the pass
-        // condition is just a successful response that surfaces a fresh
-        // password. We pass an empty body so the server generates a new
-        // password and returns it; no re-rotation is needed because the
-        // service is about to be deleted.
-
+        // Empty PATCH body requests a server-generated password.
         log_phase("Password");
         failures
             .run(
@@ -3427,11 +3204,9 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // ── 12. Delete ───────────────────────────────────────────────
-
         log_phase("Delete");
 
-        // Stop service before delete (library has no --force equivalent)
+        // ClickHouse Cloud requires stopping a service before deleting it.
         failures
             .run(&ctx, StepKind::Blocking, "stop service before delete", || {
                 let client = client.clone();
@@ -3470,10 +3245,8 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // Deletion protection: while it is on, delete answers 409 (documented in
-        // the instanceDelete description). Turning it off again happens in the
-        // same step so a failed assertion cannot block the real delete below;
-        // cleanup also turns it off before deleting a leaked service.
+        // Protected services reject DELETE with 409; disable protection in the same
+        // step (and in cleanup) so a failed assertion cannot block service deletion.
         failures
             .run(
                 &ctx,
@@ -3710,15 +3483,9 @@ async fn scale_service_and_wait(
     Ok(())
 }
 
-/// Builds a provider-shaped but synthetic private endpoint id that embeds
-/// `ctx.run_id`. The format is plausible enough for the control plane to
-/// accept syntactically but the underlying cloud resource does not exist,
-/// so the create call is expected to be rejected with a 4xx. The run id is
-/// embedded so a leaked id in API logs can be traced back to a specific
-/// test run.
+/// Synthesize a provider-shaped private endpoint ID embedding `ctx.run_id`
+/// (plausible syntax, non-existent cloud resource, traceable in API logs).
 fn synthetic_private_endpoint_id(ctx: &TestContext) -> String {
-    // Reduce the run id to a hex-safe slug capped at 16 chars to fit inside
-    // provider id formats.
     let slug: String = ctx
         .run_id
         .chars()
@@ -3728,12 +3495,9 @@ fn synthetic_private_endpoint_id(ctx: &TestContext) -> String {
         .collect();
     let padded = format!("{slug:0<16}");
     match ctx.provider.as_str() {
-        // AWS VPC endpoint ids look like `vpce-0123456789abcdef0` (17 hex
-        // chars after the prefix).
+        // AWS VPC endpoint IDs: `vpce-` + 17 hex chars.
         "aws" => format!("vpce-{}0", &padded[..16]),
-        // GCP Private Service Connect endpoint ids are decimal strings. We
-        // pick a 19-digit value seeded by the run id hash so different runs
-        // collide neither with each other nor with real PSC endpoints.
+        // GCP PSC endpoint IDs: 19-digit decimal string.
         "gcp" => {
             let hash: u64 = ctx
                 .run_id
@@ -3741,8 +3505,7 @@ fn synthetic_private_endpoint_id(ctx: &TestContext) -> String {
                 .fold(0u64, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u64));
             format!("{:019}", hash % 10u64.pow(19))
         }
-        // Azure private endpoint resource ids are GUIDs. Synthesize one
-        // from the run id slug.
+        // Azure private endpoint IDs: GUID.
         "azure" => {
             let s = format!("{padded:0<32}");
             format!(
@@ -3754,8 +3517,6 @@ fn synthetic_private_endpoint_id(ctx: &TestContext) -> String {
                 &s[20..32]
             )
         }
-        // Unknown providers: pick something that contains the run id so it
-        // is traceable. The API will reject it; that is the assertion.
         _ => format!("clickhousectl-it-{}", ctx.run_id),
     }
 }

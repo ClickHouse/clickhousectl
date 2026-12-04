@@ -21,8 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// `ClickStackAlertChannel` - one of multiple variants.
 ///
-/// Dispatched on the `type` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `type` field (`"email"`, `"webhook"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackAlertChannel {
@@ -100,10 +99,9 @@ impl std::fmt::Display for ClickStackAlertChannelResponse {
 /// `ClickStackAlertBarChartConfig` - one of multiple variants.
 ///
 /// The alert counterpart of [`ClickStackBarChartConfig`]: each variant adds
-/// the alert overlay's fields. Dispatched on the `configType` field (absent or
-/// non-string dispatches to the builder variant, unless the payload carries a
-/// raw-SQL- or PromQL-only key); see the `discriminated_union!` invocation below for the
-/// wire values.
+/// the alert overlay's fields. Dispatched on the `configType` field (`"sql"`,
+/// `"promql"`; absent or non-string dispatches to the builder variant, unless
+/// the payload carries a raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackAlertBarChartConfig {
@@ -200,9 +198,9 @@ impl std::fmt::Display for ClickStackAlertBarChartConfigResponse {
 ///
 /// The chart an `inline` alert queries: a line, stacked-bar, stacked-line or
 /// number chart config plus the alert overlay's fields. Dispatched on the
-/// `displayType` field, which every variant requires with its chart's own
-/// single wire value; see the `discriminated_union!` invocation below. Each
-/// arm is itself a builder/raw-SQL/PromQL union dispatched on `configType`.
+/// `displayType` field (`"line"`, `"stacked_bar"`, `"stacked_line"`,
+/// `"number"`). Each arm is itself a builder/raw-SQL/PromQL union dispatched
+/// on `configType`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackAlertChartConfig {
@@ -298,10 +296,9 @@ impl std::fmt::Display for ClickStackAlertChartConfigResponse {
 /// `ClickStackAlertLineChartConfig` - one of multiple variants.
 ///
 /// The alert counterpart of [`ClickStackLineChartConfig`]: each variant adds
-/// the alert overlay's fields. Dispatched on the `configType` field (absent or
-/// non-string dispatches to the builder variant, unless the payload carries a
-/// raw-SQL- or PromQL-only key); see the `discriminated_union!` invocation below for the
-/// wire values.
+/// the alert overlay's fields. Dispatched on the `configType` field (`"sql"`,
+/// `"promql"`; absent or non-string dispatches to the builder variant, unless
+/// the payload carries a raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackAlertLineChartConfig {
@@ -397,10 +394,9 @@ impl std::fmt::Display for ClickStackAlertLineChartConfigResponse {
 /// `ClickStackAlertNumberChartConfig` - one of multiple variants.
 ///
 /// The alert counterpart of [`ClickStackNumberChartConfig`]: each variant adds
-/// the alert overlay's fields. Dispatched on the `configType` field (absent or
-/// non-string dispatches to the builder variant, unless the payload carries a
-/// raw-SQL- or PromQL-only key); see the `discriminated_union!` invocation below for the
-/// wire values.
+/// the alert overlay's fields. Dispatched on the `configType` field (`"sql"`,
+/// `"promql"`; absent or non-string dispatches to the builder variant, unless
+/// the payload carries a raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackAlertNumberChartConfig {
@@ -496,10 +492,9 @@ impl std::fmt::Display for ClickStackAlertNumberChartConfigResponse {
 /// `ClickStackAlertStackedLineChartConfig` - one of multiple variants.
 ///
 /// The alert counterpart of [`ClickStackStackedLineChartConfig`]: each variant adds
-/// the alert overlay's fields. Dispatched on the `configType` field (absent or
-/// non-string dispatches to the builder variant, unless the payload carries a
-/// raw-SQL- or PromQL-only key); see the `discriminated_union!` invocation below for the
-/// wire values.
+/// the alert overlay's fields. Dispatched on the `configType` field (`"sql"`,
+/// `"promql"`; absent or non-string dispatches to the builder variant, unless
+/// the payload carries a raw-SQL- or PromQL-only key).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackAlertStackedLineChartConfig {

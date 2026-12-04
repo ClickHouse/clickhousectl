@@ -1,7 +1,6 @@
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("query-api-endpoint list", &[&op::QUERY_API_ENDPOINT_LIST]),
     Permission::api("query-api-endpoint get", &[&op::QUERY_API_ENDPOINT_GET])
@@ -283,8 +282,6 @@ fn print_endpoints(data: QueryApiEndpointListResponse) {
     }
 }
 
-/// Check a `--file` endpoint definition; `source` is the file path (or `-`)
-/// that errors name, as for every other `--file` body.
 fn build_query_api_endpoint_request(
     value: Value,
     source: &str,

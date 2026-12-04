@@ -1,11 +1,7 @@
 #!/usr/bin/env node
-// Thin shim that spawns the platform-specific clickhousectl binary installed
-// through optionalDependencies. Node cannot exec(), so the shim stays alive as
-// the child's parent and must not let terminal signals tear it down before the
-// child: Ctrl-C and Ctrl-\ reach the whole foreground process group, so the
-// child alone decides what they mean (an interactive client keeps running).
-// SIGTERM and SIGHUP are usually sent to the shim alone, so they are forwarded.
-// The shim then exits with the child's status.
+// Node cannot exec(), so this shim stays alive as the child's parent: ignore
+// SIGINT/SIGQUIT (delivered to the whole foreground process group) so the child
+// decides how to handle them, forward SIGTERM/SIGHUP, and mirror exit status.
 
 const { spawn } = require('child_process');
 const os = require('os');

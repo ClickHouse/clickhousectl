@@ -807,7 +807,7 @@ impl Client {
         Ok(serde_json::from_str(&body_text)?)
     }
 
-    /// List Postgres service backups (Beta).
+    /// List Postgres service backups.
     ///
     /// Returns the retained base backups, newest first. Pagination metadata is
     /// on the envelope: pass the previous page's `ApiResponse::next_cursor` as

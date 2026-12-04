@@ -1,12 +1,6 @@
-//! Live managed-Postgres CDC coverage through the real `clickhousectl` binary.
-//!
-//! The managed source uses a private CA, so this test cannot cover successful
-//! creation without `--ca-certificate`. Success against a publicly trusted
-//! PostgreSQL source remains a residual gap until CI provides such a fixture.
-//!
-//! The live harness is the API library's own
-//! (`crates/clickhouse-cloud-api/tests/common/`); run this target with
-//! `cargo test -p clickhousectl --test live_clickpipe_postgres_cdc_test -- --ignored`.
+//! Live managed-Postgres CDC coverage via `clickhousectl` (`crates/clickhouse-cloud-api/tests/common/`).
+//! Managed Postgres uses a private CA, so creation without `--ca-certificate` is only tested as a rejection.
+//! Run with: `cargo test -p clickhousectl --test live_clickpipe_postgres_cdc_test -- --ignored`
 
 #[path = "../../clickhouse-cloud-api/tests/common/mod.rs"]
 mod common;
@@ -32,17 +26,12 @@ const PUBLICATION: &str = "clickpipe_pub";
 
 const DEFAULT_CLICKPIPE_READY_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_CDC_LAG_TIMEOUT_SECS: u64 = 300;
-/// The Cloud API's own rejection of a source signed by a private CA. It is
-/// the API's text, not the CLI's: it identifies which rejection came back.
 const PRIVATE_CA_API_ERROR: &str = "x509: certificate signed by unknown authority";
 
 #[tokio::test]
 #[ignore = "requires live ClickHouse Cloud credentials and provisions real resources"]
 async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
-    // rustls 0.23 requires a default CryptoProvider be installed before any
-    // ClientConfig is constructed. install_default returns an Err if one was
-    // already set by another test in the same process, which is harmless here.
-    // aws-lc-rs is the provider the CLI's own HTTP client already builds.
+    // rustls 0.23 requires a process-wide CryptoProvider; ignore Err if already installed.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let ctx = TestContext::from_env()?;
@@ -66,8 +55,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
     let test_result = async {
         log_run_header("cloud_clickpipe_postgres_cli_cdc", &ctx);
         let mut failures = FailureRecorder::default();
-
-        // ── Preflight ───────────────────────────────────────────────
 
         log_phase("Preflight");
 
@@ -124,8 +111,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
             "found an existing tagged Postgres service for this run id before create"
         );
 
-        // ── Provision both services in parallel ─────────────────────
-
         log_phase("Provision Postgres + ClickHouse");
 
         let pg_create_body = PostgresServicePostRequest {
@@ -149,12 +134,9 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
             min_replica_memory_gb: Some(8.0),
             max_replica_memory_gb: Some(8.0),
             num_replicas: Some(1),
-            // ClickPipe creation requires a running destination. Keep this
-            // short-lived owned fixture awake through source configuration.
+            // ClickPipe creation requires a running destination.
             idle_scaling: Some(false),
-            // Test runner needs to query the service to verify CDC results;
-            // the provisioned IPs are unknown ahead of time and the resource
-            // is short-lived + tagged for this run only.
+            // Runner IP is unknown ahead of time; fixture is short-lived and run-tagged.
             ip_access_list: vec![IpAccessListEntry {
                 source: "0.0.0.0/0".to_string(),
                 description: Some("clickpipe-cdc integration test".to_string()),
@@ -209,10 +191,7 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
             .id
             .ok_or("postgres create returned no id")?
             .to_string();
-        // The create response is the only API surface guaranteed to return
-        // credentials: from July 31, 2026 the get endpoint stops echoing
-        // `password` and `connectionString`, so capture everything
-        // credential-derived here rather than from the polled get below.
+        // Capture credentials from create; the get endpoint does not guarantee returning them.
         let pg_username = pg_created.username.clone().unwrap_or_default();
         let pg_password = pg_created.password.clone().unwrap_or_default();
         let pg_connection_string = pg_created.connection_string.clone().unwrap_or_default();
@@ -298,8 +277,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
             .clone()
             .unwrap_or_else(|| "default".to_string());
 
-        // ── Configure Postgres for CDC ──────────────────────────────
-
         log_phase("Configure Postgres CDC");
 
         let pg_ca_pem = client
@@ -319,8 +296,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
         )
         .await?;
         configure_pg_for_cdc(&pg_client).await?;
-
-        // ── Create ClickPipe ────────────────────────────────────────
 
         log_phase("Create ClickPipe");
 
@@ -354,9 +329,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
             }
             return Err("clickpipe creation without the private CA unexpectedly succeeded".into());
         }
-        // The rejection is read structurally from the `--json` error: exit 1,
-        // the API's 4xx carried across as `http_4xx`, the API's own x509
-        // detail preserved, and the flag that fixes it named.
         if no_ca_output.status.code() != Some(1) {
             return Err(cli_failure("private-CA rejection", &no_ca_output).into());
         }
@@ -408,8 +380,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
         cleanup.register_clickpipe(clickhouse_id.clone(), clickpipe_id.clone());
         eprintln!("  provisioned clickpipe id <redacted>");
 
-        // ── Wait for ClickPipe to reach Running state ───────────────
-
         log_phase("Wait for ClickPipe Running");
 
         let _running_pipe = poll_until(
@@ -442,8 +412,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
         )
         .await?;
 
-        // ── Verify seed rows replicated ─────────────────────────────
-
         log_phase("Verify seed rows in ClickHouse");
 
         let ch_query = ClickHouseQuery::new(
@@ -462,8 +430,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
         )
         .await?;
 
-        // Compare every ID and value after each mutation, rather than accepting
-        // a count that could include stale versions or deleted rows.
         for (phase, sql) in [
             (
                 "INSERT",
@@ -486,8 +452,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
             )
             .await?;
         }
-
-        // ── Explicit teardown ───────────────────────────────────────
 
         log_phase("Teardown");
 
@@ -520,8 +484,6 @@ async fn cloud_clickpipe_postgres_cli_cdc() -> TestResult<()> {
     }
 }
 
-// ── Helpers ──────────────────────────────────────────────────────────
-
 fn log_step(message: &str) {
     eprintln!("  step: {message}");
 }
@@ -534,12 +496,10 @@ fn duration_from_env_or(name: &str, default_secs: u64) -> TestResult<Duration> {
     }
 }
 
-/// A pipe's id as a string — every follow-up call needs it.
 fn clickpipe_id(pipe: &ClickPipe) -> TestResult<String> {
     Ok(require_field(pipe.id.as_ref(), "id")?.to_string())
 }
 
-/// A pipe's state as a string, or an empty string when the API omitted it.
 fn clickpipe_state(pipe: &ClickPipe) -> String {
     field_string(pipe.state.as_ref())
 }
@@ -616,8 +576,7 @@ fn invoke_postgres_cli(
         .env("HOME", home)
         .env("DO_NOT_TRACK", "1")
         .env("CLICKHOUSECTL_NO_UPDATE_CHECK", "1")
-        // Output follows the flags, not a coding agent running the tests,
-        // and no developer project outranks the temporary workdir.
+        // Isolate from coding-agent auto-JSON and developer project dir.
         .env("CLICKHOUSECTL_AUTO_JSON", "0")
         .env_remove("CLICKHOUSECTL_PROJECT_DIR")
         .args(create.args(name, ca_certificate))
@@ -728,9 +687,7 @@ fn filters_match_tags(filters: &[String], tags: &[ResourceTagsV1Response]) -> bo
     })
 }
 
-// Takes discrete connection parts rather than a connection string: the get
-// endpoint stops echoing `connectionString` on July 31, 2026, so callers
-// assemble host/port/database/credentials from the create response + get.
+// Discrete parts rather than a connection string, since get may omit `connectionString`.
 async fn connect_postgres(
     host: &str,
     port: u16,
@@ -760,12 +717,9 @@ async fn connect_postgres(
         .dbname(database)
         .user(username)
         .password(password);
-    // Cloud Postgres requires TLS; force require.
     config.ssl_mode(tokio_postgres::config::SslMode::Require);
-    // tokio-postgres-rustls doesn't expose the TLS exporter material that
-    // SCRAM-SHA-256-PLUS needs, so disable channel binding even if the Cloud
-    // connection string requests it. SCRAM-SHA-256 still runs inside the TLS
-    // tunnel, so credentials remain protected.
+    // tokio-postgres-rustls does not expose TLS exporter material for SCRAM-SHA-256-PLUS;
+    // disable channel binding (SCRAM-SHA-256 still runs inside TLS).
     config.channel_binding(tokio_postgres::config::ChannelBinding::Disable);
 
     let (pg_client, pg_connection) = config.connect(tls).await?;
@@ -778,7 +732,6 @@ async fn connect_postgres(
 }
 
 async fn configure_pg_for_cdc(client: &tokio_postgres::Client) -> TestResult<()> {
-    // Idempotent setup so reruns against a long-lived test instance work.
     client
         .batch_execute(
             "DROP PUBLICATION IF EXISTS clickpipe_pub;

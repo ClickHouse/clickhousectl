@@ -1,18 +1,4 @@
-//! Docker integration for `local postgres`.
-//!
-//! All Docker work goes through the async Docker API — there is no shell-out
-//! to the `docker` CLI anywhere in this crate, including for interactive
-//! `psql` exec (which uses an attached exec stream + crossterm raw mode and
-//! forwards SIGWINCH as `resize_exec`).
-//!
-//! Containers we create are tagged with these labels so we can later discover
-//! them even if the local metadata file is missing:
-//!
-//!  * `clickhousectl.engine=postgres`
-//!  * `clickhousectl.name=<server-name>`
-//!  * `clickhousectl.major=<major-version>`
-//!  * `clickhousectl.project=<canonical project root>`
-//!  * `created_by=clickhousectl_<crate-version>`
+//! Docker API integration via `bollard` for `local postgres`.
 
 use crate::error::{Error, Result};
 use bollard::Docker;
@@ -28,19 +14,14 @@ pub const LABEL_MAJOR: &str = "clickhousectl.major";
 pub const LABEL_PROJECT: &str = "clickhousectl.project";
 pub const LABEL_CREATED_BY: &str = "created_by";
 
-/// Value of the `created_by` label — `clickhousectl_<crate version>`.
 pub fn created_by_value() -> String {
     format!("clickhousectl_{}", crate::build_info::VERSION)
 }
 
-/// Container name for a Postgres instance:
-/// `clickhousectl-pg-<project hash>-<name>-<major>`.
+/// Container name `clickhousectl-pg-<project hash>-<name>-<major>`.
 ///
-/// Docker container names are global to the daemon, so the name carries the
-/// first 8 hex digits of the SHA-256 of `project_cwd`, the exact value written
-/// into the `clickhousectl.project` label. Two projects can then both run an
-/// instance with the same name and major. Within a project, distinct
-/// (name, major) pairs always get distinct container names.
+/// Includes an 8-hex-digit SHA-256 prefix of `project_cwd` because Docker
+/// container names are daemon-global.
 pub fn pg_container_name(project_cwd: &str, user_name: &str, major: &str) -> String {
     format!(
         "clickhousectl-pg-{}-{}-{}",
@@ -50,9 +31,7 @@ pub fn pg_container_name(project_cwd: &str, user_name: &str, major: &str) -> Str
     )
 }
 
-/// The name releases before #1160 used, with no project hash. Existing
-/// containers keep it, since every command after creation resolves a
-/// container by its stored ID, never by name.
+/// Legacy unhashed container name used to detect pre-existing orphans for cleanup.
 fn legacy_pg_container_name(user_name: &str, major: &str) -> String {
     format!("clickhousectl-pg-{}-{}", user_name, major)
 }
@@ -66,8 +45,6 @@ fn project_hash(project_cwd: &str) -> String {
         .collect()
 }
 
-/// True only when a container's labels say this CLI created it as Postgres
-/// for `project_cwd`. Missing labels, or another project's, never match.
 fn labels_owned_by_project(labels: Option<&HashMap<String, String>>, project_cwd: &str) -> bool {
     labels.is_some_and(|labels| {
         labels.get(LABEL_ENGINE).map(String::as_str) == Some("postgres")
@@ -75,7 +52,6 @@ fn labels_owned_by_project(labels: Option<&HashMap<String, String>>, project_cwd
     })
 }
 
-/// Connect to the local Docker daemon and verify it's reachable.
 pub async fn connect() -> Result<Docker> {
     let docker = Docker::connect_with_defaults()
         .map_err(|error| docker_unavailable(DockerConnectStage::Constructor, &error))?;
@@ -318,8 +294,6 @@ impl PullReporter {
     }
 }
 
-/// Pull `postgres:<tag>`, keeping full progress for interactive terminals and
-/// collapsing it to one bounded summary line for redirected or structured output.
 pub async fn pull_image(docker: &Docker, tag: &str, structured_output: bool) -> Result<()> {
     use bollard::query_parameters::CreateImageOptionsBuilder;
     let from = format!("postgres:{}", tag);
@@ -364,9 +338,7 @@ pub async fn image_exists(docker: &Docker, tag: &str) -> Result<bool> {
 }
 
 pub struct PostgresRunOpts<'a> {
-    /// User-facing instance name (e.g. `dev`).
     pub user_name: &'a str,
-    /// Major version digits (e.g. `16`).
     pub major: &'a str,
     pub tag: &'a str,
     pub host_port: u16,
@@ -378,10 +350,8 @@ pub struct PostgresRunOpts<'a> {
     pub extra_env: Vec<String>,
 }
 
-/// Create a Postgres container without starting it; return its ID.
-///
-/// Keeping creation separate gives the caller the exact container ID needed
-/// to roll back every later startup step.
+/// Create a Postgres container without starting it and return its ID, so callers
+/// have the container ID available for rollback on subsequent startup failures.
 pub async fn create_postgres(docker: &Docker, opts: PostgresRunOpts<'_>) -> Result<String> {
     use bollard::models::{ContainerCreateBody, HostConfig, PortBinding};
     use bollard::query_parameters::CreateContainerOptionsBuilder;
@@ -407,12 +377,8 @@ pub async fn create_postgres(docker: &Docker, opts: PostgresRunOpts<'_>) -> Resu
         ..Default::default()
     };
 
-    // Pin PGDATA to the legacy path. Postgres 18+ default-stores data at
-    // /var/lib/postgresql/<major>/docker; older majors use /var/lib/postgresql/data.
-    // We bind-mount a single host directory per server, so we force one
-    // consistent path regardless of major version. Each managed server is
-    // pinned to a single image tag (changing tag requires `remove`), so we
-    // never need pg_upgrade-style cross-version layout.
+    // Pin PGDATA so Postgres 18+ (which defaults to /var/lib/postgresql/<major>/docker)
+    // uses the same bind-mounted host directory as earlier majors.
     let mut env: Vec<String> = vec![
         format!("POSTGRES_USER={}", opts.user),
         format!("POSTGRES_PASSWORD={}", opts.password),
@@ -451,17 +417,11 @@ pub async fn create_postgres(docker: &Docker, opts: PostgresRunOpts<'_>) -> Resu
     Ok(created.id)
 }
 
-/// If a container with our managed name
-/// (`clickhousectl-pg-<project hash>-<name>-<major>`) exists in any state,
-/// remove it — but only when it carries our labels for the current project.
-/// Returns Ok(()) if the name is free or was cleaned up, or an actionable
-/// error if the name is held by an unrelated container.
+/// Remove any orphaned container for `(project_cwd, user_name, major)` before creation.
 ///
-/// A container under the pre-#1160 name (`clickhousectl-pg-<name>-<major>`)
-/// is an orphan of this project only when its labels say so; it is then
-/// removed the same way, since it binds the data directory the new container
-/// will use. Under any other labels it belongs to someone else and
-/// is left alone: it no longer blocks the new name.
+/// Refuses to remove a container holding the hashed name unless its labels match
+/// this project. Also cleans up a matching legacy unhashed container owned by this
+/// project (which would bind the same data directory), leaving unowned ones alone.
 pub async fn ensure_name_free(
     docker: &Docker,
     user_name: &str,
@@ -496,8 +456,7 @@ async fn remove_orphan(docker: &Docker, id: String) -> Result<()> {
     remove_container(docker, &id).await
 }
 
-/// A missing container is distinct from an inspection failure. Only Docker's
-/// typed 404 response establishes absence; all other failures remain errors.
+/// Inspect a container, returning `Ok(None)` only on a 404 response.
 pub async fn inspect_container(
     docker: &Docker,
     id: &str,
@@ -521,9 +480,8 @@ pub fn inspected_container_running(
         .ok_or_else(|| Error::DockerError("container inspection omitted its running state".into()))
 }
 
-/// True when a running container publishes Postgres's `5432/tcp` on
-/// `host_port`. Docker can start a container without the binding it was
-/// created with (#1227), so a start is not proof the port is published.
+/// Return whether the inspected container actually publishes `5432/tcp` on `host_port`
+/// (Docker can start a container without applying its configured port binding).
 pub fn inspected_postgres_port_published(
     response: &bollard::models::ContainerInspectResponse,
     host_port: u16,
@@ -583,8 +541,7 @@ pub async fn container_state(docker: &Docker, id: &str) -> Result<ContainerState
     })
 }
 
-/// Run PostgreSQL's own readiness probe inside the container. The command uses
-/// container-local TCP and does not receive a username, database, or password.
+/// Probe readiness via `pg_isready` over container-local TCP (no credentials needed).
 pub async fn postgres_is_ready(docker: &Docker, id: &str) -> Result<bool> {
     use bollard::exec::{StartExecOptions, StartExecResults};
     use bollard::models::ExecConfig;
@@ -602,8 +559,7 @@ pub async fn postgres_is_ready(docker: &Docker, id: &str) -> Result<bool> {
                     "--quiet".to_string(),
                     "--host".to_string(),
                     "127.0.0.1".to_string(),
-                    // `--port` only changes the host binding; the official
-                    // image always listens on 5432 inside the container.
+                    // Container always listens on 5432; `--port` only changes the host binding.
                     "--port".to_string(),
                     "5432".to_string(),
                     "--timeout".to_string(),
@@ -738,18 +694,16 @@ fn append_bounded_tail(buffer: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> 
 
 pub struct DiscoveredContainer {
     pub container_id: String,
-    /// User-facing instance name from the `clickhousectl.name` label.
     pub user_name: String,
-    /// Major-version digits from the `clickhousectl.major` label.
     pub major: String,
     pub image: String,
     pub host_port: Option<u16>,
 }
 
-/// Find Postgres containers we created in `project_cwd`. Filtered on the
-/// engine + project labels — both unique to containers this CLI created — but
-/// **not** on the version-stamped `created_by` label, so containers created by
-/// older releases of the CLI remain manageable after upgrade.
+/// List Postgres containers labelled for `project_cwd`.
+///
+/// Intentionally omits `created_by` from the filter so containers from older
+/// CLI versions remain manageable.
 pub async fn list_project_postgres(
     docker: &Docker,
     project_cwd: &str,
@@ -786,8 +740,7 @@ pub async fn list_project_postgres(
             Some(s) => s.clone(),
             None => continue,
         };
-        // Skip containers from older versions of this CLI that didn't write a
-        // major label — we can't reconstruct their disk key safely.
+        // Skip containers without a major label; we cannot reconstruct their metadata key.
         let major = match labels.get(LABEL_MAJOR) {
             Some(s) => s.clone(),
             None => continue,
@@ -810,8 +763,6 @@ pub async fn list_project_postgres(
     Ok(out)
 }
 
-/// Run `psql` without a TTY, streaming an optional host SQL file or stdin
-/// into the exec stream while forwarding stdout and stderr independently.
 pub async fn exec_psql_one_shot(
     docker: &Docker,
     container_id: &str,
@@ -942,9 +893,7 @@ async fn stream_psql_input(
     Ok(())
 }
 
-/// Run `psql` inside a container with a full interactive TTY:
-/// host stdin/stdout are wired to the docker exec stream, the host terminal
-/// goes into raw mode, and SIGWINCH is forwarded as `resize_exec`.
+/// Run interactive `psql` inside `container_id` with raw-mode TTY and SIGWINCH forwarding.
 pub async fn exec_psql_in_container(
     docker: &Docker,
     container_id: &str,
@@ -984,7 +933,6 @@ pub async fn exec_psql_in_container(
         StartExecResults::Detached => return Ok(()),
     };
 
-    // Initial size resize.
     if let Ok((cols, rows)) = crossterm::terminal::size() {
         let _ = docker
             .resize_exec(
@@ -1030,7 +978,6 @@ pub async fn exec_psql_in_container(
         })
     };
 
-    // Pump stdin into the exec stream.
     let stdin_task = tokio::spawn(async move {
         let mut stdin = tokio::io::stdin();
         let mut buf = [0u8; 1024];
@@ -1048,7 +995,6 @@ pub async fn exec_psql_in_container(
         }
     });
 
-    // Pump exec output to stdout.
     let mut stdout = crate::stdout::async_stdout();
     while let Some(chunk) = output.next().await {
         match chunk {
@@ -1075,15 +1021,9 @@ pub async fn exec_psql_in_container(
     Ok(())
 }
 
-// ── Blocking shims (callable from sync `server.rs`) ─────────────────────────
-
-/// Drive an async task to completion from sync code.
-///
-/// Inside a multi-thread tokio runtime (the CLI's default `#[tokio::main]`),
-/// uses `block_in_place` so we don't deadlock the executor. Outside any
-/// runtime (rare — basically only from non-tokio tests), spins up a fresh
-/// runtime. Will panic if called inside a `current_thread` runtime; we don't
-/// use one anywhere.
+/// Drive a future to completion from sync code using `block_in_place` inside a
+/// multi-thread tokio runtime (panics in `current_thread` runtimes) or a fresh
+/// runtime outside one.
 pub(crate) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     use tokio::runtime::Handle;
     match Handle::try_current() {
@@ -1104,7 +1044,6 @@ pub fn is_container_running_blocking(id: &str) -> Result<bool> {
     })
 }
 
-/// Stop a container, leaving it on disk so it can be `docker start`ed again.
 pub fn stop_blocking(id: &str) -> Result<()> {
     let id = id.to_string();
     block_on(async move {
@@ -1113,13 +1052,11 @@ pub fn stop_blocking(id: &str) -> Result<()> {
     })
 }
 
-/// Remove a host directory and its contents, even when files inside are
-/// owned by container UIDs (postgres' uid 999) the host user can't `rm`.
+/// Remove a host directory, using a one-shot `alpine` container when needed for
+/// files owned by container UIDs (e.g. Postgres UID 999).
 ///
-/// On non-macOS hosts, tries `std::fs::remove_dir_all` first and falls back to
-/// a one-shot Alpine container for files owned by container UIDs. macOS Docker
-/// backends can retain a stale bind-mount view after host-side removal, so they
-/// always remove the directory through Docker's filesystem view.
+/// On macOS this always removes through Docker first because macOS Docker
+/// backends can retain a stale bind-mount view after host-side removal.
 pub fn remove_host_dir_blocking(host_path: &std::path::Path) -> Result<()> {
     if !host_path.exists() {
         return Ok(());
@@ -1149,7 +1086,6 @@ pub fn remove_host_dir_blocking(host_path: &std::path::Path) -> Result<()> {
 
         let docker = connect().await?;
 
-        // Pull alpine on first use.
         if let Err(BErr::DockerResponseServerError {
             status_code: 404, ..
         }) = docker.inspect_image("alpine:latest").await
@@ -1220,7 +1156,6 @@ pub fn stop_and_remove_blocking(id: &str) -> Result<()> {
     })
 }
 
-/// `docker start` an existing stopped container.
 pub async fn start_existing(docker: &Docker, id: &str) -> Result<()> {
     use bollard::query_parameters::StartContainerOptions;
     docker
@@ -1229,12 +1164,8 @@ pub async fn start_existing(docker: &Docker, id: &str) -> Result<()> {
         .map_err(|e| Error::DockerError(e.to_string()))
 }
 
-/// Discover Postgres containers belonging to this project that don't yet have
-/// a metadata file under `.clickhouse/servers/`, and write a `ServerInfo` for
-/// each so they show up in `local postgres list` and can be managed.
-///
-/// Safe to call multiple times in one CLI invocation. Docker being unreachable
-/// is not an error: see [`discover_project_postgres_blocking`].
+/// Write `ServerInfo` metadata for labelled Postgres containers in `project_cwd`
+/// that lack a metadata file. Best-effort: silently skips if Docker is unreachable.
 pub fn recover_project_postgres_blocking(
     project_cwd: &str,
     lock: &crate::local::server::MetadataLock,
@@ -1266,11 +1197,8 @@ pub fn recover_project_postgres_blocking(
     Ok(())
 }
 
-/// Postgres containers labelled with `project_cwd`, writing nothing.
-///
-/// Discovery is best effort: when Docker isn't reachable, `connect()` fails
-/// fast (no socket → immediate error, no I/O timeout) and this finds nothing,
-/// as does a failed container listing.
+/// Best-effort discovery of Postgres containers labelled with `project_cwd`
+/// (returns empty if Docker is unreachable).
 pub fn discover_project_postgres_blocking(project_cwd: &str) -> Vec<DiscoveredContainer> {
     block_on(async {
         match connect().await {
@@ -1301,13 +1229,10 @@ mod tests {
         assert_ne!(first, pg_container_name("/work/one", "test", "18"));
         assert_ne!(first, legacy_pg_container_name("dev", "18"));
 
-        // The hash is the label value's digest, so it is reproducible from
-        // `docker inspect`:
-        // `printf '/work/one' | shasum -a 256 | cut -c1-8`
+        // First 8 hex chars of SHA-256("/work/one").
         assert_eq!(first, "clickhousectl-pg-bb6571d4-dev-18");
 
-        // Docker accepts [a-zA-Z0-9][a-zA-Z0-9_.-]* for container names, even
-        // for a project path full of characters it would reject.
+        // Must satisfy Docker's container name charset even for arbitrary project paths.
         let odd = pg_container_name("/tmp/a b/ü:*", "my_db.v-1", "18");
         assert!(
             odd.starts_with(|c: char| c.is_ascii_alphanumeric()),
@@ -1351,7 +1276,6 @@ mod tests {
         assert!(inspected_postgres_port_published(&published, 5432));
         assert!(!inspected_postgres_port_published(&published, 5433));
 
-        // The #1227 state: Docker started the container with no binding.
         let unpublished = inspect_with_ports(serde_json::json!({}));
         assert!(!inspected_postgres_port_published(&unpublished, 5432));
         let exposed_only = inspect_with_ports(serde_json::json!({ "5432/tcp": null }));
@@ -1432,8 +1356,6 @@ mod tests {
         assert!(matches!(error, Error::Io(_)));
     }
 
-    /// Classify the error a real Unix socket produces in each unusable state, through the
-    /// same two stages `connect` runs: the client constructor, then a ping.
     #[cfg(unix)]
     async fn classify_unix_socket(path: &std::path::Path) -> (DockerFailureKind, Error) {
         let path = path.to_str().expect("socket path is UTF-8");
@@ -1555,14 +1477,11 @@ mod tests {
             assert!(!message.contains("sensitive endpoint details"));
             first_lines.push(message.lines().next().unwrap().to_string());
         }
-        // Each cause renders differently, so no two failures read alike.
         for (index, line) in first_lines.iter().enumerate() {
             assert!(!first_lines[index + 1..].contains(line), "{first_lines:?}");
         }
     }
 
-    /// A rendered failure is the cause for its stage and kind, then this platform's
-    /// guidance as the second and last line.
     fn assert_rendered(message: &str, stage: DockerConnectStage, kind: DockerFailureKind) {
         let platform = HostPlatform::current();
         let lines: Vec<_> = message.lines().collect();
@@ -1589,7 +1508,6 @@ mod tests {
         };
         assert_ne!(constructor.lines().next(), ping.lines().next());
 
-        // Unclassified failures name the stage that failed.
         assert_ne!(
             docker_failure_cause(DockerConnectStage::Constructor, DockerFailureKind::Other),
             docker_failure_cause(DockerConnectStage::Ping, DockerFailureKind::Other),
@@ -1635,12 +1553,10 @@ mod tests {
         ];
         let guidance: Vec<_> = platforms.into_iter().map(docker_guidance).collect();
         for (index, text) in guidance.iter().enumerate() {
-            // Every platform points at the context command and the override variable.
             assert!(text.contains("`docker context show`"), "{text}");
             assert!(text.contains("`DOCKER_HOST`"), "{text}");
             assert!(!guidance[index + 1..].contains(text), "{guidance:?}");
         }
-        // Only Linux names the rootless Engine socket path.
         let rootless = "`unix://$XDG_RUNTIME_DIR/docker.sock`";
         assert!(guidance[1].contains(rootless));
         for text in [guidance[0], guidance[2]] {
@@ -1727,8 +1643,6 @@ mod tests {
         assert!(lines[0].contains("postgres:18"), "{output}");
         assert!(lines[2].contains("postgres:18"), "{output}");
         assert_ne!(lines[0], lines[2]);
-        // The layer line keeps the daemon's id and status, then its byte counts and
-        // percentage.
         let layer = lines[1].strip_prefix("  layer-a: Downloading ").unwrap();
         let numbers: Vec<_> = layer
             .split(|c: char| !c.is_ascii_digit())

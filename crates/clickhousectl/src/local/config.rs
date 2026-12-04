@@ -1,34 +1,24 @@
-//! Resolution, listing and staging of custom server config files.
+//! Resolution, listing, and staging of server `config.d/` overlays.
 //!
-//! A server start merges three sources over ClickHouse's built-in defaults,
-//! later winning: every file in the global `~/.clickhouse/config.d/`, every
-//! file in the project's `clickhouse/config.d/`, then the one file `--config
-//! <NAME>` selects from `~/.clickhouse/configs/`. Each is copied into the
-//! server's own `config.d/` directory under a name that sorts in that order.
-//! The launcher writes the data path and ports to its own `config.d/` file,
-//! named to merge after every other file there, so the managed server
-//! lifecycle is preserved regardless of what the config files contain. That
-//! file, unlike command-line overrides, survives the config reloads ClickHouse
-//! runs whenever `config.d/` changes on a running server.
+//! Merges global (`~/.clickhouse/config.d/`), project (`clickhouse/config.d/`),
+//! named (`--config`), and managed (`zz-chctl-managed.xml`) layers in that order.
 
 use crate::error::{Error, Result};
 use crate::paths;
 use std::path::{Path, PathBuf};
 
-/// Recognized config file extensions, in resolution priority order.
 const CONFIG_EXTS: [&str; 3] = ["xml", "yaml", "yml"];
 
-/// Filename stem for the chctl-managed `config.d` overlay file.
+/// Filename stem for the staged `--config` overlay.
 const OVERLAY_STEM: &str = "chctl-config";
 
-/// File holding the settings the launcher manages: the data path and ports.
+/// Launcher-managed `config.d/` file for data path and ports.
 ///
-/// ClickHouse merges `config.d/` files in lexicographic order with later files
-/// winning, so the name sorts after every other chctl file there (`chctl-*`),
-/// including the `--config` overlay.
+/// Named to sort last (ClickHouse merges `config.d/` lexicographically, later
+/// winning) and kept in `config.d/` rather than CLI flags so settings survive
+/// live config reloads (ClickHouse <=26.1 drops CLI port flags on reload).
 pub const MANAGED_CONFIG_FILE: &str = "zz-chctl-managed.xml";
 
-/// Returns true if `name` already ends in a recognized config extension.
 fn has_config_ext(name: &str) -> bool {
     Path::new(name)
         .extension()
@@ -37,8 +27,7 @@ fn has_config_ext(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Lists the names of config files in `dir` (those with a recognized
-/// extension), sorted. Returns an empty vec if the directory does not exist.
+/// Sorted config filenames in `dir` with a recognized extension (empty if `dir` does not exist).
 pub fn list_configs_in(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -62,13 +51,8 @@ pub fn list_configs_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// Rejects config names that would resolve outside `dir`.
-///
-/// A named config is, by design, a file living directly in the configs store.
-/// Without this guard `dir.join(name)` would let an absolute path or `..`
-/// segments escape the store (`Path::join` replaces the base on an absolute
-/// argument), copying arbitrary files into the server overlay. Mirrors
-/// `server::validate_server_name`.
+/// Reject names that could escape the configs directory via `Path::join`
+/// (separators, NUL, `.`, or `..`).
 pub(crate) fn validate_config_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.contains('/')
@@ -82,12 +66,8 @@ pub(crate) fn validate_config_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Resolves a config `name` to a file path within `dir`.
-///
-/// If `name` already carries a recognized extension, that exact file must
-/// exist. Otherwise each known extension is tried; exactly one match must be
-/// found. Missing or ambiguous names produce a helpful error. Names that would
-/// escape `dir` (path separators or `..`) are rejected.
+/// Resolve `name` within `dir` (exact match if it has a config extension,
+/// otherwise a unique match across `CONFIG_EXTS`).
 pub fn resolve_config_in(dir: &Path, name: &str) -> Result<PathBuf> {
     validate_config_name(name)?;
 
@@ -135,61 +115,43 @@ fn not_found_error(dir: &Path, name: &str) -> Error {
     ))
 }
 
-/// Resolves a named config from `~/.clickhouse/configs/` to its absolute path.
 pub fn resolve_config(name: &str) -> Result<PathBuf> {
     resolve_config_in(&paths::configs_dir()?, name)
 }
 
-/// Lists the available config file names in `~/.clickhouse/configs/`.
 pub fn list_configs() -> Result<Vec<String>> {
     Ok(list_configs_in(&paths::configs_dir()?))
 }
 
-/// Prefix of the files staged from the global `~/.clickhouse/config.d/`.
 const GLOBAL_PREFIX: &str = "chctl-0-global-";
 
-/// Prefix of the files staged from the project's `clickhouse/config.d/`.
 const PROJECT_PREFIX: &str = "chctl-1-project-";
 
-/// Prefixes of every file [`apply_config_overlay`] stages from a layer. The
-/// cleanup removes exactly these, so a file anyone else put in the server's
-/// `config.d/` survives.
+/// Prefixes owned by layer staging; cleanup removes only these so unrelated `config.d/` files survive.
 const LAYER_PREFIXES: [&str; 2] = ["chctl-0-", "chctl-1-"];
 
-/// The project's always-applied config directory, relative to its root.
 pub const PROJECT_CONFIG_D: &str = "clickhouse/config.d";
 
-/// The project's always-applied config directory under this invocation's
-/// project root.
 pub fn project_config_d_dir() -> std::io::Result<PathBuf> {
     Ok(crate::init::project_root()?.dir.join(PROJECT_CONFIG_D))
 }
 
-/// The config sources a server start merges, from first to last applied. The
-/// managed file ([`MANAGED_CONFIG_FILE`]) merges after all of them.
+/// Config overlay sources in merge order; [`MANAGED_CONFIG_FILE`] merges after all of them.
 #[derive(Debug, Clone, Copy)]
 pub struct ConfigLayers<'a> {
-    /// Applied to every server on this machine (`~/.clickhouse/config.d/`).
     pub global_dir: &'a Path,
-    /// Applied to every server in this project (`clickhouse/config.d/`).
     pub project_dir: &'a Path,
-    /// The file `--config NAME` selected, if any.
     pub named: Option<&'a Path>,
 }
 
-/// One file [`apply_config_overlay`] copied into the server's `config.d/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StagedConfig {
-    /// File name inside the server's `config.d/`.
     pub staged: String,
-    /// The file it was copied from.
     pub source: PathBuf,
 }
 
-/// Lists the files a `config.d` layer contributes, sorted by name: regular
-/// files (or links to them) with a recognized extension, skipping hidden
-/// entries and subdirectories as ClickHouse does. A missing directory has
-/// none; any other read failure is returned.
+/// Sorted `(name, path)` pairs in `dir` with a recognized extension, skipping
+/// hidden entries and directories; returns empty if `dir` does not exist.
 pub fn layer_files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -211,21 +173,12 @@ pub fn layer_files(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(files)
 }
 
-/// Stages every config source in `layers` into `<data_dir>/config.d/` and
-/// returns what it staged, in merge order.
+/// Stage `layers` into `<data_dir>/config.d/` and return staged entries in merge order.
 ///
-/// ClickHouse merges the files in the `config.d/` directory next to its
-/// working directory with its built-in defaults, in byte order of their names
-/// with later files winning, so a partial override file takes effect without
-/// replacing the whole config. The staged names keep that order: global
-/// files as `chctl-0-global-<name>`, then project files as
-/// `chctl-1-project-<name>`, then the named config as `chctl-config.<ext>`.
-/// A file with the same name in both layers is staged twice, so both apply.
-///
-/// Everything staged by an earlier start is removed first, so a deleted
-/// source or a start without `--config` stops applying. Only entries with
-/// those names directly inside `config.d/` are removed; a symlink is removed
-/// as a link, never followed, and a symlinked `config.d/` is refused.
+/// Clears previously staged `chctl-*` files first (never following symlinks; refuses a
+/// symlinked `config.d/`), then copies global (`chctl-0-global-*`), project
+/// (`chctl-1-project-*`), and named (`chctl-config.<ext>`) overlays so ClickHouse merges
+/// them in that lexicographic order.
 pub fn apply_config_overlay(
     data_dir: &Path,
     layers: ConfigLayers<'_>,
@@ -268,8 +221,6 @@ pub fn apply_config_overlay(
     Ok(staged)
 }
 
-/// Removes every file an earlier [`apply_config_overlay`] staged in
-/// `config_d`, and nothing else.
 fn clear_staged(config_d: &Path) -> Result<()> {
     match std::fs::symlink_metadata(config_d) {
         Ok(metadata) if metadata.is_dir() => {}
@@ -299,8 +250,6 @@ fn clear_staged(config_d: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Adds the files a failed start staged, with their sources, to a startup
-/// error's details, so a broken file is traceable to where it came from.
 pub fn with_staged_files(error: Error, staged: &[StagedConfig]) -> Error {
     match error {
         Error::StartupExit {
@@ -344,7 +293,6 @@ fn append_staged(details: &mut String, staged: &[StagedConfig]) {
     }
 }
 
-/// Renders the managed config file for a server listening on these ports.
 fn managed_config_xml(http_port: u16, tcp_port: u16) -> String {
     format!(
         "<!-- Managed by clickhousectl; rewritten on every `local clickhouse start`. -->\n\
@@ -356,11 +304,8 @@ fn managed_config_xml(http_port: u16, tcp_port: u16) -> String {
     )
 }
 
-/// Writes the managed config file into `<data_dir>/config.d/`.
-///
-/// The file is left untouched when it already holds this content: any write
-/// under `config.d/` makes a running ClickHouse reload its config, and this
-/// runs only before the server starts, so it must never be the trigger itself.
+/// Write [`MANAGED_CONFIG_FILE`] into `<data_dir>/config.d/`, skipping the write
+/// if content is unchanged (avoids touching mtime / triggering ClickHouse config reloads).
 pub fn write_managed_config(data_dir: &Path, http_port: u16, tcp_port: u16) -> Result<()> {
     let config_d = data_dir.join("config.d");
     let path = config_d.join(MANAGED_CONFIG_FILE);
@@ -373,11 +318,7 @@ pub fn write_managed_config(data_dir: &Path, http_port: u16, tcp_port: u16) -> R
     Ok(())
 }
 
-/// Reads the ports from the managed config file in `<data_dir>/config.d/`.
-///
-/// Returns `(http_port, tcp_port)`, each absent when the file or the element is
-/// missing or unparseable. Only the file [`write_managed_config`] writes is
-/// read, so plain element matching is enough.
+/// Read `(http_port, tcp_port)` from [`MANAGED_CONFIG_FILE`] in `<data_dir>/config.d/`.
 pub fn read_managed_ports(data_dir: &Path) -> (Option<u16>, Option<u16>) {
     let Ok(content) = std::fs::read_to_string(data_dir.join("config.d").join(MANAGED_CONFIG_FILE))
     else {
@@ -485,7 +426,6 @@ mod tests {
     #[test]
     fn rejects_parent_dir_escape() {
         let tmp = tempfile::tempdir().unwrap();
-        // A real file outside the configs dir that an escape could target.
         let outside = tmp.path().join("outside.xml");
         std::fs::write(&outside, "<clickhouse/>").unwrap();
         let configs = tmp.path().join("configs");
@@ -511,7 +451,6 @@ mod tests {
     fn rejects_absolute_path() {
         let tmp = tempfile::tempdir().unwrap();
         write_file(tmp.path(), "dev.xml");
-        // Absolute path would make `dir.join` discard the configs dir entirely.
         let abs = tmp.path().join("dev.xml");
         let err = resolve_config_in(tmp.path(), abs.to_str().unwrap()).unwrap_err();
         assert!(matches!(err, Error::InvalidConfigName(_)), "got: {err:?}");
@@ -542,7 +481,6 @@ mod tests {
         assert!(list_configs_in(&missing).is_empty());
     }
 
-    /// Applies only a named config, with both layer directories absent.
     fn apply_named(data_dir: &Path, named: Option<&Path>) -> Vec<StagedConfig> {
         let missing = data_dir.join("no-such-layer");
         apply_config_overlay(
@@ -556,7 +494,6 @@ mod tests {
         .unwrap()
     }
 
-    /// The file names in `<data_dir>/config.d/`, sorted as ClickHouse merges them.
     fn staged_names(data_dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(data_dir.join("config.d"))
             .unwrap()
@@ -566,7 +503,6 @@ mod tests {
         names
     }
 
-    /// A temp tree with global and project layer directories and a data dir.
     struct Layers {
         _tmp: tempfile::TempDir,
         global: PathBuf,
@@ -678,11 +614,9 @@ mod tests {
     fn overlay_with_no_sources_is_a_noop() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
-        // Neither layer directory exists and config.d is not created.
         assert!(apply_named(&data_dir, None).is_empty());
         assert!(!data_dir.join("config.d").exists());
 
-        // Empty layer directories stage nothing either.
         let layers = Layers::new();
         assert!(layers.apply(None).is_empty());
     }
@@ -704,7 +638,6 @@ mod tests {
             "chctl-1-project-c.yml",
             "chctl-config.xml",
         ];
-        // Byte order, which ClickHouse merges in, is the layer order.
         assert_eq!(staged_names(&layers.data), order);
         assert_eq!(
             staged.iter().map(|f| f.staged.as_str()).collect::<Vec<_>>(),
@@ -774,7 +707,6 @@ mod tests {
         let layers = Layers::new();
         let config_d = layers.data.join("config.d");
         std::fs::create_dir_all(&config_d).unwrap();
-        // Files chctl does not own, including ones that look nearly like it.
         for name in [
             "user.xml",
             "chctl-2-other.xml",
@@ -783,8 +715,6 @@ mod tests {
         ] {
             std::fs::write(config_d.join(name), "keep").unwrap();
         }
-        // A stale staged link pointing outside config.d, and a directory with
-        // a staged-looking name.
         let outside = layers.data.join("../outside.xml");
         std::fs::write(&outside, "outside").unwrap();
         std::os::unix::fs::symlink(&outside, config_d.join("chctl-1-project-link.xml")).unwrap();
@@ -867,7 +797,6 @@ mod tests {
             );
         }
 
-        // Nothing staged, or another error, is unchanged.
         let plain = with_staged_files(
             Error::StartupExit {
                 kind: crate::error::StartupKind::ClickHouse,
@@ -929,15 +858,12 @@ mod tests {
 
     #[test]
     fn managed_config_merges_after_other_chctl_files() {
-        // ClickHouse merges config.d in byte order, later files winning.
         for other in ["chctl-config.xml", "chctl-config.yaml", "chctl-udf.xml"] {
             assert!(
                 other < MANAGED_CONFIG_FILE,
                 "{other} would merge after {MANAGED_CONFIG_FILE}"
             );
         }
-        // Both always-applied layers merge before the named config and the
-        // UDF overlay, whatever the source file is called.
         for layer in [GLOBAL_PREFIX, PROJECT_PREFIX] {
             let last = format!("{layer}zzzz.yml");
             for later in ["chctl-config.xml", "chctl-udf.xml"] {

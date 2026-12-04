@@ -3,10 +3,6 @@ use wiremock::matchers::{method, path, query_param};
 
 use crate::{ok_json, setup};
 
-// ===========================================================================
-// Activities
-// ===========================================================================
-
 #[tokio::test]
 async fn list_activities() {
     let (s, c) = setup().await;

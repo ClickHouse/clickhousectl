@@ -120,8 +120,7 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::ClickPipeKafkaSchemaRegistryClientCredentials>,
         PhantomData::<api::models::ClickPipeKafkaSchemaRegistryClientCredentials>,
     );
-    // `ClickPipeSettings` is kept as an alias of the request type the spec now
-    // uses for create/PATCH settings, so existing callers keep compiling.
+    // `ClickPipeSettings` is a compatibility alias for `ClickPipeSettingsPutRequest`.
     assert_same_type(
         PhantomData::<api::ClickPipeSettings>,
         PhantomData::<api::models::ClickPipeSettingsPutRequest>,

@@ -1,36 +1,15 @@
-//! `cloud access`: discover assignable roles and obtain scoped API keys.
-//! Role discovery uses the typed API client; requests use the PKCE handshake.
-//!
-//! The user authenticates with their existing CLI identity (OAuth Bearer from
-//! `cloud auth login`) and runs the OAuth-style authorization code flow with
-//! PKCE (RFC 6749, RFC 7636):
-//! 1. file the request (`POST /accessRequests/authorizationCode`) with a PKCE
-//!    challenge, a CSRF `state` and a loopback `redirectUri`;
-//! 2. a human approves it in a browser, which redirects to the loopback
-//!    listener with the one-time `code` and the `state` (or `error` on
-//!    denial); the wait is bounded only by the pending deadline, and the
-//!    request status is never read;
-//! 3. exchange the code with the PKCE verifier and the same `redirectUri`
-//!    (`POST /accessRequests/authorizationCode/token`) for the key.
-//!
-//! The issued key id and secret are stored with the CLI's existing credential
-//! storage; the secret is never printed or placed in a URL.
-//!
-//! The handshake endpoints are not modelled by the typed `clickhouse-cloud-api` client,
-//! so the handshake calls them directly with a plain `reqwest` client carrying
-//! the credentials resolved by [`CloudClient`] ([`CloudClient::request_auth`]).
+//! `cloud access`: discover assignable roles and request scoped API keys via a
+//! browser-approved PKCE flow (RFC 6749 / RFC 7636) over a loopback redirect.
+//! Role discovery uses `clickhouse_cloud_api`; the unmodeled handshake endpoints
+//! use raw `reqwest` with [`CloudClient::request_auth`].
 
 use crate::cloud::client::{CloudClient, CloudError, RequestAuth, Result as CloudResult};
 use crate::cloud::credentials;
 use crate::cloud::grant::{AccessGrant, GrantPolicy, GrantedRole};
 use crate::cloud::permissions::Declaration as Permission;
 
-// Access negotiation runs on the user's OAuth (Bearer) identity, not an API
-// key, and reaches lanes the typed client does not model as metered
-// operations: `access roles` reads the verified-CLI assignable-role lane and
-// `access request` runs the PKCE handshake. Declared as authorization, not API
-// operations, and unscoped because org selection is resolved from the user's
-// own memberships rather than the `--org-id`/organization-list API path.
+// Both commands require OAuth (never API keys) and use endpoints not modeled as
+// API-key operations; org selection reads the user's own memberships.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::non_api(
         "access roles",
@@ -58,17 +37,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// How long to wait for a human to approve the request before giving up.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-/// The access-operation bound: every single access HTTP request — discovery
-/// through the typed client, and each handshake step — must give up after
-/// this long so a server holding a response open cannot stall the command.
+/// Per-request HTTP timeout shared by typed discovery and handshake steps.
 pub(super) const OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
-/// The code exchange is a single attempt bounded like any access request.
 #[cfg(not(test))]
 const EXCHANGE_TIMEOUT: Duration = OPERATION_TIMEOUT;
-/// Unit tests exercise the exchange timeout without waiting the full bound.
 #[cfg(test)]
 const EXCHANGE_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_EPOCH_MILLIS: i64 = 8_640_000_000_000_000;
@@ -104,9 +78,7 @@ pub struct AccessRolesArgs {
 }
 
 impl AccessCommands {
-    /// The access-request flow authenticates as the user to *request* access;
-    /// OAuth (read-only) identity is the intended credential, so it is not a
-    /// write command and must not be blocked by the OAuth write gate.
+    /// Access commands require OAuth identity, so they must bypass the OAuth write gate.
     pub fn is_write(&self) -> bool {
         match self {
             AccessCommands::Request(_) | AccessCommands::Roles(_) => false,
@@ -150,7 +122,6 @@ fn parse_requested_role(token: &str) -> Result<uuid::Uuid, &'static str> {
 }
 
 impl AccessRequestArgs {
-    /// Input the server would reject, found before OAuth or any request.
     pub fn validate(&self) -> Result<(), &'static str> {
         let within = |value: &Option<String>, max: usize| {
             value
@@ -184,10 +155,7 @@ impl AccessRequestArgs {
     }
 }
 
-// ── request/response bodies ────────────────────────────────────────────────
-
-/// The filing body. The server rejects unknown fields, so this carries no
-/// `flow` or `agent`.
+/// Filing request body; the server rejects unknown fields.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateAccessRequestBody<'a> {
@@ -203,9 +171,6 @@ struct CreateAccessRequestBody<'a> {
     purpose: Option<&'a str>,
 }
 
-/// Every `/v1` response from the openapi app wraps its payload as
-/// `{ "result": <payload>, "requestId": <string> }`; the handshake reads
-/// `result` and ignores the correlation id.
 #[derive(serde::Deserialize)]
 struct Envelope<T> {
     result: T,
@@ -220,7 +185,7 @@ struct CreateAccessRequestResponse {
     request_id: String,
     status: Option<String>,
     approval_url: String,
-    /// Pending approval deadline only, in epoch milliseconds.
+    /// Approval deadline in epoch milliseconds.
     expires_at: Option<i64>,
 }
 
@@ -239,7 +204,7 @@ struct TokenResponse {
     key_id: String,
     key: String,
     secret: String,
-    /// When the key stops working, in epoch milliseconds.
+    /// Key expiry in epoch milliseconds.
     key_expires_at: Option<i64>,
 }
 
@@ -273,15 +238,11 @@ fn canonical_role_ids(ids: Option<&[String]>, proposal: bool) -> CloudResult<Vec
         .collect()
 }
 
-// ── PKCE ───────────────────────────────────────────────────────────────────
-
 struct Pkce {
     verifier: String,
     challenge: String,
 }
 
-/// PKCE pair (RFC 7636): a random 32-byte verifier, base64url-encoded, and its
-/// S256 challenge `base64url(SHA256(verifier))`.
 fn generate_pkce() -> Pkce {
     let verifier = URL_SAFE_NO_PAD.encode(random_bytes::<32>());
     let challenge = s256_challenge(&verifier);
@@ -295,7 +256,6 @@ fn s256_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
-/// A random, URL-safe CSRF nonce tying the filed request to its redirect.
 fn generate_state() -> String {
     URL_SAFE_NO_PAD.encode(random_bytes::<16>())
 }
@@ -306,8 +266,6 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     rand::rng().fill_bytes(&mut bytes);
     bytes
 }
-
-// ── entry point ─────────────────────────────────────────────────────────────
 
 impl CloudClient {
     async fn list_assignable_roles(&self, org_id: &str) -> CloudResult<Vec<AssignableRole>> {
@@ -329,7 +287,6 @@ impl CloudClient {
         Ok(roles)
     }
 
-    /// Read all user memberships before auto-selection or exact-name selection.
     async fn resolve_access_organization_id(
         &self,
         org_id: Option<String>,
@@ -366,9 +323,7 @@ impl CloudClient {
             }
             match next_cursor {
                 None => break,
-                // Every page that promises more must add an organization: an
-                // empty or all-duplicate page with a fresh cursor would
-                // otherwise page forever.
+                // Require each page to add at least one new org so empty/duplicate pages can't loop forever.
                 Some(next) => {
                     if previous_count == organizations.len() || !seen_cursors.insert(next.clone()) {
                         return Err(CloudError::new(
@@ -380,8 +335,6 @@ impl CloudClient {
             }
         }
         if let Some(name) = org_name {
-            // Names may collide, and an organization has no positional ID:
-            // only --org-id can choose one (#1200).
             return crate::cloud::shared::select_named_id_or(
                 crate::cloud::client::ResourceKind::Organization,
                 crate::cloud::client::Scope::Account,
@@ -422,7 +375,6 @@ pub async fn run(
     }
 }
 
-/// Validate the entire menu before either output mode can claim success.
 fn validate_assignable_roles(roles: &[AssignableRole]) -> CloudResult<()> {
     fn required<T>(value: &Option<T>, field: &str) -> CloudResult<()> {
         if value.is_none() {
@@ -478,10 +430,8 @@ async fn roles(
     Ok(())
 }
 
-/// Permissions of one role, grouped by resource family, in first-seen order.
 type Families = Vec<(String, Vec<String>)>;
 
-/// The compact `cloud access roles` entry of one role.
 #[derive(Debug, Clone, PartialEq, Default)]
 struct RoleSummary {
     id: String,
@@ -498,7 +448,6 @@ impl RoleSummary {
     }
 }
 
-/// A read is a permission whose last `:`-segment starts with `view`.
 fn is_read_permission(permission: &str) -> bool {
     permission
         .rsplit(':')
@@ -506,9 +455,6 @@ fn is_read_permission(permission: &str) -> bool {
         .is_some_and(|last| last.starts_with("view"))
 }
 
-/// `(family, entry)` of a permission: `control-plane:` is dropped and the next
-/// segment is the family; any other permission keeps its first segment as the
-/// family, and its entry carries the policy's `roleV2` tag in parentheses.
 fn permission_entry(permission: &str, role_v2: Option<&str>) -> (String, String) {
     if let Some(rest) = permission.strip_prefix("control-plane:") {
         return match rest.split_once(':') {
@@ -581,8 +527,6 @@ fn summarize_role(role: &AssignableRole) -> RoleSummary {
     summary
 }
 
-/// One summary per role: fewest write permissions first, then fewest
-/// permissions overall, then by name.
 fn summarize_roles(roles: &[AssignableRole]) -> Vec<RoleSummary> {
     let mut summaries: Vec<_> = roles.iter().map(summarize_role).collect();
     summaries.sort_by(|a, b| {
@@ -605,7 +549,6 @@ fn families_json(families: &Families) -> serde_json::Value {
     )
 }
 
-/// A JSON array with one compact role object per line.
 fn summary_json(summaries: &[RoleSummary]) -> String {
     if summaries.is_empty() {
         return "[]".into();
@@ -628,8 +571,6 @@ fn summary_json(summaries: &[RoleSummary]) -> String {
     format!("[\n{}\n]", lines.join(",\n"))
 }
 
-/// Human summary: per role a header, then `write`, `read`, `on` and `denied`
-/// rows, one family per line.
 fn summary_human(org_id: &str, summaries: &[RoleSummary]) -> String {
     const INDENT: &str = "         ";
     fn rows(out: &mut String, label: &str, families: &Families) {
@@ -663,13 +604,7 @@ fn summary_human(org_id: &str, summaries: &[RoleSummary]) -> String {
     out
 }
 
-// A role's policies can each carry long permission and resource lists, and a
-// menu can hold many roles. A table forces every row into the same column
-// widths, so one long policy line stretched the whole grid past any
-// reasonable terminal width and broke the layout for every other row (#AX-34).
-// Rendering one block per role, with one bullet per policy, keeps each line's
-// width independent: a long permissions list wraps on its own instead of
-// distorting a shared column.
+// Block layout instead of a table so long policy lines wrap independently without distorting other roles.
 fn render_assignable_roles(org_id: &str, roles: &[AssignableRole]) -> String {
     use crate::cloud::output::or_absent;
     use std::fmt::Write as _;
@@ -723,17 +658,8 @@ fn print_assignable_roles(org_id: &str, roles: &[AssignableRole]) {
     print!("{}", render_assignable_roles(org_id, roles));
 }
 
-/// The client for filing and the code exchange: like
-/// `oauth_client()` in `auth.rs`, it never follows redirects. A 307/308 from
-/// the token endpoint would replay the JSON body — the one-time `code` and
-/// the secret PKCE `codeVerifier` — to another origin, and dropping the
-/// `Authorization` header on cross-origin redirects does not protect those
-/// body fields. Reject redirects instead of forwarding secrets or replaying
-/// the exchange POST.
-///
-/// Both steps go only to the Cloud API, so like every other Cloud call it
-/// carries the agent session/trace headers; with redirects disabled they
-/// cannot be forwarded to another host.
+/// Raw HTTP client for the PKCE handshake; disables redirects so 307/308 cannot
+/// replay the one-time `code` / `codeVerifier` body or agent headers to another host.
 fn handshake_client() -> CloudResult<reqwest::Client> {
     crate::http::clickhouse_client_builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -751,8 +677,6 @@ async fn request(
 ) -> CloudResult<()> {
     args.validate().map_err(CloudError::usage)?;
     let requested_role_ids = args.requested_role_ids().map_err(CloudError::usage)?;
-    // Resolve the user identity and endpoint once for organization discovery
-    // and every step of the PKCE handshake.
     let client = CloudClient::for_access(url_override).await?;
     if debug {
         super::print_client_diagnostics(&client);
@@ -816,10 +740,8 @@ async fn request(
     );
 
     let code = wait_for_redirect(pending, listener, &state).await?;
-    // The approval wait can outlast the Bearer captured at filing, so refresh
-    // it when near expiry. The code is single-use and already approved: any
-    // refresh failure, or a login now for another API URL, keeps the filing
-    // Bearer rather than dropping the code without trying the exchange.
+    // Approval may outlast the filing Bearer; refresh best-effort (same API URL only)
+    // and fall back to the filing Bearer rather than wasting the single-use code.
     let fresh = CloudClient::for_access(url_override)
         .await
         .ok()
@@ -845,9 +767,7 @@ async fn request(
     let key_expires = key_expiry(issued.key_expires_at)?;
     let credentials_path = credentials::credentials_path()?.display().to_string();
     let active_in = crate::init::project_root()?.dir.display().to_string();
-    // Names and permissions of the granted roles, from the same OAuth listing
-    // `cloud access roles` reads. Best effort: an approved key is never lost
-    // because the lookup failed; the grant then carries ids only.
+    // Best-effort role metadata for the saved grant; never drop an approved key if lookup fails.
     let menu = client_for_lookup(fresh.as_ref(), &client)
         .list_assignable_roles(&org_id)
         .await
@@ -863,8 +783,7 @@ async fn request(
             .map(|id| granted_role(id, menu.as_deref()))
             .collect(),
     };
-    // Prepare the complete output before the only credential write. Actual roles
-    // come only from the successful exchange, never from the proposal or status GET.
+    // Format output before persisting credentials so formatting/serialization errors fail cleanly.
     let json_result = if json {
         Some(serde_json::to_string_pretty(&serde_json::json!({
             "status": "approved",
@@ -896,7 +815,6 @@ async fn request(
         epoch_millis()?,
     );
 
-    // Never print the secret; store it with the CLI's existing credential file.
     credentials::set_api_credentials_with_grant(
         issued.key.clone(),
         issued.secret,
@@ -919,7 +837,6 @@ fn client_for_lookup<'a>(
     fresh.unwrap_or(filing)
 }
 
-/// The listed role with this id (ids compare as UUIDs).
 fn find_role<'a>(id: &str, menu: Option<&'a [AssignableRole]>) -> Option<&'a AssignableRole> {
     let wanted = uuid::Uuid::parse_str(id).ok();
     menu?.iter().find(|role| {
@@ -929,8 +846,6 @@ fn find_role<'a>(id: &str, menu: Option<&'a [AssignableRole]>) -> Option<&'a Ass
     })
 }
 
-/// A granted role with the name and policies the listing gives it, or the id
-/// alone when the listing failed or does not carry it.
 fn granted_role(id: &str, menu: Option<&[AssignableRole]>) -> GrantedRole {
     let role = find_role(id, menu);
     GrantedRole {
@@ -953,7 +868,6 @@ fn granted_role(id: &str, menu: Option<&[AssignableRole]>) -> GrantedRole {
     }
 }
 
-/// The human output of an approved request.
 fn approved_summary(
     credentials_path: &str,
     active_in: &str,
@@ -1001,8 +915,6 @@ fn approved_summary(
     out
 }
 
-/// The key's expiry as RFC 3339 UTC, for human output. A value outside the
-/// epoch domain is an error, so it is found before the credential write.
 fn key_expiry(value: Option<i64>) -> CloudResult<Option<String>> {
     value
         .map(|millis| {
@@ -1015,17 +927,14 @@ fn key_expiry(value: Option<i64>) -> CloudResult<Option<String>> {
         .transpose()
 }
 
-/// The loopback listener the browser redirects to, and the values filed with
-/// it. `state` is a secret: never print it.
+/// Ephemeral loopback callback state (`state` is a CSRF secret; never print it).
 struct Loopback {
     listener: TcpListener,
     redirect_uri: String,
     state: String,
 }
 
-/// Bind an ephemeral loopback port: IPv4 first, then IPv6. The server accepts
-/// only these IP literals in `redirectUri`, never `localhost`. There is no
-/// other flow to fall back to, so failing both is an error.
+/// Bind an ephemeral loopback port (IPv4 then IPv6); the server accepts IP literals only, never `localhost`.
 async fn bind_loopback<F, Fut>(bind: F) -> CloudResult<Loopback>
 where
     F: Fn(SocketAddr) -> Fut,
@@ -1069,9 +978,7 @@ fn authorized(builder: reqwest::RequestBuilder, auth: &RequestAuth) -> reqwest::
     }
 }
 
-/// HTTP statuses that mean the user's identity was refused (exit 4). A 403 is
-/// not one: a missing permission or RBAC prerequisite is a refusal that logging
-/// in again cannot fix, so it is a generic failure (exit 1), as elsewhere.
+/// Statuses treated as auth failure (exit 4); 403 stays generic (exit 1).
 const AUTH_STATUSES: &[u16] = &[401];
 
 async fn send_json<T: DeserializeOwned>(
@@ -1090,14 +997,9 @@ async fn send_json<T: DeserializeOwned>(
     parse_response(response, action, secrets, auth_statuses).await
 }
 
-/// The longest server error message shown, in characters.
 const MAX_SERVER_ERROR_CHARS: usize = 300;
 
-/// The server's `error` string from a failure body, safe to show: values the
-/// call carried in `secrets` are redacted (validator messages quote values),
-/// control characters are dropped, and the length is capped. Anything other
-/// than a JSON object with a string `error` yields nothing, so raw bodies are
-/// never echoed.
+/// Extract and sanitize a server JSON `error` string (redact secrets, strip control chars, cap length); never echo raw bodies.
 fn server_error_message(bytes: &[u8], secrets: &[&str]) -> Option<String> {
     let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let mut message = body.get("error")?.as_str()?.to_string();
@@ -1146,25 +1048,14 @@ async fn parse_response<T: DeserializeOwned>(
     Ok(envelope.result)
 }
 
-// ── loopback redirect server ────────────────────────────────────────────────
-
-/// Connections the loopback listener serves at once. Browsers open
-/// speculative connections they may never use, so one idle connection must not
-/// hold up the callback; past this many, accepting pauses until one finishes.
+/// Max concurrent loopback connections (browsers open speculative idle connections).
 const MAX_CALLBACK_CONNECTIONS: usize = 16;
 
-/// How long one loopback connection may take to send its request line, and to
-/// take the response, before it is dropped and its slot freed.
 #[cfg(not(test))]
 const CALLBACK_IO_TIMEOUT: Duration = Duration::from_secs(10);
-/// Unit tests free a slot held by an idle connection without a long wait.
 #[cfg(test)]
 const CALLBACK_IO_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// Accept loopback connections until one hits `/callback` with the matching
-/// `state`, then return its `code`. Connections are served concurrently (up to
-/// [`MAX_CALLBACK_CONNECTIONS`], each bounded by [`CALLBACK_IO_TIMEOUT`]), so an
-/// idle or slow connection cannot block the real redirect.
 async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> CloudResult<String> {
     let expected_state: std::sync::Arc<str> = expected_state.into();
     // Dropping the set on return aborts the connections still being served.
@@ -1186,12 +1077,8 @@ async fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Cloud
     }
 }
 
-/// Serve one loopback connection; `None` means it was answered (or dropped)
-/// and the wait goes on. A missing or mismatched `state` cannot be tied to this
-/// request (a stray tab, or a forged redirect), so it is answered and ignored,
-/// as are unrelated paths (e.g. `/favicon.ico`). With a matching `state`, an
-/// `error` redirect (`access_denied` on denial) or a missing/unusable `code`
-/// ends the wait.
+/// Serve one loopback connection. Returns `None` to keep waiting (stray paths, mismatched `state`, or idle timeout);
+/// returns `Some` once a matching-`state` callback resolves to a code or terminal error.
 async fn serve_callback(
     mut stream: tokio::net::TcpStream,
     expected_state: &str,
@@ -1203,7 +1090,6 @@ async fn serve_callback(
                 write_response(&mut stream, "400 Bad Request", BAD_REQUEST_HTML).await;
                 return None;
             }
-            // Idle past the bound: drop it without a response.
             Err(_) => return None,
         };
 
@@ -1242,8 +1128,7 @@ async fn serve_callback(
     })
 }
 
-/// A non-denial error redirect. The RFC 6749 error code is echoed only when it
-/// is a plain token, so the message never carries arbitrary redirect input.
+/// Echo RFC 6749 error codes only when they are plain tokens to avoid reflecting arbitrary redirect input.
 fn redirect_error(error: &str) -> CloudError {
     let token = (1..=64).contains(&error.len())
         && error.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
@@ -1256,17 +1141,10 @@ fn redirect_error(error: &str) -> CloudError {
     }
 }
 
-/// The largest request line (terminator included) accepted from the loopback
-/// callback before the connection is treated as malformed and ignored.
 const MAX_REQUEST_LINE: usize = 8 * 1024;
 
-/// Read the HTTP request line and return its request target (the second token).
-///
-/// A TCP read may split the request line anywhere — including midway through
-/// the `state` value — so bytes are buffered through the request-line
-/// terminator and only then parsed; parsing whatever a single read happened to
-/// deliver would treat a partial `state` as a CSRF mismatch and abort approval.
-/// An oversized line without a terminator is reported as no target.
+/// Buffer through the HTTP request-line terminator (capped at `MAX_REQUEST_LINE`) before parsing
+/// the target, so a split TCP read cannot truncate `state` into a spurious CSRF mismatch.
 async fn read_request_target(stream: &mut tokio::net::TcpStream) -> Option<String> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 2048];
@@ -1319,15 +1197,10 @@ async fn write_response(stream: &mut tokio::net::TcpStream, status: &str, body: 
     .await;
 }
 
-/// Loopback page for an approved request; mirrors the console's confirmation
-/// view and tries to close its tab after a short countdown.
 const APPROVED_HTML: &str = include_str!("access_approved.html");
-/// Loopback page for a denied request, styled like [`APPROVED_HTML`].
 const DENIED_HTML: &str = include_str!("access_denied.html");
 const NOT_FOUND_HTML: &str = "<!doctype html><html><body>Not found</body></html>";
 const BAD_REQUEST_HTML: &str = "<!doctype html><html><body>Invalid request. You can close this tab and return to your terminal.</body></html>";
-
-// ── waiting for approval ────────────────────────────────────────────────────
 
 /// An immutable wall deadline with a monotonic ceiling: clock rollback cannot
 /// extend it, while a forward adjustment may shorten it.
@@ -1371,12 +1244,9 @@ impl Deadline {
 struct PendingApproval {
     requested_role_ids: Vec<String>,
     deadline: Deadline,
-    /// Which deadline `deadline` holds, so its expiry is reported truthfully.
     limit: WaitLimit,
 }
 
-/// The deadline that bounds the wait: the server's `expiresAt`, or the
-/// sooner `--timeout-seconds`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum WaitLimit {
     Server,
@@ -1427,8 +1297,6 @@ impl PendingApproval {
     }
 }
 
-/// An authorization code from the redirect: 1 to 512 bytes of printable,
-/// non-space ASCII. The server's code format is otherwise opaque.
 fn valid_code(code: &str) -> bool {
     (1..=512).contains(&code.len()) && code.bytes().all(|c| (0x21..=0x7E).contains(&c))
 }
@@ -1463,10 +1331,7 @@ async fn operation<T>(
     }
 }
 
-/// The authorization code arrives only on the loopback redirect, which also
-/// carries a denial. The request status is never read: the redirect and the
-/// pending deadline are the only signals, so no server status field can end
-/// the wait before this machine's redirect arrives.
+/// Wait for the loopback redirect until the pending deadline (no server status polling).
 async fn wait_for_redirect(
     pending: PendingApproval,
     listener: TcpListener,
@@ -1480,11 +1345,8 @@ async fn wait_for_redirect(
     }
 }
 
-/// Build `{base}/organizations/{org}/accessRequests/{tail..}` with the
-/// organization selector sent as one percent-encoded segment, as the typed
-/// client does, so `/`, `?`, `#` or `%` in `--org` cannot re-target the
-/// authenticated handshake. `.`, `..` and empty selectors would change the
-/// route, so they are usage errors before any request.
+/// Build `{base}/organizations/{org}/accessRequests/{tail..}`, rejecting empty/`.`/`..` and
+/// percent-encoding `org_id` as one path segment so user input cannot retarget the request.
 fn access_request_url(base: &str, org_id: &str, tail: &[&str]) -> CloudResult<String> {
     if matches!(org_id, "" | "." | "..") {
         return Err(CloudError::usage(format!(
@@ -1503,9 +1365,7 @@ fn access_request_url(base: &str, org_id: &str, tail: &[&str]) -> CloudResult<St
     Ok(url.into())
 }
 
-/// Exchange the redirect's code for the key, once. A 401 here means the code
-/// or the PKCE verifier was refused, not the user's identity, and a 403 is a
-/// missing permission, so every failure is a plain one (exit 1).
+/// Exchange the redirect code once; passes no auth-exit statuses because 401 here can mean a rejected code/verifier.
 async fn exchange_code(
     http: &reqwest::Client,
     token_url: &str,
@@ -1671,14 +1531,10 @@ mod tests {
         .unwrap();
         let rendered = render_assignable_roles("org-1", &roles);
 
-        // Nothing elided: a long permissions list must not be summarized or
-        // truncated away.
         for permission in &many_permissions {
             assert!(rendered.contains(permission), "{rendered}");
         }
 
-        // One role's long policy line must not fold the next role's header
-        // onto the same line, the way a shared table column used to.
         let first_line = rendered
             .lines()
             .find(|line| line.contains("role-with-many-permissions"))
@@ -1808,7 +1664,6 @@ mod tests {
             .resolve_access_organization_id(None, Some("shared".into()))
             .await
             .unwrap_err();
-        // The advice must name a selector `cloud access` accepts.
         let selector = format!("--org-id={FIRST}");
         crate::cli::Cli::try_parse_from(["clickhousectl", "cloud", "access", "roles", &selector])
             .unwrap();
@@ -1855,8 +1710,6 @@ mod tests {
         assert!(matches!(result, Err(OperationError::Timeout)));
     }
 
-    /// A status server that answers every GET with `body`, counting calls.
-    /// Send one raw request target to the listener and return the response.
     async fn send_callback(address: SocketAddr, target: &str) -> String {
         let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
         stream
@@ -2065,7 +1918,6 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let wait = wait_for_redirect(pending, listener, "state");
-        // An idle connection without a request line is cut off by the deadline.
         let idle = async {
             let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
             let mut response = Vec::new();
@@ -2105,8 +1957,7 @@ mod tests {
                 .write_all(b"GET /callback?code=test-code&sta")
                 .await
                 .unwrap();
-            // Keep the halves in separate reads; a read need not cover the
-            // whole line, and this split lands midway through the state value.
+            // Force separate TCP reads splitting the state parameter.
             tokio::time::sleep(Duration::from_millis(50)).await;
             stream
                 .write_all(b"te=state HTTP/1.1\r\n\r\n")
@@ -2127,12 +1978,10 @@ mod tests {
     async fn wait_for_callback_is_not_blocked_by_an_idle_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        // Accepted first and never sends a byte, like a browser preconnect.
         let idle = tokio::net::TcpStream::connect(address).await.unwrap();
         let started = Instant::now();
         let (code, response) = tokio::time::timeout(Duration::from_secs(2), async {
             tokio::join!(wait_for_callback(listener, "state"), async {
-                // Let the listener accept the idle connection first.
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 send_callback(address, "/callback?code=c&state=state").await
             })
@@ -2141,7 +1990,6 @@ mod tests {
         .unwrap();
         assert_eq!(code.unwrap(), "c");
         assert!(response.starts_with("HTTP/1.1 200"));
-        // Served while the idle connection still held its slot.
         assert!(started.elapsed() < CALLBACK_IO_TIMEOUT);
         drop(idle);
     }
@@ -2165,7 +2013,6 @@ mod tests {
         .unwrap();
         assert_eq!(code.unwrap(), "c");
         assert!(response.starts_with("HTTP/1.1 200"));
-        // Every slot was taken, so the callback waited for an idle one to time out.
         assert!(started.elapsed() >= CALLBACK_IO_TIMEOUT);
         drop(idle);
     }
@@ -2288,7 +2135,6 @@ mod tests {
             Ok(())
         });
         assert_eq!(calls, 1);
-        // Launcher failure still permits opening the printed URL manually.
         approval_handoff("https://example.invalid/approve", |_| {
             Err(std::io::Error::other("fake launcher failure"))
         });
@@ -2384,7 +2230,6 @@ mod tests {
                 "{status} {message}"
             );
             assert!(error.message.contains(&format!("({status}")), "{error}");
-            // The server's text is shown, minus the secrets it echoes.
             let shown = message.split(" secret").next().unwrap();
             assert!(
                 error.message.contains(shown.trim_end_matches(": ")),
@@ -2473,8 +2318,6 @@ mod tests {
         }
     }
 
-    /// `args` with the required `--purpose` added right after `request` when
-    /// the test does not pass one itself.
     fn with_purpose<'a>(args: &[&'a str]) -> Vec<&'a str> {
         let mut args = args.to_vec();
         if !args.iter().any(|arg| arg.starts_with("--purpose"))
@@ -2544,8 +2387,6 @@ mod tests {
             admin.denied,
             vec![("service".to_string(), vec!["delete".to_string()])]
         );
-        // A non-control-plane permission keeps its first segment as family
-        // and carries the policy's roleV2 tag.
         assert_eq!(
             summaries[2].write,
             vec![(
@@ -2639,7 +2480,7 @@ mod tests {
                 granted_role("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", Some(&menu)),
             ],
         };
-        let expires = 1_795_082_303_000_i64; // 2026-11-19T09:58:23Z
+        let expires = 1_795_082_303_000_i64;
         let text = approved_summary(
             "/home/dev/work/.clickhouse/credentials.json",
             "/home/dev/work",
@@ -2659,7 +2500,6 @@ mod tests {
                  Active in /home/dev/work and below.\n"
             )
         );
-        // Granted as requested: no Requested line; a failed lookup keeps ids.
         let same = AccessGrant {
             roles: vec![granted_role(admin, None)],
             ..grant
@@ -3089,7 +2929,6 @@ mod tests {
         );
         for (flag, max) in [("--purpose", 200), ("--key-name", 100)] {
             for (length, ok) in [(0, false), (1, true), (max, true), (max + 1, false)] {
-                // Multi-byte characters: the limit counts characters, not bytes.
                 let value = "é".repeat(length);
                 let args = parse(&["chctl", "cloud", "access", "request", flag, &value]);
                 assert_eq!(args.validate().is_ok(), ok, "{flag} {length}");
@@ -3107,7 +2946,6 @@ mod tests {
         let pkce = generate_pkce();
         assert_eq!(pkce.challenge, s256_challenge(&pkce.verifier));
         assert_eq!(pkce.challenge.len(), 43);
-        // 32 random bytes base64url-encode (no pad) to 43 chars.
         assert_eq!(pkce.verifier.len(), 43);
         assert!(
             pkce.verifier
@@ -3205,7 +3043,6 @@ mod tests {
 
     #[test]
     fn request_is_classified_read_only() {
-        // OAuth (read-only) identity is the intended credential for filing.
         assert!(
             !AccessCommands::Request(parse(["chctl", "cloud", "access", "request"].as_slice()))
                 .is_write()
@@ -3220,7 +3057,6 @@ mod tests {
 
     #[test]
     fn file_response_reads_payload_from_result_envelope() {
-        // `/v1` responses wrap the payload: { "result": <payload>, "requestId": ... }.
         let created: CreateAccessRequestResponse = unwrap_result(
             r#"{
                 "result": {
@@ -3238,7 +3074,6 @@ mod tests {
             created.approval_url,
             "https://console.example.com/approve/req-1"
         );
-        // expiresAt is epoch millis (a number), not a string.
         assert_eq!(created.expires_at, Some(1_739_000_000_000));
     }
 

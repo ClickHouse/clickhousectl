@@ -1,9 +1,7 @@
 #![allow(dead_code)]
 
-//! Kafka (Redpanda) ClickPipe stages: SCRAM-SHA-512 over SASL_SSL, and
-//! MUTUAL_TLS. Each variant launches its own per-test EC2 with Redpanda
-//! configured via `user_data`, a pre-allocated EIP so server certs match the
-//! advertised broker address, and seeded JSON messages.
+//! Kafka (Redpanda) ClickPipe stages (SCRAM-SHA-512 over SASL_SSL and MUTUAL_TLS).
+//! Each launches an EC2 instance with a pre-allocated EIP so server certs match the broker IP.
 
 use std::time::Duration;
 
@@ -28,9 +26,6 @@ const REDPANDA_BOOT_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_KAFKA_CLICKPIPE_READY_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_KAFKA_INGEST_TIMEOUT_SECS: u64 = 300;
 
-/// Shared launcher used by both Kafka stages: pre-allocate an Elastic IP so we
-/// know the broker address before generating certs, launch the EC2 with the
-/// given user_data, associate the EIP, return `(public_ip, certs)`.
 async fn launch_redpanda(
     ec2: &aws_sdk_ec2::Client,
     ctx: &TestContext,
@@ -79,7 +74,6 @@ async fn launch_redpanda(
     Ok((eip_address, certs))
 }
 
-/// SCRAM-SHA-512 over SASL_SSL.
 pub async fn run_kafka_scram_tls_stage(sctx: StageCtx<'_>) -> StageOutcome {
     let StageCtx {
         client,
@@ -156,8 +150,7 @@ async fn run_scram_tls_inner(
     .await?;
     wait_for_redpanda_scram_user(&broker_ip, 9644, &clickpipe_user, Duration::from_secs(180))
         .await?;
-    // Tiny buffer after user appears: topic creation + ACL grants happen
-    // right after, and ClickPipes can't consume without those.
+    // Allow user_data to finish creating the topic and granting ACLs after the user appears.
     tokio::time::sleep(Duration::from_secs(15)).await;
 
     log_phase("Kafka stage (scram-tls): create ClickPipe");

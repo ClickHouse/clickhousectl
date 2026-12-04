@@ -2,9 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Structured HTTP 424 response from `Client::udf_attach`.
 ///
-/// Every field is optional, including spec-required fields. The name follows
-/// the analyzer's `{OperationId}Response{Status}` convention for inline JSON
-/// responses, so both fields and enum values are checked against the spec.
+/// Every field is optional, including spec-required fields.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UdfAttachResponse424 {
     #[serde(skip_serializing_if = "Option::is_none")]

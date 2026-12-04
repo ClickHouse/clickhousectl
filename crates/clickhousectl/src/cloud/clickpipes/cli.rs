@@ -276,10 +276,8 @@ impl ClickPipeCommands {
             ClickPipeCommands::Resync { .. } => true,
             ClickPipeCommands::Scale { .. } => true,
             ClickPipeCommands::CdcScaling { command } => command.is_write(),
-            // Side-effect-free, but the API gateway rejects OAuth/JWT on
-            // POST /clickpipes/schemaDiscovery ("This endpoint is not
-            // available for JWT authentication"), so classify it as a
-            // write to fail fast with the API-key guidance.
+            // Read-only, but POST /clickpipes/schemaDiscovery rejects OAuth/JWT,
+            // so classify as a write to fail fast with API-key guidance.
             ClickPipeCommands::SchemaDiscover { .. } => true,
             ClickPipeCommands::Create { .. } => true,
             ClickPipeCommands::Context { .. } => false,
@@ -288,18 +286,14 @@ impl ClickPipeCommands {
         }
     }
 
-    /// The `clickpipe create` validation message for invalid source or request
-    /// flags, paired with the source
-    /// subcommand the usage error belongs to. clap cannot express "forbidden
-    /// for this value of another argument", so these checks run after parsing.
+    /// Post-parse validation for `clickpipe create` rules clap cannot express
+    /// (value-dependent flag constraints), returning `(source_subcommand, message)`.
     pub(crate) fn clickpipe_create_validation_error(&self) -> Option<(&'static str, String)> {
         let ClickPipeCommands::Create { command } = self else {
             return None;
         };
 
-        // Exhaustive so every source runs common request validation before
-        // credentials, file reads, or HTTP. Database-specific validation runs
-        // after the common shape and compatibility checks.
+        // Exhaustive so every source runs no-I/O flag validation before credentials or HTTP.
         let (source, error) = match command {
             ClickPipeCreateCommands::ObjectStorage(args) => (
                 "object-storage",
@@ -370,9 +364,8 @@ impl ClickPipeCommands {
         error.map(|error| (source, error.message))
     }
 
-    /// Read a streaming create's `--columns-from` file before credentials are
-    /// resolved, so a malformed file is a usage error (exit 2) and an
-    /// unreadable one an I/O error (exit 1), whatever the credentials.
+    /// Pre-read `--columns-from` files before credential lookup so malformed
+    /// input exits 2 (usage) and unreadable files exit 1 (I/O) regardless of auth.
     pub(crate) fn prepare_create_before_credentials(&mut self) -> crate::cloud::client::Result<()> {
         let ClickPipeCommands::Create { command } = self else {
             return Ok(());
@@ -396,8 +389,6 @@ impl ClickPipeCommands {
         let Self::SchemaDiscover { command } = self else {
             return None;
         };
-        // Exhaustive so every source runs its no-I/O checks before credentials,
-        // file reads, or HTTP.
         let (source, error) = match command {
             ClickPipeSchemaDiscoverCommands::Kinesis(args) => {
                 ("kinesis", validate_kinesis_source_args(&args.source).err())
@@ -1022,8 +1013,6 @@ mod tests {
         assert_eq!(args.kafka_type, "kafka");
         assert_eq!(args.offset, "from_beginning");
 
-        // A credential flag alone satisfies discovery authentication; --auth is
-        // then inferred by the builder.
         assert_eq!(args.auth, None);
         assert_eq!(args.iam_role.as_deref(), Some("arn:role"));
 
@@ -1210,17 +1199,10 @@ mod tests {
         }
     }
 
-    /// `main` formats the `clickpipe create` usage error against the source
-    /// subcommand named by `clickpipe_create_validation_error`, so every name
-    /// that hook can return has to resolve in the real clap command tree.
     #[test]
     fn every_clickpipe_create_validation_source_resolves_to_a_subcommand() {
         use clap::CommandFactory;
 
-        // One failing invocation per source whose flag relationships are
-        // validated after parsing. The match in
-        // `clickpipe_create_validation_error` is exhaustive, so a new source
-        // that gains checks has to be added here too.
         let mut postgres = postgres_cli_args(Some("public.events:events"));
         postgres.extend(["--iam-role", "arn:aws:iam::123456789012:role/clickpipe"]);
         let sources: Vec<&'static str> = [postgres, mysql_create_cli_args()]
@@ -1302,10 +1284,6 @@ mod tests {
         }
     }
 
-    /// Every value a CLI-owned list accepts must deserialize to a known
-    /// variant of the library enum the builder converts it to; a value the
-    /// library would read as `Unknown` means the two have drifted. Each value
-    /// is then parsed on its flag, which pins the list each flag is wired to.
     #[test]
     fn accepted_possible_values_are_library_variants() {
         use clickhouse_cloud_api::models::{
@@ -1427,8 +1405,7 @@ mod tests {
             assert_pubsub_value("--auth", value);
         }
         for &value in PUBSUB_SEEK_TYPES {
-            // `timestamp` needs its companion flag, which is covered by
-            // `pubsub_seek_timestamp_pairs_with_the_timestamp_seek_type`.
+            // `timestamp` requires `--seek-timestamp`; covered by pubsub tests.
             if value == "timestamp" {
                 continue;
             }
@@ -1449,7 +1426,6 @@ mod tests {
                 assert!(!choices.is_empty(), "{}", command.get_name());
                 for choice in choices {
                     let value = choice.get_name();
-                    // Validate every advertised choice through the existing domain parser.
                     match command.get_name() {
                         "object-storage" => {
                             parse_supported_object_storage_auth(value).unwrap();
@@ -1472,8 +1448,6 @@ mod tests {
                 visit(child, count);
             }
         }
-        // The domain parsers behind the custom auth value parsers reject what
-        // they do not advertise.
         for parse in [
             parse_supported_object_storage_auth,
             parse_supported_kafka_auth,
@@ -1702,7 +1676,6 @@ mod tests {
             .expect("Glue without a role is rejected before schema discovery");
         assert!(message.contains("--glue-role-arn"), "{message}");
 
-        // A source authenticating with --iam-role supplies the Glue role.
         let mut iam_role = kafka_create_cli_args_without_auth();
         iam_role.extend(&create[create.len() - 6..]);
         iam_role.extend(["--iam-role", "arn:role"]);
@@ -1712,8 +1685,6 @@ mod tests {
         );
     }
 
-    /// The source rules each operation checks after parsing, as
-    /// `(operation, source, error)` for the parsed invocation.
     fn source_validation_error(args: &[&str]) -> Option<(&'static str, &'static str, String)> {
         let command = parse_clickpipe(args);
         command
@@ -1766,8 +1737,6 @@ mod tests {
 
     #[test]
     fn pubsub_seek_and_auth_rules_run_before_execution() {
-        // The key file does not exist: the rules reject the invocation before
-        // anything reads it.
         let mut flags = pubsub_source_flags("/missing/sa-key.json");
         flags.extend(["--seek-timestamp", "2026-04-10T12:00:00Z"]);
         let mut create = vec![

@@ -18,8 +18,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
         let mut failures = FailureRecorder::default();
         let size = PgSize::R8gd_medium;
 
-        // ── Preflight ───────────────────────────────────────────────
-
         log_phase("Preflight");
         let list_before = failures
             .run(
@@ -54,8 +52,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             list_before.is_empty(),
             "found an existing tagged postgres service for this run id before create"
         );
-
-        // ── Provision ───────────────────────────────────────────────
 
         log_phase("Provision Postgres Service");
 
@@ -94,10 +90,8 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
         eprintln!("postgres_id: <redacted>");
         cleanup.register_postgres(postgres_id.clone());
 
-        // The create response is the only API surface guaranteed to return
-        // credentials: from July 31, 2026 the get endpoint stops echoing
-        // `password` and `connectionString`, so assert them here rather
-        // than on the polled get below.
+        // Only the create response is guaranteed to return `password` and
+        // `connectionString`; assert them here rather than on the polled GET below.
         assert!(
             created.username.as_deref().is_some_and(|v| !v.is_empty()),
             "postgres create returned no username"
@@ -195,8 +189,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             "created postgres service was not visible in list"
         );
 
-        // A service created without haType or standbyCount gets haType "none",
-        // whose only (and default) standby count is 0.
+        // Default `haType: none` reports `standbyCount: 0`.
         failures
             .run(
                 &ctx,
@@ -219,8 +212,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                 },
             )
             .await?;
-
-        // ── Certificates ────────────────────────────────────────────
 
         log_phase("Certificates");
         failures
@@ -249,12 +240,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // ── Backups ─────────────────────────────────────────────────
-        //
-        // A freshly provisioned service may not have a retained base backup
-        // yet, so only the envelope and page bound are asserted; any listed
-        // backup must carry its key.
-
+        // Fresh services may have no base backup yet, so empty results are valid.
         log_phase("Backups");
         failures
             .run(&ctx, StepKind::NonBlocking, "list postgres backups", || {
@@ -286,13 +272,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // ── Blocking Queries ────────────────────────────────────────
-        //
-        // Groups exist only while blocking query collection is on and a
-        // query actually waited on a lock, so a fresh service usually has
-        // none. Only the envelope and the page bound are asserted; any listed
-        // group must name its database and carry its sample count.
-
+        // Fresh services usually have no lock-wait samples, so empty results are valid.
         log_phase("Blocking Queries");
         failures
             .run(
@@ -342,8 +322,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // ── Runtime Config ──────────────────────────────────────────
-
         log_phase("Runtime Config");
         let baseline = failures
             .run(
@@ -365,9 +343,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Behaviour-matrix probe — gated on env var so it doesn't run on
-        // every integration test invocation. Captures the 6 × 2 scenarios
-        // from #163's follow-up comment for the upstream spec issue.
+        // Optional env-gated probe that logs raw PATCH/POST `pgConfig` body-shape behavior.
         if env::var("CLICKHOUSE_CLOUD_POSTGRES_CONFIG_PROBE")
             .ok()
             .filter(|s| !s.is_empty())
@@ -387,12 +363,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                 .await?;
         }
 
-        // Round-trip pgConfig fields: PATCH max_connections and
-        // autovacuum_max_workers to new values, poll-until GET reflects
-        // them, then PATCH back. GET
-        // returns numeric pgConfig values wrapped in JSON strings (the spec
-        // types them string-or-number), so extract via pg_config_value_as_i64
-        // and compare tolerantly.
+        // Round-trip `max_connections` and `autovacuum_max_workers`; GET may return numbers as strings.
         if let Some(baseline) = baseline {
             let baseline_max = baseline
                 .pg_config
@@ -401,8 +372,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                 .and_then(pg_config_value_as_i64)
                 .unwrap_or(100);
             let target = baseline_max + 7;
-            // Postgres defaults autovacuum_max_workers to 3; the per-run
-            // service is deleted at the end, so drift on reset is harmless.
             let baseline_autovacuum = baseline
                 .pg_config
                 .as_ref()
@@ -522,15 +491,8 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                 .await?;
         }
 
-        // ── Patch (tags) ────────────────────────────────────────────
-        //
-        // We exercise PATCH by updating `tags` rather than `name`. The beta
-        // Postgres PATCH endpoint rejects `name` values that the CREATE and
-        // Service PATCH endpoints accept (e.g. hyphens, plain alphanumerics)
-        // with "request body property can't be validated: name" — likely a
-        // server-side validation bug. Switch this phase back to name once
-        // the endpoint exits beta and accepts the same grammar as CREATE.
-
+        // Exercise PATCH via `tags`: Postgres PATCH rejects `name` values that CREATE
+        // accepts with "request body property can't be validated: name".
         log_phase("Patch (tags)");
         let mut new_tags = ctx.postgres_run_tags();
         new_tags.push(ResourceTagsV1 {
@@ -583,14 +545,8 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // ── Password ────────────────────────────────────────────────
-
-        // Per OpenAPI spec, PostgresServicePasswordResource.password is only
-        // populated when the request omits `password` (server-generated path).
-        // Because `PostgresServiceSetPassword.password` is a required String
-        // in the generated model, we exercise the user-supplied path here and
-        // treat a successful 200 as the pass condition — the response will
-        // correctly contain an empty/absent password in that case.
+        // The API only echoes `password` in the response when server-generated;
+        // since `PostgresServiceSetPassword.password` is required, 200 is the pass check.
         log_phase("Password");
         failures
             .run(
@@ -614,8 +570,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                 },
             )
             .await?;
-
-        // ── Restart ─────────────────────────────────────────────────
 
         log_phase("Restart");
         failures
@@ -663,39 +617,10 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
 
-        // ── Read Replica ────────────────────────────────────────────
-        //
-        // The replica create is retried for up to the steady-state timeout:
-        // the live API rejects a read-replica create against a primary that
-        // hasn't taken its first backup yet (`400 ... no backups, yet.` /
-        // `... not ready for read replicas`), and that backup lands some
-        // time after the primary reaches `running`. Without the retry the
-        // flake just moves from the wait-for-running step to the create
-        // step.
-        //
-        // The test does NOT poll the replica to `running`. Provisioning a
-        // replica can take longer than the steady-state timeout (observed
-        // 30+ min when the API accepts a create against a backup-less
-        // primary), and the test only needs to prove the API surface works,
-        // not that provisioning completes. So we assert the create response
-        // shape, that the replica is visible in list/get (in any state),
-        // and then tear it down — deleting a still-provisioning replica is
-        // proven safe (prior failed runs deleted stuck replicas in ~11s).
-        //
-        // Cleanup-order note: the live API refuses to delete a primary while
-        // any read replica still references it, so the replica MUST be torn
-        // down BEFORE the primary. We rely on two complementary mechanisms:
-        //
-        //   1. `CleanupRegistry::register_postgres_replica` below — invoked
-        //      *immediately* after create returns the id. The cleanup phase
-        //      deletes registered replicas before registered primaries, so
-        //      a mid-test panic between create and the in-body teardown
-        //      cannot leak the replica and brick the primary delete.
-        //   2. An explicit in-body teardown of the replica that runs before
-        //      the primary Delete phase below, plus
-        //      `unregister_postgres_replica` to keep the registry tidy on
-        //      the happy path.
-
+        // Retry create until the primary's first backup lands (400 "no backups, yet").
+        // Do not wait for `running` (can exceed 30m): verify create/list/get shape and
+        // delete while still provisioning. The replica must be deleted before the
+        // primary; `register_postgres_replica` guarantees that order on failure too.
         log_phase("Read Replica");
 
         let replica_tags = {
@@ -761,15 +686,8 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             .ok_or("postgres read replica create returned no id")?
             .to_string();
         eprintln!("postgres_replica_id: <redacted>");
-        // Register before any further interaction so a panic in a later
-        // step cannot leak the replica.
         cleanup.register_postgres_replica(replica_id.clone());
 
-        // The create response should mark the new service as a replica with
-        // the requested name and a non-empty state. Soft-assert via the
-        // FailureRecorder so spec drift on a single field doesn't take the
-        // whole run down. We deliberately do NOT wait for `running`: see the
-        // phase header comment.
         let replica_is_primary_on_create = replica.is_primary;
         let replica_name_on_create = replica.name.clone().unwrap_or_default();
         let replica_state_on_create = replica
@@ -862,11 +780,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                     let expected_provider = ctx.provider.clone();
                     let expected_region = ctx.region.clone();
                     async move {
-                        // The replica may still be provisioning at this point —
-                        // we deliberately don't wait for `running` (see the
-                        // phase header). provider/region are inherited from the
-                        // primary and present regardless of state; isPrimary
-                        // is set at create time.
                         let resp = client
                             .postgres_service_get(&org_id, &replica_id)
                             .await?;
@@ -878,10 +791,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                                 "GET on replica id did not return isPrimary=false".into(),
                             );
                         }
-                        // A read replica inherits provider+region from its
-                        // primary. These are the closest "primary reference"
-                        // signals the current API surface exposes on the
-                        // PostgresService model.
+                        // Provider and region are inherited from the primary.
                         let provider = svc
                             .provider
                             .as_ref()
@@ -906,13 +816,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
-        // Explicit replica teardown BEFORE the primary Delete phase. This is
-        // Blocking: if it fails the primary delete will fail too, which is
-        // a cleanup-order failure that would leak resources. The replica is
-        // also tracked by the cleanup registry as a safety net. Deleting a
-        // still-provisioning replica is safe (prior failed runs deleted
-        // stuck replicas in ~11s); we don't need it to reach `running`
-        // first.
         failures
             .run(
                 &ctx,
@@ -978,12 +881,8 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             .await?;
         cleanup.unregister_postgres_replica(&replica_id);
 
-        // ── Private endpoint ────────────────────────────────────────
-
-        // Private endpoints exist only for AWS Postgres services in
-        // organizations with the feature enabled, and creation takes 5 to 10
-        // minutes, so the phase runs only when the test org opts in. Deleting
-        // the service also removes an endpoint left behind by a failed step.
+        // AWS-only and opt-in (requires org enablement; takes 5–10 min). Deleting the
+        // service also cleans up an endpoint left behind by a failed step.
         if ctx.provider == "aws"
             && env::var("CLICKHOUSE_CLOUD_POSTGRES_PRIVATE_ENDPOINT")
                 .ok()
@@ -1096,9 +995,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                             let org_id = ctx.org_id.clone();
                             let postgres_id = postgres_id.clone();
                             async move {
-                                // Empty lists are valid in every org: no VPC
-                                // endpoint has to exist and no cross-region
-                                // feature is needed.
+                                // Empty lists require no real VPC endpoint or cross-region enablement.
                                 let body = PostgresPrivateEndpointPatchRequest {
                                     allowed_vpc_endpoints: Some(vec![]),
                                     supported_regions: Some(vec![]),
@@ -1143,8 +1040,6 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
                     .await?;
             }
         }
-
-        // ── Delete ──────────────────────────────────────────────────
 
         log_phase("Delete");
         failures
@@ -1229,10 +1124,7 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
     }
 }
 
-// pgConfig numeric values come back from GET wrapped in JSON strings (e.g.
-// `"max_connections": "100"`), while PATCH accepts plain numbers. The spec
-// types these fields as string-or-number, so extract an i64 from either
-// representation.
+// GET returns numeric `pgConfig` values as strings while PATCH accepts numbers.
 fn pg_config_value_as_i64(value: &serde_json::Value) -> Option<i64> {
     match value {
         serde_json::Value::Number(n) => n.as_i64(),
@@ -1254,17 +1146,8 @@ fn filters_match_tags(filters: &[String], tags: &[ResourceTagsV1Response]) -> bo
     })
 }
 
-/// Predicate for [`retry_api_call`]: is this the "primary has no backups yet"
-/// 400 that blocks read-replica creation?
-///
-/// The live API rejects a read-replica create against a primary that hasn't
-/// taken its first backup with a 400 whose message contains one of:
-///   - `no backups`        — `"Parent server is not ready for read replicas.
-///                             There are no backups, yet."`
-///   - `not ready for read replicas` — same response, alternate phrasing.
-///
-/// Matching on substrings (rather than `status == 400` alone) avoids masking
-/// unrelated validation 400s that should fail the test, not retry.
+/// Match only the "primary has no backups yet" 400 from read-replica create
+/// so unrelated validation 400s fail fast instead of retrying.
 fn is_no_backups_yet_error(error: &clickhouse_cloud_api::Error) -> bool {
     match error {
         clickhouse_cloud_api::Error::Api {
@@ -1278,11 +1161,8 @@ fn is_no_backups_yet_error(error: &clickhouse_cloud_api::Error) -> bool {
     }
 }
 
-// Sends the 6 body shapes from #163's follow-up comment to both PATCH and
-// POST `/v1/organizations/{org}/postgres/{id}/config` using raw reqwest, so
-// shapes the typed `PostgresInstanceConfig` cannot represent (e.g. omitted
-// `pgBouncerConfig`, explicit nulls) are sent verbatim. Prints a markdown
-// table on stderr for direct copy into the upstream spec issue.
+// Uses raw reqwest so body shapes `PostgresInstanceConfig` cannot represent
+// (omitted `pgBouncerConfig`, explicit nulls) are sent verbatim to PATCH/POST.
 async fn run_pg_config_probe(org_id: &str, postgres_id: &str) -> TestResult<()> {
     let key = required_env("CLICKHOUSE_CLOUD_API_KEY")?;
     let secret = required_env("CLICKHOUSE_CLOUD_API_SECRET")?;

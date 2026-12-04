@@ -1,9 +1,7 @@
-//! `update` and `skills` runtime failures in JSON mode write one error object
-//! to stderr and nothing to stdout (#1233).
+//! Runtime failures for `update` and `skills` in JSON mode emit one error object on stderr.
+
 use std::process::Command;
 
-/// A proxy nothing listens on, so every outbound request fails at once
-/// without touching the network.
 fn closed_proxy() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -14,7 +12,6 @@ fn closed_proxy() -> String {
 #[test]
 fn update_and_skills_network_failures_print_a_json_error_envelope() {
     let proxy = closed_proxy();
-    // Experimental builds make `update` inert (tested separately below).
     let cases = [
         #[cfg(not(feature = "experimental"))]
         (vec!["update", "--check", "--json"], "transport", false),
@@ -54,10 +51,7 @@ fn update_and_skills_network_failures_print_a_json_error_envelope() {
     }
 }
 
-/// The npm launcher's environment marker makes `update` refuse before any
-/// request, naming npm's upgrade command (#1305). The closed proxy keeps a
-/// missed refusal from replacing the test binary: it would fail as
-/// `transport` instead.
+/// Closed proxy ensures a missed npm refusal fails as `transport` instead of replacing the test binary.
 #[cfg(not(feature = "experimental"))]
 #[test]
 fn update_refuses_an_npm_install_without_a_request() {
@@ -85,8 +79,6 @@ fn update_refuses_an_npm_install_without_a_request() {
     );
 }
 
-/// A proxy that accepts the `skills` download and never answers: the
-/// download gives up at its (overridden) timeout and reports `timeout` (#1310).
 #[test]
 fn a_stalled_skills_download_times_out() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -116,9 +108,6 @@ fn a_stalled_skills_download_times_out() {
     assert!(!dir.path().join(".agents").exists());
 }
 
-/// Experimental builds make `update` and `update --check` inert: they make no
-/// network requests (even with a closed proxy) and always report the running
-/// experimental build as up to date.
 #[cfg(feature = "experimental")]
 #[test]
 fn experimental_update_is_inert_without_network_access() {

@@ -1,10 +1,6 @@
-//! `cloud clickhouse client`: hand the terminal to the local `clickhouse client`,
-//! connected to the service's native TLS endpoint and signed in with the
-//! client's own `--login` browser flow (#1154).
-//!
-//! The CLI only looks the endpoint up. The client owns the sign-in and the
-//! token, so no password or token ever passes through clickhousectl or its
-//! argv.
+//! `cloud clickhouse client`: execs the local `clickhouse client` against a
+//! service's native TLS endpoint using its built-in `--login` browser flow.
+//! No password or token ever passes through `clickhousectl` or its argv.
 
 use super::cli::ServiceClientArgs;
 use super::query::{NativeEndpoint, native_secure_endpoint, resolve_service};
@@ -17,9 +13,7 @@ use crate::failure::FailureStage;
 use crate::local::{exec_clickhouse_client, resolve_installed_client};
 use crate::version_manager::list::compare_versions;
 
-/// The first release whose client has `--login`: ClickHouse/ClickHouse#89261
-/// merged before the 25.12 branch (first stable: v25.12.1.649) and is absent
-/// from 25.11.
+/// First ClickHouse release whose `clickhouse client` supports `--login`.
 const LOGIN_MIN_VERSION: &str = "25.12";
 
 pub(crate) async fn service_client(client: &CloudClient, args: ServiceClientArgs) -> Result<()> {
@@ -70,9 +64,8 @@ async fn resolve_native_endpoint(
     Ok(endpoint)
 }
 
-/// The host and port go into another program's argv, so accept only a plain
-/// DNS name and a real port: a value the API returned that the client could
-/// read as an option, or that is not a hostname at all, is refused.
+/// Require a plain DNS hostname and valid port before passing API-returned
+/// values into `clickhouse client` argv (prevents option injection).
 fn validate_endpoint(endpoint: &NativeEndpoint) -> crate::cloud::client::Result<()> {
     let host = endpoint.host.as_str();
     let valid_host = !host.is_empty()
@@ -89,8 +82,6 @@ fn validate_endpoint(endpoint: &NativeEndpoint) -> crate::cloud::client::Result<
     Ok(())
 }
 
-/// The native client's argv after `client`: the CLI's own connection flags
-/// first, then the queries, then the user's passthrough arguments last.
 fn native_client_args(
     endpoint: &NativeEndpoint,
     queries: &[String],
@@ -166,7 +157,6 @@ mod tests {
                 "--host",
             ]
         );
-        // No query and no passthrough: only the connection flags.
         assert_eq!(
             native_client_args(&endpoint("h.example", 9440), &[], &[]),
             [
@@ -178,7 +168,6 @@ mod tests {
                 "--login"
             ]
         );
-        // The CLI never puts a credential on the command line.
         for arg in native_client_args(&endpoint("h.example", 9440), &[], &[]) {
             assert!(!arg.starts_with("--password") && !arg.starts_with("--jwt"));
             assert!(!arg.starts_with("--user"));

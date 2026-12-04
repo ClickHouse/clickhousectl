@@ -106,8 +106,6 @@ fn activity_type_postgres_action_round_trips() {
     assert_eq!(serde_json::to_value(&parsed).unwrap(), "postgres_action");
 }
 
-/// The spec now types `Activity.type` as an open string ("treat unknown values
-/// as valid"), so any value outside the known list must still deserialize.
 #[test]
 fn activity_type_accepts_unlisted_values() {
     let activity: Activity =

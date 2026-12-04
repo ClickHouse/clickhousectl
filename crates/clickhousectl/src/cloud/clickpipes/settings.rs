@@ -11,9 +11,6 @@ pub(super) async fn clickpipe_settings_get(
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
-    // The settings endpoint only exists for streaming and object-storage pipes,
-    // so the pipe is fetched first to classify its source and refuse a database
-    // CDC pipe with an applicability error rather than the API's NOT_FOUND.
     let clickpipe = client
         .get_clickpipe(&org_id, service_id, clickpipe_id)
         .await?;
@@ -31,12 +28,8 @@ pub(super) async fn clickpipe_settings_get(
 }
 
 impl ClickPipeSettingsValues {
-    /// The API settings these flags select, with every omitted flag omitted.
-    ///
-    /// The single field-by-field conversion: the create builder (including its
-    /// "any setting given?" check) and the `settings update` builder both go
-    /// through it, and the exhaustive destructure makes a new flag a compile
-    /// error here instead of a value one of them silently drops.
+    /// Exhaustively maps CLI flags to the API settings body so new flags
+    /// cannot be silently dropped by either create or `settings update`.
     fn to_put_request(&self) -> clickhouse_cloud_api::models::ClickPipeSettingsPutRequest {
         let Self {
             streaming_max_insert_wait_ms,
@@ -75,13 +68,9 @@ impl ClickPipeSettingsValues {
         }
     }
 
-    /// The create-time `settings` block, or `None` when no setting flag was
-    /// passed so the request omits the key.
     pub(super) fn to_create_settings(
         &self,
     ) -> Option<clickhouse_cloud_api::models::ClickPipeSettings> {
-        // The create and update bodies are distinct library types with the
-        // same fields; destructuring without `..` keeps them in step.
         let request = self.to_put_request();
         if request == clickhouse_cloud_api::models::ClickPipeSettingsPutRequest::default() {
             return None;
@@ -130,12 +119,8 @@ impl ClickPipeSettingsValues {
     }
 }
 
-/// Refuse a `clickpipe settings` command that cannot apply to this pipe.
-///
-/// The ingestion settings endpoints exist for streaming and object-storage
-/// pipes only. Calling them for a database CDC pipe returns a bare `NOT_FOUND`
-/// about the pipe, so the CLI classifies the source first and explains
-/// applicability instead of relaying that (#643).
+/// Ingestion settings endpoints only exist for streaming and object-storage pipes;
+/// database CDC pipes return a misleading `NOT_FOUND`, so reject them up front.
 fn ensure_clickpipe_has_ingestion_settings(
     clickpipe: &clickhouse_cloud_api::models::ClickPipe,
     service_id: &str,
@@ -152,12 +137,8 @@ fn ensure_clickpipe_has_ingestion_settings(
     )))
 }
 
-/// Build the settings PUT body from the flags the user passed.
-///
-/// `kafka_read_committed` is Kafka-only: the API rejects the key for every other
-/// source, so callers reject an explicit Kafka-only flag on other sources and
-/// pass `None` for the preserved value. An explicitly requested value takes
-/// precedence over the current Kafka setting, including `false`.
+/// Build a settings PUT body. `kafka_read_committed` is rejected by the API on
+/// non-Kafka sources, so callers pass `None` for non-Kafka pipes.
 fn build_clickpipe_settings_request(
     values: &ClickPipeSettingsValues,
     kafka_read_committed: Option<bool>,
@@ -175,10 +156,8 @@ pub(super) async fn clickpipe_settings_update(
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
-    // Live verification for #682 showed that object-storage PUT merges omitted
-    // keys, including nondefault values of the three previously hidden settings.
-    // Kafka-specific omission was not live-verified, so retain read-before-write
-    // preservation for its non-nullable boolean without fabricating a default.
+    // Object-storage PUT merges omitted keys, whereas Kafka's non-nullable
+    // `kafka_read_committed` is read and echoed back when omitted so it is not altered.
     let clickpipe = client
         .get_clickpipe(&org_id, service_id, clickpipe_id)
         .await?;
@@ -431,7 +410,6 @@ mod tests {
         assert_eq!(settings.object_storage_use_cluster_function, None);
         assert_eq!(settings.clickhouse_parallel_view_processing, None);
 
-        // The max file size alone satisfies the required settings group.
         let ClickPipeCommands::Settings {
             command: ClickPipeSettingsCommands::Update { settings, .. },
         } = parse_clickpipe(&[
@@ -454,9 +432,6 @@ mod tests {
         );
     }
 
-    // A non-Kafka pipe must not carry `kafka_read_committed`: the API rejects
-    // the key for every other source, which broke every non-Kafka settings
-    // update (#602).
     #[test]
     fn builds_settings_request_without_kafka_only_settings_for_non_kafka_pipes() {
         let values = ClickPipeSettingsValues {
@@ -519,8 +494,6 @@ mod tests {
         assert_eq!(request.object_storage_use_cluster_function, Some(true));
         assert_eq!(request.clickhouse_parallel_view_processing, Some(false));
         assert_eq!(request.kafka_read_committed, Some(true));
-        // A Kafka pipe with the setting disabled still sends it explicitly, so
-        // the PUT does not silently flip it.
         let request = build_clickpipe_settings_request(&values, Some(false));
         assert_eq!(request.kafka_read_committed, Some(false));
     }
@@ -640,11 +613,9 @@ mod tests {
                 &format!("`{suggested}`"),
             ],
         );
-        // The suggested command is a real one.
         Cli::try_parse_from(suggested.split_whitespace()).expect("suggested command parses");
         assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Generic);
 
-        // Streaming, object-storage and unclassifiable pipes are not refused.
         let object_storage = ClickPipe {
             source: Some(ClickPipeSource {
                 object_storage: Some(ClickPipeObjectStorageSource::default()),

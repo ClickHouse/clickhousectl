@@ -1763,9 +1763,9 @@ pub struct ServiceEndpoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    // The schema currently says `number`, but Cloud endpoints are TCP ports and
-    // the API sends integral values. Accept integral float syntax from the API,
-    // but keep JSON output integral for consumers.
+    // The schema declares `number`, but Cloud endpoints are TCP ports and the
+    // API sends integral values. `ServiceEndpointWire` accepts integral float
+    // syntax on deserialize while keeping JSON output integral.
     pub port: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<ServiceEndpointProtocol>,

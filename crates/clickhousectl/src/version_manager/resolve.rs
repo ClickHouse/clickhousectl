@@ -9,25 +9,18 @@ use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use std::time::Duration;
 
-/// Result of resolving a version spec — contains everything needed to download
 #[derive(Debug, Clone)]
 pub struct ResolvedVersion {
-    /// The download source to use
     pub source: DownloadSource,
-    /// Human-readable description of what was resolved (for display)
     pub display_version: String,
-    /// Whether the exact version is known before download
-    /// (false for builds.clickhouse.com where we detect version post-download)
+    /// False for `builds.clickhouse.com`, where exact version is detected post-download.
     pub exact_version_known: bool,
-    /// The exact version string, if known
     pub exact_version: Option<String>,
-    /// Channel, if known
     pub channel: Option<Channel>,
 }
 
-/// Try to satisfy a spec from already-installed versions, without any network call.
-/// Returns `None` for floating specs (`Latest`, `Channel(_)`) — those always need the
-/// remote — or when no installed version matches.
+/// Match `spec` locally without network access; floating specs (`Latest`, `Channel`)
+/// always return `None`.
 pub fn try_resolve_local(spec: &VersionSpec) -> Result<Option<String>> {
     match spec {
         VersionSpec::Latest | VersionSpec::Channel(_) => Ok(None),
@@ -38,9 +31,7 @@ pub fn try_resolve_local(spec: &VersionSpec) -> Result<Option<String>> {
     }
 }
 
-/// Pure matcher for `try_resolve_local`. `installed` is expected to be ordered
-/// newest-first (as `list_installed_versions` returns), so `.find(...)` returns
-/// the highest version that matches.
+/// Expects `installed` sorted newest-first so `.find()` picks the highest match.
 fn find_local_match(spec: &VersionSpec, installed: &[String]) -> Option<String> {
     match spec {
         VersionSpec::Latest | VersionSpec::Channel(_) => None,
@@ -59,7 +50,6 @@ fn find_local_match(spec: &VersionSpec, installed: &[String]) -> Option<String> 
     }
 }
 
-/// Resolve a VersionSpec into a concrete download source
 pub async fn resolve(spec: &VersionSpec, platform: &Platform) -> Result<ResolvedVersion> {
     match spec {
         VersionSpec::Latest => resolve_latest(platform).await,
@@ -70,7 +60,6 @@ pub async fn resolve(spec: &VersionSpec, platform: &Platform) -> Result<Resolved
     }
 }
 
-/// `install latest` — always from builds.clickhouse.com/master
 async fn resolve_latest(_platform: &Platform) -> Result<ResolvedVersion> {
     Ok(ResolvedVersion {
         source: DownloadSource::Builds {
@@ -83,7 +72,6 @@ async fn resolve_latest(_platform: &Platform) -> Result<ResolvedVersion> {
     })
 }
 
-/// `install stable` / `install lts` — GH API to find minor, then builds
 async fn resolve_channel(channel: Channel, platform: &Platform) -> Result<ResolvedVersion> {
     let available = list_available_versions().await?;
     let entry = available
@@ -91,10 +79,8 @@ async fn resolve_channel(channel: Channel, platform: &Platform) -> Result<Resolv
         .find(|e| e.channel == channel)
         .ok_or_else(|| Error::NoMatchingVersion(channel.to_string()))?;
 
-    // Extract minor version (e.g., "25.12" from "25.12.9.61")
     let minor = extract_minor(&entry.version)?;
 
-    // Try builds first
     if matches!(
         probe_builds(&minor, platform).await,
         ProbeOutcome::Available
@@ -110,11 +96,9 @@ async fn resolve_channel(channel: Channel, platform: &Platform) -> Result<Resolv
         });
     }
 
-    // Fallback: use packages (Linux) or GitHub (macOS)
     Ok(fallback_source(&entry.version, entry.channel, platform))
 }
 
-/// `install 25` — probe builds for highest 25.x minor
 async fn resolve_major(major: u32, platform: &Platform) -> Result<ResolvedVersion> {
     // Probe all possible minors concurrently. The concurrency cap and outer
     // deadline prevent a major lookup from becoming 12 serial timeouts.
@@ -149,15 +133,12 @@ async fn resolve_major(major: u32, platform: &Platform) -> Result<ResolvedVersio
         });
     }
 
-    // One major-prefix lookup replaces the previous sequence of up to 12
-    // GitHub calls. The parser selects the highest matching tagged version.
     let fallback = find_version_by_refs(&major.to_string())
         .await
         .map(|entry| fallback_source(&entry.version, entry.channel, platform));
     preserve_probe_failure(probe_summary.failure, fallback)
 }
 
-/// `install 25.12` — try builds, fallback to packages/GH
 async fn resolve_minor(major: u32, minor: u32, platform: &Platform) -> Result<ResolvedVersion> {
     let version_path = format!("{}.{}", major, minor);
     let probe_url = builds_probe_url(&version_path, platform);
@@ -286,12 +267,8 @@ async fn probe_url_once(url: &str) -> ProbeOutcome {
     network::probe(&client, url, NetworkStage::BuildProbe).await
 }
 
-/// `install 25.12.9.61` — exact version, needs channel from GH API
 async fn resolve_exact(version: &str, platform: &Platform) -> Result<ResolvedVersion> {
-    // Use matching-refs to find the exact tag and its channel.
-    // For "25.12.9.61", search refs matching "v25.12.9.61" — should return the exact tag.
-    // Fail fast if the lookup fails: a wrong channel produces a broken download URL,
-    // and silently guessing Stable could fetch the wrong artifact.
+    // Fail fast if channel lookup fails: guessing `Stable` could build a wrong download URL.
     match find_exact_channel(version).await {
         Ok(channel) => Ok(fallback_source(version, channel, platform)),
         Err(Error::NoMatchingVersion(_)) => {
@@ -316,7 +293,6 @@ fn exact_version_no_match(version: &str, series: &str, available: Option<&Versio
     }
 }
 
-/// Look up the channel for an exact version via GitHub's matching-refs API
 async fn find_exact_channel(version: &str) -> Result<Channel> {
     let url = format!(
         "https://api.github.com/repos/ClickHouse/ClickHouse/git/matching-refs/tags/v{}-",
@@ -333,8 +309,6 @@ async fn find_exact_channel(version: &str) -> Result<Channel> {
     parse_exact_channel(&refs, version)
 }
 
-/// Parse the channel from a list of git refs for an exact version.
-/// Looks for tags like "refs/tags/v26.4.1.562-stable" and extracts the channel suffix.
 fn parse_exact_channel(refs: &[GitRef], version: &str) -> Result<Channel> {
     let version_prefix = format!("{}-", version);
     let mut exact_tag_found = false;
@@ -363,16 +337,13 @@ fn parse_exact_channel(refs: &[GitRef], version: &str) -> Result<Channel> {
     }
 }
 
-/// Build a fallback download source: packages for Linux, GitHub for macOS
 fn fallback_source(version: &str, channel: Channel, platform: &Platform) -> ResolvedVersion {
     let source = if platform.packages_arch().is_some() {
-        // Linux: use packages.clickhouse.com
         DownloadSource::Packages {
             channel,
             version: version.to_string(),
         }
     } else {
-        // macOS: use GitHub releases
         DownloadSource::GitHub {
             version: version.to_string(),
             channel,
@@ -388,9 +359,8 @@ fn fallback_source(version: &str, channel: Channel, platform: &Platform) -> Reso
     }
 }
 
-/// Probe builds.clickhouse.com with a HEAD request to check if a version exists.
-/// A 403/404 means the build is absent; transport, rate-limit and server
-/// failures remain classified so fallback cannot erase them.
+/// 403/404 means absent; transport, rate-limit, and 5xx errors stay classified
+/// so fallback cannot mask them.
 async fn probe_builds(version_path: &str, platform: &Platform) -> ProbeOutcome {
     let url = builds_probe_url(version_path, platform);
     probe_url_once(&url).await
@@ -402,9 +372,8 @@ struct GitRef {
     ref_name: String,
 }
 
-/// Find the latest release version matching a prefix using GitHub's matching-refs API.
-/// This is a single targeted API call that works regardless of how old the version is.
-/// prefix should be like "25.2" or "24.8" — we search for tags matching `v{prefix}.`
+/// Uses GitHub's `matching-refs` endpoint so arbitrary historical versions
+/// resolve in a single call.
 async fn find_version_by_refs(prefix: &str) -> Result<VersionEntry> {
     let url = matching_refs_url(prefix);
     find_version_by_refs_url(prefix, &url).await
@@ -425,9 +394,8 @@ async fn find_version_by_refs_url(prefix: &str, url: &str) -> Result<VersionEntr
     parse_version_refs(&refs, prefix)
 }
 
-/// Parse a list of git refs into the best matching VersionEntry.
-/// Prefers stable/lts tags, but falls back to any tagged version (e.g. "-new")
-/// so that pre-release or newly-tagged versions can still be resolved.
+/// Prefers `stable`/`lts` tags, falling back to other suffixes (e.g. `-new`)
+/// so newly tagged builds still resolve.
 fn parse_version_refs(refs: &[GitRef], prefix: &str) -> Result<VersionEntry> {
     use super::list::compare_versions;
     use std::cmp::Ordering;
@@ -465,7 +433,6 @@ fn parse_version_refs(refs: &[GitRef], prefix: &str) -> Result<VersionEntry> {
         .ok_or_else(|| Error::NoMatchingVersion(prefix.to_string()))
 }
 
-/// Extract the minor version from a full version string (e.g., "25.12.9.61" -> "25.12")
 fn extract_minor(version: &str) -> Result<String> {
     let parts: Vec<&str> = version.split('.').collect();
     if parts.len() >= 2 {
@@ -587,7 +554,6 @@ mod tests {
                 ..
             })
         ));
-        // Both categories, the probe's first.
         let probe_at = message.find("rate-limited").expect(&message);
         let fallback_at = message.find("server-error").expect(&message);
         assert!(probe_at < fallback_at, "{message}");
@@ -624,9 +590,7 @@ mod tests {
         assert!(matches!(*fallback, Error::NoMatchingVersion(_)));
     }
 
-    // A paused clock makes the bound below exact rather than a race with a
-    // loaded machine: time only moves when every task waits, so it reaches
-    // the operation deadline long before the delayed responses arrive.
+    // Paused clock keeps the deadline deterministic under load.
     #[tokio::test(start_paused = true)]
     async fn candidate_probe_set_has_one_bounded_operation_deadline() {
         let server = MockServer::start().await;
@@ -729,7 +693,6 @@ mod tests {
                 "24.8",
                 Some(("24.8.10.6", Channel::Lts)),
             ),
-            // A known channel beats an unknown suffix, wherever it appears.
             (
                 &["refs/tags/v26.4.1.1-new", "refs/tags/v26.4.2.5-stable"],
                 "26.4",
@@ -740,13 +703,11 @@ mod tests {
                 "26.4",
                 Some(("26.4.2.5", Channel::Stable)),
             ),
-            // With no known channel, any tagged build is used (as stable).
             (
                 &["refs/tags/v26.4.1.1-new"],
                 "26.4",
                 Some(("26.4.1.1", Channel::Stable)),
             ),
-            // The semantically highest version wins, in either order.
             (
                 &[
                     "refs/tags/v25.12.1.10-stable",
@@ -765,7 +726,6 @@ mod tests {
             ),
             (&[], "99.99", None),
             (&["refs/heads/main", "something/else"], "25.12", None),
-            // A tag without a channel suffix at all is skipped.
             (&["refs/tags/v25.12.9.61"], "25.12", None),
         ];
         for (names, prefix, expected) in cases {
@@ -786,8 +746,6 @@ mod tests {
 
     #[test]
     fn parse_exact_channel_needs_a_known_suffix_on_the_exact_tag() {
-        // `None` is an unknown suffix on the exact tag; `parse_exact_channel`,
-        // unlike `parse_version_refs`, never falls back to it.
         for (name, version, expected) in [
             (
                 Some("refs/tags/v25.12.9.61-stable"),
@@ -850,10 +808,8 @@ mod tests {
 
     #[test]
     fn find_local_match_takes_the_first_installed_version_on_component_boundaries() {
-        // `installed` is newest-first, as `list_installed_versions` returns it.
         let exact = || VersionSpec::Exact("25.12.9.61".to_string());
         let cases: [(VersionSpec, &[&str], Option<&str>); 11] = [
-            // Floating specs always need the remote.
             (VersionSpec::Latest, &["25.12.9.61"], None),
             (VersionSpec::Channel(Channel::Stable), &["25.12.9.61"], None),
             (VersionSpec::Channel(Channel::Lts), &["25.12.9.61"], None),
@@ -867,7 +823,6 @@ mod tests {
                 &["25.12.9.61", "25.5.2.1"],
                 Some("25.12.9.61"),
             ),
-            // The trailing "." is the boundary guard.
             (VersionSpec::Major(25), &["250.1.2.3"], None),
             (VersionSpec::Major(25), &["24.12.9.61"], None),
             (
@@ -877,7 +832,6 @@ mod tests {
             ),
             (VersionSpec::Minor(25, 12), &["25.11.9.61"], None),
             (exact(), &["25.12.9.61"], Some("25.12.9.61")),
-            // Exact match accepts neither a shorter nor a longer string.
             (exact(), &["25.12.9.6", "25.12.9.611"], None),
         ];
         for (spec, installed, expected) in cases {

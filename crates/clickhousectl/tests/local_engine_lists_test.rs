@@ -1,4 +1,4 @@
-//! Engine commands cover one engine; `local status` covers both (#1159).
+//! Engine commands cover one engine; `local status` covers both.
 
 use serde_json::{Value, json};
 use std::path::Path;
@@ -6,8 +6,6 @@ use std::process::{Command, Output};
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// A project holding a stopped ClickHouse server `default` and a Postgres
-/// instance `app` (major 18) backed by the container `pg-container`.
 fn seeded_project() -> tempfile::TempDir {
     let project = tempfile::tempdir().unwrap();
     let servers = project.path().join(".clickhouse/servers");
@@ -78,12 +76,10 @@ fn unreachable_docker(project: &Path) -> String {
     format!("unix://{}/missing.sock", project.display())
 }
 
-/// A Docker daemon reporting `pg-container` as running.
 async fn running_postgres_docker() -> MockServer {
     postgres_docker(true).await
 }
 
-/// A Docker daemon reporting `pg-container` as running or stopped.
 async fn postgres_docker(running: bool) -> MockServer {
     let docker = MockServer::start().await;
     Mock::given(method("GET"))
@@ -109,8 +105,7 @@ async fn postgres_docker(running: bool) -> MockServer {
 #[test]
 fn clickhouse_list_and_stop_all_cover_only_clickhouse_without_docker() {
     let project = seeded_project();
-    // An unreachable Docker fails any command that checks the Postgres
-    // instance, so success here also proves Postgres was never consulted.
+    // Unreachable Docker proves Postgres is never consulted.
     let docker = unreachable_docker(project.path());
     for spelling in ["clickhouse", "ch", "server"] {
         let body = json_ok(&run(
@@ -140,7 +135,6 @@ fn clickhouse_list_and_stop_all_cover_only_clickhouse_without_docker() {
     assert!(stdout.contains("default"), "{stdout}");
     assert!(!stdout.contains("app"), "{stdout}");
 
-    // Removing a version checks only ClickHouse servers for users of it.
     let home = tempfile::tempdir().unwrap();
     let version = "25.12.9.61";
     let binary = home
@@ -157,8 +151,7 @@ fn clickhouse_list_and_stop_all_cover_only_clickhouse_without_docker() {
     assert_eq!(body["version"], version, "{body}");
     assert!(!binary.exists());
 
-    // A bare stop and remove pick the ClickHouse server without consulting
-    // the Postgres instance (#1300). Remove runs last: it deletes `default`.
+    // Runs last because remove deletes `default`.
     let body = json_ok(&run(
         project.path(),
         &docker,
@@ -241,7 +234,6 @@ async fn postgres_list_shows_only_postgres_and_status_shows_both() {
         "{stdout}"
     );
 
-    // Listing is read-only: no request may change Docker state.
     assert!(
         docker
             .received_requests()
@@ -294,8 +286,6 @@ fn empty_lists_point_at_their_own_command_and_create_no_state() {
     }
 }
 
-/// A name-only error for a Postgres instance must point at a list that shows
-/// it: `local clickhouse list` no longer does.
 #[tokio::test(flavor = "multi_thread")]
 async fn stopped_postgres_error_points_at_a_list_that_shows_it() {
     let project = seeded_project();
@@ -311,7 +301,6 @@ async fn stopped_postgres_error_points_at_a_list_that_shows_it() {
     let command = body["error"]["command"].as_str().unwrap();
     assert_eq!(command, "clickhousectl local status");
 
-    // Following the hint shows the instance.
     let args: Vec<&str> = command
         .strip_prefix("clickhousectl ")
         .unwrap()
@@ -325,9 +314,6 @@ async fn stopped_postgres_error_points_at_a_list_that_shows_it() {
     );
 }
 
-/// `local clickhouse start` counts only running ClickHouse servers for its
-/// "already running" note, so a running Postgres instance is never inspected
-/// (#1452). Recovery lists containers but never inspects one by ID.
 #[tokio::test(flavor = "multi_thread")]
 async fn clickhouse_start_never_inspects_a_postgres_instance() {
     use std::os::unix::fs::PermissionsExt;

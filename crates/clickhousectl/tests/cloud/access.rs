@@ -9,7 +9,6 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
-// ── Access negotiation's OAuth-only identity lane ──────────────────────────
 
 fn access_roles_command(dir: &Path, json: bool) -> Command {
     let mut command = Command::new(clickhousectl_binary());
@@ -114,8 +113,6 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
     }
 }
 
-/// Without `--policies`, JSON is the compact summary: one role per line,
-/// fewest writes first.
 #[tokio::test]
 async fn access_roles_defaults_to_the_compact_summary() {
     let server = MockServer::start().await;
@@ -287,7 +284,6 @@ async fn access_roles_rejects_incomplete_menus_before_any_success_output() {
 async fn access_roles_preserves_server_denials_without_fallback() {
     for (status, message, exit) in [
         (401, "non-CLI identity", 4),
-        // A 403 is not an auth failure (#1225).
         (403, "cross-org denial", 1),
         (400, "RBAC prerequisite", 1),
         (500, "upstream error", 1),
@@ -507,7 +503,6 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     .and(header("authorization", "Bearer test-bearer-token"))
                     .respond_with(filing).expect(1).mount(&server).await;
 
-                // Scenarios that complete the browser redirect, and those that then exchange.
                 let redirects = scenario.starts_with("success") || scenario.starts_with("exchange-") || scenario.starts_with("grants-")
                     || matches!(scenario, "tampered-state" | "callback-no-code" | "callback-bad-code" | "callback-denied");
                 let exchanges = redirects && !scenario.starts_with("callback-");
@@ -529,7 +524,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                             "exchange-401" => return error(401, "UNAUTHORIZED: PKCE verification failed"),
                             "exchange-403" => return error(403, "FORBIDDEN: access requests require permission to create API keys"),
                             "exchange-echo" | "exchange-malformed" => {
-                                // Deliberately echo the submitted code and verifier.
+                                // Echo the submitted code and verifier to verify they are scrubbed from error output.
                                 let echoed = String::from_utf8_lossy(&request.body).to_string();
                                 return ResponseTemplate::new(if scenario == "exchange-echo" {401} else {200})
                                     .set_body_json(serde_json::json!({"error":echoed,"result":echoed}));
@@ -610,14 +605,12 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     let state = filed["state"].as_str().unwrap();
                     let http = reqwest::Client::new();
                     if scenario == "tampered-state" {
-                        // A forged redirect is refused and the wait goes on.
                         let forged = http.get(redirect_uri).query(&[("code", "forged-code"), ("state", "wrong-state")]).send().await.unwrap();
                         assert_eq!(forged.status().as_u16(), 400);
                     }
                     let query: Vec<(&str, &str)> = match scenario {
                         "callback-no-code" => vec![("state", state)],
                         "callback-bad-code" => vec![("code", "bad\u{1}code"), ("state", state)],
-                        // The approval page's denial redirect (RFC 6749 §4.1.2.1).
                         "callback-denied" => vec![("error", "access_denied"), ("state", state)],
                         _ => vec![("code", "auth-code-secret"), ("state", state)],
                     };
@@ -629,7 +622,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 if scenario.starts_with("timeout-") {
                     assert!(started.elapsed() >= std::time::Duration::from_secs(1));
                 }
-                // A 403 is a missing permission, not missing authentication (#1225).
+                // Only an unauthenticated filing (401) exits 4; 403 and token-exchange failures exit 1.
                 let expected_exit = if successful {0} else if scenario == "create-401" {4} else {1};
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!(output.status.code(), Some(expected_exit), "{scenario}: {stderr}");
@@ -661,7 +654,6 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 assert!(!combined.contains("secret-invalid-role"));
                 let requests = server.received_requests().await.unwrap();
                 assert!(requests.iter().all(|r| r.url.path() != "/stolen"), "{scenario}: followed a redirect");
-                // Only this machine's redirect and the deadline end the wait.
                 assert!(requests.iter().all(|r| r.url.path() != STATUS_PATH), "{scenario}: read the request status");
                 let filed: Value = serde_json::from_slice(&requests[0].body).unwrap();
                 assert_eq!(requests[0].url.path(), FILE_PATH);
@@ -679,7 +671,6 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     let body: Value = serde_json::from_slice(&token.body).unwrap();
                     assert_eq!(body.as_object().unwrap().len(), 3);
                     assert_eq!(body["code"], "auth-code-secret");
-                    // Byte for byte the value filed.
                     assert_eq!(body["redirectUri"], filed["redirectUri"]);
                     let verifier = body["codeVerifier"].as_str().unwrap();
                     assert!((43..=128).contains(&verifier.len()));
@@ -716,10 +707,8 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         if scenario != "grants-many" {
                             assert!(stdout.contains(&format!("  Granted: Service Admin ({B}), {C}\n")), "{stdout}");
                         }
-                        // The approver granted other roles than proposed.
                         if proposed { assert!(stdout.contains("  Requested: Member, Service Admin; the approver changed the roles."), "{stdout}"); }
                         else { assert!(stdout.contains("  Requested: none; the approver changed the roles."), "{stdout}"); }
-                        // The fixture expiry is in the past, so 0 minutes remain.
                         assert_eq!(stdout.contains("  Expires: 2026-11-09T13:37:36Z ("), expiry, "{stdout}");
                         assert!(stdout.contains(&format!("  Active in {} and below.", dir.path().canonicalize().unwrap().display())), "{stdout}");
                     }
@@ -775,7 +764,6 @@ fn access_request_invalid_timeout_environment_fails_before_authentication() {
     }
 }
 
-/// `cloud access request` with the required `--purpose`.
 fn access_command(dir: &Path) -> Command {
     let mut command = access_command_without_purpose(dir);
     command.args(["--purpose", "test purpose"]);
@@ -840,8 +828,6 @@ fn assert_access_output_has_no_credentials(output: &std::process::Output) {
         "test-bearer-token",
         "refreshed-bearer-token",
         "refresh-secret",
-        // Access handshake fixtures: the authorization code and the issued
-        // secret. Per-run values (verifier, state) are checked by their callers.
         "auth-code-secret",
         "issued-secret",
     ] {
@@ -900,8 +886,6 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
             ]);
         let traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
         if json {
-            // Under a detected agent (which also forces JSON), the handshake
-            // carries the agent session/trace headers like other Cloud calls.
             command
                 .arg("--json")
                 .env("AGENT", "claude-code")
@@ -909,7 +893,6 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
                 .env("TRACEPARENT", traceparent);
         }
         let output = command.output().unwrap();
-        // A 403 is a refusal, not missing authentication.
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1027,8 +1010,6 @@ async fn access_request_perms_usage_validation_precedes_oauth_and_network() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// Empty or over-long `--purpose` or `--key-name` fail as usage errors
-/// before OAuth and the network.
 #[tokio::test]
 async fn access_request_length_limits_fail_before_oauth_and_network() {
     let server = MockServer::start().await;
@@ -1084,12 +1065,8 @@ async fn access_request_length_limits_fail_before_oauth_and_network() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// Discovery runs on the typed client directly, outside the handshake's
-/// `operation` wrapper, so `for_access` must hand the client the 30-second
-/// access-operation bound itself: a server holding the response open
-/// fails the command near the bound instead of stalling until the mock's
-/// delay elapses. The mock delays longer than the bound; without the
-/// client timeout the command would only finish after it.
+/// Discovery uses `CloudClient::for_access` directly (outside the handshake's `operation`
+/// wrapper), so the client itself must enforce the 30s `OPERATION_TIMEOUT` (mock sleeps 90s).
 #[tokio::test]
 async fn access_roles_discovery_gives_up_within_the_operation_bound() {
     let started = std::time::Instant::now();
@@ -1194,7 +1171,6 @@ async fn access_request_uses_oauth_for_discovery_and_filing_with_saved_or_explic
         );
         assert!(body.get("codeVerifier").is_none());
         assert!(body.get("flow").is_none());
-        // The required --purpose is the fifth field.
         assert_eq!(body.as_object().unwrap().len(), 5);
         assert_eq!(body["purpose"], "test purpose");
         let credentials =
@@ -1211,10 +1187,7 @@ async fn access_request_missing_or_unrefreshable_identity_never_falls_back_to_ba
         let dir = tempfile::tempdir().unwrap();
         let token_dir = access_credentials(dir.path());
         if token_state != "missing" {
-            // `auth_config` is required for the record to load at all. The
-            // saved config only drives refresh for the states that must
-            // reach it; `unknown-host` keeps a legacy record without one,
-            // which no environment can repair.
+            // `unknown-host` omits `auth_config` to simulate a legacy token record that cannot refresh.
             let mut record = serde_json::json!({
                 "access_token": "test-bearer-token",
                 "refresh_token": if token_state == "no-refresh" { "" } else { "refresh-secret" },
@@ -1263,7 +1236,6 @@ async fn access_request_missing_or_unrefreshable_identity_never_falls_back_to_ba
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), usize::from(token_state == "rejected"));
         assert!(dir.path().join(".clickhouse/credentials.json").exists());
-        // A failed refresh never removes the saved login (#1224).
         assert_eq!(
             token_dir.join("tokens.json").exists(),
             token_state != "missing",
@@ -1534,10 +1506,6 @@ fn access_organization_conflicts_fail_usage_before_authentication() {
     }
 }
 
-/// A bare `FORBIDDEN` under the saved key from `cloud access request` names
-/// the running command's declared need and what the granted role lacks; the
-/// classification and exit code stay those of a 403. An empty `clickhouse list`
-/// under a role without `service:view` gets a stderr note.
 #[tokio::test]
 async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     let server = MockServer::start().await;
@@ -1626,10 +1594,6 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     ));
 }
 
-/// A saved `cloud access request` key past its expiry outranks the OAuth
-/// login, so a read refuses it before any request (exit 4, `auth_required`),
-/// names the file and says how to replace or clear it; `cloud access roles`
-/// keeps working on the OAuth login.
 #[tokio::test]
 async fn an_expired_saved_grant_is_refused_before_any_request() {
     let server = MockServer::start().await;
@@ -1732,10 +1696,6 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
     }
 }
 
-/// An expired saved grant beside an OAuth login that only needs a refresh:
-/// the refusal refreshes it first and reports it valid, offering a new key or
-/// clearing the old one. When the issuer refuses the refresh, the refusal is
-/// unchanged (no valid login, log in first) and the saved login is kept.
 #[tokio::test]
 async fn an_expired_saved_grant_refreshes_a_lapsed_oauth_login_before_refusing() {
     let server = MockServer::start().await;

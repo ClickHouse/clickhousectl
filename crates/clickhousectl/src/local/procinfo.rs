@@ -1,52 +1,35 @@
-//! Native process inspection: the process table, and one process's working
-//! directory and arguments.
+//! Native process inspection via `/proc` (Linux) and `libproc`/`sysctl` (macOS),
+//! avoiding external `pgrep`/`ps`/`lsof` dependencies.
 //!
-//! Linux reads `/proc`; macOS asks the kernel through `libproc` and `sysctl`.
-//! Nothing here runs an external tool, so discovery works in a slim container
-//! without `pgrep`, `ps` or `lsof`, and costs no subprocess startup (issue #1301).
-//!
-//! A failure to read the process table at all is an error, so callers can tell
-//! "could not look" from "nothing is running". A single process that cannot be
-//! read (it exited mid-scan, or belongs to another user) is left out of the
-//! table instead, as `pgrep` would.
+//! Failing to read the process table returns `Err`; individual processes that
+//! exit mid-scan or belong to another user are skipped.
 
 use std::io;
 use std::path::PathBuf;
 
-/// One row of the process table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProcessEntry {
     pub pid: u32,
     pub ppid: u32,
-    /// The kernel's short process name, the one `pgrep -x` matches: the
-    /// executable's basename, truncated by the kernel (15 bytes on Linux, 16 on
-    /// macOS). Unlike `argv[0]`, a process cannot rewrite it by editing its
-    /// own argument memory.
+    /// Kernel short process name (`comm`), truncated to 15 bytes on Linux and
+    /// 16 on macOS. Not affected by in-place `argv[0]` rewrites.
     pub name: String,
 }
 
-/// Every process the caller can see.
 pub(crate) fn process_table() -> io::Result<Vec<ProcessEntry>> {
     imp::process_table()
 }
 
-/// The current working directory of `pid`.
-///
-/// `NotFound` means the process is gone; `PermissionDenied` that it belongs to
-/// another user. Exposed on its own so a caller can check one process's
-/// identity without scanning the table.
 pub(crate) fn process_cwd(pid: u32) -> io::Result<PathBuf> {
     imp::process_cwd(pid)
 }
 
-/// The command-line arguments of `pid`, `argv[0]` first, as the process
-/// currently presents them: a process that rewrites its `argv[0]` (the
-/// ClickHouse watchdog does) reports the rewritten name.
+/// Command-line arguments of `pid` (`argv[0]` first), reflecting any in-place
+/// `argv[0]` rewrite (such as the ClickHouse watchdog).
 pub(crate) fn process_args(pid: u32) -> io::Result<Vec<String>> {
     imp::process_args(pid)
 }
 
-/// The direct children of `pid`, from one read of the process table.
 pub(crate) fn child_pids(pid: u32) -> io::Result<Vec<u32>> {
     Ok(children_in(&process_table()?, pid))
 }
@@ -59,11 +42,8 @@ fn children_in(table: &[ProcessEntry], pid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Parse `/proc/<pid>/stat` into the process name and parent PID.
-///
-/// The name is the second field, in parentheses, and may itself contain spaces
-/// and parentheses, so it runs to the *last* `)`. The state and the parent PID
-/// follow it.
+/// Parse `(comm, ppid)` from `/proc/<pid>/stat`.
+/// `comm` is parenthesized and may contain spaces or `)`, so scan to the last `)`.
 #[cfg(any(target_os = "linux", test))]
 fn parse_proc_stat(stat: &[u8]) -> Option<(String, u32)> {
     let open = stat.iter().position(|&byte| byte == b'(')?;
@@ -79,11 +59,8 @@ fn parse_proc_stat(stat: &[u8]) -> Option<(String, u32)> {
     Some((name, ppid))
 }
 
-/// Split NUL-terminated strings, as `/proc/<pid>/cmdline` holds them.
-///
-/// Only the final terminator is dropped, so the empty strings a process leaves
-/// behind when it zeroes its argument area (the watchdog's rewrite does) stay
-/// visible as empty arguments, exactly as `ps` pads them with spaces.
+/// Split NUL-terminated `/proc/<pid>/cmdline` bytes, dropping only the final NUL
+/// so zeroed argument slots (e.g. after a watchdog `argv[0]` rewrite) remain visible.
 #[cfg(any(target_os = "linux", test))]
 fn parse_nul_separated(bytes: &[u8]) -> Vec<String> {
     let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
@@ -96,11 +73,8 @@ fn parse_nul_separated(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Parse the `KERN_PROCARGS2` buffer of a macOS process into its arguments.
-///
-/// The layout is a native-endian `int argc`, the executable path, NUL padding,
-/// then `argc` NUL-terminated arguments followed by the environment, which is
-/// never read.
+/// Parse a macOS `KERN_PROCARGS2` buffer: native-endian `i32` `argc`, executable
+/// path, NUL padding, then `argc` NUL-terminated arguments (stopping before env).
 #[cfg(any(target_os = "macos", test))]
 fn parse_procargs2(buffer: &[u8]) -> Option<Vec<String>> {
     let (argc, rest) = buffer.split_first_chunk::<4>()?;
@@ -195,8 +169,6 @@ mod imp {
             .collect())
     }
 
-    /// One process's PID, parent and short name, or `None` once it has exited
-    /// or cannot be inspected.
     fn short_info(pid: u32) -> Option<ProcessEntry> {
         let info: libc::proc_bsdshortinfo = pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO).ok()?;
         Some(ProcessEntry {
@@ -254,8 +226,6 @@ mod imp {
         })
     }
 
-    /// The kernel's limit on the size of a process's arguments and environment,
-    /// which bounds the `KERN_PROCARGS2` buffer.
     fn arg_max() -> io::Result<usize> {
         let mut arg_max: c_int = 0;
         let mut size = size_of::<c_int>();
@@ -278,10 +248,7 @@ mod imp {
     }
 
     /// Fill one `proc_pidinfo` flavor's struct for `pid`.
-    ///
-    /// `T` must be the plain C struct the flavor writes, for which all-zero
-    /// bytes are a valid value (every libproc info struct is integers and
-    /// arrays of them).
+    /// `T` must be the plain C struct for `flavor` and valid when all-zeroed.
     fn pid_info<T>(pid: u32, flavor: c_int) -> io::Result<T> {
         let pid = c_int::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::NotFound))?;
         let size = c_int::try_from(size_of::<T>()).expect("libproc structs are small");
@@ -324,8 +291,6 @@ mod tests {
                 &b"4211 (clickhouse) S 4210 4211 4211 0 -1 4194560 2390"[..],
                 Some(("clickhouse", 4210)),
             ),
-            // The name may contain spaces and parentheses, so it ends at the
-            // last `)`.
             (
                 b"77 (my (odd) name) R 1 77 77 0 -1",
                 Some(("my (odd) name", 1)),
@@ -355,13 +320,10 @@ mod tests {
             parse_nul_separated(b"/opt/clickhouse\0server\0--\0--path=./\0"),
             ["/opt/clickhouse", "server", "--", "--path=./"]
         );
-        // The watchdog's rewritten `argv[0]` followed by its zeroed argument
-        // area.
         assert_eq!(
             parse_nul_separated(b"clickhouse-watchdog\0\0\0"),
             ["clickhouse-watchdog", "", ""]
         );
-        // A kernel thread or zombie has no command line.
         assert!(parse_nul_separated(b"").is_empty());
     }
 
@@ -429,7 +391,6 @@ mod tests {
         assert!(children_in(&table, 13).is_empty());
     }
 
-    /// Spawns `sleep` from a directory the test owns, and kills it on drop.
     struct Sleeper {
         child: std::process::Child,
         cwd: tempfile::TempDir,

@@ -4,7 +4,6 @@ use crate::cloud::shared::resolve_org_id;
 use clickhouse_cloud_api::models::{JwtProvider, JwtProviderPostRequest, JwtProviderPutRequest};
 use tabled::{Table, Tabled, settings::Style};
 
-/// The provider configuration `create` and `update` both send.
 pub(super) struct JwtProviderConfig {
     pub(super) issuer: String,
     pub(super) audience: String,
@@ -190,7 +189,6 @@ mod tests {
             "https://auth.example.com/.well-known/jwks.json"
         );
         assert!(minimal.roles_claim.is_none());
-        // Omitting the claim from the body is what removes a stored one.
         let body = serde_json::to_value(&minimal).unwrap();
         assert!(body.get("rolesClaim").is_none(), "{body}");
 

@@ -156,9 +156,7 @@ fn clickpipe_state_all_variants() {
 
 #[test]
 fn postgres_table_mapping_table_engines_round_trip_and_match_values() {
-    // The CLI validates `--table-mapping-json`'s `tableEngine` against
-    // `VALUES`, so the const must stay equal to the wire values the enum
-    // actually accepts.
+    // The CLI validates `--table-mapping-json` `tableEngine` against `VALUES`.
     assert_eq!(
         ClickPipePostgresPipeTableMappingTableengine::VALUES,
         &["MergeTree", "ReplacingMergeTree", "Null"]
@@ -285,7 +283,6 @@ fn serialize_clickpipe_object_storage_ingestion_controls() {
     assert_eq!(json["skipInitialLoad"], true);
     assert_eq!(json["startAfter"], "events/2026-06-01/");
 
-    // Omitted from the wire when unset.
     let json = serde_json::to_value(ClickPipePostObjectStorageSource {
         access_key: None,
         authentication: None,
@@ -312,8 +309,6 @@ fn serialize_clickpipe_object_storage_ingestion_controls() {
 
 #[test]
 fn serialize_clickpipe_mutate_postgres_source_omits_absent_credentials() {
-    // IAM_ROLE authentication has no username or password: `iamRole` is the
-    // whole credential, so the `credentials` object must not reach the wire.
     let iam_role = ClickPipeMutatePostgresSource {
         authentication: ClickPipeMutatePostgresSourceAuthentication::IAM_ROLE,
         credentials: None,
@@ -350,7 +345,6 @@ fn serialize_clickpipe_mutate_postgres_source_omits_absent_credentials() {
     assert_eq!(json["iamRole"], "arn:aws:iam::123456789012:role/clickpipe");
     assert_eq!(json["authentication"], "IAM_ROLE");
 
-    // Basic auth still sends the pair verbatim.
     let basic = ClickPipeMutatePostgresSource {
         authentication: ClickPipeMutatePostgresSourceAuthentication::Basic,
         credentials: Some(PLAIN {
@@ -394,7 +388,6 @@ fn schema_discovery_response_tolerates_dropped_and_null_meta() {
 
 #[test]
 fn reverse_private_endpoint_dns_targets_and_mappings_tolerate_dropped_and_null_fields() {
-    // Both nested schemas are response-only, so every field is `Option<T>`.
     assert_eq!(
         serde_json::from_str::<ReversePrivateEndpointDnsTarget>("{}").unwrap(),
         ReversePrivateEndpointDnsTarget::default()
@@ -474,8 +467,6 @@ fn reverse_private_endpoint_dns_targets_and_mappings_tolerate_dropped_and_null_f
 
 #[test]
 fn reverse_private_endpoint_omits_absent_fields_when_serialized() {
-    // Absence stays absent in `--json` output, including inside the nested
-    // response variant of the shared `customPrivateDnsMapping` schema.
     let rpe = ReversePrivateEndpoint {
         description: Some("MSK endpoint".to_string()),
         custom_private_dns_mappings: Some(vec![CustomPrivateDnsMappingResponse {
@@ -495,8 +486,6 @@ fn reverse_private_endpoint_omits_absent_fields_when_serialized() {
 
 #[test]
 fn reverse_private_endpoint_request_rejects_a_missing_required_field() {
-    // The request side is strict: without `#[serde(default)]` a payload missing
-    // `description` or `type` is rejected rather than silently defaulted.
     assert!(serde_json::from_str::<CreateReversePrivateEndpoint>("{}").is_err());
     let body = CreateReversePrivateEndpoint {
         description: "New RPE".to_string(),
@@ -573,10 +562,6 @@ fn deserialize_clickpipe_scaling() {
     #[cfg(feature = "deprecated-fields")]
     assert_eq!(s.concurrency, Some(2));
 }
-
-// ===========================================================================
-// ClickPipe Pub/Sub source (issue #203 drift)
-// ===========================================================================
 
 #[test]
 fn deserialize_clickpipe_pubsub_source() {
@@ -715,8 +700,6 @@ fn click_pipe_schema_discovery_request_kafka_source() {
     assert!(v["source"].get("pubsub").is_none());
 }
 
-// The spec requires `authentication` on a Kafka create source, so the request
-// side rejects a body without it rather than defaulting a mechanism.
 #[test]
 fn click_pipe_post_kafka_source_requires_authentication() {
     let wire = serde_json::json!({
@@ -746,10 +729,6 @@ fn click_pipe_post_kafka_source_requires_authentication() {
     }
 }
 
-// The spec types create and PATCH `settings` as `ClickPipeSettingsPutRequest`,
-// the same schema the settings PUT takes, so nested settings follow the same
-// omission contract: unset keys (including the Kafka-only
-// `kafka_read_committed`) never reach the wire.
 #[test]
 fn click_pipe_create_and_patch_settings_use_the_put_request_shape() {
     let settings = ClickPipeSettingsPutRequest {
@@ -787,9 +766,7 @@ fn click_pipe_create_and_patch_settings_use_the_put_request_shape() {
     }
 }
 
-// `kafka_read_committed` is only supported for Kafka pipes, so a settings PUT
-// for any other source must leave the key off the wire entirely — not send
-// `false` and not send `null`.
+// `kafka_read_committed` is Kafka-only, so non-Kafka PUTs must omit it entirely.
 #[test]
 fn click_pipe_settings_put_request_omits_absent_kafka_read_committed() {
     let non_kafka = ClickPipeSettingsPutRequest {
@@ -953,8 +930,6 @@ fn mysql_patch_source_server_id_nullable() {
 
 #[test]
 fn clickpipe_postgres_table_mapping_partition_by_expr_round_trip() {
-    // `partitionByExpr` is required and non-nullable, so the request variant
-    // types it as `String` and always sends it.
     let mapping = ClickPipePostgresPipeTableMapping {
         partition_by_expr: "toYYYYMM(created_at)".to_string(),
         excluded_columns: Vec::new(),
@@ -969,8 +944,6 @@ fn clickpipe_postgres_table_mapping_partition_by_expr_round_trip() {
     let v = serde_json::to_value(&mapping).unwrap();
     assert_eq!(v["partitionByExpr"], "toYYYYMM(created_at)");
 
-    // The response variant types it as `Option<String>`: present, dropped, and
-    // explicitly `null` all deserialize.
     let mapping: ClickPipePostgresPipeTableMappingResponse =
         serde_json::from_str(r#"{"partitionByExpr": "toYYYYMM(created_at)"}"#).unwrap();
     assert_eq!(
@@ -986,9 +959,6 @@ fn clickpipe_postgres_table_mapping_partition_by_expr_round_trip() {
 
 #[test]
 fn clickpipe_response_tolerates_dropped_and_null_fields() {
-    // The whole ClickPipe response tree is all-`Option`, so a dropped key and
-    // an explicit `null` both land as `None` — at the top level and inside the
-    // nested source/destination/scaling/settings shapes.
     let dropped: ClickPipe = serde_json::from_str("{}").unwrap();
     let nulled: ClickPipe = serde_json::from_str(
         r#"{"id":null,"serviceId":null,"name":null,"state":null,"createdAt":null,
@@ -998,8 +968,6 @@ fn clickpipe_response_tolerates_dropped_and_null_fields() {
     .unwrap();
     assert_eq!(dropped, ClickPipe::default());
     assert_eq!(nulled, ClickPipe::default());
-    // `null` on a list field is the residual case the previous
-    // `#[serde(default)]` policy still failed on.
     assert_eq!(nulled.field_mappings, None);
 
     let nested: ClickPipe = serde_json::from_str(
@@ -1029,8 +997,6 @@ fn clickpipe_response_tolerates_dropped_and_null_fields() {
 
 #[test]
 fn clickpipe_response_omits_absent_fields_when_serialized() {
-    // Absence stays absent in `--json` output, including inside the response
-    // variants of the shared nested pipe schemas.
     let pipe = ClickPipe {
         name: Some("my-pipe".to_string()),
         scaling: Some(ClickPipeScalingResponse {
@@ -1070,10 +1036,6 @@ fn clickpipe_response_omits_absent_fields_when_serialized() {
 
 #[test]
 fn shared_clickpipe_nested_types_stay_strict_on_the_request_side() {
-    // The pipe settings, table mappings, destination shapes, field mappings and
-    // scaling blocks are sent as well as returned, so each splits: the request
-    // variant keeps the schema's required fields as `T`, and only the response
-    // variant is all-`Option`.
     let mapping = ClickPipeFieldMapping {
         source_field: "id".to_string(),
         destination_field: "row_id".to_string(),
@@ -1082,12 +1044,10 @@ fn shared_clickpipe_nested_types_stay_strict_on_the_request_side() {
         serde_json::to_value(&mapping).unwrap(),
         serde_json::json!({ "sourceField": "id", "destinationField": "row_id" })
     );
-    // A request payload missing a required field is rejected, not defaulted.
     assert!(serde_json::from_str::<ClickPipeFieldMapping>("{}").is_err());
     assert!(serde_json::from_str::<ClickPipeDestinationColumn>("{}").is_err());
     assert!(serde_json::from_str::<ClickPipeScaling>("{}").is_err());
     assert!(serde_json::from_str::<ClickPipePostgresPipeTableMapping>("{}").is_err());
-    // The response variants accept the same payload.
     assert_eq!(
         serde_json::from_str::<ClickPipeFieldMappingResponse>("{}").unwrap(),
         ClickPipeFieldMappingResponse::default()
@@ -1104,8 +1064,6 @@ fn shared_clickpipe_nested_types_stay_strict_on_the_request_side() {
         serde_json::from_str::<ClickPipePostgresPipeTableMappingResponse>("{}").unwrap(),
         ClickPipePostgresPipeTableMappingResponse::default()
     );
-    // Source-conditional create values stay absent unless the caller supplies
-    // them, while explicit false remains distinguishable from omission.
     assert_eq!(
         serde_json::from_str::<ClickPipeSettings>("{}").unwrap(),
         ClickPipeSettings::default()
@@ -1169,9 +1127,7 @@ fn clickpipe_patch_remove_table_mapping_partition_by_expr_round_trip() {
 
 #[test]
 fn reverse_private_endpoint_create_enums_round_trip_and_match_values() {
-    // The CLI validates `reverse-private-endpoint create --type` and
-    // `--msk-authentication` against `VALUES`, so each const must stay equal
-    // to the wire values its enum actually accepts.
+    // The CLI validates `reverse-private-endpoint create` flags against `VALUES`.
     assert_eq!(
         CreateReversePrivateEndpointType::VALUES,
         &[
@@ -1217,8 +1173,6 @@ fn reverse_private_endpoint_create_enums_round_trip_and_match_values() {
     }
 }
 
-/// The endpoint's own model is a response type: a key the API drops and a key
-/// it sends as `null` both have to land as `None`, and neither is emitted back.
 #[test]
 fn reverse_private_endpoint_tolerates_missing_and_null_fields() {
     let sparse: ReversePrivateEndpoint = serde_json::from_str(r#"{"description":"warehouse"}"#)
@@ -1297,9 +1251,6 @@ fn bigquery_service_account_allows_omitted_authentication() {
     assert_eq!(serde_json::to_value(parsed).unwrap(), json);
 }
 
-// The spec no longer requires `credentials` or `reversePrivateEndpointIds` on a
-// Kafka create source: `None` omits each key, while an explicit `null`
-// credentials body (IAM_ROLE) and an explicit empty endpoint list stay on the wire.
 #[test]
 fn kafka_post_source_credentials_and_endpoints_are_optional() {
     let absent = ClickPipePostKafkaSource {
@@ -1645,7 +1596,7 @@ fn kinesis_registry_conversion_reports_nested_missing_fields_and_preserves_unkno
 
 #[test]
 fn kafka_schema_registry_response_dispatches_legacy_confluent_and_glue() {
-    // Payloads written before Glue support carry no `type`; they stay Confluent.
+    // Legacy Confluent payloads omit `type` and still dispatch to Confluent.
     for wire in [
         serde_json::json!({
             "url": "https://registry.example", "authentication": "PLAIN",
@@ -1689,8 +1640,8 @@ fn kafka_schema_registry_response_dispatches_legacy_confluent_and_glue() {
     assert_eq!(response.glue_registry_name.as_deref(), Some("events"));
     assert_eq!(serde_json::to_value(&registry).unwrap(), glue);
 
-    // A Glue payload that lost its discriminator, or a future registry type,
-    // is kept verbatim instead of being misread as Confluent.
+    // Glue payloads missing `type` and unknown registry types stay `Unknown`
+    // rather than matching Confluent.
     for wire in [
         serde_json::json!({"glueRegion": "us-east-1", "glueRegistryName": "events"}),
         serde_json::json!({"type": "future", "url": "https://registry.example"}),
@@ -1844,8 +1795,6 @@ fn kafka_schema_registry_requests_serialize_each_variant_wire_shape() {
 
 #[test]
 fn kafka_schema_registry_plain_credentials_keep_their_wire_shape() {
-    // The username/password arm of the credentials union serializes exactly
-    // as the bare credentials struct did before the union existed.
     let plain = ClickPipeKafkaSchemaRegistryCredentials {
         username: "user".into(),
         password: "secret".into(),
@@ -1894,7 +1843,6 @@ fn kafka_schema_registry_client_credentials_serialize_with_oauth_fields() {
             .unwrap(),
         credentials
     );
-    // A payload matching neither branch is rejected rather than guessed.
     assert!(
         serde_json::from_value::<ClickPipeMutateKafkaConfluentSchemaRegistryCredentials>(
             serde_json::json!({"clientId": "client"})
@@ -2333,7 +2281,6 @@ fn mongodb_structured_ingestion_request_is_strict_and_omits_unset_fields() {
         Some("toYYYYMM(created_at)")
     );
 
-    // `enabled` and both column fields are required in request position.
     assert!(serde_json::from_str::<ClickPipeMongoDBStructuredIngestion>("{}").is_err());
     assert!(serde_json::from_str::<ClickPipeMongoDBPipeColumn>(r#"{"name":"amount"}"#).is_err());
 }
@@ -2384,8 +2331,6 @@ fn mongodb_table_config_request_is_strict_and_round_trips() {
         mapping
     );
 
-    // `persistDeletedDocuments` is required in request position, so an
-    // explicit `false` is sent and an empty config is rejected.
     assert_eq!(
         serde_json::to_value(ClickPipeMongoDBTableConfig {
             persist_deleted_documents: false,
@@ -2395,7 +2340,6 @@ fn mongodb_table_config_request_is_strict_and_round_trips() {
     );
     assert!(serde_json::from_str::<ClickPipeMongoDBTableConfig>("{}").is_err());
 
-    // The mapping itself omits an unset `mongoConfig`.
     let unset = ClickPipeMongoDBPipeTableMapping {
         mongo_config: None,
         ..mapping
@@ -2615,8 +2559,7 @@ fn bigquery_replication_modes_cover_cdc_and_preserve_future_values() {
     );
 }
 
-// `object_storage_max_file_size` reaches 536870912000, beyond `i32`, and is
-// omitted from both request types when unset.
+// `object_storage_max_file_size` can exceed `i32::MAX` (up to 536_870_912_000).
 #[test]
 fn click_pipe_settings_object_storage_max_file_size_round_trips() {
     let put = ClickPipeSettingsPutRequest {
@@ -2706,8 +2649,6 @@ fn click_pipe_object_storage_skip_first_lines_round_trips() {
     assert_eq!(nulled.skip_first_lines, None);
 }
 
-/// `new` leaves the deprecated `concurrency` unset, so the body is the same with
-/// or without `deprecated-fields`.
 #[test]
 fn clickpipe_scaling_new_sends_only_required_fields() {
     let scaling = ClickPipeScaling::new(2, 500, 1.5);

@@ -23,10 +23,6 @@ fn clickstack_dashboard_minimal_response() {
     assert_eq!(d.name, None);
 }
 
-// ===========================================================================
-// ClickStack dashboard containers, on-click (issue #203 drift)
-// ===========================================================================
-
 #[test]
 fn deserialize_clickstack_dashboard_with_containers() {
     let json = r#"{
@@ -67,8 +63,6 @@ fn deserialize_clickstack_dashboard_with_containers() {
 
 #[test]
 fn deserialize_clickstack_on_click_search_variant() {
-    // ClickStackOnClick is an untagged enum; the Search variant comes first
-    // so a "search"-typed payload deserializes through it cleanly.
     let json = r#"{
         "type": "search",
         "target": {"mode": "id", "id": "search-1"}
@@ -84,10 +78,6 @@ fn deserialize_clickstack_on_click_search_variant() {
 
 #[test]
 fn deserialize_clickstack_on_click_dashboard_struct() {
-    // Regression: Search and Dashboard are structurally identical (both require
-    // `target` + `type`), so before manual discriminator dispatch a
-    // `type: "dashboard"` payload misdispatched to the Search variant. The union
-    // now routes on the `type` discriminator.
     let json = r#"{
         "type": "dashboard",
         "target": {"mode": "template", "template": "{{x}}"},
@@ -137,9 +127,6 @@ fn deserialize_clickstack_on_click_target_template_variant() {
 
 #[test]
 fn deserialize_clickstack_on_click_target_unknown_shape_round_trips() {
-    // A payload matching neither the id nor template variant must land in the
-    // lossless Unknown catch-all and re-serialize to the same JSON object rather
-    // than erroring on deserialize.
     let json = r#"{
         "mode": "future_mode",
         "foo": 1
@@ -162,9 +149,6 @@ fn deserialize_clickstack_on_click_external_round_trip() {
 
 #[test]
 fn deserialize_clickstack_on_click_dispatches_external() {
-    // An "external" on-click payload has no `target`, so it cannot match the
-    // Search or Dashboard variants (both require `target`) and dispatches
-    // through the untagged union to the External variant.
     let json = r#"{"type": "external", "urlTemplate": "https://example.com/{{value}}"}"#;
     let on_click: ClickStackOnClick = serde_json::from_str(json).unwrap();
     match &on_click {
@@ -174,7 +158,6 @@ fn deserialize_clickstack_on_click_dispatches_external() {
         }
         other => panic!("expected external variant, got {other}"),
     }
-    // Round-trips back to the same wire shape through the union.
     let v = serde_json::to_value(&on_click).unwrap();
     assert_eq!(v["type"], "external");
     assert_eq!(v["urlTemplate"], "https://example.com/{{value}}");
@@ -182,7 +165,6 @@ fn deserialize_clickstack_on_click_dispatches_external() {
 
 #[test]
 fn deserialize_clickstack_on_click_dispatches_search() {
-    // Regression: adding the External variant must not steal the Search shape.
     let json = r#"{
         "type": "search",
         "target": {"mode": "id", "id": "search-1"}
@@ -198,9 +180,6 @@ fn deserialize_clickstack_on_click_dispatches_search() {
 
 #[test]
 fn deserialize_clickstack_on_click_dashboard_still_parses() {
-    // Regression: a `type: "dashboard"` payload dispatches to the Dashboard
-    // variant through the union rather than being greedily absorbed by the
-    // structurally identical Search variant.
     let json = r#"{
         "type": "dashboard",
         "target": {"mode": "template", "template": "{{x}}"}
@@ -216,8 +195,6 @@ fn deserialize_clickstack_on_click_dashboard_still_parses() {
 
 #[test]
 fn deserialize_clickstack_on_click_unknown_type_round_trip() {
-    // An unrecognized `type` discriminator falls back to the Unknown variant,
-    // which stores the raw JSON so it round-trips faithfully.
     let json = r#"{"type":"popover","payload":{"nested":[1,2,3]}}"#;
     let on_click: ClickStackOnClick = serde_json::from_str(json).unwrap();
     match &on_click {
@@ -256,9 +233,6 @@ fn clickstack_alert_channel_known_variants_deserialize() {
 
 #[test]
 fn clickstack_alert_channel_response_known_type_sparse_payload_is_tolerant() {
-    // A recognized `type` dispatches hard to its variant, and the response
-    // variant's all-`Option` fields are tolerant: a server that drops
-    // `emailRecipients` surfaces `None` rather than failing the response.
     let json = r#"{"type":"email"}"#;
     let channel: ClickStackAlertChannelResponse = serde_json::from_str(json).unwrap();
     match channel {
@@ -268,16 +242,13 @@ fn clickstack_alert_channel_response_known_type_sparse_payload_is_tolerant() {
         }
         other => panic!("expected email variant, got {other}"),
     }
-    // The request variant stays strict: the same sparse payload is not a valid
-    // channel to *send*.
     assert!(serde_json::from_str::<ClickStackAlertChannelEmail>(r#"{"type":"email"}"#).is_err());
 }
 
 #[test]
 fn clickstack_alert_channel_missing_type_key_is_unknown() {
-    // This union has no arm for an absent `type` key, in deliberate contrast to
-    // the chart-config unions where absence means the Builder variant, so a
-    // payload without the discriminator lands in the lossless Unknown catch-all.
+    // Unlike chart-config unions (where absent `configType` selects Builder),
+    // missing `type` lands in `Unknown`.
     let json = r#"{"webhookId":"wh-1"}"#;
     assert_unknown_variant_round_trips(json, |c: &ClickStackAlertChannel| {
         matches!(c, ClickStackAlertChannel::Unknown(_))
@@ -286,9 +257,6 @@ fn clickstack_alert_channel_missing_type_key_is_unknown() {
 
 #[test]
 fn clickstack_alert_channel_unknown_shape_round_trips() {
-    // An unrecognized `type` value must land in the lossless Unknown catch-all
-    // and re-serialize to the same JSON object rather than erroring on
-    // deserialize.
     let json = r#"{
         "type": "future_channel",
         "foo": 1
@@ -300,10 +268,6 @@ fn clickstack_alert_channel_unknown_shape_round_trips() {
 
 #[test]
 fn clickstack_alert_channel_changed_field_shape_is_unknown() {
-    // A recognized `type` whose payload no longer fits the variant — here
-    // `emailRecipients` as a string instead of an array — must not fail the
-    // response. `list_alerts` returns a Vec, so one such element would otherwise
-    // take down the whole call; instead the element lands in Unknown intact.
     let json = r#"{"type":"email","emailRecipients":"a@b.c"}"#;
     assert_unknown_variant_round_trips(json, |c: &ClickStackAlertChannel| {
         matches!(c, ClickStackAlertChannel::Unknown(_))
@@ -312,8 +276,6 @@ fn clickstack_alert_channel_changed_field_shape_is_unknown() {
 
 #[test]
 fn clickstack_alert_response_without_channel_surfaces_absence() {
-    // A response that drops `channel` entirely surfaces the absence instead of
-    // fabricating a default channel.
     let response: ClickStackAlertResponse = serde_json::from_str(r#"{"name":"my-alert"}"#).unwrap();
     assert_eq!(response.channel, None);
 }
@@ -345,8 +307,6 @@ fn deserialize_clickstack_log_source_with_metadata_materialized_views() {
 
 #[test]
 fn deserialize_clickstack_log_source_without_id() {
-    // `id` is server-generated and omitted from create/update request payloads;
-    // it must deserialize to None and be dropped on serialize.
     let json = r#"{
         "kind": "log",
         "name": "logs",
@@ -384,12 +344,6 @@ fn deserialize_clickstack_trace_source_default_table_select_expression() {
     let v = serde_json::to_value(&src).unwrap();
     assert_eq!(v["defaultTableSelectExpression"], "Timestamp, SpanName");
 
-    // `defaultTableSelectExpression` is in the spec `required[]` for trace
-    // sources, so the request variant types it as `String`. Responses stay
-    // tolerant of a server-side field drop through the response variant, where
-    // it is `Option<String>`: a missing field lands as `None` instead of
-    // failing the whole payload (and, via the `kind`-dispatched
-    // `ClickStackSourceResponse` union, the whole list response).
     let missing = r#"{
         "id": "trace-1",
         "kind": "trace",
@@ -413,8 +367,6 @@ fn deserialize_clickstack_trace_source_default_table_select_expression() {
         }
         other => panic!("expected trace variant, got {other:?}"),
     }
-    // The dropped field is absent from the re-serialized payload rather than
-    // sent back as `null`.
     let v = serde_json::to_value(&src).unwrap();
     assert!(v.get("defaultTableSelectExpression").is_none());
 }
@@ -479,8 +431,6 @@ fn clickstack_source_dispatches_promql_variant() {
 
 #[test]
 fn clickstack_source_dispatches_log_variant() {
-    // Regression: a log-source payload must not be swallowed by the new Promql
-    // variant and must still resolve to the log-source variant.
     let json = r#"{
         "id": "src-1",
         "kind": "log",
@@ -502,11 +452,8 @@ fn clickstack_source_dispatches_log_variant() {
 
 #[test]
 fn clickstack_source_dispatches_trace_variant() {
-    // Regression (PR #311 review P1-1): a spec-valid trace payload shares every
-    // Log-required field (defaultTableSelectExpression et al.), so untagged
-    // matching would greedily resolve it to the Log variant and drop trace-only
-    // fields. Discriminator dispatch on `kind` must route it to the Trace
-    // variant with its trace-only fields intact.
+    // Trace shares all Log-required fields; dispatch must key on `kind` and
+    // preserve trace-only fields.
     let json = r#"{
         "id": "trace-1",
         "kind": "trace",
@@ -651,11 +598,6 @@ fn clickstack_source_serializes_as_inner_log_struct() {
 
 #[test]
 fn clickstack_source_response_dispatches_on_kind_alone() {
-    // The response variants are all-`Option`, so every one of them matches any
-    // JSON object: under `untagged` shape matching the first arm would swallow
-    // all five kinds. Dispatch reads `kind` off the raw JSON instead, so a
-    // payload carrying nothing but its discriminator still resolves to the right
-    // variant.
     for (kind, expected) in [
         ("log", "ClickStackLogSource"),
         ("trace", "ClickStackTraceSource"),
@@ -671,9 +613,6 @@ fn clickstack_source_response_dispatches_on_kind_alone() {
 
 #[test]
 fn clickstack_source_response_treats_dropped_and_null_fields_as_absent() {
-    // Both halves of the tolerance contract on one payload: `connection` is sent
-    // as an explicit `null` (which `serde(default)` would not have absorbed) and
-    // every other field of the schema is dropped outright.
     let json = r#"{"kind":"log","connection":null,"name":"logs"}"#;
     let source: ClickStackSourceResponse = serde_json::from_str(json).unwrap();
     let ClickStackSourceResponse::ClickStackLogSource(log) = source else {
@@ -684,7 +623,6 @@ fn clickstack_source_response_treats_dropped_and_null_fields_as_absent() {
     assert_eq!(log.timestamp_value_expression, None);
     assert_eq!(log.name.as_deref(), Some("logs"));
 
-    // Absent fields are omitted on the way out, not re-emitted as `null`.
     let v = serde_json::to_value(&log).unwrap();
     assert_eq!(v, serde_json::json!({"kind": "log", "name": "logs"}));
 }
@@ -699,9 +637,6 @@ fn clickstack_source_response_unknown_kind_round_trips() {
 
 #[test]
 fn clickstack_source_response_nested_objects_are_tolerant() {
-    // The nested objects of a source are response variants too, so a dropped
-    // field inside `from`, `filterSettings` or `materializedViews` does not fail
-    // the source.
     let json = r#"{
         "kind": "log",
         "from": {"databaseName": "default"},
@@ -735,9 +670,6 @@ fn clickstack_source_response_nested_objects_are_tolerant() {
 
 #[test]
 fn clickstack_source_try_from_response_converts_every_kind() {
-    // One spec-complete payload per kind, each carrying the nested objects that
-    // kind owns, so every conversion in the source tree is exercised: a source
-    // fetched and written back unchanged must produce the JSON it came from.
     let payloads = [
         serde_json::json!({
             "kind": "log",
@@ -861,7 +793,6 @@ fn clickstack_source_try_from_response_converts_a_complete_source() {
             .as_slice()
         )
     );
-    // A write-back of an untouched source is byte-identical to what was fetched.
     assert_eq!(
         serde_json::to_value(&request).unwrap(),
         serde_json::from_str::<serde_json::Value>(json).unwrap()
@@ -891,8 +822,6 @@ fn clickstack_source_try_from_response_names_every_missing_required_field() {
 
 #[test]
 fn clickstack_source_try_from_response_reports_a_nested_missing_field() {
-    // A nested object reports its own wire name: `from` is present, so the
-    // failure is `tableName` inside it.
     let json = r#"{
         "kind": "log",
         "name": "logs",
@@ -905,7 +834,6 @@ fn clickstack_source_try_from_response_reports_a_nested_missing_field() {
     let error = ClickStackSource::try_from(response).expect_err("conversion should fail");
     assert_eq!(error.fields(), ["tableName"]);
 
-    // The same holds for an element of a nested list.
     let json = r#"{
         "kind": "log",
         "name": "logs",
@@ -922,9 +850,6 @@ fn clickstack_source_try_from_response_reports_a_nested_missing_field() {
 
 #[test]
 fn clickstack_source_try_from_response_passes_an_unknown_kind_through() {
-    // A source kind this crate does not model must still be writable back: the
-    // request union's `Unknown` arm holds the raw payload and serializes it
-    // verbatim.
     let json = r#"{"kind":"future_kind","name":"x"}"#;
     let response: ClickStackSourceResponse = serde_json::from_str(json).unwrap();
     let request = ClickStackSource::try_from(response).expect("Unknown converts losslessly");
@@ -937,10 +862,6 @@ fn clickstack_source_try_from_response_passes_an_unknown_kind_through() {
 
 #[test]
 fn shared_clickstack_source_types_stay_strict_on_the_request_side() {
-    // Sources are sent as well as returned, so each type in the source tree
-    // splits: the request variant keeps the schema's required fields as `T` and
-    // rejects a payload that omits one, while the response variant accepts any
-    // object.
     macro_rules! assert_split_strictness {
         ($($request:ty => $response:ty),+ $(,)?) => {
             $(
@@ -993,9 +914,6 @@ fn shared_clickstack_source_types_stay_strict_on_the_request_side() {
 
 #[test]
 fn clickstack_response_only_models_accept_an_empty_payload() {
-    // Connections, roles and saved searches are only ever returned — the create
-    // and update bodies are separate schemas — so they are all-`Option` in place
-    // instead of splitting, and none of their fields can fail a response.
     assert_eq!(
         serde_json::from_str::<ClickStackConnection>("{}").unwrap(),
         ClickStackConnection::default()
@@ -1008,7 +926,6 @@ fn clickstack_response_only_models_accept_an_empty_payload() {
         serde_json::from_str::<ClickStackSavedSearch>("{}").unwrap(),
         ClickStackSavedSearch::default()
     );
-    // Their request counterparts stay strict.
     assert!(serde_json::from_str::<ClickStackCreateConnectionRequest>("{}").is_err());
     assert!(serde_json::from_str::<ClickStackCreateRoleRequest>("{}").is_err());
     assert!(serde_json::from_str::<ClickStackSavedSearchInput>("{}").is_err());
@@ -1016,11 +933,6 @@ fn clickstack_response_only_models_accept_an_empty_payload() {
 
 #[test]
 fn shared_clickstack_dashboard_types_stay_strict_on_the_request_side() {
-    // Dashboard containers, tiles' chart configs, select items, number formats,
-    // color conditions, on-click targets, alert channels and alert chart configs
-    // are sent as well as returned, so each splits: the request variant keeps
-    // the schema's required fields as `T` and rejects a payload that omits one,
-    // while the response variant accepts any object.
     macro_rules! assert_split_strictness {
         ($($request:ty => $response:ty),+ $(,)?) => {
             $(
@@ -1104,10 +1016,6 @@ fn shared_clickstack_dashboard_types_stay_strict_on_the_request_side() {
 
 #[test]
 fn clickstack_alert_and_dashboard_response_models_accept_an_empty_payload() {
-    // Alerts, dashboards, tiles, validation results and webhooks are only ever
-    // returned — their request bodies are separate schemas — so they are
-    // all-`Option` in place instead of splitting, and none of their fields can
-    // fail a response.
     macro_rules! assert_accepts_empty {
         ($($model:ty),+ $(,)?) => {
             $(
@@ -1141,22 +1049,16 @@ fn clickstack_alert_and_dashboard_response_models_accept_an_empty_payload() {
 
 #[test]
 fn clickstack_dashboard_response_null_fields_deserialize_to_none() {
-    // An explicit JSON `null` — not just a missing key — must land as `None`:
-    // `Option<T>` absorbs it natively, which `serde(default)` never did.
     let json = r#"{"id":null,"name":null,"tiles":null,"filters":null,"tags":null}"#;
     let dash: ClickStackDashboardResponse = serde_json::from_str(json).unwrap();
     assert_eq!(dash, ClickStackDashboardResponse::default());
-    // Absent fields are omitted on serialize, not emitted as `null`.
     assert_eq!(serde_json::to_value(&dash).unwrap(), serde_json::json!({}));
 }
 
 #[test]
 fn clickstack_tile_config_response_raw_sql_body_without_config_type_falls_to_sub_union_unknown() {
-    // Every field of a response builder variant is `Option`, so the builder arm
-    // is total and would absorb a raw-SQL payload whose server dropped
-    // `configType`, silently retyping it and losing `connectionId` and
-    // `sqlTemplate`. The `none unless` guard routes it to Unknown, which keeps
-    // the payload verbatim.
+    // `none unless` guards (`connectionId`, `sqlTemplate`) keep a raw-SQL payload
+    // missing `configType` out of the builder arm.
     let json = r#"{"displayType":"line","connectionId":"conn-1","sqlTemplate":"SELECT 1"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfigResponse| {
         matches!(
@@ -1170,9 +1072,6 @@ fn clickstack_tile_config_response_raw_sql_body_without_config_type_falls_to_sub
 
 #[test]
 fn clickstack_tile_config_response_dispatches_raw_sql_variant() {
-    // A `configType: "sql"` payload dispatches to the raw-SQL response variant
-    // even when the raw-SQL-required fields are missing: response tolerance is
-    // per-field, not per-variant.
     let json = r#"{"displayType":"line","configType":"sql"}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -1188,9 +1087,6 @@ fn clickstack_tile_config_response_dispatches_raw_sql_variant() {
 
 #[test]
 fn clickstack_tile_config_response_changed_field_shape_falls_to_sub_union_unknown() {
-    // A recognized discriminator whose payload no longer fits the variant —
-    // here `sqlTemplate` as a number — must not fail the response: the element
-    // lands in the lossless Unknown catch-all and round-trips verbatim.
     let json = r#"{"displayType":"line","configType":"sql","sqlTemplate":5}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfigResponse| {
         matches!(
@@ -1212,7 +1108,6 @@ fn clickstack_tile_config_response_unknown_display_type_round_trips() {
 
 #[test]
 fn clickstack_alert_channel_response_dispatches_and_absorbs_changed_shapes() {
-    // Known discriminators dispatch to their response variants.
     let email: ClickStackAlertChannelResponse =
         serde_json::from_str(r#"{"type":"email","emailRecipients":["a@b.c"]}"#).unwrap();
     match email {
@@ -1224,13 +1119,10 @@ fn clickstack_alert_channel_response_dispatches_and_absorbs_changed_shapes() {
         }
         other => panic!("expected email variant, got {other}"),
     }
-    // A recognized `type` whose payload no longer fits the variant — here
-    // `emailRecipients` as a string — lands in Unknown intact.
     let json = r#"{"type":"email","emailRecipients":"a@b.c"}"#;
     assert_unknown_variant_round_trips(json, |c: &ClickStackAlertChannelResponse| {
         matches!(c, ClickStackAlertChannelResponse::Unknown(_))
     });
-    // As does an unrecognized `type`.
     let json = r#"{"type":"future_channel","foo":1}"#;
     assert_unknown_variant_round_trips(json, |c: &ClickStackAlertChannelResponse| {
         matches!(c, ClickStackAlertChannelResponse::Unknown(_))
@@ -1250,8 +1142,6 @@ fn clickstack_on_click_response_dispatches_on_type_and_mode() {
         }
         other => panic!("expected external variant, got {other}"),
     }
-    // A search on-click whose server dropped `target` still dispatches; the
-    // absence is a `None`, not a failure.
     let json = r#"{"type":"search"}"#;
     let on_click: ClickStackOnClickResponse = serde_json::from_str(json).unwrap();
     match on_click {
@@ -1266,7 +1156,6 @@ fn clickstack_on_click_response_dispatches_on_type_and_mode() {
         }
         other => panic!("expected template variant, got {other}"),
     }
-    // Missing discriminators land in Unknown: these unions have no absence arm.
     let json = r#"{"urlTemplate":"https://example.com"}"#;
     assert_unknown_variant_round_trips(json, |c: &ClickStackOnClickResponse| {
         matches!(c, ClickStackOnClickResponse::Unknown(_))
@@ -1303,8 +1192,6 @@ fn deserialize_clickstack_alert_with_note() {
     }"#;
     let alert: ClickStackAlertResponse = serde_json::from_str(json).unwrap();
     assert_eq!(alert.note.as_deref(), Some("investigate runaway queries"));
-    // Round-trip the optional `note` to confirm it serializes (no rename, but
-    // its skip_serializing_if=None gate must let Some(_) through).
     let v = serde_json::to_value(&alert).unwrap();
     assert_eq!(v["note"], "investigate runaway queries");
 }
@@ -1321,7 +1208,6 @@ fn clickstack_alert_num_consecutive_windows_present_and_absent() {
     let v = serde_json::to_value(&alert).unwrap();
     assert_eq!(v["numConsecutiveWindows"], 3);
 
-    // Absent -> None -> dropped by skip_serializing_if.
     let alert = ClickStackAlertResponse::default();
     assert_eq!(alert.num_consecutive_windows, None);
     let v = serde_json::to_value(&alert).unwrap();
@@ -1454,7 +1340,6 @@ fn clickstack_filter_applies_to_source_ids_round_trip() {
     assert_eq!(v["appliesToSourceIds"][0], "src-1");
     assert_eq!(v["appliesToSourceIds"][1], "src-2");
 
-    // Absent -> None -> dropped.
     let filter = ClickStackQueryExpressionFilter {
         applies_to_source_ids: None,
         expression: String::new(),
@@ -1527,8 +1412,6 @@ fn clickstack_alert_response_state_pending() {
 
 #[test]
 fn clickstack_number_tile_color_condition_numeric_variant() {
-    // The manual `operator`-keyed dispatch routes `gt`/`gte`/`lt`/`lte` to the
-    // numeric variant.
     let json = r#"{"operator": "gt", "value": 100, "color": "chart-red"}"#;
     let cond: ClickStackNumberTileColorCondition = serde_json::from_str(json).unwrap();
     match cond {
@@ -1543,8 +1426,6 @@ fn clickstack_number_tile_color_condition_numeric_variant() {
 
 #[test]
 fn clickstack_number_tile_color_condition_between_variant() {
-    // The manual dispatch routes the `between` operator, with its inclusive
-    // [min, max] array value, to the between variant.
     let json = r#"{"operator": "between", "value": [100, 500], "color": "chart-warning"}"#;
     let cond: ClickStackNumberTileColorCondition = serde_json::from_str(json).unwrap();
     match cond {
@@ -1559,8 +1440,6 @@ fn clickstack_number_tile_color_condition_between_variant() {
 
 #[test]
 fn clickstack_number_tile_color_condition_equality_string_value() {
-    // The manual dispatch routes `eq` to the equality variant, whose value
-    // accepts strings as well as numbers.
     let json =
         r#"{"operator": "eq", "value": "healthy", "color": "chart-success", "label": "Healthy"}"#;
     let cond: ClickStackNumberTileColorCondition = serde_json::from_str(json).unwrap();
@@ -1577,9 +1456,7 @@ fn clickstack_number_tile_color_condition_equality_string_value() {
 
 #[test]
 fn clickstack_number_tile_color_condition_equality_numeric_value() {
-    // A numeric-valued `eq` is structurally identical to a numeric condition;
-    // only the `operator`-keyed dispatch routes it to the equality variant
-    // rather than the numeric one.
+    // Numeric `eq` shares the numeric variant's shape; dispatch must follow `operator`.
     let json = r#"{"operator": "eq", "value": 42, "color": "chart-error"}"#;
     let cond: ClickStackNumberTileColorCondition = serde_json::from_str(json).unwrap();
     match cond {
@@ -1594,12 +1471,6 @@ fn clickstack_number_tile_color_condition_equality_numeric_value() {
 
 #[test]
 fn clickstack_number_tile_color_condition_dispatches_every_operator() {
-    // Exhaustive guard over the `operator`-keyed dispatch: every wire value in the
-    // discriminated_union! invocation must route to its concrete variant, never the
-    // Unknown catch-all. A typo in any operator literal in the macro ("gte"/"lt"/
-    // "lte"/"neq"/...) would silently misroute a valid payload to Unknown, and this
-    // table would fail on that operator. The seven values are cross-checked against
-    // the enum members of the three constituent schemas in the OpenAPI snapshot.
     #[derive(Debug, PartialEq)]
     enum Variant {
         Numeric,
@@ -1651,8 +1522,6 @@ fn clickstack_number_tile_color_condition_dispatches_every_operator() {
 
 #[test]
 fn clickstack_number_tile_color_condition_unknown_operator_round_trip() {
-    // An unrecognized `operator` discriminator falls back to the Unknown
-    // variant, which now stores the raw JSON object and round-trips faithfully.
     let json = r#"{"operator":"contains","value":"warn","color":"chart-red"}"#;
     let cond: ClickStackNumberTileColorCondition = serde_json::from_str(json).unwrap();
     match &cond {
@@ -1668,8 +1537,6 @@ fn clickstack_number_tile_color_condition_unknown_operator_round_trip() {
 
 #[test]
 fn clickstack_tile_config_categorical_bar_builder_variant() {
-    // `displayType: "bar"` must dispatch to the categorical bar variant, not the
-    // stacked bar variant (whose discriminator is "stacked_bar").
     let json = r#"{
         "displayType": "bar",
         "sourceId": "src-1",
@@ -1693,8 +1560,6 @@ fn clickstack_tile_config_categorical_bar_builder_variant() {
 
 #[test]
 fn clickstack_tile_config_categorical_bar_raw_sql_variant() {
-    // The Raw SQL categorical bar (configType "sql") also dispatches to the
-    // categorical bar variant rather than the stacked bar Raw SQL variant.
     let json = r#"{
         "displayType": "bar",
         "configType": "sql",
@@ -1719,9 +1584,6 @@ fn clickstack_tile_config_categorical_bar_raw_sql_variant() {
 
 #[test]
 fn clickstack_tile_config_stacked_bar_not_categorical_bar() {
-    // The manual `displayType`-keyed dispatch routes "stacked_bar" to the
-    // stacked-bar variant, never to the structurally identical categorical
-    // bar variant (whose displayType is "bar").
     let json = r#"{
         "displayType": "stacked_bar",
         "sourceId": "src-1",
@@ -1739,7 +1601,6 @@ fn clickstack_tile_config_stacked_bar_not_categorical_bar() {
 
 #[test]
 fn clickstack_tile_config_event_patterns_variant() {
-    // `displayType: "event_patterns"` dispatches to the event-patterns variant.
     let json = r#"{
         "displayType": "event_patterns",
         "sourceId": "src-9",
@@ -1766,9 +1627,6 @@ fn clickstack_tile_config_event_patterns_variant() {
 
 #[test]
 fn clickstack_tile_config_line_variant() {
-    // `displayType: "line"` must dispatch to the line variant with a typed
-    // display_type, not be swallowed as an Unknown displayType by another
-    // structurally-identical builder variant.
     let json = r#"{
         "displayType": "line",
         "sourceId": "src-1",
@@ -1791,8 +1649,6 @@ fn clickstack_tile_config_line_variant() {
 
 #[test]
 fn clickstack_tile_config_stacked_bar_builder_variant() {
-    // `displayType: "stacked_bar"` must dispatch to the (stacked) bar variant
-    // with a typed display_type.
     let json = r#"{
         "displayType": "stacked_bar",
         "sourceId": "src-1",
@@ -1815,9 +1671,6 @@ fn clickstack_tile_config_stacked_bar_builder_variant() {
 
 #[test]
 fn clickstack_tile_config_table_variant() {
-    // `displayType: "table"` must dispatch to the table variant with a typed
-    // display_type (the legacy misdispatch parsed it as the first-listed
-    // variant with an Unknown display_type).
     let json = r#"{
         "displayType": "table",
         "sourceId": "src-1",
@@ -1840,8 +1693,6 @@ fn clickstack_tile_config_table_variant() {
 
 #[test]
 fn clickstack_tile_config_number_variant() {
-    // `displayType: "number"` must dispatch to the number variant with a typed
-    // display_type.
     let json = r#"{
         "displayType": "number",
         "sourceId": "src-1",
@@ -1864,8 +1715,6 @@ fn clickstack_tile_config_number_variant() {
 
 #[test]
 fn clickstack_tile_config_pie_variant() {
-    // `displayType: "pie"` must dispatch to the pie variant with a typed
-    // display_type.
     let json = r#"{
         "displayType": "pie",
         "sourceId": "src-1",
@@ -1888,8 +1737,6 @@ fn clickstack_tile_config_pie_variant() {
 
 #[test]
 fn clickstack_tile_config_search_variant() {
-    // `displayType: "search"` must dispatch to the search variant with a typed
-    // display_type.
     let json = r#"{
         "displayType": "search",
         "sourceId": "src-1",
@@ -1912,8 +1759,6 @@ fn clickstack_tile_config_search_variant() {
 
 #[test]
 fn clickstack_tile_config_markdown_variant() {
-    // `displayType: "markdown"` must dispatch to the markdown variant with a
-    // typed display_type rather than being absorbed by an earlier variant.
     let json = r#"{
         "displayType": "markdown",
         "markdown": "hello world"
@@ -1933,9 +1778,6 @@ fn clickstack_tile_config_markdown_variant() {
 
 #[test]
 fn clickstack_tile_config_heatmap_variant() {
-    // `displayType: "heatmap"` is the only discriminator that reaches the
-    // ClickStackHeatmapChartConfig arm; the heatmap-specific `select` shape with
-    // `valueExpression` is then parsed by that variant, not used to select it.
     let json = r#"{
         "displayType": "heatmap",
         "sourceId": "src-1",
@@ -1961,8 +1803,6 @@ fn clickstack_tile_config_heatmap_variant() {
 
 #[test]
 fn clickstack_tile_config_unknown_display_type_round_trips() {
-    // An unrecognized `displayType` falls to the Unknown catch-all, which now
-    // stores the raw object and round-trips it faithfully.
     let json = r#"{"displayType":"sankey","sourceId":"src-1"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(cfg, ClickStackTileConfig::Unknown(_))
@@ -1971,9 +1811,6 @@ fn clickstack_tile_config_unknown_display_type_round_trips() {
 
 #[test]
 fn clickstack_tile_config_response_line_novel_shape_dispatches_to_builder() {
-    // A known `displayType` carrying no `configType` dispatches to the builder
-    // variant: the novel member is ignored and the builder's all-`Option`
-    // response fields surface `None` instead of failing the response.
     let json = r#"{"displayType":"line","somethingNew":true}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -1989,8 +1826,6 @@ fn clickstack_tile_config_response_line_novel_shape_dispatches_to_builder() {
 
 #[test]
 fn clickstack_tile_config_response_line_minimal_body_dispatches_to_builder() {
-    // The bare discriminator with no `configType` key at all: key absence is the
-    // builder discriminator, and every other builder response field is absent.
     let json = r#"{"displayType":"line"}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -2011,8 +1846,7 @@ fn clickstack_tile_config_response_line_minimal_body_dispatches_to_builder() {
 
 #[test]
 fn clickstack_tile_config_response_non_string_config_type_dispatches_to_builder() {
-    // A non-string `configType` is deliberately conflated with an absent one:
-    // both dispatch to the builder variant rather than to Unknown.
+    // Deliberately treated the same as an absent `configType` (via `.and_then(Value::as_str)`).
     let json = r#"{"displayType":"line","configType":123,"sourceId":"src-1"}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -2027,8 +1861,6 @@ fn clickstack_tile_config_response_non_string_config_type_dispatches_to_builder(
 
 #[test]
 fn clickstack_tile_config_line_unrecognized_config_type_falls_to_sub_union_unknown() {
-    // An unrecognized *string* `configType` reaches the line sub-union's
-    // Unknown(Value); it round-trips losslessly.
     let json = r#"{"displayType":"line","configType":"future"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2040,11 +1872,8 @@ fn clickstack_tile_config_line_unrecognized_config_type_falls_to_sub_union_unkno
 
 #[test]
 fn clickstack_tile_config_raw_sql_body_without_config_type_falls_to_sub_union_unknown() {
-    // `configType` is spec-required on the Raw SQL configs, so a server that
-    // stops sending it must not silently retype the tile: the builder variant is
-    // total and would otherwise absorb the body and drop `connectionId` and
-    // `sqlTemplate`. The `unless` guard routes it to Unknown, which keeps the
-    // payload verbatim.
+    // `none unless` guards (`connectionId`, `sqlTemplate`) keep a raw-SQL tile
+    // missing `configType` out of the builder arm.
     let json = r#"{"displayType":"line","connectionId":"conn-1","sqlTemplate":"SELECT 1"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2053,8 +1882,6 @@ fn clickstack_tile_config_raw_sql_body_without_config_type_falls_to_sub_union_un
         )
     });
 
-    // Either guard key on its own disqualifies the builder variant, and the
-    // guard is wired on every chart-config sub-union, not just the line one.
     let json = r#"{"displayType":"number","connectionId":"conn-1"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2068,10 +1895,6 @@ fn clickstack_tile_config_raw_sql_body_without_config_type_falls_to_sub_union_un
 
 #[test]
 fn clickstack_tile_config_changed_field_shape_falls_to_sub_union_unknown() {
-    // Field-level tolerance only covers a field the API stops sending. A field
-    // whose *shape* changes cannot deserialize into the dispatched variant, so
-    // the union hands the payload to its lossless Unknown catch-all rather than
-    // failing the whole dashboard response.
     let builder = r#"{"displayType":"line","sourceId":123}"#;
     assert_unknown_variant_round_trips(builder, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2091,8 +1914,6 @@ fn clickstack_tile_config_changed_field_shape_falls_to_sub_union_unknown() {
 
 #[test]
 fn clickstack_tile_config_line_raw_sql_variant() {
-    // The Raw SQL line config (configType "sql") dispatches to the line
-    // sub-union's Raw SQL variant, not its builder or Unknown variant.
     let json = r#"{
         "displayType": "line",
         "configType": "sql",
@@ -2120,8 +1941,6 @@ fn clickstack_tile_config_line_raw_sql_variant() {
 
 #[test]
 fn clickstack_tile_config_stacked_bar_raw_sql_variant() {
-    // The Raw SQL (stacked) bar config (configType "sql") dispatches to the bar
-    // sub-union's Raw SQL variant, not its builder or Unknown variant.
     let json = r#"{
         "displayType": "stacked_bar",
         "configType": "sql",
@@ -2146,8 +1965,6 @@ fn clickstack_tile_config_stacked_bar_raw_sql_variant() {
 
 #[test]
 fn clickstack_tile_config_table_raw_sql_variant() {
-    // The Raw SQL table config (configType "sql") dispatches to the table
-    // sub-union's Raw SQL variant, not its builder or Unknown variant.
     let json = r#"{
         "displayType": "table",
         "configType": "sql",
@@ -2175,8 +1992,6 @@ fn clickstack_tile_config_table_raw_sql_variant() {
 
 #[test]
 fn clickstack_tile_config_number_raw_sql_variant() {
-    // The Raw SQL number config (configType "sql") dispatches to the number
-    // sub-union's Raw SQL variant, not its builder or Unknown variant.
     let json = r#"{
         "displayType": "number",
         "configType": "sql",
@@ -2201,8 +2016,6 @@ fn clickstack_tile_config_number_raw_sql_variant() {
 
 #[test]
 fn clickstack_tile_config_pie_raw_sql_variant() {
-    // The Raw SQL pie config (configType "sql") dispatches to the pie
-    // sub-union's Raw SQL variant, not its builder or Unknown variant.
     let json = r#"{
         "displayType": "pie",
         "configType": "sql",
@@ -2230,9 +2043,6 @@ fn clickstack_tile_config_pie_raw_sql_variant() {
 
 #[test]
 fn clickstack_tile_config_response_categorical_bar_novel_shape_dispatches_to_builder() {
-    // A "bar" body with no `configType` dispatches to the categorical bar builder
-    // variant, whose all-`Option` response fields surface `None` rather than
-    // failing the response.
     let json = r#"{"displayType":"bar","somethingNew":true}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -2250,8 +2060,6 @@ fn clickstack_tile_config_response_categorical_bar_novel_shape_dispatches_to_bui
 
 #[test]
 fn clickstack_tile_config_categorical_bar_unrecognized_config_type_falls_to_sub_union_unknown() {
-    // An unrecognized *string* `configType` reaches the categorical bar
-    // sub-union's Unknown(Value); it round-trips losslessly.
     let json = r#"{"displayType":"bar","configType":"future"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2265,9 +2073,6 @@ fn clickstack_tile_config_categorical_bar_unrecognized_config_type_falls_to_sub_
 
 #[test]
 fn clickstack_tile_config_response_stacked_bar_novel_shape_dispatches_to_builder() {
-    // A "stacked_bar" body with no `configType` dispatches to the bar builder
-    // variant, whose all-`Option` response fields surface `None` rather than
-    // failing the response.
     let json = r#"{"displayType":"stacked_bar","somethingNew":true}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -2283,8 +2088,6 @@ fn clickstack_tile_config_response_stacked_bar_novel_shape_dispatches_to_builder
 
 #[test]
 fn clickstack_tile_config_stacked_bar_unrecognized_config_type_falls_to_sub_union_unknown() {
-    // An unrecognized *string* `configType` reaches the bar sub-union's
-    // Unknown(Value); it round-trips losslessly.
     let json = r#"{"displayType":"stacked_bar","configType":"future"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2296,9 +2099,6 @@ fn clickstack_tile_config_stacked_bar_unrecognized_config_type_falls_to_sub_unio
 
 #[test]
 fn clickstack_tile_config_response_table_novel_shape_dispatches_to_builder() {
-    // A "table" body with no `configType` dispatches to the table builder
-    // variant, whose all-`Option` response fields surface `None` rather than
-    // failing the response.
     let json = r#"{"displayType":"table","somethingNew":true}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -2314,8 +2114,6 @@ fn clickstack_tile_config_response_table_novel_shape_dispatches_to_builder() {
 
 #[test]
 fn clickstack_tile_config_table_unrecognized_config_type_falls_to_sub_union_unknown() {
-    // An unrecognized *string* `configType` reaches the table sub-union's
-    // Unknown(Value); it round-trips losslessly.
     let json = r#"{"displayType":"table","configType":"future"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2329,9 +2127,6 @@ fn clickstack_tile_config_table_unrecognized_config_type_falls_to_sub_union_unkn
 
 #[test]
 fn clickstack_tile_config_response_number_novel_shape_dispatches_to_builder() {
-    // A "number" body with no `configType` dispatches to the number builder
-    // variant, whose all-`Option` response fields surface `None` rather than
-    // failing the response.
     let json = r#"{"displayType":"number","somethingNew":true}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -2347,8 +2142,6 @@ fn clickstack_tile_config_response_number_novel_shape_dispatches_to_builder() {
 
 #[test]
 fn clickstack_tile_config_number_unrecognized_config_type_falls_to_sub_union_unknown() {
-    // An unrecognized *string* `configType` reaches the number sub-union's
-    // Unknown(Value); it round-trips losslessly.
     let json = r#"{"displayType":"number","configType":"future"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2362,9 +2155,6 @@ fn clickstack_tile_config_number_unrecognized_config_type_falls_to_sub_union_unk
 
 #[test]
 fn clickstack_tile_config_response_pie_novel_shape_dispatches_to_builder() {
-    // A "pie" body with no `configType` dispatches to the pie builder
-    // variant, whose all-`Option` response fields surface `None` rather than
-    // failing the response.
     let json = r#"{"displayType":"pie","somethingNew":true}"#;
     let cfg: ClickStackTileConfigResponse = serde_json::from_str(json).unwrap();
     match cfg {
@@ -2380,8 +2170,6 @@ fn clickstack_tile_config_response_pie_novel_shape_dispatches_to_builder() {
 
 #[test]
 fn clickstack_tile_config_pie_unrecognized_config_type_falls_to_sub_union_unknown() {
-    // An unrecognized *string* `configType` reaches the pie sub-union's
-    // Unknown(Value); it round-trips losslessly.
     let json = r#"{"displayType":"pie","configType":"future"}"#;
     assert_unknown_variant_round_trips(json, |cfg: &ClickStackTileConfig| {
         matches!(
@@ -2393,13 +2181,11 @@ fn clickstack_tile_config_pie_unrecognized_config_type_falls_to_sub_union_unknow
 
 #[test]
 fn clickstack_chart_color_known_and_unknown_round_trip() {
-    // A known palette token maps to its typed variant and back.
     let known: ClickStackChartColor = serde_json::from_str("\"chart-light-blue\"").unwrap();
     assert_eq!(known, ClickStackChartColor::Chart_light_blue);
     assert_eq!(known.to_string(), "chart-light-blue");
     assert_eq!(serde_json::to_value(&known).unwrap(), "chart-light-blue");
 
-    // An unrecognized token round-trips through the Unknown(String) catch-all.
     let unknown: ClickStackChartColor = serde_json::from_str("\"chart-teal\"").unwrap();
     assert_eq!(
         unknown,
@@ -2419,7 +2205,6 @@ fn clickstack_background_chart_round_trip() {
     assert_eq!(v["type"], "area");
     assert_eq!(v["color"], "chart-blue");
 
-    // color is optional and dropped when absent.
     let json = r#"{"type": "line"}"#;
     let bg: ClickStackBackgroundChart = serde_json::from_str(json).unwrap();
     assert_eq!(bg.r#type, ClickStackBackgroundChartType::Line);
@@ -2458,7 +2243,6 @@ fn clickstack_number_builder_chart_config_color_fields_round_trip() {
     assert_eq!(v["colorRules"][0]["operator"], "gt");
     assert_eq!(v["backgroundChart"]["type"], "line");
 
-    // The three new fields are optional and dropped when absent.
     let v = serde_json::to_value(ClickStackNumberBuilderChartConfig {
         formulas: None,
         background_chart: None,
@@ -2554,8 +2338,6 @@ fn serialize_clickstack_create_connection_request_omits_none() {
     );
 }
 
-/// A ClickHouse-integration permission built from every property of
-/// `ClickStackClickHouseCASLPermission` and its row-policy conditions.
 fn clickhouse_casl_permission_json() -> serde_json::Value {
     serde_json::json!({
         "action": "read",
@@ -2572,8 +2354,6 @@ fn clickhouse_casl_permission_json() -> serde_json::Value {
     })
 }
 
-/// A MongoDB-integration permission built from every property of
-/// `ClickStackMongoDBCASLPermission`, with both condition value shapes.
 fn mongodb_casl_permission_json() -> serde_json::Value {
     serde_json::json!({
         "action": "manage",
@@ -2682,7 +2462,6 @@ fn clickstack_casl_permission_response_routes_each_shape_to_its_variant() {
         mongodb.integration,
         Some(ClickStackMongoDBCASLPermissionIntegration::Mongodb)
     );
-    // Response condition values stay raw JSON, whatever shape they take.
     let conditions = mongodb.conditions.as_ref().unwrap();
     assert_eq!(conditions["team"], "team-1");
     assert_eq!(conditions["name"]["$regex"], "^prod-");
@@ -2690,10 +2469,6 @@ fn clickstack_casl_permission_response_routes_each_shape_to_its_variant() {
 
 #[test]
 fn clickstack_casl_permission_dispatch_ignores_the_payload_shape() {
-    // Dispatch reads `integration` alone. Every response arm is all-`Option`,
-    // so shape-based `untagged` matching would accept any object in the first
-    // arm; a ClickHouse row policy must not become a MongoDB permission, and a
-    // MongoDB query must not become a ClickHouse one.
     let mut clickhouse_conditions_as_mongodb = clickhouse_casl_permission_json();
     clickhouse_conditions_as_mongodb["integration"] = "mongodb".into();
     let permission: ClickStackCASLPermissionResponse =
@@ -2708,9 +2483,6 @@ fn clickstack_casl_permission_dispatch_ignores_the_payload_shape() {
 
     let mut mongodb_conditions_as_clickhouse = mongodb_casl_permission_json();
     mongodb_conditions_as_clickhouse["integration"] = "clickhouse".into();
-    // `conditions.name` is an object where the ClickHouse shape has no such
-    // key, and the ClickHouse `from` is absent: the request variant cannot be
-    // built, so the request union keeps the payload verbatim in `Unknown`.
     let permission: ClickStackCASLPermission =
         serde_json::from_value(mongodb_conditions_as_clickhouse.clone()).unwrap();
     assert_eq!(
@@ -2718,7 +2490,6 @@ fn clickstack_casl_permission_dispatch_ignores_the_payload_shape() {
         ClickStackCASLPermission::Unknown(mongodb_conditions_as_clickhouse)
     );
 
-    // No integration, or one this crate does not know, never guesses a variant.
     for integration in [None, Some("postgres")] {
         let mut payload = mongodb_casl_permission_json();
         match integration {
@@ -2778,7 +2549,6 @@ fn clickstack_casl_permission_try_from_response_converts_every_integration() {
         assert_eq!(serde_json::to_value(&request).unwrap(), payload);
     }
 
-    // The variant conversions round-trip on their own too.
     let response: ClickStackClickHouseCASLPermissionResponse =
         serde_json::from_value(clickhouse_casl_permission_json()).unwrap();
     let request = ClickStackClickHouseCASLPermission::try_from(response).unwrap();
@@ -2810,7 +2580,6 @@ fn clickstack_casl_permission_try_from_response_names_every_missing_required_fie
             r#"{"integration":"mongodb","action":"read"}"#,
             &["subject"][..],
         ),
-        // Nested ClickHouse conditions name their own wire fields, unprefixed.
         (
             r#"{"integration":"clickhouse","action":"read","subject":"Source","conditions":{}}"#,
             &["connection", "from", "where", "whereLanguage"][..],
@@ -2830,7 +2599,6 @@ fn clickstack_casl_permission_try_from_response_names_every_missing_required_fie
         assert_eq!(error.fields(), expected, "{json}");
     }
 
-    // The variant conversions also require the discriminator itself.
     let error = ClickStackClickHouseCASLPermission::try_from(
         ClickStackClickHouseCASLPermissionResponse::default(),
     )
@@ -2842,7 +2610,6 @@ fn clickstack_casl_permission_try_from_response_names_every_missing_required_fie
     .unwrap_err();
     assert_eq!(error.fields(), ["action", "integration", "subject"]);
 
-    // An unmodelled integration passes through losslessly.
     let json = r#"{"integration":"postgres","action":"read"}"#;
     let response: ClickStackCASLPermissionResponse = serde_json::from_str(json).unwrap();
     let request = ClickStackCASLPermission::try_from(response).unwrap();
@@ -2854,19 +2621,15 @@ fn clickstack_casl_permission_try_from_response_names_every_missing_required_fie
 
 #[test]
 fn clickstack_mongodb_casl_conditions_without_a_request_shape_are_never_dropped() {
-    // A condition value that is neither a string nor a `$regex` object.
     let mut payload = mongodb_casl_permission_json();
     payload["conditions"]["count"] = serde_json::json!({"$gt": 3});
 
-    // The variant conversion names `conditions` instead of dropping the value,
-    // which would widen the permission.
+    // Reject rather than drop unrecognized condition values, which would widen the permission.
     let response: ClickStackMongoDBCASLPermissionResponse =
         serde_json::from_value(payload.clone()).unwrap();
     let error = ClickStackMongoDBCASLPermission::try_from(response).unwrap_err();
     assert_eq!(error.fields(), ["conditions"]);
 
-    // The union conversion writes the permission back verbatim, exactly as the
-    // request union deserializes the same body.
     let response: ClickStackCASLPermissionResponse =
         serde_json::from_value(payload.clone()).unwrap();
     let request = ClickStackCASLPermission::try_from(response).unwrap();
@@ -2876,7 +2639,6 @@ fn clickstack_mongodb_casl_conditions_without_a_request_shape_are_never_dropped(
         request
     );
 
-    // A missing required field is still reported, alongside `conditions`.
     payload.as_object_mut().unwrap().remove("action");
     let response: ClickStackCASLPermissionResponse = serde_json::from_value(payload).unwrap();
     let error = ClickStackCASLPermission::try_from(response).unwrap_err();
@@ -2885,8 +2647,6 @@ fn clickstack_mongodb_casl_conditions_without_a_request_shape_are_never_dropped(
 
 #[test]
 fn clickstack_casl_permission_variants_stay_strict_on_the_request_side() {
-    // Each required field of the request variants is `T`: dropping one fails
-    // the variant (and so routes the union payload to `Unknown`).
     for (payload, required) in [
         (clickhouse_casl_permission_json(), "action"),
         (clickhouse_casl_permission_json(), "subject"),
@@ -2931,7 +2691,6 @@ fn clickstack_casl_permission_variants_stay_strict_on_the_request_side() {
             "accepted a ClickHouse `from` without `{required}`"
         );
     }
-    // A MongoDB condition value is a string or a `$regex` object, nothing else.
     for value in [
         serde_json::json!({"$options": "i"}),
         serde_json::json!(3),
@@ -2982,8 +2741,6 @@ fn clickstack_casl_permission_responses_tolerate_missing_and_null_fields() {
         ClickStackMongoDBCASLPermissionResponse::default()
     );
 
-    // A dispatched permission with only its discriminator keeps that variant,
-    // and serializes without inventing the absent fields.
     let permission: ClickStackCASLPermissionResponse =
         serde_json::from_str(r#"{"integration":"clickhouse","action":null}"#).unwrap();
     assert_eq!(
@@ -3023,7 +2780,6 @@ fn deserialize_clickstack_role_with_both_permission_kinds() {
         ]
     ));
 
-    // Optional role fields are omitted when absent, and the role round-trips.
     let sparse = ClickStackRole {
         id: Some("role-1".to_string()),
         ..Default::default()
@@ -3198,7 +2954,6 @@ fn clickstack_webhook_input_headers_and_query_params_round_trip() {
     assert_eq!(query_params.get("source"), Some(&"clickstack".to_string()));
     assert_eq!(query_params.get("env"), Some(&"prod".to_string()));
 
-    // Maps serialize back as JSON objects, and the enum keeps its wire value.
     let v = serde_json::to_value(&input).unwrap();
     assert_eq!(v["service"], "incidentio");
     assert!(v["headers"].is_object());
@@ -3347,11 +3102,6 @@ fn deserialize_clickstack_webhook_unknown_service_round_trips() {
 
 #[test]
 fn clickstack_source_expression_fields_missing_or_null_are_none() {
-    // `orderByExpression` (log, trace), the log-only OpenTelemetry
-    // `eventNameExpression` and `severityNumberExpression`,
-    // `resourceAttributesExpression` (session), and the trace-only display,
-    // sampling and span-link expressions are optional in the spec: absent or `null` lands as `None`
-    // on the response variants and is omitted from the request variants.
     let log = serde_json::json!({
         "kind": "log",
         "name": "logs",
@@ -3583,7 +3333,6 @@ fn clickstack_validate_webhook_response_null_fields_are_none() {
     let null: ClickStackValidateWebhookResponse =
         serde_json::from_str(r#"{"valid": null, "errors": null, "normalized": null}"#).unwrap();
     assert_eq!(null, ClickStackValidateWebhookResponse::default());
-    // Absent fields are omitted on serialize, not emitted as `null`.
     assert_eq!(serde_json::to_value(&null).unwrap(), serde_json::json!({}));
 
     let item: ClickStackValidateWebhookResponseErrorsItem =
@@ -3599,7 +3348,6 @@ fn clickstack_validate_webhook_response_null_fields_are_none() {
     let errors = resp.errors.as_ref().expect("errors should populate");
     assert_eq!(errors[0].path.as_deref(), Some(""));
     assert_eq!(errors[0].message.as_deref(), Some("Top-level error"));
-    // `normalized` is a free-form Value; its payload is preserved verbatim.
     assert_eq!(resp.normalized.as_ref().unwrap()["name"], "hook");
 }
 
@@ -3621,7 +3369,6 @@ fn clickstack_validate_dashboard_response_round_trip() {
     assert_eq!(errors[0].message.as_deref(), Some("Required"));
     assert_eq!(errors[1].path.as_deref(), Some(""));
 
-    // `normalized` is a free-form Value; its arbitrary payload is preserved.
     let normalized = resp.normalized.as_ref().unwrap();
     assert_eq!(normalized["name"], "My Dashboard");
     assert_eq!(normalized["tiles"][0]["id"], "t1");
@@ -3643,8 +3390,6 @@ fn clickstack_validate_dashboard_response_valid_null_normalized() {
     assert_eq!(resp.errors.as_deref(), Some(&[][..]));
     assert_eq!(resp.normalized, None);
 
-    // An explicit `null` lands as `None` and, like every absent response
-    // field, is omitted on the way out rather than re-emitted as `null`.
     let v = serde_json::to_value(&resp).unwrap();
     assert!(
         v.get("normalized").is_none(),
@@ -3654,7 +3399,6 @@ fn clickstack_validate_dashboard_response_valid_null_normalized() {
 
 #[test]
 fn deserialize_clickstack_dashboard_chart_series_dispatches_time() {
-    // The manual `type`-keyed dispatch routes "time" to the time-series variant.
     let json = r#"{
         "aggFn": "count",
         "groupBy": ["service"],
@@ -3675,11 +3419,7 @@ fn deserialize_clickstack_dashboard_chart_series_dispatches_time() {
 
 #[test]
 fn deserialize_clickstack_dashboard_chart_series_dispatches_table() {
-    // Regression: Time and Table share every required field (aggFn, groupBy,
-    // sourceId, type, where, whereLanguage), so before manual discriminator
-    // dispatch a `type: "table"` payload greedily resolved to the Time variant
-    // and silently dropped table-only fields like `sortOrder`. The union now
-    // routes on the `type` discriminator and preserves `sortOrder`.
+    // Time and Table share all required fields; dispatch on `type` must preserve `sortOrder`.
     let json = r#"{
         "aggFn": "count",
         "groupBy": ["service"],
@@ -3700,7 +3440,6 @@ fn deserialize_clickstack_dashboard_chart_series_dispatches_table() {
         }
         other => panic!("expected table variant, got {other}"),
     }
-    // The table-only `sortOrder` survives the round-trip through the union.
     let v = serde_json::to_value(&series).unwrap();
     assert_eq!(v["type"], "table");
     assert_eq!(v["sortOrder"], "desc");
@@ -3708,7 +3447,6 @@ fn deserialize_clickstack_dashboard_chart_series_dispatches_table() {
 
 #[test]
 fn deserialize_clickstack_dashboard_chart_series_dispatches_number() {
-    // The manual `type`-keyed dispatch routes "number" to the number-series variant.
     let json = r#"{
         "aggFn": "count",
         "sourceId": "src-3",
@@ -3727,7 +3465,6 @@ fn deserialize_clickstack_dashboard_chart_series_dispatches_number() {
 
 #[test]
 fn deserialize_clickstack_dashboard_chart_series_dispatches_search() {
-    // The manual `type`-keyed dispatch routes "search" to the search-series variant.
     let json = r#"{
         "fields": ["message"],
         "sourceId": "src-4",
@@ -3747,7 +3484,6 @@ fn deserialize_clickstack_dashboard_chart_series_dispatches_search() {
 
 #[test]
 fn deserialize_clickstack_dashboard_chart_series_dispatches_markdown() {
-    // The manual `type`-keyed dispatch routes "markdown" to the markdown-series variant.
     let json = r##"{"content": "# Title", "type": "markdown"}"##;
     let series: ClickStackDashboardChartSeries = serde_json::from_str(json).unwrap();
     match &series {
@@ -3761,8 +3497,6 @@ fn deserialize_clickstack_dashboard_chart_series_dispatches_markdown() {
 
 #[test]
 fn deserialize_clickstack_dashboard_chart_series_unknown_type_round_trip() {
-    // An unrecognized `type` discriminator falls back to the Unknown variant,
-    // which stores the raw JSON so it round-trips faithfully.
     let json = r#"{"type":"heatmap","payload":{"nested":[1,2,3]}}"#;
     let series: ClickStackDashboardChartSeries = serde_json::from_str(json).unwrap();
     match &series {
@@ -3933,8 +3667,6 @@ fn clickstack_nested_writeback_preserves_number_format_and_source_expressions() 
     assert_eq!(serde_json::to_value(request).unwrap(), trace);
 }
 
-/// One spec-shaped payload per `ClickStackFilter` branch, each built from every
-/// property of its `*FilterInput` schema plus the `id` the full schema adds.
 fn clickstack_filter_kind_payloads() -> [(&'static str, serde_json::Value); 8] {
     [
         (
@@ -4023,10 +3755,6 @@ fn clickstack_filter_kind_payloads() -> [(&'static str, serde_json::Value); 8] {
 
 #[test]
 fn clickstack_filter_unions_route_each_kind_to_its_variant() {
-    // Dispatch reads `type` alone, so each spec-shaped payload must land in its
-    // own arm of the update-request, create-request and response unions — and
-    // never in the first arm that happens to deserialize — then serialize back
-    // unchanged.
     for (kind, payload) in clickstack_filter_kind_payloads() {
         let filter: ClickStackFilter = serde_json::from_value(payload.clone()).unwrap();
         let matched = match (kind, &filter) {
@@ -4173,9 +3901,6 @@ fn clickstack_filter_unions_route_each_kind_to_its_variant() {
 
 #[test]
 fn clickstack_filter_dispatch_ignores_the_payload_shape() {
-    // A static-list body relabelled as a source filter is still a source filter
-    // in the tolerant response union: dispatch never falls through to whichever
-    // all-`Option` arm accepts the shape.
     let mut payload = clickstack_filter_kind_payloads()[1].1.clone();
     payload["type"] = "SOURCE_FILTER".into();
     let response: ClickStackFilterResponse = serde_json::from_value(payload.clone()).unwrap();
@@ -4186,9 +3911,6 @@ fn clickstack_filter_dispatch_ignores_the_payload_shape() {
         ),
         "{response:?}"
     );
-    // The strict request union cannot fit it (a source filter needs
-    // `expression` and `sourceId`), so it keeps the raw JSON rather than
-    // retrying the static-list arm the shape would fit.
     let filter: ClickStackFilter = serde_json::from_value(payload.clone()).unwrap();
     assert_eq!(filter, ClickStackFilter::Unknown(payload));
 }
@@ -4263,7 +3985,6 @@ fn clickstack_filter_response_treats_dropped_and_null_fields_as_absent() {
                 ClickStackFilterResponse::Unknown(_) => false,
             };
             assert!(sparse, "{kind}: {response:?}");
-            // Absent fields are omitted, never re-emitted as `null`.
             assert_eq!(
                 serde_json::to_value(&response).unwrap(),
                 serde_json::json!({"type": kind})
@@ -4323,7 +4044,6 @@ fn clickstack_filter_try_from_response_names_every_missing_required_field() {
         assert_eq!(error.fields(), expected, "{json}");
     }
 
-    // An unmodelled kind passes through losslessly.
     let json = r#"{"type":"FUTURE_KIND","id":"f"}"#;
     let response: ClickStackFilterResponse = serde_json::from_str(json).unwrap();
     let request = ClickStackFilter::try_from(response).unwrap();
@@ -4335,7 +4055,6 @@ fn clickstack_filter_try_from_response_names_every_missing_required_field() {
 
 #[test]
 fn clickstack_filter_request_variants_stay_strict() {
-    // Each create-request filter variant requires its schema's required fields.
     macro_rules! assert_rejects_empty {
         ($($model:ty),+ $(,)?) => {
             $(
@@ -4359,14 +4078,12 @@ fn clickstack_filter_request_variants_stay_strict() {
         ClickStackAdhocFilterCondition,
         ClickStackAdhocSavedFilterValue,
     );
-    // Each newer update-request variant also needs its `id` on top of the input.
     for (kind, payload) in clickstack_filter_kind_payloads().into_iter().skip(4) {
         let mut payload = payload;
         payload.as_object_mut().unwrap().remove("id");
         let filter: ClickStackFilter = serde_json::from_value(payload.clone()).unwrap();
         assert_eq!(filter, ClickStackFilter::Unknown(payload), "{kind}");
     }
-    // The update-request variant adds a required `id` on top of the input.
     let mut payload = clickstack_filter_kind_payloads()[0].1.clone();
     payload.as_object_mut().unwrap().remove("id");
     assert!(serde_json::from_value::<ClickStackQueryExpressionFilter>(payload.clone()).is_err());
@@ -4392,7 +4109,6 @@ fn clickstack_filter_selection_counts_are_integer_enums() {
     assert_eq!(v["minSelections"], 1);
     assert_eq!(v["maxSelections"], 1);
 
-    // A value the spec does not list is kept, not rejected.
     let min: ClickStackFilterMinSelections = serde_json::from_str("2").unwrap();
     assert_eq!(min, ClickStackFilterMinSelections::Unknown(2));
     assert_eq!(serde_json::to_string(&min).unwrap(), "2");
@@ -4489,7 +4205,6 @@ fn clickstack_heatmap_chart_config_routes_each_mode_to_its_variant() {
     };
     assert_eq!(s.group_by.as_deref(), Some("ServiceName"));
 
-    // Reached through the tile config's `displayType: "heatmap"` arm.
     let tile: ClickStackTileConfigResponse = serde_json::from_value(series.clone()).unwrap();
     assert!(matches!(
         tile,
@@ -4501,8 +4216,7 @@ fn clickstack_heatmap_chart_config_routes_each_mode_to_its_variant() {
 
 #[test]
 fn clickstack_heatmap_chart_config_guards_series_payloads_without_a_mode() {
-    // A series payload whose `heatmapMode` is dropped still carries the
-    // series-only `groupBy`, so it must not be read as a distribution heatmap.
+    // Series-only `groupBy` keeps a mode-less series payload out of the distribution arm.
     let json = r#"{"displayType":"heatmap","sourceId":"s","select":[{"aggFn":"count"}],"groupBy":"ServiceName"}"#;
     assert_unknown_variant_round_trips(json, |c: &ClickStackHeatmapChartConfig| {
         matches!(c, ClickStackHeatmapChartConfig::Unknown(_))
@@ -4603,7 +4317,6 @@ fn clickstack_tile_config_stacked_line_routes_builder_and_raw_sql() {
         )
     ));
 
-    // A raw-SQL body that lost its `configType` is kept out of the builder arm.
     let mut unmarked = raw;
     unmarked.as_object_mut().unwrap().remove("configType");
     assert_unknown_variant_round_trips(
@@ -4674,7 +4387,6 @@ fn clickstack_line_charts_carry_line_interpolation() {
         ClickStackLineBuilderChartConfigLineinterpolation::Unknown("cubic".to_string())
     );
 
-    // Absent or null in a response is `None`, and absent is omitted on output.
     for json in [r#"{}"#, r#"{"lineInterpolation":null}"#] {
         let response: ClickStackLineBuilderChartConfigResponse =
             serde_json::from_str(json).unwrap();
@@ -4781,7 +4493,6 @@ fn clickstack_variable_saved_filter_value_carries_all() {
         assert_eq!(response.all, None);
     }
 
-    // Write-back keeps `all`.
     let response: ClickStackVariableSavedFilterValueResponse =
         serde_json::from_str(r#"{"type":"variable","name":"n","values":[],"all":true}"#).unwrap();
     let request = ClickStackVariableSavedFilterValue::try_from(response).unwrap();
@@ -4800,9 +4511,6 @@ fn clickstack_time_chart_series_accepts_stacked_line() {
     );
 }
 
-/// Spec-shaped payloads for every arm of `ClickStackAlertChartConfig`:
-/// `(kind, builder, raw SQL)`. Each carries fields only its own variant
-/// defines, plus the alert overlay's `name` (and, on builders, `where`).
 fn clickstack_alert_chart_config_payloads()
 -> [(&'static str, serde_json::Value, serde_json::Value); 4] {
     [
@@ -4859,7 +4567,6 @@ fn clickstack_alert_chart_config_payloads()
     ]
 }
 
-/// The `{outer}/{inner}` arm names a request alert chart config landed in.
 fn clickstack_alert_chart_config_arm(config: &ClickStackAlertChartConfig) -> String {
     let inner = match config {
         ClickStackAlertChartConfig::ClickStackAlertLineChartConfig(c) => c.to_string(),
@@ -4871,7 +4578,6 @@ fn clickstack_alert_chart_config_arm(config: &ClickStackAlertChartConfig) -> Str
     format!("{config}/{inner}")
 }
 
-/// The `{outer}/{inner}` arm names a response alert chart config landed in.
 fn clickstack_alert_chart_config_response_arm(
     config: &ClickStackAlertChartConfigResponse,
 ) -> String {
@@ -4910,7 +4616,6 @@ fn clickstack_alert_chart_config_routes_each_display_type_and_config_type_to_its
         }
     }
 
-    // The overlay's fields land on the variant structs themselves.
     let [(_, line_builder, _), _, _, (_, _, number_raw)] = clickstack_alert_chart_config_payloads();
     let config: ClickStackAlertChartConfig = serde_json::from_value(line_builder).unwrap();
     let ClickStackAlertChartConfig::ClickStackAlertLineChartConfig(
@@ -4949,11 +4654,8 @@ fn clickstack_alert_chart_config_routes_each_display_type_and_config_type_to_its
 #[test]
 fn clickstack_alert_chart_config_keeps_payloads_out_of_variants_they_do_not_fit() {
     for (kind, builder, raw) in clickstack_alert_chart_config_payloads() {
-        // A raw-SQL body that lost its `configType` stays out of the builder
-        // arm, request and response alike, and round-trips verbatim.
         let mut unmarked = raw.clone();
         unmarked.as_object_mut().unwrap().remove("configType");
-        // An inner `Unknown` displays as its raw JSON.
         let expected = format!("ClickStackAlert{kind}ChartConfig/{unmarked}");
         let config: ClickStackAlertChartConfig = serde_json::from_value(unmarked.clone()).unwrap();
         assert_eq!(clickstack_alert_chart_config_arm(&config), expected);
@@ -4966,7 +4668,6 @@ fn clickstack_alert_chart_config_keeps_payloads_out_of_variants_they_do_not_fit(
         );
         assert_eq!(serde_json::to_value(&response).unwrap(), unmarked);
 
-        // The request builder keeps the chart config's required fields.
         let mut sourceless = builder.clone();
         sourceless.as_object_mut().unwrap().remove("sourceId");
         let config: ClickStackAlertChartConfig =
@@ -4975,7 +4676,6 @@ fn clickstack_alert_chart_config_keeps_payloads_out_of_variants_they_do_not_fit(
             clickstack_alert_chart_config_arm(&config),
             format!("ClickStackAlert{kind}ChartConfig/{sourceless}")
         );
-        // The request raw-SQL variant does too.
         let mut templateless = raw.clone();
         templateless.as_object_mut().unwrap().remove("sqlTemplate");
         let config: ClickStackAlertChartConfig =
@@ -4984,7 +4684,6 @@ fn clickstack_alert_chart_config_keeps_payloads_out_of_variants_they_do_not_fit(
             clickstack_alert_chart_config_arm(&config),
             format!("ClickStackAlert{kind}ChartConfig/{templateless}")
         );
-        // A response tolerates both, per field.
         let response: ClickStackAlertChartConfigResponse =
             serde_json::from_value(sourceless).unwrap();
         assert_eq!(
@@ -4998,7 +4697,6 @@ fn clickstack_alert_chart_config_keeps_payloads_out_of_variants_they_do_not_fit(
             format!("ClickStackAlert{kind}ChartConfig/ClickStackAlert{kind}RawSqlChartConfig")
         );
 
-        // Display types an alert cannot use, or none at all, are Unknown.
         for display_type in [Some("pie"), Some("table"), Some("bar"), None] {
             let mut other = builder.clone();
             match display_type {
@@ -5022,7 +4720,6 @@ fn clickstack_alert_chart_config_keeps_payloads_out_of_variants_they_do_not_fit(
         }
     }
 
-    // A recognized discriminator whose payload changed shape is kept verbatim.
     let json = r#"{"displayType":"number","configType":"sql","sqlTemplate":5}"#;
     assert_unknown_variant_round_trips(json, |c: &ClickStackAlertChartConfigResponse| {
         matches!(
@@ -5165,8 +4862,6 @@ fn clickstack_alert_requests_send_inline_chart_configs_display_names_and_tags() 
 
 #[test]
 fn clickstack_alert_requests_omit_unset_source_and_channels_but_stay_strict() {
-    // `source`, `channel` and `channels` are no longer required, so an unset
-    // value is omitted from the wire rather than defaulted.
     let create = serde_json::to_value(ClickStackCreateAlertRequest {
         channels: None,
         channel: None,
@@ -5226,7 +4921,6 @@ fn clickstack_alert_requests_omit_unset_source_and_channels_but_stay_strict() {
         }
     }
 
-    // `threshold`, `interval` and `thresholdType` stay required.
     let minimal = serde_json::json!({"threshold": 1.0, "interval": "1m", "thresholdType": "above"});
     let parsed: ClickStackCreateAlertRequest = serde_json::from_value(minimal.clone()).unwrap();
     assert_eq!(serde_json::to_value(&parsed).unwrap(), minimal);
@@ -5260,8 +4954,6 @@ fn clickstack_alert_response_carries_inline_chart_config_display_name_and_tags()
         )
     ));
 
-    // The spec requires displayName and tags on the response, but a response
-    // that drops them or sends `null` still deserializes, to `None`.
     let alert: ClickStackAlertResponse = serde_json::from_str(
         r#"{"id":"alert-1","chartConfig":null,"displayName":null,"tags":null}"#,
     )
@@ -5275,11 +4967,9 @@ fn clickstack_alert_response_carries_inline_chart_config_display_name_and_tags()
     );
 }
 
-/// The three variants of one tile chart config union, as `(variant name, payload)`.
 type ClickStackChartConfigVariants = [(&'static str, serde_json::Value); 3];
 
-/// One tile chart config per union variant: `(union name, variants)`. The
-/// heatmap union has no raw-SQL variant; its series variant takes that slot.
+/// `(kind, [builder, raw_sql_or_series, promql])` per tile chart-config union.
 fn clickstack_tile_chart_config_payloads() -> [(&'static str, ClickStackChartConfigVariants); 8] {
     let range = serde_json::json!([{"expression": "sum(rate(http_requests_total[$__rate_interval]))", "alias": "Requests"}]);
     let reducible =
@@ -5431,7 +5121,6 @@ fn clickstack_tile_chart_config_payloads() -> [(&'static str, ClickStackChartCon
     ]
 }
 
-/// The `{outer}/{inner}` arm names a request tile config landed in.
 fn clickstack_tile_config_arm(config: &ClickStackTileConfig) -> String {
     let inner = match config {
         ClickStackTileConfig::ClickStackLineChartConfig(c) => c.to_string(),
@@ -5447,7 +5136,6 @@ fn clickstack_tile_config_arm(config: &ClickStackTileConfig) -> String {
     format!("{config}/{inner}")
 }
 
-/// The `{outer}/{inner}` arm names a response tile config landed in.
 fn clickstack_tile_config_response_arm(config: &ClickStackTileConfigResponse) -> String {
     let inner = match config {
         ClickStackTileConfigResponse::ClickStackLineChartConfig(c) => c.to_string(),
@@ -5465,9 +5153,6 @@ fn clickstack_tile_config_response_arm(config: &ClickStackTileConfigResponse) ->
 
 #[test]
 fn clickstack_tile_chart_configs_route_every_variant_to_its_own_arm() {
-    // Adding the PromQL arm must leave the builder and raw-SQL (or heatmap
-    // mode) arms where they were, and every arm must round-trip verbatim in
-    // both positions.
     for (kind, variants) in clickstack_tile_chart_config_payloads() {
         for (variant, payload) in variants {
             let expected =
@@ -5488,9 +5173,6 @@ fn clickstack_tile_chart_configs_route_every_variant_to_its_own_arm() {
 #[test]
 fn clickstack_tile_promql_chart_configs_keep_payloads_out_of_variants_they_do_not_fit() {
     for (kind, [_, _, (_, promql)]) in clickstack_tile_chart_config_payloads() {
-        // A PromQL body that lost its `configType` carries the PromQL-only
-        // `expressions`, so it stays out of the total builder (or distribution)
-        // arm, request and response alike, and round-trips verbatim.
         let mut unmarked = promql.clone();
         unmarked.as_object_mut().unwrap().remove("configType");
         let expected = format!("ClickStack{kind}ChartConfig/{unmarked}");
@@ -5502,8 +5184,6 @@ fn clickstack_tile_promql_chart_configs_keep_payloads_out_of_variants_they_do_no
         assert_eq!(clickstack_tile_config_response_arm(&response), expected);
         assert_eq!(serde_json::to_value(&response).unwrap(), unmarked);
 
-        // The request variant keeps the spec's required fields; a response
-        // tolerates their absence, per field.
         let mut expressionless = promql.clone();
         expressionless
             .as_object_mut()
@@ -5521,7 +5201,6 @@ fn clickstack_tile_promql_chart_configs_keep_payloads_out_of_variants_they_do_no
             format!("ClickStack{kind}ChartConfig/ClickStack{kind}PromqlChartConfig")
         );
 
-        // A `configType` this crate does not know is Unknown, not a builder.
         let mut unrecognized = promql.clone();
         unrecognized["configType"] = serde_json::Value::from("logql");
         let config: ClickStackTileConfigResponse =
@@ -5535,8 +5214,8 @@ fn clickstack_tile_promql_chart_configs_keep_payloads_out_of_variants_they_do_no
 
 #[test]
 fn clickstack_heatmap_chart_config_dispatches_promql_before_heatmap_mode() {
-    // The PromQL heatmap shares `distribution` and `series` with the builder
-    // variants, so `configType: "promql"` must win over `heatmapMode`.
+    // PromQL heatmaps also use `distribution`/`series`, so `configType: "promql"`
+    // must win over `heatmapMode`.
     for mode in [
         Some("distribution"),
         Some("series"),
@@ -5567,7 +5246,6 @@ fn clickstack_heatmap_chart_config_dispatches_promql_before_heatmap_mode() {
         );
     }
 
-    // `histogram` is PromQL-only, and no builder heatmap carries `configType`.
     for json in [
         r#"{"displayType":"heatmap","heatmapMode":"histogram","sourceId":"s"}"#,
         r#"{"displayType":"heatmap","configType":"sql","sourceId":"s","select":[{"valueExpression":"d"}]}"#,
@@ -5580,8 +5258,7 @@ fn clickstack_heatmap_chart_config_dispatches_promql_before_heatmap_mode() {
         });
     }
 
-    // A non-string `configType` is read as absent, as `discriminated_union!`
-    // reads it, so the builder dispatch still applies.
+    // Non-string `configType` is treated as absent, so `heatmapMode` dispatch still applies.
     let response: ClickStackHeatmapChartConfigResponse =
         serde_json::from_str(r#"{"configType":7,"heatmapMode":"series"}"#).unwrap();
     assert!(matches!(
@@ -5654,7 +5331,6 @@ fn clickstack_promql_chart_config_fields_land_on_their_typed_fields() {
         Some(ClickStackHeatmapPromqlChartConfigHeatmapscaletype::Log)
     );
 
-    // `lastNotNull` keeps its camel-case wire name; an unknown reducer is kept.
     let reducers: Vec<ClickStackPromqlReducibleExpressionReducer> =
         serde_json::from_str(r#"["lastNotNull","median"]"#).unwrap();
     assert_eq!(
@@ -5673,8 +5349,6 @@ fn clickstack_promql_chart_config_fields_land_on_their_typed_fields() {
 #[test]
 fn clickstack_promql_types_stay_strict_on_the_request_side() {
     for (kind, [_, _, (_, promql)]) in clickstack_tile_chart_config_payloads() {
-        // `sourceId` and every expression's `expression` are required in a
-        // request; a response tolerates their absence, per field.
         let mut sourceless = promql.clone();
         sourceless.as_object_mut().unwrap().remove("sourceId");
         let mut blank_expression = promql.clone();
@@ -5731,7 +5405,6 @@ fn clickstack_promql_responses_treat_dropped_and_null_fields_as_absent() {
         ClickStackTablePromqlChartConfigResponse,
     );
 
-    // A sparse PromQL payload in a response still lands in the PromQL arm.
     let response: ClickStackTileConfigResponse = serde_json::from_str(
         r#"{"displayType":"pie","configType":"promql","expressions":[{"expression":"up","reducer":null}],"limit":null}"#,
     )
@@ -5806,8 +5479,6 @@ fn clickstack_alert_promql_chart_configs_route_to_their_own_arm() {
         );
         assert_eq!(serde_json::to_value(&response).unwrap(), payload);
 
-        // Without `configType` the PromQL-only `expressions` keeps it out of
-        // the builder arm.
         let mut unmarked = payload.clone();
         unmarked.as_object_mut().unwrap().remove("configType");
         let expected = format!("ClickStackAlert{kind}ChartConfig/{unmarked}");
@@ -5822,7 +5493,6 @@ fn clickstack_alert_promql_chart_configs_route_to_their_own_arm() {
         assert_eq!(serde_json::to_value(&response).unwrap(), unmarked);
     }
 
-    // The overlay's fields land on the PromQL variant struct itself.
     let [(_, line), ..] = clickstack_alert_promql_chart_config_payloads();
     let config: ClickStackAlertChartConfig = serde_json::from_value(line).unwrap();
     let ClickStackAlertChartConfig::ClickStackAlertLineChartConfig(
@@ -5846,8 +5516,6 @@ fn clickstack_alert_promql_chart_configs_route_to_their_own_arm() {
     );
 }
 
-/// `new` leaves the deprecated `asRatio` and `series` unset, so the body is the
-/// same with or without `deprecated-fields`.
 #[test]
 fn clickstack_tile_input_new_sends_only_required_fields() {
     let tile = ClickStackTileInput::new("Error Rate".to_string(), 1, 2, 6, 3);
@@ -5895,7 +5563,6 @@ fn clickstack_metric_and_promql_min_auto_granularity_write_back() {
     assert_eq!(request.min_auto_granularity.as_deref(), Some("15 second"));
     assert_eq!(serde_json::to_value(&request).unwrap(), promql);
 
-    // Unset means no minimum and stays off the wire.
     let mut without = request;
     without.min_auto_granularity = None;
     assert!(
@@ -5960,8 +5627,7 @@ fn clickstack_variable_filter_min_selections_is_an_integer_enum() {
     let one: ClickStackVariableFilterMinSelections = serde_json::from_str("1").unwrap();
     assert_eq!(one, ClickStackVariableFilterMinSelections::One);
     assert_eq!(serde_json::to_string(&one).unwrap(), "1");
-    // `0` is valid for the other filter kinds but not listed for these
-    // variables, so it is kept rather than rejected or coerced.
+    // `0` is valid for other filter kinds but unlisted for variable filters, so it stays `Unknown`.
     let zero: ClickStackVariableFilterMinSelections = serde_json::from_str("0").unwrap();
     assert_eq!(zero, ClickStackVariableFilterMinSelections::Unknown(0));
     assert_eq!(serde_json::to_string(&zero).unwrap(), "0");
@@ -6028,7 +5694,6 @@ fn clickstack_adhoc_saved_filter_value_routes_and_round_trips() {
     );
     assert_eq!(serde_json::to_value(&response).unwrap(), payload);
 
-    // A dashboard response carries it alongside the other saved values.
     let dashboard: ClickStackDashboardResponse = serde_json::from_value(serde_json::json!({
         "id": "d-1", "savedFilterValues": [
             {"type": "sql", "condition": "x = 1"},
@@ -6049,8 +5714,7 @@ fn clickstack_adhoc_saved_filter_value_routes_and_round_trips() {
 
 #[test]
 fn clickstack_adhoc_saved_filter_value_without_a_type_stays_unknown() {
-    // Only the `sql` variant may omit `type`. Ad hoc conditions that lost
-    // theirs must not be absorbed by the tolerant `sql` response arm.
+    // Only `sql` may omit `type`; ad-hoc payloads without `type` must not fall into the `sql` arm.
     let json = r#"{"name":"conditions","conditions":[{"key":"k","operator":"=","value":"v"}]}"#;
     assert_unknown_variant_round_trips(json, |v: &ClickStackSavedFilterValue| {
         matches!(v, ClickStackSavedFilterValue::Unknown(_))
@@ -6095,7 +5759,6 @@ fn clickstack_adhoc_saved_filter_value_write_back() {
     let error = ClickStackAdhocSavedFilterValue::try_from(response).unwrap_err();
     assert_eq!(error.fields(), ["conditions", "name"]);
 
-    // A missing field of a nested condition is named at the condition level.
     let response: ClickStackAdhocSavedFilterValueResponse = serde_json::from_str(
         r#"{"type":"adhoc","name":"n","conditions":[{"key":"k","value":"v"}]}"#,
     )
@@ -6114,14 +5777,11 @@ fn clickstack_silence_alert_request_is_strict_and_uses_the_wire_name() {
         serde_json::to_value(&request).unwrap(),
         serde_json::json!({"mutedUntil": "2026-01-01T00:00:00Z"})
     );
-    // The spec example's fractional, `Z`-suffixed form parses.
     let parsed: ClickStackSilenceAlertRequest =
         serde_json::from_str(r#"{"mutedUntil":"2026-01-01T00:00:00.000Z"}"#).unwrap();
     assert_eq!(parsed, request);
 }
 
-/// The text-index and row-key fields `ClickStackLogSource` and
-/// `ClickStackTraceSource` share.
 fn clickstack_source_index_fields() -> serde_json::Value {
     serde_json::json!({
         "mapKeyIndexMaxParts": 40,
@@ -6196,7 +5856,6 @@ fn clickstack_log_and_trace_sources_carry_the_index_fields() {
         clickstack_trace_source_with_index_fields()
     );
 
-    // The source unions dispatch on `kind` and keep the fields both ways.
     for payload in [
         clickstack_log_source_with_index_fields(),
         clickstack_trace_source_with_index_fields(),
@@ -6208,7 +5867,6 @@ fn clickstack_log_and_trace_sources_carry_the_index_fields() {
         assert_eq!(serde_json::to_value(&response).unwrap(), payload);
     }
 
-    // Unset, the fields are omitted from a request.
     let mut minimal = clickstack_log_source_with_index_fields();
     for key in clickstack_source_index_fields().as_object().unwrap().keys() {
         minimal.as_object_mut().unwrap().remove(key);
@@ -6238,7 +5896,6 @@ fn clickstack_source_index_fields_are_nullable_in_responses() {
             && trace.map_key_index_part_selection.is_none()
             && trace.row_key_expression.is_none()
     );
-    // The spec marks them nullable on the request side too.
     let log: ClickStackLogSource = serde_json::from_value(with_fields(
         clickstack_log_source_with_index_fields(),
         &nulls,
@@ -6305,7 +5962,6 @@ fn clickstack_promql_source_backend_round_trips_every_value() {
         assert_eq!(serde_json::to_value(&written_back).unwrap(), payload);
     }
 
-    // Omitted, it stays omitted on the request and absent on the response.
     let mut payload = clickstack_promql_source_with_backend("auto");
     payload.as_object_mut().unwrap().remove("promqlBackend");
     let source: ClickStackPromqlSource = serde_json::from_value(payload.clone()).unwrap();

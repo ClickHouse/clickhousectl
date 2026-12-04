@@ -1,7 +1,5 @@
 #![allow(dead_code)]
 
-//! S3 (object storage) ClickPipe stage: per-test bucket + fixture + IAM role.
-
 use std::time::Duration;
 
 use clickhouse_cloud_api::Client;
@@ -26,8 +24,6 @@ const S3_FIXTURE_BODY: &str = concat!(
 const DEFAULT_CLICKPIPE_READY_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_INGEST_TIMEOUT_SECS: u64 = 300;
 
-/// S3 ClickPipe stage: provision bucket+fixture+role, create pipe with
-/// IAM_ROLE auth, wait for Running, assert seeded rows arrive.
 pub async fn run_s3_stage(sctx: StageCtx<'_>) -> StageOutcome {
     let StageCtx {
         client,
@@ -132,15 +128,13 @@ async fn run_inner(
     aws_cleanup.register_iam_role(role_name.clone());
     eprintln!("  created iam role {role_name}");
 
-    // IAM has eventual consistency: a freshly-created role can take up to
-    // ~10s to be assumable. Sleep so ClickPipes' first connect doesn't trip
-    // on a transient AccessDenied.
+    // IAM roles are eventually consistent (~10s); wait so ClickPipes' first
+    // AssumeRole doesn't hit a transient AccessDenied.
     tokio::time::sleep(Duration::from_secs(10)).await;
 
     log_phase("S3 stage: create ClickPipe");
 
-    // Register the destination table for teardown — when running against a
-    // shared CHC service, the table outlives the pipe and a re-run would
+    // Drop the table on teardown so re-runs against a shared service don't
     // collide on "table exists and is not empty".
     cleanup.register_table(S3_TARGET_TABLE);
 

@@ -590,7 +590,6 @@ fn real_docker_file_and_stdin_apply_sql_and_propagate_errors() {
     };
     let file = project.path().join("seed file.sql");
     std::fs::write(&file, "INSERT INTO qa_files VALUES (1);\n").unwrap();
-    // The INSERT depends on the preceding --query in this same psql session.
     assert_success(&run(
         &[
             "--query",
@@ -630,7 +629,6 @@ fn real_docker_file_and_stdin_apply_sql_and_propagate_errors() {
     );
     assert_success(&rows);
     assert_eq!(String::from_utf8_lossy(&rows.stdout).trim(), "3");
-    // Opting out runs the statements after the failure.
     assert_success(&run(
         &["--queries-file", "-", "--", "-v", "ON_ERROR_STOP=0"],
         Some("THIS IS INVALID SQL;\nINSERT INTO qa_files VALUES (4);\n"),
@@ -687,8 +685,7 @@ fn closed_stdout_keeps_docker_psql_diagnostics_and_exit_status() {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(exit_code), "{output:?}");
-        // This diagnostic follows the stdout frame. It must still be read,
-        // and neither a broken-pipe error nor a wrapper envelope is added.
+        // Stderr frame after stdout must still be drained without adding a broken-pipe or wrapper error.
         assert_eq!(output.stderr, b"psql diagnostic\n");
     }
 }

@@ -1,14 +1,9 @@
-//! The lines that explain a saved project API key (`.clickhouse/credentials.json`)
-//! which cannot work, and how to replace or clear it: the saved key outranks
-//! the OAuth login, so commands keep sending it until it is replaced. Used for
-//! a key whose grant is known to have expired and for a 401 under the key.
+//! Error-message recovery hints when a saved project API key (`.clickhouse/credentials.json`)
+//! fails or expires while shadowing an OAuth login.
 
 use crate::cloud::client::{AuthSource, CloudClient, CloudError, CloudErrorKind};
 
-/// Whether the locally saved OAuth login is usable as saved, by the test
-/// `auth status` uses (`load_tokens` + `is_token_valid`). It does not refresh:
-/// a lapsed access token reads as not valid; see
-/// [`refreshed_oauth_login_valid`].
+/// Checks the saved OAuth tokens without refreshing; see [`refreshed_oauth_login_valid`].
 pub(crate) fn oauth_login_valid() -> bool {
     matches!(
         crate::cloud::auth::load_tokens(),
@@ -16,26 +11,19 @@ pub(crate) fn oauth_login_valid() -> bool {
     )
 }
 
-/// [`oauth_login_valid`] after a quiet refresh attempt. Nothing refreshes the
-/// OAuth login while the saved key outranks it, so a login that only needs a
-/// refresh would otherwise read as not valid. A failed refresh keeps the saved
-/// login and prints nothing; a storage error is ignored, leaving the answer
-/// to the saved file.
+/// Quietly refreshes OAuth tokens before checking validity: normal runs skip
+/// OAuth refresh while a saved key outranks it. Storage/refresh errors are ignored.
 pub(crate) async fn refreshed_oauth_login_valid() -> bool {
     let _ = crate::cloud::auth::ensure_fresh_tokens(true).await;
     oauth_login_valid()
 }
 
-/// The saved credentials file path, as shown on the Key line.
 pub(crate) fn credentials_path_display() -> String {
     crate::cloud::credentials::credentials_path()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| ".clickhouse/credentials.json".to_string())
 }
 
-/// The Key, OAuth login and recovery lines under the first line of the
-/// message. `granted` is the `role X` / `roles X, Y` phrase of the key's
-/// `cloud access request` grant, when it has one.
 pub(crate) fn recovery_lines(path: &str, granted: Option<&str>, oauth_valid: bool) -> Vec<String> {
     let mut key = format!("  Key: {path}");
     if let Some(roles) = granted {
@@ -65,9 +53,6 @@ pub(crate) fn recovery_lines(path: &str, granted: Option<&str>, oauth_valid: boo
     lines
 }
 
-/// The first line for the API's 401 `api_message` under the saved key: the
-/// API's own text (trimmed, without one trailing period; `Unauthorized` when
-/// empty), then what it means for the saved key.
 fn refusal_line(api_message: &str) -> String {
     let trimmed = api_message.trim();
     let message = trimmed.strip_suffix('.').unwrap_or(trimmed);
@@ -86,8 +71,6 @@ fn refusal_line(api_message: &str) -> String {
     format!("{message}. {reason}, and it takes priority over the OAuth login here.")
 }
 
-/// The message for the API's 401 (`api_message`) to a request sent with the
-/// saved key.
 pub(crate) fn unauthorized_message(
     api_message: &str,
     path: &str,
@@ -99,12 +82,8 @@ pub(crate) fn unauthorized_message(
     lines.join("\n")
 }
 
-/// Rewrite any HTTP 401 to a request authenticated with the saved
-/// credentials file into [`unauthorized_message`], keeping the API's text at
-/// the front; only then is the OAuth login refreshed, to say whether it is
-/// valid. Every other error, including a 401 under CLI flags, env vars or
-/// OAuth, is returned unchanged; the kind, exit code and classification are
-/// kept.
+/// Rewrites HTTP 401 errors from a saved credentials file with recovery hints,
+/// refreshing OAuth only in that case and leaving all other errors unchanged.
 pub(crate) async fn explain_unauthorized(client: &CloudClient, error: CloudError) -> CloudError {
     if !is_saved_key_401(client, &error) {
         return error;
@@ -115,15 +94,12 @@ pub(crate) async fn explain_unauthorized(client: &CloudClient, error: CloudError
     rewrite_unauthorized(error, granted.as_deref(), oauth_valid)
 }
 
-/// Whether `error` is an HTTP 401 to a request sent with the saved key.
 fn is_saved_key_401(client: &CloudClient, error: &CloudError) -> bool {
     client.auth_source() == AuthSource::CredentialsFile
         && error.kind == CloudErrorKind::Auth
         && error.failure.and_then(|failure| failure.http_status) == Some(401)
 }
 
-/// [`unauthorized_message`] in place of the message of `error`, a 401 under
-/// the saved key, keeping everything else.
 fn rewrite_unauthorized(error: CloudError, granted: Option<&str>, oauth_valid: bool) -> CloudError {
     let message = unauthorized_message(
         &error.message,
@@ -233,17 +209,13 @@ mod tests {
             CloudError::auth(message)
                 .with_failure(ApiFailure::with_status(FailureKind::Http4xx, status))
         };
-        // A 401 under CLI flags is kept.
         let flags = CloudClient::for_tests("http://localhost:1/v1", None);
         let kept = explain_unauthorized(&flags, refused(401, "Invalid credentials")).await;
         assert_eq!(kept.message, "Invalid credentials");
         let saved = CloudClient::for_tests_saved_key("http://localhost:1/v1");
-        // Other statuses are kept.
         let other = explain_unauthorized(&saved, refused(403, "Invalid credentials")).await;
         assert_eq!(other.message, "Invalid credentials");
-        // Any 401 under the saved key is rewritten, the API's text first,
-        // keeping the kind and classification. (Rewritten without the OAuth
-        // refresh, which would reach the login under this process's HOME.)
+        // Call rewrite_unauthorized directly to avoid touching OAuth tokens in $HOME.
         for api in [
             "UNAUTHORIZED: Key is not active",
             "UNAUTHORIZED: Key is not found",

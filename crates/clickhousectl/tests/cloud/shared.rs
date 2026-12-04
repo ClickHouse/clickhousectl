@@ -6,10 +6,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-/// Human mode names the check that confirms a change applied in the background
-/// (#1241): the `get` command for a CDC scaling change or a Postgres resize,
-/// and `pg_stat_replication` for an HA change, whose `haType` flips at once so
-/// no `get` confirms it. A rename applies at once, so it gets no note.
+/// HA changes flip `haType` immediately so `postgres get` cannot confirm them
+/// (they point to `pg_stat_replication`); renames apply immediately and emit no note.
 #[tokio::test]
 async fn background_changes_name_their_progress_check_in_human_output() {
     let postgres_id = "11111111-2222-3333-4444-555555555555";
@@ -97,7 +95,6 @@ async fn background_changes_name_their_progress_check_in_human_output() {
     }
 }
 
-// #891: exact, scoped selectors resolve before the existing target handler.
 #[tokio::test]
 async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
     const ID: &str = "11111111-2222-3333-4444-555555555555";
@@ -151,8 +148,6 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
             "email",
             "id",
         ),
-        // Destructive commands resolve in their own dispatcher arm, so each
-        // has a run of its own.
         (
             &["org", "role", "delete"],
             "roles",
@@ -320,9 +315,6 @@ async fn selectors_use_exact_scoped_names_and_ids_do_not_require_list_access() {
 
 #[tokio::test]
 async fn selectors_refuse_bad_lists_before_mutation_and_preserve_list_errors() {
-    // Which lists cannot resolve a name is
-    // `shared::exact_resolution_rejects_incomplete_or_ambiguous_collections`;
-    // here a refused list and a failed list each stop the update.
     for (status, body, exit) in [
         (
             200,
@@ -504,8 +496,6 @@ async fn selectors_query_endpoints_read_all_cursor_pages_before_mutating() {
 
 #[tokio::test]
 async fn selectors_clickstack_exhaust_offset_pages_before_mutating() {
-    // Each resource's offset page fetch once; late duplicates are
-    // `clickstack::name_pagination_rejects_duplicates_on_later_pages`.
     for (command, resource) in [
         ("alert", "alerts"),
         ("webhook", "webhooks"),
@@ -604,8 +594,6 @@ async fn selectors_unknown_clickstack_variants_never_mutate() {
 
 #[tokio::test]
 async fn selectors_postgres_sources_keep_new_resource_names_in_the_body() {
-    // Each command resolves `--source-name` once; a positional ID skips the
-    // lookup in `SourceSelector::resolve`.
     let id = "11111111-2222-3333-4444-555555555555";
     for (prefix, endpoint) in [
         (vec!["postgres", "restore"], "restoredService"),
@@ -656,7 +644,6 @@ async fn selectors_postgres_sources_keep_new_resource_names_in_the_body() {
 
 #[tokio::test]
 async fn selectors_ambiguous_organization_name_fails_without_mutation() {
-    // Other incomplete lists: `shared::exact_resolution_rejects_incomplete_or_ambiguous_collections`.
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/organizations"))

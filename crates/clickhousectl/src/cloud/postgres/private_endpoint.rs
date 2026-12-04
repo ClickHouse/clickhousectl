@@ -1,6 +1,3 @@
-//! `cloud postgres private-endpoint`: the AWS private endpoint service of a
-//! Postgres service.
-
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::output::print_human;
 use crate::cloud::shared::resolve_org_id;
@@ -9,7 +6,6 @@ use clickhouse_cloud_api::models::{
     PostgresPrivateEndpointPostRequest, PostgresPrivateEndpointVpcEndpoint,
 };
 
-/// Parse `VPCE_ID[=DESCRIPTION]` for `--add-vpc-endpoint`.
 pub(super) fn parse_vpc_endpoint(
     value: &str,
 ) -> Result<PostgresPrivateEndpointVpcEndpoint, String> {
@@ -26,7 +22,6 @@ pub(super) fn parse_vpc_endpoint(
     })
 }
 
-/// Parse an AWS VPC endpoint ID: `vpce-` and 17 lowercase hex digits.
 fn parse_vpc_endpoint_id(value: &str) -> Result<String, String> {
     let valid = value.strip_prefix("vpce-").is_some_and(|hex| {
         hex.len() == 17
@@ -49,7 +44,6 @@ pub(super) fn build_private_endpoint_create_request(
     }
 }
 
-/// Changes requested by `private-endpoint update`, applied to the current lists.
 pub(super) struct PrivateEndpointUpdate<'a> {
     pub add_vpc_endpoint: &'a [PostgresPrivateEndpointVpcEndpoint],
     pub remove_vpc_endpoint: &'a [String],
@@ -57,21 +51,15 @@ pub(super) struct PrivateEndpointUpdate<'a> {
     pub remove_region: &'a [String],
 }
 
-/// The patch for `private-endpoint update`, plus a warning for each removal
-/// that matched nothing.
 #[derive(Debug)]
 pub(super) struct PrivateEndpointPatch {
     pub request: PostgresPrivateEndpointPatchRequest,
     pub warnings: Vec<String>,
 }
 
-/// Merge the requested changes into `current` and return a patch that sends only
-/// the lists that change, because each list sent replaces the stored one in full.
-///
-/// Removals apply before additions. As with `cloud clickhouse update`, removing an
-/// entry that is not there is idempotent: it adds a warning instead of failing,
-/// so a typo stays visible. Adding an approved VPC endpoint again updates its
-/// description when one is given.
+/// Each list sent in the PATCH replaces the stored list in full, so only lists
+/// targeted by flags are populated. Removals run before additions (so removing
+/// and re-adding replaces a description), and unmatched removals warn instead of failing.
 pub(super) fn build_private_endpoint_update_request(
     current: &PostgresPrivateEndpoint,
     update: &PrivateEndpointUpdate<'_>,
@@ -209,8 +197,7 @@ pub(super) async fn private_endpoint_delete(
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
-    // The delete response has no `result`; print the endpoint read beforehand,
-    // as `cloud postgres delete` does for the service.
+    // The delete endpoint returns no resource; fetch beforehand to print with `--json`.
     let endpoint = client
         .get_postgres_private_endpoint(&org_id, postgres_id)
         .await?;
@@ -309,7 +296,6 @@ mod tests {
         )
         .unwrap()
         .request;
-        // The existing approval and its description are written back.
         assert_eq!(
             request.allowed_vpc_endpoints,
             Some(vec![vpce(VPCE_A, Some("prod")), vpce(VPCE_B, None)])
@@ -350,7 +336,6 @@ mod tests {
         assert_eq!(request.allowed_vpc_endpoints, Some(vec![]));
         assert_eq!(request.supported_regions, Some(vec![]));
 
-        // Removing and re-adding replaces the description with the new one.
         let add = [vpce(VPCE_A, None)];
         let request = build_private_endpoint_update_request(
             &current(),
@@ -414,7 +399,6 @@ mod tests {
             },
         )
         .unwrap();
-        // The unchanged lists are still sent, so the request stays idempotent.
         assert_eq!(
             patch.request.allowed_vpc_endpoints,
             Some(vec![vpce(VPCE_A, Some("prod"))])
@@ -456,7 +440,6 @@ mod tests {
         ));
         assert!(error.message.contains("vpcEndpointId"));
 
-        // Region-only changes never touch the approval list.
         let regions = ["eu-west-1".to_string()];
         assert!(
             build_private_endpoint_update_request(

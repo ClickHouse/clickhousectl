@@ -181,7 +181,6 @@ async fn udf_delete_attach_detach_methods_and_auth() {
 
 #[tokio::test]
 async fn udf_delete_commands_print_human_confirmations() {
-    // One confirmation line naming what was deleted.
     for (args, suffix, expected) in [
         (vec!["delete", "my_udf"], "/my_udf", &["my_udf"][..]),
         (
@@ -217,7 +216,6 @@ async fn udf_delete_commands_print_human_confirmations() {
 
 #[tokio::test]
 async fn udf_empty_lists_have_named_empty_states_and_readable_pagination() {
-    // Each list has its own empty-state line (no table), then the page data.
     let mut empty_states = std::collections::BTreeSet::new();
     for (args, suffix) in [
         (vec!["list"], ""),
@@ -253,8 +251,6 @@ async fn udf_empty_lists_have_named_empty_states_and_readable_pagination() {
 
 #[tokio::test]
 async fn udf_create_and_version_upload_full_definitions_without_auth_leakage() {
-    // The `--file` aliases are `primary_json_file_argument_contract`, and the
-    // per-kind body is the builder's; one run each of create and version create.
     for (create, kind) in [(true, "executable_pool"), (false, "executable")] {
         let server = MockServer::start().await;
         let storage = MockServer::start().await;
@@ -287,7 +283,7 @@ async fn udf_create_and_version_upload_full_definitions_without_auth_leakage() {
             .await;
         let mut expected = definition;
         expected["uploadId"] = serde_json::json!("fresh-upload");
-        // Cloud no longer accepts sandboxVersion: it is dropped, with a warning.
+        // Cloud rejects local-only `sandboxVersion`, so the CLI strips it with a warning.
         expected.as_object_mut().unwrap().remove("sandboxVersion");
         if kind == "executable" {
             expected.as_object_mut().unwrap().remove("poolSize");
@@ -432,8 +428,6 @@ async fn udf_upload_failures_never_create_or_leak_presigned_url() {
     }
 }
 
-// A `udf.json` reused with `version create --file` may keep a functionName
-// that matches NAME (stripped from the body); a different one is a usage error.
 #[tokio::test]
 async fn udf_version_create_file_strips_a_matching_function_name() {
     let server = MockServer::start().await;
@@ -498,7 +492,6 @@ async fn udf_version_create_file_strips_a_matching_function_name() {
 
 #[tokio::test]
 async fn udf_create_api_failures_consume_one_upload_attempt() {
-    // Create and version create share `upload_artifact`; one run covers both.
     let server = MockServer::start().await;
     let storage = MockServer::start().await;
     let project = tempfile::tempdir().unwrap();
@@ -650,8 +643,6 @@ async fn udf_stdin_minimal_definition_and_sparse_human_output() {
     }
 }
 
-// ── UDF directories, native archives and waking (#1030) ─────────────────────
-
 fn udf_dir(parent: &Path, name: &str, runtime: &str) -> std::path::PathBuf {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir).unwrap();
@@ -725,7 +716,6 @@ async fn udf_create_name_packages_the_directory_and_reads_its_udf_json() {
     let server = MockServer::start().await;
     let storage = MockServer::start().await;
     let project = tempfile::tempdir().unwrap();
-    // `--dir` names another parent; `version create` below covers the default.
     let shared = tempfile::tempdir().unwrap();
     udf_dir(&shared.path().join("udfs"), "my_udf", "python3.11");
     mount_udf_upload_session(&server, &storage).await;
@@ -817,8 +807,6 @@ async fn udf_version_create_name_archives_native_layout_and_drops_the_name() {
     );
 }
 
-// The UDF directory failures that render JSON carry the codes `local udf
-// deploy` reports for the same problems, before any request is made.
 #[tokio::test]
 async fn udf_directory_problems_report_local_udf_codes() {
     let server = MockServer::start().await;
@@ -830,8 +818,6 @@ async fn udf_directory_problems_report_local_udf_codes() {
     let no_binary = project_udf(project.path(), "no_binary", "native");
     std::fs::remove_file(no_binary.join("amd64/main")).unwrap();
 
-    // Which problem gets which code is `udf_json_failures_carry_the_local_udf_codes`
-    // and `package_source_dir_rejects_*`; one run per command reaches JSON.
     for (args, code) in [
         (vec!["create", "symlinked"], "udf_source_invalid"),
         (
@@ -852,8 +838,6 @@ async fn udf_directory_problems_report_local_udf_codes() {
         assert_eq!(error["error"]["code"], code, "{args:?}: {error}");
     }
 
-    // The functionName check runs in each handler (version create: its own
-    // test); a mismatch is a usage error before anything is uploaded.
     let renamed = project_udf(project.path(), "renamed", "python3.11");
     std::fs::write(
         renamed.join("udf.json"),
@@ -883,8 +867,6 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
         "canWake": true, "status": 424
     }));
 
-    // Without --wake: the typed reason and the remedy are in the message, and
-    // no wake request is sent.
     let server = MockServer::start().await;
     let project = tempfile::tempdir().unwrap();
     Mock::given(method("PUT"))
@@ -916,8 +898,6 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
-    // With --wake: 424 → PATCH awake → service running → attach accepted.
-    // The command returns the accepted attachment without polling it.
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
         .and(path(
@@ -986,9 +966,6 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
     );
 }
 
-// A stopped or starting service gets its own JSON code, derived from the
-// typed 424 payload, and exit 1; so does a --wake that finds the service
-// stopped while waiting for it.
 #[tokio::test]
 async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() {
     for (body, code) in [
@@ -1076,8 +1053,6 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
     assert_eq!(error["error"]["code"], "service_stopped", "{error}");
 }
 
-// A failed wake PATCH is not fatal while the service is on its way up
-// (here `provisioning`): the CLI waits for `running` and retries the attach.
 #[tokio::test]
 async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
     let server = MockServer::start().await;
@@ -1157,7 +1132,6 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
     );
 }
 
-/// The service `udf deploy` checks before it uploads anything.
 async fn mount_deploy_service(server: &MockServer, service: &str, state: &str) {
     Mock::given(method("GET"))
         .and(path(format!("/v1/organizations/org-1/services/{service}")))
@@ -1177,8 +1151,7 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
         let project = tempfile::tempdir().unwrap();
         let source = project_udf(project.path(), "my_udf", "python3.11");
         if existing {
-            // Cloud no longer accepts sandboxVersion: deploy warns once and
-            // omits it (the publish mocks below match the body exactly).
+            // Inject local-only `sandboxVersion` to verify deploy warns and strips it before publishing.
             let file = source.join("udf.json");
             let mut definition: Value =
                 serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -1194,8 +1167,7 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             }})
         };
 
-        // The first GET decides between create and version create; later
-        // GETs follow the build of the new version.
+        // First GET checks whether the UDF exists; subsequent GETs poll the build.
         let first_get = if existing {
             ResponseTemplate::new(200).set_body_json(udf_body(1, "ready"))
         } else {
@@ -1317,13 +1289,10 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             assert_eq!(result["attachment"]["status"], "deployed");
             assert_eq!(result["attachment"]["version"], 1);
         } else {
-            // One result line naming the UDF, version and service.
             assert_eq!(stdout.lines().count(), 1, "{stdout}");
             for identifier in ["my_udf", "2", "svc-1"] {
                 assert!(stdout.contains(identifier), "{identifier}: {stdout}");
             }
-            // Two waits: the build (carrying `--timeout 30`, not the shipped
-            // default), then the deployment to the service.
             let stderr = String::from_utf8_lossy(&output.stderr);
             let waits: Vec<&str> = stderr
                 .lines()
@@ -1520,8 +1489,6 @@ async fn udf_deploy_failures_after_publish_name_the_built_version() {
     );
 }
 
-/// A fresh `my_udf` that `udf deploy` creates as version 1, its build
-/// reporting `status` on every poll.
 async fn mount_deploy_new_udf(server: &MockServer, status: &str) {
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org-1/udfs/my_udf"))
@@ -1547,9 +1514,8 @@ async fn mount_deploy_new_udf(server: &MockServer, status: &str) {
         .await;
 }
 
-// The service idled during the build and --no-wake kept the attach from
-// waking it: deploy has no --wake to rerun with, and rerunning would build
-// again, so the way out is the attach of the built version, with --wake.
+// Rerunning `deploy` would rebuild and `deploy` has no `--wake`, so when the
+// service idles mid-build under `--no-wake`, recovery is `attach --wake`.
 #[tokio::test]
 async fn udf_deploy_idle_at_attach_resumes_with_a_waking_attach() {
     let server = MockServer::start().await;
@@ -1601,9 +1567,6 @@ async fn udf_deploy_idle_at_attach_resumes_with_a_waking_attach() {
     );
 }
 
-// A build still running when the wait gives up can finish later; the error
-// names the attach that resumes the deploy once it does.
-// A build that reported an error has nothing to resume.
 #[tokio::test]
 async fn udf_deploy_failed_build_offers_no_resume() {
     let server = MockServer::start().await;
@@ -1636,7 +1599,6 @@ async fn udf_deploy_failed_build_offers_no_resume() {
     );
 }
 
-/// Paths `udf deploy` requested, in order.
 async fn deploy_calls(server: &MockServer) -> Vec<String> {
     server
         .received_requests()
@@ -1647,8 +1609,6 @@ async fn deploy_calls(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
-// The service is checked before anything is uploaded: a bad ID must not
-// leave an orphan UDF version behind.
 #[tokio::test]
 async fn udf_deploy_rejects_an_unknown_service_before_publishing() {
     let org = "00000000-0000-4000-8000-000000000001";
@@ -1701,8 +1661,6 @@ async fn udf_deploy_rejects_an_unknown_service_before_publishing() {
     );
 }
 
-// `--no-wake` on an idle service, or a service in a state a wake cannot
-// fix, fails before the upload with the command that unblocks it.
 #[tokio::test]
 async fn udf_deploy_rejects_an_unusable_service_before_publishing() {
     for (state, no_wake, code, command) in [

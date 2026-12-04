@@ -1,4 +1,4 @@
-//! Regression coverage for server start argument parsing (issue #357).
+//! Subprocess coverage for server start argument parsing.
 
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
@@ -114,8 +114,6 @@ fn both_name_forms_keep_following_version_and_passthrough_separate() {
     }
 }
 
-/// One port for both listeners is a usage error found before anything else
-/// in `start` runs: no project state, version lookup or download (#1452).
 #[test]
 fn identical_http_and_tcp_ports_fail_before_any_side_effect() {
     for json in [false, true] {

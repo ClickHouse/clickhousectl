@@ -9,9 +9,6 @@ use crate::cloud::shared::resolve_org_id;
 use clap::Args;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
 
-// Valid wire values for each ClickPipe enum the CLI accepts as a string argument.
-// Kept in sync with the clickhouse-cloud-api library enums; extra variants are
-// rejected by clap at parse time with a `[possible values: …]` hint.
 pub(in crate::cloud::clickpipes) const OBJECT_STORAGE_FORMATS: &[&str] = &[
     "JSONEachRow",
     "JSONAsObject",
@@ -183,9 +180,6 @@ pub struct ObjectStorageCreateArgs {
     pub destination: StreamingDestinationArgs,
 }
 
-/// Check the object-storage storage-type, authentication and credential-flag
-/// rules clap cannot express. No I/O, so it runs before credentials or network
-/// access, and again in the builder.
 pub(in crate::cloud::clickpipes) fn validate_object_storage_source_args(
     args: &ObjectStorageSourceFields,
 ) -> CloudResult<(
@@ -334,11 +328,6 @@ pub(in crate::cloud::clickpipes) fn validate_object_storage_source_args(
     Ok((source_type, authentication))
 }
 
-/// Build a `ClickPipePostObjectStorageSource` from the CLI args, inferring the
-/// authentication mechanism from the credential flags and reading any GCP
-/// service-account file up front so bad invocations fail fast before any
-/// network call. Shared by the `clickpipe create object-storage` and
-/// `clickpipe schema-discover object-storage <SERVICE_ID>` handlers.
 fn build_object_storage_source(
     args: &ObjectStorageSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostObjectStorageSource> {
@@ -399,8 +388,6 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_object_storage(
 ) -> CloudResult<()> {
     use clickhouse_cloud_api::models::{ClickPipePostRequest, ClickPipePostSource};
 
-    // Validate args and build the source before any network call so bad
-    // invocations fail fast.
     let request_args =
         build_create_request_args(&args.request, ClickPipeSourceKind::ObjectStorage)?;
     let parsed_columns = args.destination.parsed_columns()?;
@@ -436,10 +423,6 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_object_storage(
     Ok(())
 }
 
-/// Build the schema-discovery request body for an object-storage source. The
-/// source connection is built by the same helper `clickpipe create
-/// object-storage` uses, so discovery and creation send an identical
-/// `objectStorage` source; every other source key is left absent.
 pub(in crate::cloud::clickpipes) fn build_object_storage_schema_discovery_request(
     args: &ObjectStorageSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipeSchemaDiscoveryRequest> {
@@ -657,9 +640,6 @@ mod tests {
         assert_rejected(&conflict);
     }
 
-    /// `schema-discover object-storage` takes the same source flags as
-    /// `create object-storage`, minus the destination options, and keeps the
-    /// same `--storage-type`/`--compression` defaults (issue #588).
     #[test]
     fn parses_object_storage_schema_discovery_flags() {
         let ClickPipeCommands::SchemaDiscover {
@@ -726,7 +706,6 @@ mod tests {
             Some("/tmp/account.json")
         );
 
-        // Only the source connection is required: no --name/--database/--table.
         let ClickPipeCommands::SchemaDiscover {
             command: ClickPipeSchemaDiscoverCommands::ObjectStorage(args),
             ..
@@ -758,8 +737,6 @@ mod tests {
         assert_eq!(args.path, None);
         assert_eq!(args.service_account_file, None);
 
-        // --skip-initial-load still requires --queue-url and still conflicts
-        // with --start-after, exactly as on `create object-storage`.
         let base = [
             "schema-discover",
             "object-storage",
@@ -799,7 +776,6 @@ mod tests {
         let request = build_object_storage_schema_discovery_request(&args)
             .expect("minimal object-storage discovery request builds");
 
-        // Only the objectStorage source is populated.
         assert!(request.source.kafka.is_none());
         assert!(request.source.kinesis.is_none());
         assert!(request.source.pubsub.is_none());
@@ -899,7 +875,6 @@ mod tests {
         assert_eq!(source.connection_string, None);
         assert_eq!(source.azure_container_name.as_deref(), Some("container"));
         assert_eq!(source.path.as_deref(), Some("path/*.csv"));
-        // The GCP key file is read and base64-encoded, not passed by path.
         assert_eq!(
             source.service_account_key.as_deref(),
             Some("eyJ0eXBlIjoic2VydmljZV9hY2NvdW50In0=")
@@ -911,8 +886,6 @@ mod tests {
         assert_eq!(source.start_after.as_deref(), Some("key-1"));
         assert_eq!(source.skip_first_lines, Some(2));
 
-        // Without --iam-role the access key pair infers IAM_USER, and
-        // --skip-initial-load is carried through.
         let args = parse_object_storage_discovery(&[
             "--source-url",
             "https://bucket.example/data/*.json",
@@ -1000,7 +973,6 @@ mod tests {
             "--service-account-file",
             "/missing/must-not-be-read.json",
         ]);
-        // Rejected before the key file is read, so the error is not an I/O one.
         assert_names(
             &build_object_storage_source(&with_key).unwrap_err().message,
             &["--auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY"],

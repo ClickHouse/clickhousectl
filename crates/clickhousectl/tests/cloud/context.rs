@@ -9,9 +9,6 @@ use crate::support::*;
 const ACME: &str = "11111111-2222-4333-8444-555555555555";
 const OTHER: &str = "66666666-7777-4888-8999-000000000000";
 
-/// Pinning by name writes the project's gitignored pin, later commands use
-/// it with a note on stderr while stdout stays JSON, and clearing it brings
-/// back auto-detection, which fails with two organizations (#1509).
 #[tokio::test]
 async fn a_pinned_org_scopes_later_commands_until_cleared() {
     let mock = MockServer::start().await;
@@ -63,9 +60,6 @@ async fn a_pinned_org_scopes_later_commands_until_cleared() {
     assert_eq!(run(&["clickhouse", "list"]).status.code(), Some(2));
 }
 
-/// From the home directory, discovery selects home's own `.clickhouse/`,
-/// the global one: pinning there is refused before any request and writes
-/// nothing, while showing the pin still works.
 #[tokio::test]
 async fn pinning_from_the_home_directory_is_refused() {
     let mock = MockServer::start().await;

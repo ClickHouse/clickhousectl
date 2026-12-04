@@ -136,7 +136,6 @@ class PackageNpmTest(unittest.TestCase):
             self.assertNotIn("bin", manifest)
             self.assertNotIn("scripts", manifest)
 
-        # Deterministic output: a second run produces byte-identical files.
         out2 = self.root / "npm-packages-2"
         packages2 = mod.build_npm_packages(self.assets, self.tag, out2, root=self.repo)
         for p1, p2 in zip(sorted(packages), sorted(packages2)):
@@ -155,7 +154,6 @@ class PackageNpmTest(unittest.TestCase):
         with self.assertRaises(mod.PackageError):
             mod.build_npm_packages(self.assets, "v9.9.9", self.out, root=self.repo)
 
-        # Mismatched optionalDependencies version
         self._write_repo(
             "1.2.3",
             optional_deps={
@@ -168,7 +166,6 @@ class PackageNpmTest(unittest.TestCase):
         with self.assertRaises(mod.PackageError):
             mod.build_npm_packages(self.assets, self.tag, self.out, root=self.repo)
 
-        # Missing optionalDependencies entry
         self._write_repo(
             "1.2.3",
             optional_deps={
@@ -180,7 +177,6 @@ class PackageNpmTest(unittest.TestCase):
         with self.assertRaises(mod.PackageError):
             mod.build_npm_packages(self.assets, self.tag, self.out, root=self.repo)
 
-        # Postinstall script still present
         self._write_repo("1.2.3", scripts={"postinstall": "node install.js"})
         with self.assertRaises(mod.PackageError):
             mod.build_npm_packages(self.assets, self.tag, self.out, root=self.repo)
@@ -387,8 +383,6 @@ class CheckPublishedNpmTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("npm"), "npm not available")
     def test_accepts_real_npm_pack_tarball(self):
-        # Package a real directory with scripts/package-npm.py, pack with `npm pack`,
-        # and verify _verify_published_tarball accepts npm's exact tarball layout.
         repo = self.root / "repo"
         assets = self.root / "assets"
         out = self.root / "out"
@@ -461,21 +455,18 @@ class CheckPublishedNpmTest(unittest.TestCase):
                     )
 
     def test_rejects_tampered_tarball_binary_or_scripts(self):
-        # Different binary bytes
         fetch = self._make_registry_fixture(tarball=self._make_tarball(binary=b"evil-binary"))
         with self.assertRaises(mod.PackageError):
             mod.check_published_platform_package(
                 self.pkg_name, self.tag, self.staged, commit=self.commit, fetch=fetch
             )
 
-        # Non-executable binary mode
         fetch = self._make_registry_fixture(tarball=self._make_tarball(bin_mode=0o644))
         with self.assertRaises(mod.PackageError):
             mod.check_published_platform_package(
                 self.pkg_name, self.tag, self.staged, commit=self.commit, fetch=fetch
             )
 
-        # Postinstall script in tarball package.json
         fetch = self._make_registry_fixture(
             tarball=self._make_tarball(manifest_overrides={"scripts": {"postinstall": "evil"}})
         )
@@ -484,14 +475,12 @@ class CheckPublishedNpmTest(unittest.TestCase):
                 self.pkg_name, self.tag, self.staged, commit=self.commit, fetch=fetch
             )
 
-        # Scripts in registry version metadata
         fetch = self._make_registry_fixture(version_overrides={"scripts": {"postinstall": "evil"}})
         with self.assertRaises(mod.PackageError):
             mod.check_published_platform_package(
                 self.pkg_name, self.tag, self.staged, commit=self.commit, fetch=fetch
             )
 
-        # Unexpected extra file in tarball
         extra = tarfile.TarInfo("package/extra.js")
         extra.size = 1
         fetch = self._make_registry_fixture(
@@ -502,7 +491,6 @@ class CheckPublishedNpmTest(unittest.TestCase):
                 self.pkg_name, self.tag, self.staged, commit=self.commit, fetch=fetch
             )
 
-        # Symlink in tarball
         link = tarfile.TarInfo("package/link")
         link.type = tarfile.SYMTYPE
         link.linkname = "/etc/passwd"

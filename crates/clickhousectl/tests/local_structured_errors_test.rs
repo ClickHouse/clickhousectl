@@ -29,9 +29,6 @@ fn run(project: &Path, home: &Path, args: &[&str]) -> Output {
         .expect("run clickhousectl")
 }
 
-/// Expected envelopes compare by field. Every `message` and `details` only
-/// has to be a string here (wording is unit-tested beside `LocalErrorOutput`);
-/// callers check the values a message must carry.
 const ANY_MESSAGE: &str = "<message>";
 
 fn without_messages(mut value: Value) -> Value {
@@ -64,7 +61,6 @@ fn expected_error(code: &str, recovery: Option<&str>) -> Value {
     json!({ "error": error })
 }
 
-/// `expected` plus the `details` field that carries the foreign text (#1072).
 fn with_details(mut expected: Value) -> Value {
     expected["error"]["details"] = ANY_MESSAGE.into();
     expected
@@ -94,8 +90,6 @@ fn expected_project_server_error(project: &Path, name: &str) -> Value {
     })
 }
 
-/// Exit 1, nothing on stdout, and stderr is exactly one pretty-printed JSON
-/// error matching `expected`. Returns the actual message.
 fn assert_structured_failure(output: &Output, expected: &Value) -> String {
     assert_eq!(
         output.status.code(),
@@ -144,8 +138,6 @@ fn explicit_json_and_agent_mode_emit_the_same_exact_server_error() {
     assert_structured_failure(&agent, &expected);
 }
 
-/// `CLICKHOUSECTL_AUTO_JSON=0` turns agent-detected JSON off (#915). The
-/// precedence rule itself is unit-tested beside `resolve_json` in `main.rs`.
 #[test]
 fn auto_json_off_keeps_agent_mode_human() {
     let project = tempfile::tempdir().expect("create project");
@@ -203,7 +195,6 @@ fn fresh_home_json_error_defers_telemetry_notice_to_human_mode() {
     let stderr = String::from_utf8(output.stderr).expect("human stderr is UTF-8");
     assert!(stderr.starts_with("Error: "), "{stderr}");
     assert!(stderr.contains("'missing'"), "{stderr}");
-    // The first-run notice follows, naming its opt-outs.
     assert!(
         stderr.contains("`clickhousectl telemetry disable`"),
         "{stderr}"
@@ -239,8 +230,6 @@ fn version_port_and_startup_failures_have_typed_safe_shapes() {
     let project = tempfile::tempdir().expect("create project");
     let home = tempfile::tempdir().expect("create home");
 
-    // A version that is not installed is a local miss, not an unresolvable
-    // download: the code and the hint both stay local.
     let not_installed = run(
         project.path(),
         home.path(),
@@ -278,9 +267,7 @@ fn version_port_and_startup_failures_have_typed_safe_shapes() {
         ),
     );
     assert!(message.contains(&port_arg), "{message}");
-    // Keep the occupied port reserved through its assertion. For the fake
-    // child below, let the CLI choose ports: it never binds a socket, so
-    // handing it bind-then-drop ephemeral ports only introduces a race.
+    // Release the port now; let the CLI pick ports for the fake child to avoid a bind-then-drop race.
     drop(occupied);
     let startup = run(
         project.path(),
@@ -319,9 +306,6 @@ fn io_and_docker_errors_keep_paths_and_secrets_out_of_json() {
     assert_structured_failure(&io_error, &with_details(expected_error("io_error", None)));
     std::fs::remove_file(invalid_servers_dir).unwrap();
 
-    // Docker unavailability is classified and described by clickhousectl
-    // itself, so JSON carries the full human diagnostic — but never the
-    // daemon's own text or the socket path it was pointed at.
     let docker_secret = home.join("docker-secret-token.sock");
     let unavailable = command(&project, &home)
         .env("DOCKER_HOST", format!("unix://{}", docker_secret.display()))
@@ -358,8 +342,6 @@ fn io_and_docker_errors_keep_paths_and_secrets_out_of_json() {
     }
 }
 
-/// Issue #608: the message an agent gets in JSON must not be thinner than the
-/// human `Error: ...` line for a self-composed local failure.
 #[test]
 fn config_failures_carry_their_full_human_detail_in_json() {
     let project = tempfile::tempdir().expect("create project");
@@ -430,8 +412,6 @@ fn human_and_clap_errors_keep_their_existing_formats() {
     );
     assert_eq!(human.status.code(), Some(1));
     assert!(human.stdout.is_empty());
-    // The human form names the scope and every recovery command the JSON
-    // guidance carries.
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(stderr.starts_with("Error: "), "{stderr}");
     let project_path = format!("'{}'", project.path().canonicalize().unwrap().display());
@@ -481,7 +461,6 @@ fn foreground_child_exit_is_not_wrapped_as_a_local_error() {
 
     assert_eq!(output.status.code(), Some(7));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // Only the startup line naming the server; no error rendering of any kind.
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.contains("'default'"), "{stderr}");
     assert!(!stderr.contains("\"error\""), "{stderr}");

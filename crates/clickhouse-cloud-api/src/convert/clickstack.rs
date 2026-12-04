@@ -1483,8 +1483,6 @@ impl TryFrom<ClickStackClickHouseCASLPermissionResponse> for ClickStackClickHous
     }
 }
 
-/// Types fetched MongoDB conditions for a request, or `None` when a value is
-/// neither a string nor a `$regex` object and so has no request shape.
 fn mongodb_casl_conditions(
     conditions: &ClickStackMongoDBCASLPermissionConditionsResponse,
 ) -> Option<ClickStackMongoDBCASLPermissionConditions> {

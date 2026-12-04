@@ -37,9 +37,6 @@ use crate::error::{Error, Result};
 use cli::{CloudArgs, CloudCommands, ServiceCommands};
 use output::{CloudErrorCode, CloudErrorDetail};
 
-/// Explain when a configured environment credential cannot participate in
-/// authentication because a higher-precedence source won. Keep this notice on
-/// stderr so it does not contaminate JSON output.
 fn ignored_env_credentials_notice(
     active: AuthSource,
     env_creds: EnvCredPresence,
@@ -62,7 +59,6 @@ fn ignored_env_credentials_notice(
 }
 
 pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
-    // Local auth subcommands don't need a client; `whoami` takes the normal path.
     let mut command = match args.command {
         CloudCommands::Auth { command } if !command.needs_client() => {
             return auth::run(
@@ -96,19 +92,17 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         command => command,
     };
 
-    // Input files that decide whether the invocation is usable are read before
-    // credentials, so their usage (exit 2) and I/O (exit 1) errors never turn
-    // into an auth failure (#1456).
+    // Read invocation-defining input files before resolving credentials so usage
+    // (exit 2) and I/O (exit 1) errors are not masked by missing auth.
     if let CloudCommands::ClickPipe { command } = &mut command {
         command
             .prepare_create_before_credentials()
             .map_err(cloud_error_to_top_level)?;
     }
 
-    // Explicit key flags select API-key auth (even an incomplete pair must fail
-    // validation without touching OAuth). Otherwise refresh only when no higher
-    // tier wins. Expired OAuth tokens resolve to None, so include that case;
-    // ensure_fresh_tokens is a no-op when no tokens exist or they are still fresh.
+    // Skip OAuth refresh when explicit key flags are given (even an incomplete
+    // pair) or a higher-precedence credential tier wins. Include `None` because
+    // expired OAuth tokens resolve to `None` before refresh.
     if args.api_key.is_none()
         && args.api_secret.is_none()
         && matches!(
@@ -116,8 +110,8 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
             None | Some(AuthSource::OAuthTokens)
         )
     {
-        // A failed refresh keeps the saved login (#1224) and the resolver below
-        // reports it as expired; returned errors are storage failures.
+        // Refresh failures return Ok and leave the expired login for CloudClient::new
+        // to report; Err here indicates a local token-storage failure.
         auth::ensure_fresh_tokens(json)
             .await
             .map_err(cloud_error_to_top_level)?;
@@ -149,15 +143,11 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         print_client_diagnostics(&client);
     }
 
-    // A saved key whose `cloud access request` grant has expired would only
-    // earn a bare 401, and it outranks the OAuth login: stop before the call
-    // and say how to replace or clear it.
     grant::refuse_expired_saved_key(client.auth_source())
         .await
         .map_err(cloud_error_to_top_level)?;
 
-    // OAuth (Bearer) tokens are read-only. Block write commands early
-    // to avoid fail loops where agents repeatedly hit 403 errors.
+    // OAuth bearer tokens are read-only; refuse writes before making API calls.
     if client.is_bearer_auth() && command.is_write_command() {
         return Err(Error::AuthRequired(oauth_write_refused(
             permissions::running_command(),
@@ -165,9 +155,8 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         )));
     }
 
-    // `clickhouse client` ends in an `exec()` of the local client, and its
-    // failures before that are local ones (no installed build, too old), so it
-    // returns the top-level error itself.
+    // `clickhouse client` execs the local binary and returns top-level local
+    // errors directly instead of going through `CloudError`.
     if let CloudCommands::Service {
         command: ServiceCommands::Client(args),
     } = command
@@ -179,21 +168,13 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         Ok(()) => Ok(()),
         Err(error) => {
             let error = client.explain_pinned_org_error(error).await;
-            // A bare `FORBIDDEN` under an API key names no permission: say what
-            // the running command declares and what the saved grant lacks.
             let error = grant::explain_forbidden(&client, error);
-            // A bare 401 under the saved key hides that it outranks the OAuth
-            // login: name the file and how to replace or clear it.
             let error = saved_key::explain_unauthorized(&client, error).await;
             Err(cloud_error_to_top_level(error))
         }
     }
 }
 
-/// The OAuth write block: what the running command (`path`, without the
-/// `cloud ` prefix) declares it needs, where no key was found (`searched`,
-/// from [`credentials::no_key_search_dir`]; `None` names no directory), and
-/// how to get a key that has it.
 fn oauth_write_refused(path: Option<&str>, searched: Option<&str>) -> String {
     let mut message = String::from("Write refused: the OAuth login is read-only.");
     if let Some(path) = path
@@ -222,16 +203,12 @@ fn print_client_diagnostics(client: &CloudClient) {
 
 fn cloud_error_to_top_level(e: CloudError) -> Error {
     match (e.kind, e.details) {
-        // Auth failures own the exit code (4) and have their own remediation
-        // text, so a structured detail never displaces them.
+        // Auth owns exit code 4 and its remediation text; never displaced by details.
         (CloudErrorKind::Auth, _) => Error::AuthRequired(e.message),
-        // Input-dependent validation keeps clap's usage format and exit 2,
-        // even when the invalid value could only be found after parsing.
+        // Post-parse validation still maps to clap usage errors (exit 2).
         (CloudErrorKind::Usage, _) => {
             Error::usage(clap::error::ErrorKind::ValueValidation, e.message)
         }
-        // A structured detail replaces the prose *only* in JSON mode; its
-        // `message` is the same text, so human output is unchanged (#644).
         (CloudErrorKind::Generic, Some(details)) => Error::CloudDetailed(details),
         (CloudErrorKind::Generic, None) => {
             let code = CloudErrorCode::from_failure(
@@ -278,7 +255,6 @@ mod runtime_tests {
             ignored_env_credentials_notice(active, EnvCredPresence { key, secret }).unwrap()
         };
 
-        // Each notice names exactly the variables that are set, and --debug.
         for (key, secret) in [(true, true), (true, false), (false, true)] {
             let text = notice(AuthSource::CredentialsFile, key, secret);
             assert!(text.starts_with("note: "), "{text}");
@@ -286,7 +262,6 @@ mod runtime_tests {
             assert_eq!(text.contains(SECRET), secret, "{text}");
             assert!(text.contains("--debug"), "{text}");
         }
-        // The winning source is named, so the two winners read differently.
         assert_ne!(
             notice(AuthSource::CredentialsFile, true, true),
             notice(AuthSource::CliFlags, true, true)
@@ -328,7 +303,6 @@ mod runtime_tests {
             matches!(&usage, Error::Usage(error) if error.kind() == clap::error::ErrorKind::ValueValidation)
         );
         assert_eq!(usage.exit_code(), 2);
-        // Rendered like clap's own errors, so the next stderr line starts fresh.
         assert!(usage.to_string().ends_with('\n'), "{usage:?}");
 
         let generic = cloud_error_to_top_level(CloudError::new("boom"));
@@ -365,8 +339,6 @@ mod runtime_tests {
         }
     }
 
-    /// A structured detail travels to the top level, where JSON mode emits
-    /// it; human mode keeps rendering the same message (#644).
     #[test]
     fn cloud_error_details_reach_the_top_level_error() {
         let detail = crate::cloud::output::CloudErrorDetail {
@@ -388,13 +360,10 @@ mod runtime_tests {
             }
             other => panic!("expected CloudDetailed, got {other:?}"),
         }
-        // Human output is unchanged, and the exit code is the ordinary 1.
         assert_eq!(error.to_string(), "timed out");
         assert_eq!(error.exit_code(), 1);
     }
 
-    /// An auth failure owns exit code 4 and its own remediation, so a detail
-    /// never displaces it.
     #[test]
     fn auth_errors_are_not_displaced_by_details() {
         let detail = crate::cloud::output::CloudErrorDetail {
@@ -425,7 +394,6 @@ mod runtime_tests {
             lines[1].starts_with("  `cloud clickhouse update` needs: control-plane:service:manage"),
             "{message}"
         );
-        // Conditional needs follow in the help's `(<condition>): <permission>` style.
         assert!(
             lines[1].contains("(Removing IPs/endpoints/tags): control-plane:service:view"),
             "{message}"
@@ -435,19 +403,16 @@ mod runtime_tests {
             "    clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\""
         ));
         assert!(!message.contains("--api-secret"), "{message}");
-        // No declaration (or an unknown command): no `needs:` line.
         for path in [None, Some("no such command")] {
             let message = oauth_write_refused(path, Some("/work/dir"));
             assert!(!message.contains("needs:"), "{message}");
             assert!(message.contains("cloud access request"));
         }
-        // A command that declares no named permission has no `needs:` line.
         assert!(!oauth_write_refused(Some("clickhouse list"), None).contains("needs:"));
     }
 
     #[test]
     fn oauth_write_block_names_the_directory_only_when_no_project_was_found() {
-        // No needs line: the directory line follows the header directly.
         assert_eq!(
             oauth_write_refused(None, Some("this directory")),
             "Write refused: the OAuth login is read-only.\n  \
@@ -457,7 +422,6 @@ mod runtime_tests {
              clickhousectl cloud access roles\n    \
              clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\""
         );
-        // A found or named project: no directory line at all.
         let message = oauth_write_refused(Some("clickhouse update"), None);
         assert!(!message.contains("No API key"), "{message}");
         let lines: Vec<_> = message.lines().collect();

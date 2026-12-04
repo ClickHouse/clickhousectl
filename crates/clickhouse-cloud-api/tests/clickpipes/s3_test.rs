@@ -1,8 +1,3 @@
-//! S3 ClickPipe E2E — own CHC service, single stage.
-//!
-//! For amortised "run everything against one service" use the all-in-one
-//! driver: `cargo test --test clickpipe_e2e_test`.
-
 #[path = "../common/mod.rs"]
 mod common;
 mod driver;

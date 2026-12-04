@@ -24,7 +24,6 @@ fn run(project: &Path, home: &Path, args: &[&str]) -> Output {
     run_with_project_dir(project, home, None, args)
 }
 
-/// [`run`], with `CLICKHOUSECTL_PROJECT_DIR` set to `project_dir` when given.
 fn run_with_project_dir(
     cwd: &Path,
     home: &Path,
@@ -86,13 +85,11 @@ fn json_error(output: &Output) -> Value {
     serde_json::from_slice(&output.stderr).expect("parse structured error")
 }
 
-/// `project_scope` names `project`, found through its `.clickhouse/` marker.
 fn assert_project_scope(value: &Value, project: &Path) {
     assert_eq!(value["kind"], "project_root");
     assert_eq!(value["path"], canonical(project));
 }
 
-/// `project_scope` names `dir`, used because no project was found.
 fn assert_no_project_scope(value: &Value, dir: &Path) {
     assert_eq!(value["kind"], "current_directory");
     assert_eq!(value["path"], canonical(dir));
@@ -156,8 +153,6 @@ fn omitted_commands_explain_absent_project_state() {
     assert!(stderr.contains("`clickhousectl local init`"), "{stderr}");
 }
 
-/// A subdirectory acts on the enclosing project: the same servers, the same
-/// state, and errors that name the project rather than the subdirectory.
 #[test]
 fn a_subdirectory_acts_on_the_enclosing_project() {
     let project = tempfile::tempdir().expect("create project");
@@ -191,8 +186,6 @@ fn a_subdirectory_acts_on_the_enclosing_project() {
     ));
     assert_eq!(child_stop["already_stopped"], true);
 
-    // Inside a project, changing directory is no remedy: guidance lists this
-    // project and the others, and only `stop` offers the global recovery.
     let stop = json_error(&run(
         &child,
         home.path(),
@@ -234,7 +227,6 @@ fn a_subdirectory_acts_on_the_enclosing_project() {
         stderr.contains("`clickhousectl local clickhouse list --global`"),
         "{stderr}"
     );
-    // The global stop recovery belongs to `stop` only.
     assert!(!stderr.contains("stop <name> --global"), "{stderr}");
 
     let removed = json_stdout(&run(
@@ -329,8 +321,6 @@ fn symlinked_cwd_reports_and_uses_the_canonical_project() {
     assert!(!missing.to_string().contains("project-alias"));
 }
 
-/// `~/.clickhouse` holds global state, so it never makes the home directory a
-/// project for the directories beneath it.
 #[test]
 fn the_home_directory_is_never_an_enclosing_project() {
     let home = tempfile::tempdir().expect("create home");
@@ -348,8 +338,6 @@ fn the_home_directory_is_never_an_enclosing_project() {
     assert_eq!(list["guidance"][0]["action"], "return_to_project_root");
     assert!(!app.join(".clickhouse").exists());
 
-    // From the home directory itself its `.clickhouse/` is the current
-    // directory's own, as before.
     let at_home = json_stdout(&run(
         home.path(),
         home.path(),
@@ -381,8 +369,6 @@ impl Drop for ProcessGuard {
     }
 }
 
-/// A server started from a subdirectory belongs to the enclosing project: its
-/// state lands in that project's `.clickhouse/`, and no new one is created.
 #[test]
 fn a_server_started_from_a_subdirectory_joins_the_enclosing_project() {
     const VERSION: &str = "25.12.9.61";
@@ -441,9 +427,6 @@ fn global_list_omits_project_local_scope_and_recovery() {
     assert!(global.get("guidance").is_none());
 }
 
-/// `CLICKHOUSECTL_PROJECT_DIR` replaces discovery (#250): from an unrelated
-/// directory, and from inside another project, commands act on the named root,
-/// `local init` initializes it, and a refused value fails with its own code.
 #[test]
 fn the_project_dir_variable_names_the_project_root() {
     let root = tempfile::tempdir().expect("create root");

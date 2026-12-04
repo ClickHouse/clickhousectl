@@ -1,17 +1,5 @@
-//! Telemetry end-to-end tests (issue #283).
-//!
-//! Each test invokes the real `clickhousectl` binary as a subprocess with
-//! `HOME` pointed at a temp dir (sandboxing `~/.clickhouse/telemetry.json`)
-//! and `CHCTL_TELEMETRY_URL` pointed at a local `wiremock` server, then
-//! asserts on the consent flow (notice/marker/silence) and on the recorded
-//! payload shape — in particular that flag and positional *values* never
-//! appear on the wire, while positional presence does (#480).
-//!
-//! The send happens in a detached child process, so tests that expect an
-//! event poll the mock briefly; tests that expect *no* event give the
-//! (nonexistent) child a moment before asserting zero requests.
-//!
-//!     cargo test -p clickhousectl --test telemetry_test
+//! End-to-end telemetry tests against a local `wiremock` ingest server (`CHCTL_TELEMETRY_URL`).
+//! Events are sent by a detached child process, so assertions poll briefly or wait a grace period.
 
 #![cfg(feature = "telemetry")]
 
@@ -35,11 +23,9 @@ fn clickhousectl_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_clickhousectl"))
 }
 
-/// A sandboxed home directory plus the telemetry ingest mock.
 struct Sandbox {
     home: tempfile::TempDir,
-    /// The default working directory, so project discovery never reaches a
-    /// `.clickhouse/` above the checkout. Callers may override it.
+    /// Isolated cwd so project discovery never reaches a parent `.clickhouse/`.
     cwd: tempfile::TempDir,
     mock: MockServer,
     endpoint_path: String,
@@ -80,9 +66,7 @@ impl Sandbox {
         std::fs::write(&dir, format!(r#"{{"disabled":{disabled}}}"#)).unwrap();
     }
 
-    /// Run the binary sandboxed: `HOME` at the temp dir, telemetry pointed at
-    /// the mock, and inherited settings cleared for determinism (the harness
-    /// itself may run under CI or a coding agent). Preserve executable lookup.
+    /// Clears inherited env (including CI/agent markers) and points telemetry at the mock.
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(clickhousectl_binary());
         cmd.args(args)
@@ -99,9 +83,7 @@ impl Sandbox {
         self.command(args).output().expect("failed to spawn binary")
     }
 
-    /// Run the binary with its stderr attached to a pipe whose read end is
-    /// already closed, so every stderr write in the child fails. A panic on
-    /// such a write would surface as exit code 101.
+    /// Attaches stderr to a broken pipe so writes fail with EPIPE (a panic would exit 101).
     fn run_with_closed_stderr(&self, args: &[&str]) -> Output {
         let (reader, writer) = std::io::pipe().expect("failed to create pipe");
         drop(reader);
@@ -111,8 +93,6 @@ impl Sandbox {
             .expect("failed to spawn binary")
     }
 
-    /// Poll until the mock has seen `n` requests; panics after ~5s. The send
-    /// child is detached, so arrival is asynchronous.
     async fn wait_for_requests(&self, n: usize) -> Vec<Value> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -132,8 +112,6 @@ impl Sandbox {
         }
     }
 
-    /// Assert the mock saw no requests, giving a hypothetical stray child a
-    /// moment to fire first.
     async fn assert_no_requests(&self) {
         assert_no_requests_in(&[self]).await;
     }
@@ -149,13 +127,8 @@ impl Sandbox {
     }
 }
 
-/// How long a hypothetical stray send child is given to fire before a test
-/// concludes it never will. The child is detached, so only waiting can show
-/// it stayed silent.
 const STRAY_EVENT_GRACE: Duration = Duration::from_millis(750);
 
-/// [`Sandbox::assert_no_requests`] for several sandboxes behind one wait, so
-/// a test that runs many commands sleeps once, not once per command.
 async fn assert_no_requests_in(sandboxes: &[&Sandbox]) {
     tokio::time::sleep(STRAY_EVENT_GRACE).await;
     for sandbox in sandboxes {
@@ -176,14 +149,10 @@ fn stdout_of(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Whether stderr carries the first-run notice, recognised by the opt-out
-/// command it names rather than by its wording.
 fn has_first_run_notice(output: &Output) -> bool {
     stderr_of(output).contains("`clickhousectl telemetry disable`")
 }
 
-/// Run independent invocations at once, so a table test costs about one
-/// invocation's latency rather than one per row.
 fn outputs_in_parallel(commands: Vec<Command>) -> Vec<Output> {
     std::thread::scope(|scope| {
         let runs: Vec<_> = commands
@@ -194,8 +163,6 @@ fn outputs_in_parallel(commands: Vec<Command>) -> Vec<Output> {
     })
 }
 
-/// One enabled sandbox per table row, each row's command run in parallel
-/// from `cwd`.
 async fn run_rows(rows: &[&[&str]], cwd: &std::path::Path) -> Vec<(Sandbox, Output)> {
     let mut sandboxes = Vec::new();
     for _ in rows {
@@ -215,8 +182,6 @@ async fn run_rows(rows: &[&[&str]], cwd: &std::path::Path) -> Vec<(Sandbox, Outp
     );
     sandboxes.into_iter().zip(outputs).collect()
 }
-
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn sandbox_ignores_requests_for_another_endpoint_path() {
@@ -252,7 +217,6 @@ async fn first_run_sends_nothing_then_second_run_sends_event() {
     );
     sandbox.assert_no_requests().await;
 
-    // Second run: the notice appears exactly once, ever.
     let output = sandbox.run(&["local", "list"]);
     assert!(output.status.success());
     assert!(!has_first_run_notice(&output));
@@ -274,8 +238,6 @@ async fn enabled_run_sends_payload_with_expected_shape() {
     assert!(event["flags"].as_array().unwrap().is_empty());
     assert!(event["positionals"].as_array().unwrap().is_empty());
     assert_eq!(event["exit_code"], 0);
-    // Whether an agent is detected depends on the harness environment; pin
-    // that the two fields exist and agree (one detection feeds both).
     assert!(event["is_agent"].is_boolean());
     assert_eq!(
         event["is_agent"].as_bool().unwrap(),
@@ -298,11 +260,7 @@ async fn enabled_run_sends_payload_with_expected_shape() {
         "a successful run carries no failure kind: {event}"
     );
 
-    // The send deliberately bypasses http::client_builder() (see
-    // no_agent_correlation_headers_on_the_wire) but keeps the same canonical
-    // User-Agent as every other outbound request. The ingest worker relies on
-    // the `clickhousectl/<version>` prefix to reject non-CLI traffic (an
-    // ` (agent=...)` comment may follow).
+    // Telemetry uses plain `http::client_builder()`, preserving the canonical `clickhousectl/<version>` User-Agent.
     let requests = sandbox.received_requests().await;
     let ua = requests[0]
         .headers
@@ -322,12 +280,8 @@ async fn no_agent_correlation_headers_on_the_wire() {
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
 
-    // Simulate running under Claude Code with a session id and an active
-    // trace: this is exactly the environment in which the shared
-    // http::client_builder() would attach `agent-session-id` and
-    // `traceparent`. Telemetry must not — a stable session identifier on an
-    // anonymous event would be fingerprinting. The agent facts travel in the
-    // payload (`is_agent`/`agent`) instead, by design.
+    // Simulate Claude Code with session/trace env vars (which `http::clickhouse_client_builder()`
+    // would forward as correlation headers); anonymous telemetry must not send those headers.
     let output = sandbox
         .command(&["local", "list"])
         .env_remove("AGENT")
@@ -343,11 +297,9 @@ async fn no_agent_correlation_headers_on_the_wire() {
 
     let payloads = sandbox.wait_for_requests(1).await;
     let event = &payloads[0];
-    // Detection was positive: the payload says so...
     assert_eq!(event["is_agent"], true);
     assert_eq!(event["agent"], "claude-code");
 
-    // ...but no correlation headers accompany it.
     let requests = sandbox.received_requests().await;
     let headers = &requests[0].headers;
     assert!(
@@ -360,7 +312,6 @@ async fn no_agent_correlation_headers_on_the_wire() {
     );
 }
 
-/// The `error.code` of a local `--json` error object on stderr.
 fn json_error_code(output: &Output) -> String {
     let stderr = stderr_of(output);
     let value: Value = serde_json::from_str(stderr.trim())
@@ -371,8 +322,6 @@ fn json_error_code(output: &Output) -> String {
         .to_string()
 }
 
-/// A local failure's event carries the code of its `--json` error object as
-/// `failure_kind`, whichever output mode the command ran in (#1063).
 #[tokio::test]
 async fn local_failure_kind_is_the_json_error_code() {
     let project = tempfile::tempdir().unwrap();
@@ -383,8 +332,6 @@ async fn local_failure_kind_is_the_json_error_code() {
     let rows = [stop_json.as_slice(), stop, remove_json.as_slice(), remove];
     let runs = run_rows(&rows, project.path()).await;
 
-    // Rows come in (`--json`, human) pairs; the `--json` row's error object
-    // names the code both events must carry.
     for (args, pair) in rows.chunks(2).zip(runs.chunks(2)) {
         let expected = json_error_code(&pair[0].1);
         for (argv, (sandbox, output)) in args.iter().zip(pair) {
@@ -401,8 +348,6 @@ async fn local_failure_kind_is_the_json_error_code() {
     }
 }
 
-/// Cloud failures keep the Cloud vocabulary: a local code never lands on a
-/// Cloud event.
 #[tokio::test]
 async fn cloud_failure_carries_no_local_error_code() {
     let sandbox = Sandbox::new().await;
@@ -577,20 +522,8 @@ async fn child_exit_code_reaches_the_telemetry_tail_unchanged() {
     assert_eq!(payloads[0]["outcome"], "error");
 }
 
-// ---------------------------------------------------------------------------
-// `exec()` handoffs (#471). `local client` replaces the process image, so its
-// event is emitted by the pre-exec hook and is *censored*: `exec_attempt`
-// proves the handoff was reached, never that the launch or the native client
-// succeeded. These tests pin both halves of that contract — the deterministic
-// launch failures are ordinary `error` events, the residual race is censored,
-// and either way exactly one event is emitted and the shell keeps the real
-// status.
-// ---------------------------------------------------------------------------
-
 const FAKE_VERSION: &str = "25.12.9.61";
 
-/// Install a fake native client at `~/.clickhouse/versions/<version>/clickhouse`
-/// in the sandboxed home, with the given contents and mode.
 #[cfg(unix)]
 fn install_fake_clickhouse(sandbox: &Sandbox, version: &str, contents: &str, mode: u32) -> PathBuf {
     let binary = sandbox
@@ -607,13 +540,6 @@ fn install_fake_clickhouse(sandbox: &Sandbox, version: &str, contents: &str, mod
     binary
 }
 
-/// `local client` on the direct-connect path (no server metadata needed),
-/// selecting the fake binary by exact version.
-///
-/// The environment is cleared down to `HOME` and the ingest URL — as in
-/// `child_exit_code_reaches_the_telemetry_tail_unchanged` — so agent detection
-/// cannot flip the assertions from human text to the JSON envelope depending on
-/// where the suite runs.
 #[cfg(unix)]
 fn run_local_client(sandbox: &Sandbox, project: &std::path::Path) -> Output {
     sandbox
@@ -635,12 +561,7 @@ fn run_local_client(sandbox: &Sandbox, project: &std::path::Path) -> Output {
         .expect("run clickhousectl")
 }
 
-/// Wait for the event, then give a hypothetical second one time to arrive and
-/// fail if it does: exactly one event per invocation is the contract, and the
-/// handoff hook shares its guard with `main`'s tail. That guard is shared by
-/// every handoff path, so one test waits for a second event: a failed
-/// `exec()`, the one path where both the hook and the tail run. The others
-/// take [`the_event`].
+/// Waits for one event, then verifies no duplicate arrives after `STRAY_EVENT_GRACE`.
 async fn exactly_one_event(sandbox: &Sandbox) -> Value {
     let payloads = sandbox.wait_for_requests(1).await;
     tokio::time::sleep(STRAY_EVENT_GRACE).await;
@@ -657,7 +578,6 @@ async fn exactly_one_event(sandbox: &Sandbox) -> Value {
     payloads.into_iter().next().unwrap()
 }
 
-/// The invocation's event, as soon as it arrives, and the only one so far.
 async fn the_event(sandbox: &Sandbox) -> Value {
     let payloads = sandbox.wait_for_requests(1).await;
     assert_eq!(
@@ -668,7 +588,6 @@ async fn the_event(sandbox: &Sandbox) -> Value {
     payloads.into_iter().next().unwrap()
 }
 
-/// What sits where `local client` expects the native binary.
 #[cfg(unix)]
 enum FakeClient {
     Script(&'static str, u32),
@@ -677,7 +596,6 @@ enum FakeClient {
     Removed,
 }
 
-/// How the shell sees the `local client` process end.
 #[cfg(unix)]
 #[derive(Debug, PartialEq)]
 enum Ended {
@@ -687,11 +605,6 @@ enum Ended {
     Failure,
 }
 
-/// Every `local client` launch path, run in parallel, one sandbox each. A
-/// handoff that was reached is a censored `exec_attempt` with a fixed 0 (it
-/// proves the handoff, never that the native client succeeded), and the shell
-/// keeps the child's own status. A launch the pre-flight refuses is an
-/// ordinary `error` event with the process's exit code.
 #[cfg(unix)]
 #[tokio::test]
 async fn local_client_launches_are_censored_handoffs_or_error_events() {
@@ -710,8 +623,6 @@ async fn local_client_launches_are_censored_handoffs_or_error_events() {
             Ended::Code(23),
             "exec_attempt",
         ),
-        // Killed by a signal: no exit code at all, not a wrapper's
-        // translation of it.
         (
             "signal",
             FakeClient::Script("#!/bin/sh\nkill -TERM $$\n", 0o755),
@@ -788,7 +699,6 @@ async fn local_client_launches_are_censored_handoffs_or_error_events() {
         };
         assert_eq!(actual, *ended, "{label}: {}", stderr_of(output));
         if matches!(ended, Ended::Code(0) | Ended::Code(23)) {
-            // The child inherited stdout: the image really was replaced.
             assert!(
                 stdout_of(output).contains("child ran"),
                 "{label}: {output:?}"
@@ -803,7 +713,6 @@ async fn local_client_launches_are_censored_handoffs_or_error_events() {
         };
         assert_eq!(event["exit_code"], expected_code, "{label}");
     }
-    // The refused non-executable launch says how to repair the install.
     let not_executable = &outputs[4];
     assert!(
         stderr_of(not_executable).contains("clickhousectl local install"),
@@ -818,12 +727,7 @@ async fn the_native_client_keeps_this_process_and_its_stdio() {
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
     let project = tempfile::tempdir().unwrap();
-    // `$$` is the exec'd shell's PID. It equalling the PID the harness spawned
-    // is the whole reason the handoff stays an `exec()` and its telemetry stays
-    // censored: same process means same process group, same session and the
-    // same controlling TTY, so job control, Ctrl-C and window resizes reach the
-    // native client exactly as if the shell had launched it. Reading a line
-    // back off stdin pins that stdin/stdout are inherited, not rewired.
+    // Verifies `exec()` keeps the same PID (preserving process group/TTY) and inherits stdin/stdout.
     install_fake_clickhouse(
         &sandbox,
         FAKE_VERSION,
@@ -879,11 +783,8 @@ async fn launch_failure_after_the_pre_flight_is_censored_never_successful() {
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
     let project = tempfile::tempdir().unwrap();
-    // A regular file with an execute bit — the pre-flight passes — whose
-    // shebang interpreter does not exist, so `execve` fails with the very
-    // ENOENT a binary unlinked between the pre-flight and the launch would
-    // produce. That race is not closable, so this is the deterministic stand-in
-    // for it: the residue lands on the censored outcome, never on `ok`.
+    // Missing shebang interpreter passes pre-flight but fails `execve` with ENOENT,
+    // deterministically exercising the post-preflight unlink race.
     install_fake_clickhouse(
         &sandbox,
         FAKE_VERSION,
@@ -901,8 +802,7 @@ async fn launch_failure_after_the_pre_flight_is_censored_never_successful() {
         "the OS launch failure must still reach the shell: {stderr}"
     );
 
-    // The hook already sent `exec_attempt`, then the error returned to
-    // `main`'s tail: the shared guard is what keeps that to one event.
+    // Pre-exec hook sent `exec_attempt`; shared guard prevents `main`'s tail from sending a second event.
     let event = exactly_one_event(&sandbox).await;
     assert_eq!(event["command"], "local client");
     assert_eq!(event["outcome"], "exec_attempt");
@@ -932,18 +832,12 @@ async fn missing_psql_is_an_error_event_not_a_handoff() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("psql"), "{stderr}");
 
-    // The other `exec()` handoff: a program that cannot be launched is an
-    // error, not a censored attempt.
     let event = the_event(&sandbox).await;
     assert_eq!(event["command"], "local postgres client");
     assert_eq!(event["outcome"], "error");
     assert_eq!(event["exit_code"], 1);
 }
 
-/// Dispatched commands record flag *names* and positional *slots*, never a
-/// value (#480). The bare, positional and `--name` forms of one command stay
-/// distinguishable, and arguments forwarded after `--` are not this CLI's
-/// shape at all. Capture is unit-tested in `telemetry.rs`; this pins the wire.
 #[tokio::test]
 async fn dispatched_events_record_names_and_slots_but_never_values() {
     const HOSTILE: &str = "postgres://user:pa55w0rd@db.internal:5432/prod";
@@ -985,9 +879,7 @@ async fn dispatched_events_record_names_and_slots_but_never_values() {
             1,
             &["SECRET"],
         ),
-        // A server name is validated in clap, so the hostile value goes
-        // through an opaque positional that reaches its handler. `local remove`
-        // rejects path separators in clap, so its value carries none.
+        // `local remove` rejects path separators in clap, so use an opaque value without slashes.
         (
             &["local", "remove", "user:pa55w0rd@db.internal"],
             "local remove",
@@ -1004,8 +896,6 @@ async fn dispatched_events_record_names_and_slots_but_never_values() {
             1,
             &["postgres://", "pa55w0rd", "db.internal"],
         ),
-        // A failed handler records the slot and derives `error` from the
-        // exit code it exited with.
         (
             &["local", "remove", "no-such-version-xyz"],
             "local remove",
@@ -1044,16 +934,10 @@ async fn dispatched_events_record_names_and_slots_but_never_values() {
     }
 }
 
-// -- positional presence (#480) ---------------------------------------------
-
-// -- any invocation counts (#320): bare, help, version, parse errors --------
-
 #[tokio::test]
 async fn first_run_of_help_prints_notice_and_writes_marker() {
     let sandbox = Sandbox::new().await;
 
-    // A user whose first-ever touch is `--help` still starts their consent
-    // clock: notice shown, marker written, nothing sent.
     let output = sandbox.run(&["--help"]);
     assert_eq!(output.status.code(), Some(0));
     assert!(stdout_of(&output).contains("Usage:"));
@@ -1068,8 +952,6 @@ async fn first_run_of_help_prints_notice_and_writes_marker() {
     );
     sandbox.assert_no_requests().await;
 
-    // Second help run: no repeated notice, and (consent granted) an event
-    // with the help outcome and the flag recorded under its long name.
     let output = sandbox.run(&["cloud", "--help"]);
     assert_eq!(output.status.code(), Some(0));
     assert!(!has_first_run_notice(&output));
@@ -1081,11 +963,6 @@ async fn first_run_of_help_prints_notice_and_writes_marker() {
     assert_eq!(event["exit_code"], 0);
 }
 
-/// Every parse failure still reaches the telemetry tail through
-/// `capture_lossy`, keeps clap's exit 2, and keeps the unmatched or invalid
-/// token off the wire. Each outcome's capture rules are unit-tested as the
-/// `lossy_*` tests in `telemetry.rs`; this is the end-to-end path, once per
-/// outcome.
 #[tokio::test]
 async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
     let project = tempfile::tempdir().unwrap();
@@ -1117,7 +994,6 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
             serde_json::json!([]),
             &[],
         ),
-        // Flags after a positional are still captured, by name only.
         (
             &[
                 "cloud",
@@ -1177,8 +1053,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
     let install_home = runs[4].0.home.path();
     assert!(!install_home.join(".clickhouse/versions").exists());
 
-    // Clap's did-you-mean names the *defined* subcommand, so it is safe to
-    // record; the typo'd token stays off the wire.
+    // Clap's did-you-mean suggestion is a defined subcommand name, while the typo stays off the wire.
     let sandbox = &runs[0].0;
     let output = sandbox.run(&["cloud", "servce", "list"]);
     assert_eq!(output.status.code(), Some(2));
@@ -1189,11 +1064,7 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
     assert!(!serde_json::to_string(event).unwrap().contains("servce"));
 }
 
-/// `DO_NOT_TRACK` opts out before anything else: no notice, no marker file,
-/// no event. A set value that is not valid UTF-8 must opt out too; if the
-/// lookup treated it as "unset" the opt-out would fail open (see
-/// `real_env_lookup`, which uses `var_os` + lossy conversion for exactly this
-/// reason).
+/// Non-UTF-8 `DO_NOT_TRACK` values must still opt out (fail closed rather than treating as unset).
 #[tokio::test]
 async fn do_not_track_is_fully_silent() {
     let mut values = vec![std::ffi::OsString::from("1")];
@@ -1243,7 +1114,6 @@ async fn disable_persists_and_silences() {
     assert!(output.status.success());
     assert!(!has_first_run_notice(&output));
 
-    // Status names the file that disabled it.
     let output = sandbox.run(&["telemetry", "status"]);
     assert!(
         stdout_of(&output).contains(&sandbox.state_path().display().to_string()),
@@ -1251,13 +1121,9 @@ async fn disable_persists_and_silences() {
         stdout_of(&output)
     );
 
-    // Neither the disable itself, nor anything after it, sent an event.
     sandbox.assert_no_requests().await;
 }
 
-/// `telemetry status` only reads: whatever the saved preference and output
-/// mode, it writes no marker, prints no first-run notice, touches no update
-/// cache and sends nothing.
 #[tokio::test]
 async fn status_is_read_only_in_every_state_and_output_mode() {
     let mut sandboxes = Vec::new();
@@ -1301,7 +1167,6 @@ async fn status_is_read_only_in_every_state_and_output_mode() {
                     "{label}"
                 );
             } else {
-                // The human line names the saved state, as `preference` does.
                 let stdout = stdout_of(&output);
                 for state in ["enabled", "disabled"] {
                     assert_eq!(
@@ -1385,7 +1250,6 @@ async fn enable_sends_an_event_for_itself() {
         std::fs::read_to_string(sandbox.state_path()).unwrap(),
         r#"{"disabled":false}"#
     );
-    // Without DO_NOT_TRACK there is nothing to warn about.
     assert!(!stderr_of(&output).contains("DO_NOT_TRACK"));
 
     // Consent is evaluated after the command ran, so the enable run itself
@@ -1394,10 +1258,6 @@ async fn enable_sends_an_event_for_itself() {
     assert_eq!(payloads[0]["command"], "telemetry enable");
 }
 
-/// `telemetry enable` under `DO_NOT_TRACK` still records the preference (so
-/// it takes effect once DNT is lifted) but must tell the user that nothing
-/// will actually be sent — otherwise "Telemetry enabled." would be silently
-/// untrue.
 #[tokio::test]
 async fn enable_under_do_not_track_warns_that_telemetry_stays_silent() {
     let sandbox = Sandbox::new().await;
@@ -1410,8 +1270,6 @@ async fn enable_under_do_not_track_warns_that_telemetry_stays_silent() {
     assert!(output.status.success());
     assert_eq!(output.status.code(), Some(0));
 
-    // stdout stays the clean confirmation; the note, naming the variable,
-    // goes to stderr.
     assert_eq!(
         stdout_of(&output).lines().count(),
         1,
@@ -1425,13 +1283,11 @@ async fn enable_under_do_not_track_warns_that_telemetry_stays_silent() {
         "enable under DNT must warn on stderr, got: {stderr}"
     );
 
-    // The preference is still written — writing under DNT is intentional.
     assert_eq!(
         std::fs::read_to_string(sandbox.state_path()).unwrap(),
         r#"{"disabled":false}"#
     );
 
-    // And DNT still wins: the enable run itself sent nothing.
     sandbox.assert_no_requests().await;
 }
 
@@ -1464,8 +1320,6 @@ async fn unwritable_home_fails_open_to_silent() {
     let perms = std::fs::Permissions::from_mode(0o555);
     std::fs::set_permissions(sandbox.home.path(), perms).unwrap();
 
-    // Twice: silent every run, never a repeated notice, never an error, and
-    // the same status as a home that was never configured.
     let fresh = Sandbox::new().await;
     let unconfigured = fresh.run(&["telemetry", "status"]);
     assert!(!fresh.state_path().exists());
@@ -1507,8 +1361,6 @@ async fn parent_never_waits_for_a_slow_endpoint() {
     let elapsed = started.elapsed();
 
     assert!(output.status.success());
-    // The send child is detached; the parent must return well before the
-    // mock's 10s delay (generous bound to absorb slow CI machines).
     assert!(
         elapsed < Duration::from_secs(5),
         "parent waited on the telemetry send: {elapsed:?}"
@@ -1535,9 +1387,6 @@ async fn parent_never_waits_for_a_slow_endpoint() {
     }
 }
 
-/// Check the marker file used by `Sandbox::state_path` matches what the
-/// binary actually writes — guards against the test suite silently diverging
-/// from the real path.
 #[tokio::test]
 async fn marker_lives_in_dot_clickhouse_telemetry_json() {
     let sandbox = Sandbox::new().await;
@@ -1553,8 +1402,6 @@ async fn marker_lives_in_dot_clickhouse_telemetry_json() {
         "{entries:?}"
     );
 }
-
-// -- closed stderr must never turn an exit code into a panic (#320) ----------
 
 #[tokio::test]
 async fn closed_stderr_never_panics_or_bypasses_telemetry() {
@@ -1575,23 +1422,16 @@ async fn closed_stderr_never_panics_or_bypasses_telemetry() {
         .as_secs();
     std::fs::write(&cache, format!("{now}\n999.0.0")).unwrap();
 
-    // `--help`: the update notice write is swallowed, clap's exit code 0 is
-    // preserved, and the telemetry tail still runs.
     let output = sandbox.run_with_closed_stderr(&["--help"]);
     assert_eq!(output.status.code(), Some(0), "help must not panic");
     let payloads = sandbox.wait_for_requests(1).await;
     assert_eq!(payloads[0]["outcome"], "help");
 
-    // A failing command: the `Error: ...` line and the update notice both hit
-    // the closed stderr; the handler's exit code 1 survives (not panic's 101)
-    // and the failure event still goes out.
     let output = sandbox.run_with_closed_stderr(&["local", "remove", "no-such-version-xyz"]);
     assert_eq!(output.status.code(), Some(1), "failure must keep exit 1");
     let payloads = sandbox.wait_for_requests(2).await;
     assert_eq!(payloads[1]["exit_code"], 1);
 
-    // `telemetry enable` under DO_NOT_TRACK: the stderr note about DNT is
-    // swallowed and the command still succeeds.
     let output = {
         let (reader, writer) = std::io::pipe().expect("failed to create pipe");
         drop(reader);
@@ -1611,21 +1451,8 @@ async fn closed_stderr_never_panics_or_bypasses_telemetry() {
     );
 }
 
-// -- query failure classification (#450) -------------------------------------
-//
-// `cloud clickhouse query` is the command whose exit-1 events were opaque, so it
-// is the one whose stages are pinned end-to-end here: each test drives the
-// real binary against a mock control plane and a mock query host, then reads
-// the exact payload the process would have sent.
-//
-// `CHCTL_TELEMETRY_DEBUG=1` prints that payload to stderr instead of handing
-// it to the detached send child, which keeps these tests synchronous — the
-// consent state machine, including the debug branch, is covered above.
-
 const QUERY_SERVICE_ID: &str = "11111111-2222-3333-4444-555555555555";
 
-/// Control plane that answers the service lookup `cloud clickhouse query`
-/// performs before it talks to the query host.
 async fn start_control_plane(service_status: u16) -> MockServer {
     let mock = MockServer::start().await;
     let body = serde_json::json!({
@@ -1658,7 +1485,6 @@ async fn start_query_host(response: ResponseTemplate) -> MockServer {
     mock
 }
 
-/// The OAuth token file that makes the CLI take the bearer query path.
 fn write_oauth_tokens(sandbox: &Sandbox, control_uri: &str) {
     let ch_dir = sandbox.home.path().join(".clickhouse");
     std::fs::create_dir_all(&ch_dir).unwrap();
@@ -1676,8 +1502,6 @@ fn write_oauth_tokens(sandbox: &Sandbox, control_uri: &str) {
     .unwrap();
 }
 
-/// The payload the invocation would have sent, parsed out of the debug line
-/// on stderr.
 fn debug_payload(output: &Output) -> Value {
     let stderr = stderr_of(output);
     stderr
@@ -1687,8 +1511,6 @@ fn debug_payload(output: &Output) -> Value {
         .unwrap_or_else(|| panic!("no telemetry debug payload on stderr:\n{stderr}"))
 }
 
-/// Run `cloud clickhouse query` against the mocks, in a throwaway project
-/// directory, with telemetry enabled in debug mode.
 fn run_query(
     sandbox: &Sandbox,
     project: &std::path::Path,
@@ -1722,8 +1544,6 @@ fn run_query(
     command.output().expect("failed to spawn binary")
 }
 
-/// Everything a query test needs: an enabled telemetry sandbox, a bearer
-/// credential, and an isolated project directory.
 async fn query_sandbox(control: &MockServer) -> (Sandbox, tempfile::TempDir) {
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
@@ -1757,8 +1577,6 @@ async fn a_sql_error_is_classified_without_the_sql_reaching_the_payload() {
     assert_eq!(event["command"], "cloud clickhouse query");
     assert_eq!(event["outcome"], "error");
     assert_eq!(event["exit_code"], 1);
-    // The service ran the request and rejected the statement: that is a
-    // distinct fact from "the request never got there".
     assert_eq!(event["failure_stage"], "query_request");
     assert_eq!(event["failure_kind"], "sql_error");
     assert_eq!(event["http_status"], 400);
@@ -1769,8 +1587,6 @@ async fn a_sql_error_is_classified_without_the_sql_reaching_the_payload() {
         "a classified failure reports a duration bucket: {event}"
     );
 
-    // The SQL, the identifiers in it and the server's own message stay on the
-    // machine — the user still sees them on stderr.
     let raw = serde_json::to_string(&event).unwrap();
     for secret in [
         "SUPER-SECRET-VALUE",
@@ -1783,7 +1599,6 @@ async fn a_sql_error_is_classified_without_the_sql_reaching_the_payload() {
     ] {
         assert!(!raw.contains(secret), "payload leaked {secret}: {raw}");
     }
-    // The server's own code and details reach the user verbatim.
     let stderr = stderr_of(&output);
     assert!(
         stderr.contains("62") && stderr.contains("Syntax error near FROM"),
@@ -1874,8 +1689,7 @@ async fn a_rate_limited_query_is_distinguishable_from_a_stopped_service() {
     assert_eq!(event["failure_kind"], "rate_limited");
     assert_eq!(event["http_status"], 429);
 
-    // A stopped service answers 206 and can never be woken by a query, so it
-    // is its own kind rather than another 4xx.
+    // 206 indicates a stopped service (cannot be woken by a query).
     let control = start_control_plane(200).await;
     let query_host = start_query_host(
         ResponseTemplate::new(206).set_body_string(r#"{"data":"Service is stopped"}"#),
@@ -1916,7 +1730,6 @@ async fn a_service_lookup_failure_names_its_own_stage() {
     assert_eq!(event["failure_stage"], "service_resolution");
     assert_eq!(event["failure_kind"], "http_4xx");
     assert_eq!(event["http_status"], 404);
-    // Nothing was provisioned or attempted against a query host.
     assert!(event.get("provisioning_state").is_none(), "{event}");
 }
 
@@ -1976,8 +1789,6 @@ async fn a_successful_query_carries_no_failure_classification() {
     }
 }
 
-/// The organization the first-use bind tests resolve: `whoami` reports a
-/// UUID, and the bind refuses a key whose organization does not match it.
 const BIND_ORG_ID: &str = "5fae43a3-1043-4000-8000-0000000000f1";
 const CALLER_KEY_UUID: &str = "cccccccc-1043-4000-8000-00000000ca11";
 
@@ -1989,8 +1800,6 @@ fn envelope(result: Value, request_id: &str) -> ResponseTemplate {
     }))
 }
 
-/// A control plane in `org_id` that knows the service and identifies the
-/// caller as an API key of `BIND_ORG_ID`.
 async fn start_bind_control_plane(org_id: &str) -> MockServer {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
@@ -2018,8 +1827,6 @@ async fn start_bind_control_plane(org_id: &str) -> MockServer {
     mock
 }
 
-/// Run `cloud clickhouse query` with API-key auth in `org_id`, in a fresh
-/// project with no stored record, so a rejected key takes the bind path.
 fn run_api_key_query(
     sandbox: &Sandbox,
     control: &MockServer,
@@ -2067,9 +1874,6 @@ fn assert_no_identifiers_leaked(event: &Value) {
 
 #[tokio::test]
 async fn a_failed_caller_identification_names_the_whoami_stage() {
-    // The API-key path: the caller's key is refused by the query host, so the
-    // CLI identifies it to bind it — and the control plane rate-limits the
-    // `whoami`, the burst #450 could not see.
     let control = start_control_plane(200).await;
     Mock::given(method("GET"))
         .and(path("/v1/whoami"))
@@ -2120,8 +1924,6 @@ async fn a_caller_of_another_organization_is_refused_at_the_whoami_stage() {
 
 #[tokio::test]
 async fn a_query_that_fails_after_the_bind_reports_the_bound_caller_key_state() {
-    // The bind succeeded and the re-run query is what fails: the state says
-    // the caller's key was bound during this run, and no key was created.
     let control = start_bind_control_plane(BIND_ORG_ID).await;
     let endpoint_path =
         format!("/v1/organizations/{BIND_ORG_ID}/services/{QUERY_SERVICE_ID}/serviceQueryEndpoint");
@@ -2360,8 +2162,6 @@ async fn closed_stdout_does_not_hide_a_later_response_stream_failure() {
 
 #[tokio::test]
 async fn a_failed_endpoint_read_during_the_bind_names_the_endpoint_get_stage() {
-    // The caller is identified and the endpoint read is what fails, so the
-    // stage is the finer-grained one.
     let control = start_bind_control_plane(BIND_ORG_ID).await;
     Mock::given(method("GET"))
         .and(path(format!(
@@ -2389,9 +2189,6 @@ async fn a_failed_endpoint_read_during_the_bind_names_the_endpoint_get_stage() {
 
 #[tokio::test]
 async fn a_bind_that_waited_on_key_propagation_counts_the_retry() {
-    // The endpoint upsert refuses the caller's key once (#658), the CLI waits
-    // and retries, and the retried upsert fails outright. The payload shows
-    // one retry and the upsert stage, and no key ID or message text.
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -2438,8 +2235,6 @@ async fn a_bind_that_waited_on_key_propagation_counts_the_retry() {
 
 #[tokio::test]
 async fn an_organization_lookup_failure_names_its_own_stage() {
-    // No `--org-id`, so the run starts by resolving the organization; a
-    // failure there is not a query failure.
     let control = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/organizations"))

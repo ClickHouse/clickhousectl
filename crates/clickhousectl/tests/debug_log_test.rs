@@ -1,8 +1,6 @@
-//! The internal `debug-log` invocation log (`src/debug_log.rs`). The default
-//! build must ignore `CLICKHOUSECTL_DEBUG_LOG`; a `--features debug-log` build
-//! appends one JSON line per invocation:
-//!
-//!     cargo test -p clickhousectl --features debug-log --test debug_log_test
+//! Coverage for `--features debug-log` (`src/debug_log.rs`).
+//! Run with: `cargo test -p clickhousectl --features debug-log --test debug_log_test`
+
 use std::path::Path;
 use std::process::Command;
 

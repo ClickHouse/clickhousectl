@@ -1,7 +1,6 @@
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("clickstack source list", &[&op::CLICK_STACK_LIST_SOURCES]),
     Permission::api("clickstack source get", &[&op::CLICK_STACK_GET_SOURCE])
@@ -375,7 +374,6 @@ fn parse_silence_until(value: &str) -> Result<jiff::Timestamp, String> {
     Ok(until)
 }
 
-/// A whole, positive number of minutes, hours or days: `30m`, `2h`, `1d`.
 fn parse_silence_duration(value: &str) -> Result<jiff::SignedDuration, String> {
     let invalid = || {
         format!(
@@ -411,7 +409,6 @@ fn parse_silence_duration(value: &str) -> Result<jiff::SignedDuration, String> {
     Ok(duration)
 }
 
-/// The silence request for `end`, with `--for` counted from `now` in whole seconds.
 fn build_silence_alert_request(
     end: &SilenceEnd,
     now: jiff::Timestamp,
@@ -426,8 +423,7 @@ fn build_silence_alert_request(
     Ok(ClickStackSilenceAlertRequest { muted_until })
 }
 
-/// The API's alert-list limits, checked before credentials so an over-long
-/// filter is a usage error rather than a request the API rejects.
+/// API alert-list filter limits, enforced client-side as usage errors before auth.
 const ALERT_LIST_MAX_TAGS: usize = 50;
 const ALERT_LIST_TAG_MAX_CHARS: usize = 32;
 const ALERT_LIST_SEARCH_MAX_CHARS: usize = 512;
@@ -469,8 +465,7 @@ impl AlertListFilters {
     }
 }
 
-/// Convert a value clap already checked against the enum's `VALUES`. The
-/// library enums keep an `Unknown` catch-all, so deserialization cannot fail.
+/// Convert a clap-validated string into a library filter enum (infallible because enums have an `Unknown` variant).
 fn alert_filter_enum<T: serde::de::DeserializeOwned>(value: &str) -> T {
     serde_json::from_value(Value::String(value.to_owned()))
         .expect("library filter enums accept every string")
@@ -497,8 +492,6 @@ fn parse_alert_search(value: &str) -> Result<String, String> {
 }
 
 impl ClickStackCommands {
-    /// A usage error clap cannot detect, checked after parsing and before
-    /// credentials. Returns the owning subcommand path below `clickstack`.
     pub fn validation_error(&self) -> Option<(&'static [&'static str], String)> {
         match self {
             Self::Alert {
@@ -960,10 +953,8 @@ fn source_name_record(source: ClickStackSourceResponse) -> CloudResult<NamedReco
     })
 }
 
-/// `--name` selects an alert whose UI `displayName` or `name` template equals
-/// the value. A match records the value itself, so an alert matching on both
-/// fields counts once; other alerts keep the display name for the ambiguity
-/// check, and one with neither field still fails resolution.
+/// Match an alert by `displayName` or `name` template; normalize a match to `wanted`
+/// so matching both fields counts once, while preserving nameless alerts to fail uniqueness checks.
 fn alert_name_record(alert: ClickStackAlertResponse, wanted: &str) -> NamedRecord {
     let matched = [alert.display_name.as_deref(), alert.name.as_deref()].contains(&Some(wanted));
     let candidate = if matched {
@@ -1079,7 +1070,6 @@ async fn resolve_clickstack_target(
                         service_id,
                         Some(NAME_LOOKUP_PAGE_SIZE),
                         Some(offset),
-                        // A name lookup searches every alert.
                         &AlertListFilters::default(),
                     )
                     .await?
@@ -1805,7 +1795,6 @@ fn print_dashboard_list(dashboards: &[ClickStackDashboardResponse], json: bool) 
     Ok(())
 }
 
-/// The UI display name, falling back to the notification name template.
 fn alert_display_name(alert: &ClickStackAlertResponse) -> Option<&str> {
     alert.display_name.as_deref().or(alert.name.as_deref())
 }
@@ -1942,8 +1931,6 @@ impl CloudClient {
             .await
     }
 
-    /// One page of alerts. Every page of a paged read must pass the same
-    /// `filters`, so offsets index the same filtered result set.
     async fn click_stack_list_alerts_page(
         &self,
         org_id: &str,
@@ -2733,9 +2720,6 @@ mod tests {
         assert_eq!(records.len(), NAME_LOOKUP_PAGE_SIZE as usize);
     }
 
-    /// `expected` is a space-separated list of the identifiers (field paths,
-    /// offending values, bounds) the message must name, each as a whole token
-    /// so that `1` is not found inside `10`.
     fn digits(message: &str) -> String {
         message.chars().filter(char::is_ascii_digit).collect()
     }
@@ -2745,8 +2729,7 @@ mod tests {
         let mut offsets = Vec::new();
         let error = collect_name_pages("ClickStack alert", |offset| {
             offsets.push(offset);
-            // Every page repeats, so a regression that let repeats through
-            // would page forever; fail it instead.
+            // Guard against infinite pagination on regression.
             assert!(offsets.len() <= 2, "paged past a repeat: {offsets:?}");
             std::future::ready(Ok(full_name_page()))
         })
@@ -2767,8 +2750,6 @@ mod tests {
                 messages.push(error.message);
             }
         }
-        // An oversized page fails on the first fetch, before its IDs could
-        // repeat on a second one.
         let mut fetches = 0;
         let error = collect_name_pages("ClickStack alert", |_| {
             fetches += 1;
@@ -2780,7 +2761,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(fetches, 1);
         assert!(error.message.contains("ClickStack alert"), "{error}");
-        // A repeated, a missing and an oversized page are reported apart.
         messages.push(error.message);
         for (index, message) in messages.iter().enumerate() {
             assert!(!messages[index + 1..].contains(message), "{messages:?}");
@@ -2878,7 +2858,6 @@ mod tests {
         for (wanted, expected) in [
             ("Checkout errors", "by-display"),
             ("Slow {{group}}", "by-template"),
-            // One alert matching on both fields is still a single match.
             ("Same", "both"),
             ("Disk", "untemplated"),
         ] {
@@ -2887,13 +2866,11 @@ mod tests {
                 expected
             );
         }
-        // No match names the kind and the value that matched nothing.
         let error = resolve_alert_name(alerts.clone(), "Errors").unwrap_err();
         assert!(error.message.contains("ClickStack alert"), "{error}");
         assert!(error.message.contains("'Errors'"), "{error}");
         assert_eq!(digits(&error.message), "", "{error}");
 
-        // A displayName on one alert and a name template on another collide.
         let error = resolve_alert_name(
             serde_json::json!([
                 {"id":"first","displayName":"Shared"},
@@ -2905,11 +2882,8 @@ mod tests {
         assert_eq!(digits(&error.message), "2", "{error}");
         assert!(error.message.contains("'Shared'"), "{error}");
 
-        // An alert with neither field cannot prove the value is unique.
         let error =
             resolve_alert_name(serde_json::json!([{"id":"nameless"}]), "Shared").unwrap_err();
-        // Not reported as zero or many matches: neither the value nor a
-        // count, since no uniqueness claim can be made.
         assert!(error.message.contains("ClickStack alert"), "{error}");
         assert!(!error.message.contains("Shared"), "{error}");
         assert_eq!(digits(&error.message), "", "{error}");
@@ -3852,8 +3826,6 @@ mod tests {
         }
     }
 
-    /// Every variant's request serializes back to the document it was read
-    /// from, nested log fields included, so nothing is dropped on the wire.
     #[test]
     fn every_source_variant_round_trips_to_the_wire_unchanged() {
         let bodies = [
@@ -3911,7 +3883,6 @@ mod tests {
                 ClickStackCASLPermission::ClickStackClickHouseCASLPermission(_),
             ]
         ));
-        // The request body is sent exactly as written.
         assert_eq!(serde_json::to_value(&create).unwrap(), maximal);
         let update =
             read_lossless_config::<ClickStackUpdateRoleRequest>(config_file.to_str().unwrap())
@@ -4001,10 +3972,6 @@ mod tests {
             .map(|request| serde_json::to_value(request).unwrap())
     }
 
-    /// Bodies are open-world: a value the library does not know (an enum
-    /// value, a union discriminator, a variant the rest of the body no longer
-    /// fits) is sent as written for the API to judge, while a key the typed
-    /// request would drop is still rejected locally.
     #[test]
     fn bodies_send_unknown_values_as_written_and_reject_dropped_keys() {
         let alert = serde_json::json!({
@@ -4237,15 +4204,12 @@ mod tests {
             now,
         )
         .unwrap();
-        // `--for` counts from the start of the current second.
         assert_eq!(
             request.muted_until,
             "2026-11-23T14:00:00Z".parse::<jiff::Timestamp>().unwrap()
         );
     }
 
-    /// Dashboard filter kinds and source fields added to the API reach the
-    /// wire as written: typed, not dropped and not left as `Unknown`.
     #[test]
     fn newer_dashboard_filters_and_source_fields_round_trip_unchanged() {
         use clickhouse_cloud_api::models::{

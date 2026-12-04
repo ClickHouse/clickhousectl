@@ -39,8 +39,6 @@ fn run(project: &Path, home: &Path, json: bool, client_args: &[&str]) -> Output 
         .expect("run clickhousectl")
 }
 
-/// The structured error a failed managed lookup prints on stderr, with
-/// nothing on stdout.
 fn error_json(output: &Output) -> Value {
     assert_eq!(
         output.status.code(),
@@ -100,8 +98,6 @@ fn start_command(selection: &str) -> &'static str {
     }
 }
 
-/// The guidance commands for each code, in order; `None` is advice without a
-/// command. Changing directory is advised only when no project was found.
 fn expected_commands(code: &str, selection: &str, marked: bool) -> Vec<Option<&'static str>> {
     match code {
         "managed_client_server_not_found" if marked => {
@@ -128,8 +124,6 @@ fn expected_commands(code: &str, selection: &str, marked: bool) -> Vec<Option<&'
     }
 }
 
-/// Assert the managed-mode envelope by its fields: the code, the exact
-/// project scope, the selected server, and the guidance commands.
 fn assert_managed_error(
     error: &Value,
     project: &str,
@@ -165,8 +159,6 @@ fn assert_managed_error(
     assert_eq!(commands, expected_commands(code, selection, marked));
 }
 
-/// Human mode fails the same way and names the scope, the server and every
-/// guidance command the JSON envelope carries.
 fn assert_human_parity(output: &Output, project: &str, json: &Value) {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
@@ -220,8 +212,6 @@ fn empty_project_identifies_default_managed_mode_and_exact_scope() {
     );
 }
 
-/// A subdirectory reaches the enclosing project's server, and its errors name
-/// that project, identically for an agent.
 #[test]
 fn child_of_a_project_reaches_its_server_and_agent_gets_json() {
     use std::os::unix::fs::PermissionsExt;
@@ -272,8 +262,7 @@ fn explicit_wrong_name_preserves_named_selection_without_unsafe_command_interpol
     let server = ServerProcess::spawn(project.path(), "default");
     write_server(project.path(), "default", server.pid(), VERSION);
 
-    // The named start command keeps its `<name>` placeholder rather than
-    // interpolating the unquoted name.
+    // Keeps the `<name>` placeholder rather than interpolating an unquoted name.
     assert_human_and_json(
         project.path(),
         home.path(),
@@ -362,7 +351,6 @@ fn corrupt_metadata_keeps_managed_scope_and_redacts_source_from_json() {
             None,
         ),
     );
-    // The serde source reaches the human error only.
     let source = serde_json::from_str::<Value>("{").unwrap_err().to_string();
     let json_output = run(project.path(), home.path(), true, &[]);
     assert!(!String::from_utf8_lossy(&json_output.stderr).contains(&source));

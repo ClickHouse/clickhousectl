@@ -1,15 +1,8 @@
 //! ClickPipe create smoke tests.
 //!
-//! For each source variant we build a request the way the CLI would build it
-//! when invoked with reasonable flags, and assert the create call doesn't get a
-//! request-shape 400 from the live API. Credentials are fake-but-syntactically
-//! valid — the pipe will fail to actually run, but the create endpoint should
-//! still accept the request shape.
-//!
-//! These tests share a single pre-provisioned ClickHouse Cloud service so they
-//! don't pay the multi-minute service-create cost per test. The service ID is
-//! read from `CLICKHOUSE_CLOUD_TEST_CLICKPIPE_SERVICE_ID`. Provision it once
-//! in the CI workflow (or locally) before running the suite.
+//! Submits each source variant with fake-but-syntactically-valid credentials
+//! against a shared pre-provisioned service (`CLICKHOUSE_CLOUD_TEST_CLICKPIPE_SERVICE_ID`)
+//! and asserts the API accepts the request shape (no schema-validation 400).
 
 #[path = "../common/mod.rs"]
 mod common;
@@ -63,11 +56,8 @@ impl SmokeCtx {
     }
 }
 
-/// Phrases the live API uses for runtime/connectivity validation that happens
-/// *after* the request shape is accepted. A 400 carrying any of these means
-/// the JSON body was structurally valid and the API got far enough to try the
-/// source — exactly what these smoke tests want to confirm. Anything else in a
-/// 400 likely points to actual shape mangling.
+/// Substrings indicating a 400 failed during source connectivity/auth validation
+/// *after* the request JSON shape was accepted.
 const RUNTIME_ERROR_PHRASES: &[&str] = &[
     "does not exist",
     "no such host",
@@ -89,11 +79,6 @@ fn is_runtime_error(message: &str) -> bool {
         .any(|phrase| message.contains(phrase))
 }
 
-/// Send a create request and assert the response isn't a request-shape 400.
-/// A successful create gets registered for cleanup; a 400 carrying a known
-/// runtime/connectivity phrase counts as a pass (shape was accepted, source
-/// just isn't reachable with the fake credentials we sent). Anything else
-/// fails the test.
 async fn assert_create_shape_accepted(
     ctx: &SmokeCtx,
     request: ClickPipePostRequest,
@@ -191,8 +176,6 @@ fn managed_destination(table: &str) -> ClickPipeMutateDestination {
         roles: None,
     }
 }
-
-// ── Tests ───────────────────────────────────────────────────────────────
 
 #[tokio::test]
 #[ignore = "requires live ClickHouse Cloud credentials and a pre-provisioned service"]
@@ -388,7 +371,6 @@ async fn cloud_clickpipe_create_s3_iam_role_smoke() -> TestResult<()> {
 #[ignore = "requires live ClickHouse Cloud credentials and a pre-provisioned service"]
 async fn cloud_clickpipe_create_bigquery_snapshot_smoke() -> TestResult<()> {
     let ctx = SmokeCtx::from_env()?;
-    // Fake but syntactically valid service account JSON, base64 encoded.
     let fake_sa = serde_json::json!({
         "type": "service_account",
         "project_id": "smoke-fake-project",

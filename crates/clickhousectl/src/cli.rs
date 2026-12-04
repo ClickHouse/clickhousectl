@@ -200,12 +200,9 @@ pub enum TelemetryCommands {
     /// Show whether telemetry is enabled and why
     Status,
     /// (internal) Fire one telemetry POST from CHCTL_TELEMETRY_PAYLOAD and exit
-    //
-    // Stable cross-version interface — never remove or rename. After a
-    // self-update the parent (old version) spawns the freshly installed
-    // binary (new version) as `telemetry send` with the payload in
-    // CHCTL_TELEMETRY_PAYLOAD, so this subcommand and that env var must keep
-    // working across releases.
+    // Stable cross-version interface: after `update`, the old parent spawns the
+    // newly installed binary as `telemetry send` with `CHCTL_TELEMETRY_PAYLOAD`,
+    // so keep this subcommand name and env var compatible across releases.
     #[command(hide = true)]
     Send,
 }
@@ -590,7 +587,6 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    // Read only option identities from rendered option rows, never their descriptions.
     fn rendered_options(command: &clap::Command, long: bool) -> Vec<String> {
         let mut command = command.clone();
         let help = if long {
@@ -648,8 +644,7 @@ mod tests {
         ];
         let mut tree = Cli::command();
         tree.build();
-        // Exercise release visibility in debug tests too. A release test run also
-        // checks the actual cfg-controlled URL declaration below.
+        // Also exercise release visibility (`--url` hidden) during debug test runs.
         for tree in [tree.clone(), with_hidden_url(tree)] {
             visit_commands(&tree, "clickhousectl", &mut |command, path| {
                 if command.is_hide_set() {
@@ -694,7 +689,6 @@ mod tests {
                         ),
                         "{path}, long={long}: expected final block {expected:?}, got {actual:?}"
                     );
-                    // Hidden compatibility aliases must never become option rows.
                     for arg in command.get_arguments().filter(|arg| arg.is_hide_set()) {
                         if let Some(flag) = arg.get_long() {
                             assert!(!actual.iter().any(|item| item == flag), "{path}: --{flag}");
@@ -791,8 +785,6 @@ mod tests {
                 );
             }
         }
-        // Every client lists the same options in the same order, in short and long help,
-        // and the common ones keep the order the help standard sets (NAME is checked above).
         let common = ["host", "port", "version", "query", "queries-file"];
         let listed: Vec<&str> = orders[0]
             .iter()
@@ -1063,7 +1055,6 @@ mod tests {
         assert_eq!(args.message, ["one", "two"]);
         assert!(args.json);
 
-        // From the first message word on, flag-looking words are message text.
         for (argv, message) in [
             (
                 &["clickhousectl", "feedback", "a", "--json", "b"][..],

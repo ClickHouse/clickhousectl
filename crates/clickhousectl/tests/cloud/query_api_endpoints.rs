@@ -1,4 +1,4 @@
-//! `cloud query-endpoint` (src/cloud/query_api_endpoints.rs).
+//! `cloud clickhouse query-endpoint` and `cloud query-api-endpoint` (src/cloud/services/endpoints.rs, src/cloud/query_api_endpoints.rs).
 
 use std::io::Write as _;
 use std::path::Path;
@@ -9,8 +9,6 @@ use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
-
-// ── Organization-scoped error context (issue #334) ─────────────────────────
 
 const MANUAL_QUERY_ENDPOINT_PATH: &str =
     "/v1/organizations/org-1/services/svc-1/serviceQueryEndpoint";
@@ -52,8 +50,6 @@ fn manual_query_endpoint_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
 
 #[tokio::test]
 async fn query_endpoint_create_sends_typed_roles_and_explicit_first_origins() {
-    // How explicit origins are carried is the builder's rule; one value is
-    // enough to show the 404-then-create path and its permissions.
     let origins = "https://app.example.com";
     let mock = manual_query_endpoint_mock(ResponseTemplate::new(404)).await;
     let help = permission_help(&mock, &["clickhouse", "query-endpoint", "create"], "--help");
@@ -126,9 +122,6 @@ async fn query_endpoint_create_preserves_existing_keys_and_default_origins() {
     );
 }
 
-/// The read-modify-write keeps existing keys unless the flag says otherwise;
-/// this is the only run where `--replace-open-api-keys` reaches the handler
-/// with an existing endpoint.
 #[tokio::test]
 async fn query_endpoint_create_key_replacement_is_explicit() {
     let mock = manual_query_endpoint_mock(manual_query_endpoint_response(serde_json::json!({
@@ -202,8 +195,6 @@ async fn query_endpoint_create_refuses_failed_or_incomplete_get_without_writing(
         assert_eq!(requests[0].method, wiremock::http::Method::GET);
     }
 }
-
-// Query API endpoint management (#766).
 
 const QUERY_API_ENDPOINTS_PATH: &str = "/v1/organizations/org-1/services/svc-1/query-api-endpoints";
 const QUERY_API_ENDPOINT_ID: &str = "11111111-2222-3333-8444-555555555555";
@@ -298,8 +289,6 @@ fn query_api_endpoint_envelope(status: u16, result: Value) -> ResponseTemplate {
 
 #[tokio::test]
 async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies() {
-    // The --config-file alias is clap's; see `primary_json_file_argument_contract`
-    // in `cloud::query_api_endpoints`.
     query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_with_file_flag("--file")
         .await;
 }
@@ -669,7 +658,6 @@ async fn query_api_endpoint_human_reads_tolerate_sparse_fields_and_show_next_cur
         &["list", "svc-1", "--org-id", "org-1"],
         None,
     );
-    // No table: one empty-list line, then the cursor.
     assert_success(&empty);
     let stdout = String::from_utf8_lossy(&empty.stdout);
     let lines: Vec<&str> = stdout.lines().collect();

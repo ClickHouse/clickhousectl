@@ -139,7 +139,7 @@ pub const BETA_OPERATIONS: &[&str] = &[
 
 /// Returns `true` if `name` matches a client method backed by a Beta endpoint.
 ///
-/// `name` is the snake-case method name (e.g. `"postgres_service_get_list"`).
+/// `name` is the snake-case method name (e.g. `"postgres_service_create"`).
 pub fn is_beta_operation(name: &str) -> bool {
     BETA_OPERATIONS.binary_search(&name).is_ok()
 }
@@ -156,8 +156,8 @@ pub fn is_beta_operation(name: &str) -> bool {
 /// - On response structs, referencing it is a compile error and it never
 ///   appears in serialized output; deserializing a payload that still contains
 ///   it just ignores the extra key.
-/// - On request structs, callers cannot set it and `skip_serializing_if` keeps
-///   it off the wire entirely.
+/// - On request structs, callers cannot set it and it is never serialized onto
+///   the wire.
 ///
 /// The list is kept sorted so [`is_deprecated_field`] can use `binary_search`
 /// and snapshot diffs stay readable.

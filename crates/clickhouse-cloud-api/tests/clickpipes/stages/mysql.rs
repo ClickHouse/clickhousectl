@@ -1,9 +1,6 @@
 #![allow(dead_code)]
 
-//! MySQL ClickPipe stage: per-test EC2 + Basic auth + CDC (snapshot + binlog
-//! replication). Closest in shape to the Kafka stages — an EC2 in the test
-//! AWS account hosts MySQL 8.0, with TLS terminated against a self-signed cert
-//! whose SAN matches the pre-allocated EIP that ClickPipes connects to.
+//! MySQL ClickPipe stage: EC2 MySQL 8.0 with self-signed TLS (SAN = EIP), Basic auth, CDC & snapshot.
 
 use std::time::Duration;
 
@@ -26,15 +23,11 @@ const MYSQL_BOOT_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_MYSQL_CLICKPIPE_READY_TIMEOUT_SECS: u64 = 900;
 const DEFAULT_MYSQL_INGEST_TIMEOUT_SECS: u64 = 600;
 
-/// One MySQL ClickPipe variant — same Basic-auth/TLS shape, different
-/// replication semantics. All three reuse the same MySQL EC2 since the
-/// server config (binlog ROW + GTID on) supports any of them.
+/// Replication variants sharing one MySQL EC2 (configured with ROW binlog + GTID).
 struct MysqlVariant {
-    /// Tag for logs + the destination table name suffix.
     label: &'static str,
     target_table: &'static str,
     replication_mode: ClickPipeMySQLPipeSettingsReplicationmode,
-    /// `None` when `replication_mode == Snapshot` (mechanism is unused).
     replication_mechanism: Option<ClickPipeMySQLPipeSettingsReplicationmechanism>,
 }
 
@@ -59,8 +52,6 @@ const MYSQL_VARIANTS: &[MysqlVariant] = &[
     },
 ];
 
-/// Pre-allocate the EIP, generate the server cert with the EIP as SAN, launch
-/// the EC2 with `user_data`, associate the EIP, and return `(public_ip, certs)`.
 async fn launch_mysql(
     ec2: &aws_sdk_ec2::Client,
     ctx: &TestContext,
@@ -73,8 +64,6 @@ async fn launch_mysql(
     aws_cleanup.register_ec2_elastic_ip(allocation_id.clone());
     eprintln!("  allocated eip {eip_address}");
 
-    // The cert generator is generic — the "client_cn" arg is unused by MySQL
-    // (we authenticate with username + password), so pass a placeholder.
     let certs = generate_redpanda_certs(&eip_address, "mysql-unused")?;
 
     log_phase("MySQL stage: launch MySQL EC2");
@@ -113,8 +102,6 @@ async fn launch_mysql(
     Ok((eip_address, certs))
 }
 
-/// MySQL Basic auth ClickPipe stage. Snapshot + CDC against the seeded
-/// `users` table.
 pub async fn run_mysql_stage(sctx: StageCtx<'_>) -> StageOutcome {
     let StageCtx {
         client,
@@ -153,8 +140,6 @@ async fn run_inner(
         DEFAULT_MYSQL_INGEST_TIMEOUT_SECS,
     )?;
 
-    // MySQL database names accept `_` so we use a raw sanitized run_id; the
-    // sanitize step also defends if run_id ever picks up non-DB-safe chars.
     let db_name = format!("e2e_{}", ctx.run_id.replace('-', "_"));
     let clickpipe_user = format!("clickpipe_{}", ctx.run_id.replace('-', "_"));
     let clickpipe_pass = random_token(32);
@@ -174,18 +159,10 @@ async fn run_inner(
 
     log_phase("MySQL stage: wait for MySQL to be reachable");
     wait_for_tcp_port(&host_ip, 3306, Duration::from_secs(MYSQL_BOOT_TIMEOUT_SECS)).await?;
-    // The TCP port opens before `mysqld` finishes processing the bootstrap
-    // SQL (user creation, GRANTs). Give it a buffer.
+    // Port 3306 opens before user_data finishes creating the DB, user, and GRANTs.
     tokio::time::sleep(Duration::from_secs(45)).await;
 
-    // Build + run one pipe per replication variant, all against the same
-    // MySQL server. Each variant lands data in its own target table so the
-    // verifications don't collide.
-
-    // Register ALL variant tables up-front so partial failures (e.g. variant
-    // 2 fails) still leave every table queued for cleanup. Otherwise a
-    // leftover table from variant N+1 of a prior run blocks the next test
-    // run indefinitely.
+    // Register all variant tables up-front so partial failures still drop them on teardown.
     for variant in MYSQL_VARIANTS {
         cleanup.register_table(variant.target_table);
     }
@@ -246,8 +223,7 @@ fn build_pipe_request(
 ) -> ClickPipePostRequest {
     ClickPipePostRequest {
         name: format!("mysql-{}-{}", variant.label, ctx.run_id),
-        // MySQL is a "database pipe" — only `database` is valid at the top
-        // level. The per-mapping `targetTable` carries the destination table.
+        // Database pipes only accept `database` at the top level; per-mapping `targetTable` sets the table.
         destination: ClickPipeMutateDestination {
             database: "default".to_string(),
             columns: None,

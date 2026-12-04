@@ -18,7 +18,6 @@ use clickhouse_cloud_api::models::{
 };
 
 impl CloudClient {
-    /// Every organization available to the caller, read across all pages.
     pub async fn list_organizations(
         &self,
     ) -> crate::cloud::client::Result<Vec<clickhouse_cloud_api::models::Organization>> {
@@ -36,8 +35,6 @@ impl CloudClient {
         org_id: &str,
     ) -> crate::cloud::client::Result<clickhouse_cloud_api::models::Organization> {
         let response = self.api().organization_get(org_id).await.map_err(|error| {
-            // A read by identifier: a 400 over a well-formed UUID is a
-            // missing organization, not a bad request (#666).
             self.convert_error_for_lookup(error, ResourceLookup::organization(org_id))
         })?;
         Self::unwrap_response(response)
@@ -433,7 +430,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Read every page of the organization's roles, for listing and name lookup.
     pub async fn list_organization_roles(
         &self,
         org_id: &str,
@@ -711,8 +707,6 @@ impl CloudClient {
                 .id
                 .map(|id| id.to_string())
                 .ok_or_else(|| CloudError::new("Organization response is missing its id")),
-            // The caller left out a required selector: a usage error that
-            // names every candidate, since they are already fetched.
             _ => Err(CloudError::usage(multiple_organizations_message(
                 &organizations,
             ))),

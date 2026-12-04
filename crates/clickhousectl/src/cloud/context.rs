@@ -1,9 +1,5 @@
-//! The project's pinned Cloud context, set by `cloud use` (#1509).
-//!
-//! `context.json` sits beside `credentials.json` in the project's
-//! `.clickhouse/`, whose `.gitignore` keeps it out of version control, so a
-//! pin belongs to one checkout, like git's `HEAD`. It is bound to the API it
-//! was set against: a client resolved to another API ignores it.
+//! Project-local pinned Cloud context (`.clickhouse/context.json`), set by `cloud use`.
+//! Pins are gitignored per checkout and scoped to the API URL they were set against.
 
 use super::permissions::{Conditional, Declaration as Permission};
 use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
@@ -22,9 +18,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[Permission::api("use", &[])
     .unscoped()];
 
 const CONTEXT_FILE: &str = "context.json";
-/// The file format's version, not clickhousectl's: it changes only when a
-/// later format cannot be read as this one, since added keys are carried
-/// through by [`Context::other`].
+/// Format schema version; bump only on breaking changes (unknown keys are preserved via `Context::other`).
 const CONTEXT_VERSION: u32 = 1;
 
 #[derive(Args)]
@@ -34,8 +28,6 @@ pub struct UseArgs {
     pub clear: bool,
 }
 
-/// The organization a project is pinned to, resolved and verified when it
-/// was pinned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PinnedOrg {
     pub id: String,
@@ -56,13 +48,11 @@ impl PinnedOrg {
 struct Context {
     #[serde(default = "current_version")]
     version: u32,
-    /// The normalized API base URL every pin in the file belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     api_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     org: Option<PinnedOrg>,
-    /// Keys a later version writes (service, Postgres and branch pins,
-    /// #1510), kept as they are across a write by this one.
+    /// Preserves unknown keys written by other versions across read-modify-write.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
 }
@@ -91,15 +81,12 @@ impl Context {
     }
 }
 
-/// A pin that supplied this invocation's organization, kept so a later
-/// failure can name it.
 #[derive(Debug, Clone)]
 pub(crate) struct ActivePin {
     pub org: PinnedOrg,
     path: PathBuf,
 }
 
-/// What the project's pin means for a client talking to one API.
 #[derive(Debug, PartialEq, Eq)]
 enum PinLookup {
     Unset,
@@ -121,8 +108,7 @@ fn lookup(context: Option<Context>, base_url: &str) -> PinLookup {
     }
 }
 
-/// The organization pinned in `dir` when it belongs to `base_url`. Says on
-/// stderr that the pin is used, or why it is ignored.
+/// Return the org pinned in `dir` if it matches `base_url`, noting usage or mismatch on stderr.
 pub(crate) fn pinned_org_for(dir: &Path, base_url: &str) -> CloudResult<Option<ActivePin>> {
     let path = context_path(dir);
     let context = match load(dir)? {
@@ -155,9 +141,7 @@ pub(crate) fn pinned_org_for(dir: &Path, base_url: &str) -> CloudResult<Option<A
     }
 }
 
-/// `error`, from a request scoped to the pinned organization that no longer
-/// resolves, re-stated to name the pin and how to change it. The kind, the
-/// failure classification and any structured detail are kept.
+/// Annotate `error` with the active pin path and unpin hint, preserving kind, failure, and details.
 pub(crate) fn stale_pin_error(error: CloudError, pin: &ActivePin) -> CloudError {
     let message = format!(
         "{}\nOrganization {} comes from the pin in {}. Unpin it with \
@@ -182,8 +166,6 @@ fn context_path(dir: &Path) -> PathBuf {
     dir.join(CONTEXT_FILE)
 }
 
-/// The path relative to the current directory when it is beneath it, as
-/// people read it in a project; otherwise in full.
 fn display_path(path: &Path) -> String {
     std::env::current_dir()
         .and_then(|cwd| cwd.canonicalize())
@@ -216,10 +198,7 @@ fn parse(path: &Path, data: &str) -> CloudResult<Context> {
     })
 }
 
-/// The format version `data` declares when it is newer than this one's,
-/// read before the rest, so a newer file is recognized even when this
-/// version cannot parse it. `None` when it is not JSON or declares no newer
-/// version: such a file is this version's to parse, or to clear.
+/// Peek `version` before full deserialization so an unreadable newer format is still recognized.
 fn newer_version(data: &str) -> Option<u64> {
     #[derive(Deserialize)]
     struct Header {
@@ -247,8 +226,6 @@ fn warn_newer(path: &Path, version: u64) {
     );
 }
 
-/// Pinning and clearing never rewrite or remove a newer file: it may hold
-/// pins only the version that wrote it understands.
 fn newer_error(path: &Path, version: u64) -> CloudError {
     CloudError::new(format!(
         "{} was {}; upgrade clickhousectl to change it",
@@ -258,14 +235,10 @@ fn newer_error(path: &Path, version: u64) -> CloudError {
     .with_failure(ApiFailure::new(FailureKind::Other))
 }
 
-/// What the project's `context.json` holds for this version.
 #[derive(Debug)]
 enum Stored {
     Missing,
-    /// Written in a newer format than this version reads.
-    Newer {
-        version: u64,
-    },
+    Newer { version: u64 },
     Current(Context),
 }
 
@@ -295,7 +268,6 @@ fn remove(path: &Path) -> CloudResult<()> {
     }
 }
 
-/// Pin `org` for `api_url` in `dir`, keeping any other keys in the file.
 fn save_org(dir: &Path, api_url: &str, org: PinnedOrg) -> CloudResult<()> {
     let mut context = match load(dir)? {
         Stored::Missing => Context::default(),
@@ -307,10 +279,7 @@ fn save_org(dir: &Path, api_url: &str, org: PinnedOrg) -> CloudResult<()> {
     write(dir, &context)
 }
 
-/// Remove the organization pin from `dir`, returning the one removed. The
-/// file goes when nothing else is left in it, or when it cannot be parsed:
-/// clearing is the remedy the parse error suggests. A file in a newer format
-/// is refused and left as it is.
+/// Remove the org pin, deleting the file if empty or unparseable (but refusing newer format versions).
 fn clear_org(dir: &Path) -> CloudResult<Option<PinnedOrg>> {
     let path = context_path(dir);
     let Some(data) = read(&path)? else {
@@ -339,8 +308,6 @@ struct UseOutput<'a> {
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     cleared: Option<bool>,
-    /// The file's format version when a newer clickhousectl wrote it, so
-    /// this one cannot use its pin.
     #[serde(skip_serializing_if = "Option::is_none")]
     newer_format_version: Option<u64>,
 }
@@ -406,9 +373,7 @@ pub(super) fn run_local(args: &UseArgs, json: bool) -> CloudResult<()> {
     Ok(())
 }
 
-/// The project's `.clickhouse/` to pin into. Never the home directory's,
-/// which discovery selects from home itself: that one is global, so a pin
-/// there would follow every directory without a project of its own.
+/// Reject pinning into `~/.clickhouse/`, which is global and would affect every non-project directory.
 fn pin_dir() -> CloudResult<PathBuf> {
     if crate::init::project_root_is_home()? {
         return Err(CloudError::usage(
@@ -421,7 +386,6 @@ fn pin_dir() -> CloudResult<PathBuf> {
     Ok(crate::init::local_dir()?)
 }
 
-/// Resolve the `--org-name`/`--org-id` selector and pin it for this project.
 pub(super) async fn run(client: &CloudClient, args: UseArgs, json: bool) -> CloudResult<()> {
     if client.organization_selector() == (None, None) {
         return run_local(&args, json);
@@ -440,7 +404,6 @@ pub(super) async fn run(client: &CloudClient, args: UseArgs, json: bool) -> Clou
         }
         (None, Some(name)) => {
             let rows = client.list_organizations().await?;
-            // Names may collide; only --org-id can choose between them.
             let id = crate::cloud::shared::select_named_id_or(
                 ResourceKind::Organization,
                 Scope::Account,
@@ -488,7 +451,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Pin `id` for `api_url` in `dir`, as `cloud use` would.
     pub(crate) fn pin(dir: &Path, api_url: &str, id: &str) {
         save_org(dir, api_url, org(id)).unwrap();
     }
@@ -555,8 +517,6 @@ pub(crate) mod tests {
         assert!(!context_path(dir).exists());
     }
 
-    /// A file from a newer clickhousectl, in a shape this version cannot
-    /// parse.
     const NEWER: &str = r#"{"version": 2, "org": ["a", "shape", "v1", "cannot", "read"]}"#;
 
     #[test]
@@ -623,7 +583,6 @@ pub(crate) mod tests {
             org: Some(org("org-1")),
             ..Context::default()
         };
-        // Spellings of the same API, and a file without api_url, are production.
         for (pinned, client) in [
             (
                 Some("https://api.clickhouse.cloud/v1"),

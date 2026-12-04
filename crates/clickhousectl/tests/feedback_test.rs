@@ -1,17 +1,4 @@
-//! `clickhousectl feedback` end-to-end tests (#1211).
-//!
-//! Each test runs the real binary with `HOME` and the working directory at
-//! temp dirs (sandboxing `~/.clickhouse/telemetry.json`, saved OAuth tokens
-//! and the project's `.clickhouse/credentials.json`) and `CHCTL_FEEDBACK_URL`
-//! at a local `wiremock` server. Saved Cloud credentials name the same server
-//! as their API, so the best-effort whoami lookup lands there too. Tests
-//! assert on the requests the binary sent, its exit code and its streams,
-//! using codes, JSON fields and identifiers, never wording. One case per
-//! distinct runtime path: message validation, the status-to-reason mapping,
-//! the whoami-to-org mapping and the payload's field values are unit tests in
-//! `src/feedback.rs`.
-//!
-//!     cargo test -p clickhousectl --test feedback_test
+//! End-to-end coverage for `clickhousectl feedback` against a mock ingest and Cloud API.
 
 #![cfg(feature = "feedback")]
 
@@ -32,9 +19,6 @@ fn clickhousectl_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_clickhousectl"))
 }
 
-/// A sandboxed home and project directory plus one mock server: the
-/// feedback ingest answering at [`FEEDBACK_PATH`], and the Cloud API for any
-/// credentials a test saves.
 struct Sandbox {
     home: tempfile::TempDir,
     project: tempfile::TempDir,
@@ -66,13 +50,10 @@ impl Sandbox {
             mock,
         }
     }
-    /// The Cloud API base URL saved credentials point at.
     fn api_url(&self) -> String {
         format!("{}/v1", self.mock.uri())
     }
 
-    /// Answer `GET /v1/whoami` with `status`, wrapping a 200 `identity` in
-    /// the API's response envelope.
     async fn mount_whoami(&self, status: u16, identity: Value) {
         self.mount_whoami_response(whoami_response(status, identity))
             .await;
@@ -86,8 +67,6 @@ impl Sandbox {
             .await;
     }
 
-    /// Save an OAuth login for the mock API in `~/.clickhouse/tokens.json`,
-    /// expiring at `expires_at` (Unix seconds).
     fn write_oauth_tokens(&self, expires_at: u64) -> PathBuf {
         let dir = self.home.path().join(".clickhouse");
         std::fs::create_dir_all(&dir).unwrap();
@@ -103,8 +82,6 @@ impl Sandbox {
         path
     }
 
-    /// Save a project API key pair for the mock API, the way
-    /// `cloud auth login --api-key ... --url <mock>` does.
     fn write_saved_api_key(&self) {
         let dir = self.project.path().join(".clickhouse");
         std::fs::create_dir_all(&dir).unwrap();
@@ -130,10 +107,7 @@ impl Sandbox {
         .unwrap();
     }
 
-    /// The binary, sandboxed: inherited settings cleared for determinism (the
-    /// harness itself may run under CI or a coding agent), telemetry silenced
-    /// with `DO_NOT_TRACK` unless a test removes it, and any telemetry send
-    /// pointed at the mock rather than production.
+    /// Clears inherited env (including CI/agent markers) and silences telemetry unless overridden.
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(clickhousectl_binary());
         cmd.arg("feedback")
@@ -163,14 +137,12 @@ impl Sandbox {
         self.mock.received_requests().await.unwrap_or_default()
     }
 
-    /// The whoami lookups the binary made.
     async fn whoami_requests(&self) -> Vec<wiremock::Request> {
         let mut requests = self.requests().await;
         requests.retain(|request| request.url.path() == WHOAMI_PATH);
         requests
     }
 
-    /// The single feedback POST, alongside at most one whoami lookup.
     async fn the_feedback_request(&self) -> wiremock::Request {
         let mut requests = self.requests().await;
         let whoami = requests
@@ -186,7 +158,6 @@ impl Sandbox {
         request
     }
 
-    /// The single request the binary sent, which must be a feedback POST.
     async fn the_request(&self) -> wiremock::Request {
         let mut requests = self.requests().await;
         assert_eq!(requests.len(), 1, "expected exactly one request");
@@ -197,7 +168,6 @@ impl Sandbox {
     }
 }
 
-/// A whoami response: a 200 wraps `identity` in the API's envelope.
 fn whoami_response(status: u16, identity: Value) -> ResponseTemplate {
     if status == 200 {
         ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -228,7 +198,6 @@ fn stdout_json(output: &Output) -> Value {
     })
 }
 
-/// The telemetry debug event the binary printed to stderr.
 fn telemetry_event(output: &Output) -> Value {
     let stderr = String::from_utf8_lossy(&output.stderr);
     stderr
@@ -252,7 +221,6 @@ async fn an_agent_session_sends_one_json_object_with_its_headers() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    // A detected agent gets JSON without `--json`.
     let message = "service create needs a wait flag";
     assert_eq!(
         stdout_json(&output),
@@ -305,8 +273,6 @@ async fn an_agent_session_sends_one_json_object_with_its_headers() {
         ]
     );
     assert_eq!(body["message"], message);
-    // No Cloud credentials: no whoami (the feedback POST was the only
-    // request) and no credential kind.
     assert_eq!(body["cloud_auth"], "none");
 }
 
@@ -374,18 +340,13 @@ async fn telemetry_settings_do_not_block_feedback() {
     assert_eq!(body_of(&sandbox.the_request().await)["message"], "the gap");
 }
 
-/// Telemetry never records the message: not after a send, not after a parse
-/// failure, not for a help request. The slot takes every remaining word, so
-/// telemetry classifies it as a passthrough slot and records nothing from it.
 #[cfg(feature = "telemetry")]
 #[tokio::test]
 async fn the_telemetry_event_for_feedback_never_carries_the_message() {
     let token = "zebra-quartz-7Q2";
     for (args, exit_code) in [
         (&["the", token, "gap"][..], 0),
-        // `--json` given twice is a usage error.
         (&["--json", "--json", "the", token, "gap"][..], 2),
-        // Help before the message is still help.
         (&["-h", "the", token, "gap"][..], 0),
     ] {
         let sandbox = Sandbox::new().await;
@@ -393,7 +354,6 @@ async fn the_telemetry_event_for_feedback_never_carries_the_message() {
         let output = sandbox
             .command(args)
             .env_remove("DO_NOT_TRACK")
-            // Print the event instead of sending it.
             .env("CHCTL_TELEMETRY_DEBUG", "1")
             .output()
             .unwrap();
@@ -412,7 +372,6 @@ async fn the_telemetry_event_for_feedback_never_carries_the_message() {
         if exit_code == 0 && args[0] != "-h" {
             assert_eq!(event["positionals"], serde_json::json!([]));
             assert_eq!(event["outcome"], "ok");
-            // The feedback itself was the only request, and it did carry the text.
             let request = sandbox.the_request().await;
             assert!(
                 body_of(&request)["message"]
@@ -425,8 +384,6 @@ async fn the_telemetry_event_for_feedback_never_carries_the_message() {
         }
     }
 }
-
-// ── Cloud identity ──────────────────────────────────────────────────────────
 
 fn user_identity() -> Value {
     serde_json::json!({
@@ -456,7 +413,6 @@ async fn a_saved_api_key_sends_the_organization_that_owns_it() {
         .await;
     let output = sandbox.run(&["the gap"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    // No stored-API notice or any other diagnostic.
     assert!(output.stderr.is_empty(), "{output:?}");
 
     let whoami = sandbox.whoami_requests().await;
@@ -468,7 +424,6 @@ async fn a_saved_api_key_sends_the_organization_that_owns_it() {
     );
 
     let feedback = sandbox.the_feedback_request().await;
-    // The feedback endpoint never receives the Cloud credentials.
     assert!(header(&feedback, "authorization").is_none());
     let body = body_of(&feedback);
     assert_eq!(body["cloud_auth"], "api_key");
@@ -498,8 +453,6 @@ async fn an_oauth_login_sends_every_organization() {
     assert_eq!(body["org_ids"], serde_json::json!([ORG_A, ORG_B]));
 }
 
-/// Every whoami failure takes the same path, so one per credential kind: a
-/// rejected API key, and an OAuth lookup that outlasts its timeout.
 #[tokio::test]
 async fn a_failed_whoami_keeps_the_credential_kind_and_still_sends() {
     let api_key = Sandbox::new().await;
@@ -535,8 +488,6 @@ async fn a_failed_whoami_keeps_the_credential_kind_and_still_sends() {
     }
 }
 
-/// An expired login is not usable, so feedback treats it as no credentials:
-/// it does not refresh it, rewrite it, or call whoami.
 #[tokio::test]
 async fn an_expired_oauth_login_is_neither_refreshed_nor_used() {
     let sandbox = Sandbox::new().await;
@@ -546,7 +497,6 @@ async fn an_expired_oauth_login_is_neither_refreshed_nor_used() {
     let output = sandbox.run(&["the gap"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
-    // The feedback POST was the only request: no whoami, no token refresh.
     let body = body_of(&sandbox.the_request().await);
     assert_eq!(body["cloud_auth"], "none");
     assert_eq!(std::fs::read(&tokens).unwrap(), saved);

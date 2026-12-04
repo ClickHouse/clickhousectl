@@ -1,7 +1,5 @@
-//! Subprocess coverage for `local udf deploy|list|remove|reload` when the
-//! target server is not running: staging, the managed overlay, and the
-//! structured error contract. Running-server behaviour is covered by
-//! `local_udf_reload_test.rs`.
+//! Subprocess coverage for `local udf deploy|list|remove|reload` against stopped servers.
+//! Running-server behavior is covered in `local_udf_reload_test.rs`.
 
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
@@ -84,8 +82,7 @@ fn error_json(output: &Output) -> Value {
     serde_json::from_slice(&output.stderr).expect("stderr is a single JSON object")
 }
 
-/// `local udf` never creates servers: start the fake ClickHouse under `name`
-/// and stop it again so the data directory exists but nothing is running.
+/// Starts and stops a fake server so the data directory exists without a running server.
 fn create_stopped_server(env: &Env, name: &str) {
     let started = run(
         env,
@@ -474,7 +471,6 @@ fn deploy_warns_when_the_interpreter_is_not_python_3_11() {
         format!("Warning: {warning}\n")
     );
 
-    // An interpreter that cannot report its version is warned about too.
     write_executable(&python3, "#!/bin/sh\nexit 1\n");
     let output = command(&env)
         .env("PATH", &path)
@@ -538,8 +534,6 @@ fn redeploy_replaces_previous_scripts_and_human_mode_notes_requirements_on_stder
     assert!(!scripts.join("lib/helper.py").exists());
     assert!(scripts.join("main.py").is_file());
 
-    // Human mode: the result on stdout, the requirements notice alone on
-    // stderr (JSON mode prints no notice; see the first deploy test).
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.lines().next().unwrap().contains("my_fn"), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -654,9 +648,6 @@ fn list_and_remove_work_without_a_running_server() {
     assert_eq!(empty["udfs"], serde_json::json!([]));
 }
 
-/// Each kind of input problem reaches the deploy handler and stops it before
-/// anything is staged. The checks themselves and their wording are
-/// unit-tested in `src/udf.rs` and `src/local/udf.rs`.
 #[test]
 fn definition_and_source_problems_are_structured_errors_before_anything_is_staged() {
     let env = setup();
@@ -664,7 +655,6 @@ fn definition_and_source_problems_are_structured_errors_before_anything_is_stage
     let dir = write_python_udf(&env, "my_fn", false);
     let args = ["local", "udf", "deploy", "my_fn", "--json"];
 
-    // serde's objection goes to `details`, and no command documents the schema.
     std::fs::write(dir.join("udf.json"), "{ not json").unwrap();
     let error = error_json(&run(&env, &args));
     assert_eq!(error["error"]["code"], "udf_definition_invalid");
@@ -689,8 +679,6 @@ fn definition_and_source_problems_are_structured_errors_before_anything_is_stage
     let error = error_json(&run(&env, &args));
     assert_eq!(error["error"]["code"], "udf_source_invalid");
 
-    // A missing directory under the default parent can be scaffolded there;
-    // under another parent `init` cannot, so no command is suggested.
     let missing_dir = error_json(&run(&env, &["local", "udf", "deploy", "nope", "--json"]));
     assert_eq!(missing_dir["error"]["code"], "udf_source_invalid");
     assert_eq!(
@@ -829,10 +817,6 @@ fn unknown_servers_are_never_created_and_stopped_servers_reject_reload() {
     );
 }
 
-/// From a subdirectory, `local udf` acts on the enclosing project's server and
-/// deploys the project's default sources. Outside any project the error
-/// leads with the global list, since `clickhouse start` would begin a new
-/// project in that directory.
 #[test]
 fn a_subdirectory_uses_the_project_server_and_default_sources() {
     let env = setup();
@@ -885,8 +869,7 @@ fn server_naming_a_local_postgres_instance_is_rejected_before_anything_is_writte
     let env = setup();
     write_python_udf(&env, "my_fn", false);
     let servers = env.project.path().join(".clickhouse/servers");
-    // A stopped local Postgres: metadata with the Postgres engine and a data
-    // directory. `old-pg16` has only the data directory, as after a crash.
+    // `dev-pg18` has metadata + data; `old-pg16` has only a data dir (e.g. post-crash).
     std::fs::create_dir_all(servers.join("dev-pg18/data")).unwrap();
     std::fs::write(
         servers.join("dev-pg18.json"),
@@ -916,7 +899,6 @@ fn server_naming_a_local_postgres_instance_is_rejected_before_anything_is_writte
                 "local", "udf", "remove", "my_fn", "--server", server, "--json",
             ],
         ] {
-            // A usage error: clap's text, not the JSON envelope.
             let output = run(&env, &args);
             assert_eq!(output.status.code(), Some(2), "{args:?} {output:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);

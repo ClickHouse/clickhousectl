@@ -34,7 +34,6 @@ struct DockerScenario {
     logs: Vec<String>,
     write_partial_data: bool,
     create_metadata_directory_on_start: bool,
-    /// Whether a started container publishes its host port (#1227).
     publish_port: bool,
 }
 
@@ -79,8 +78,6 @@ impl FakeDocker {
                 publish_port,
             } = scenario;
             let mut started = false;
-            // The host port a started container publishes: the stored port on
-            // a resume, the requested binding on a fresh create.
             let mut host_port =
                 std::fs::read(project.join(".clickhouse/servers/default-pg18.json"))
                     .ok()
@@ -122,7 +119,7 @@ impl FakeDocker {
                         write_json(&mut stream, 200, "{}");
                     }
                     ("GET", "/images/alpine:latest/json") => write_json(&mut stream, 200, "{}"),
-                    // The project-hashed name, then the pre-#1160 legacy name.
+                    // Matches both project-hashed and legacy unhashed container names.
                     ("GET", path)
                         if path.starts_with("/containers/clickhousectl-pg-")
                             && path.contains("-default-18/json") =>
@@ -765,8 +762,6 @@ fn postgres_start_revalidates_metadata_after_image_inspection() {
         .expect("run postgres start");
     let requests = docker.requests();
 
-    // The concurrently committed instance is resumed and found missing: the
-    // error names its remove recovery rather than creating a new container.
     assert_eq!(output.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&output.stderr)
@@ -944,7 +939,6 @@ fn immediate_exit_returns_bounded_logs_in_details_without_setup_success_or_telem
             .unwrap()
             .contains("'default'")
     );
-    // The bounded log tail travels in `details` (#1072).
     let details = error["error"]["details"].as_str().expect("startup details");
     assert!(
         details.contains("FATAL: startup failed before readiness"),
@@ -992,7 +986,7 @@ fn failed_fresh_start_preserves_postgres_identity_without_polluting_clickhouse_s
     let stderr = String::from_utf8_lossy(&output.stderr);
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "startup_exit");
-    // The rollback diagnostics, which name the retained paths, stay human-only.
+    // Rollback path diagnostics are human-only, not included in JSON.
     assert!(!stderr.contains("default-pg18"), "{stderr}");
     assert!(
         project
@@ -1068,7 +1062,7 @@ fn incomplete_container_cleanup_retains_pgdata_and_recovery_metadata() {
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "startup_exit");
     assert!(!stderr.contains("remove failed by test"));
-    // The rollback diagnostics, which name the retained paths, stay human-only.
+    // Rollback path diagnostics are human-only.
     assert!(!stderr.contains("default-pg18"), "{stderr}");
     assert!(
         project
@@ -1185,9 +1179,6 @@ fn initialization_timeout_removes_partial_pgdata() {
         details.contains("database system is starting up"),
         "{details}"
     );
-    // The fake daemon reports a running container that never becomes ready.
-    // The wall-clock timeout must therefore trigger rollback, regardless of
-    // how many polls the scheduler permits before the deadline.
     let start = request_index(&requests, "POST", "/containers/pg-id/start");
     let inspect = request_index(&requests, "GET", "/containers/pg-id/json");
     let remove = request_index(&requests, "DELETE", "/containers/pg-id?");
@@ -1239,8 +1230,7 @@ fn metadata_failure_uses_the_fresh_start_rollback() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "io_error");
-    // Neither the write failure nor the rollback detail, both naming the
-    // metadata path, reaches the JSON envelope.
+    // Path-bearing write and rollback details are omitted from JSON.
     assert!(!stderr.contains("default-pg18"), "{stderr}");
     request_index(&requests, "DELETE", "/containers/pg-id?");
     assert!(readiness_requests(&requests).is_empty());

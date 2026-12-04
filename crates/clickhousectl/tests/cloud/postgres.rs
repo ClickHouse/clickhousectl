@@ -10,8 +10,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-// ── Postgres metrics (issue #583) ─────────────────────────────────────────
-
 #[tokio::test]
 async fn postgres_metrics_sends_exact_query_supports_oauth_and_preserves_json() {
     let mock = MockServer::start().await;
@@ -109,8 +107,6 @@ async fn postgres_metrics_sends_exact_query_supports_oauth_and_preserves_json() 
     );
 }
 
-/// The metrics handler, not clap, checks the range order
-/// (`validate_datetime_range`), so a reverse range must stop before any request.
 #[tokio::test]
 async fn postgres_metrics_handler_rejects_a_reverse_range_before_any_request() {
     let mock = MockServer::start().await;
@@ -213,8 +209,6 @@ async fn postgres_metrics_omits_bucket_and_renders_every_sparse_series_and_point
         "bucket size must be omitted when the flag is absent: {query:?}"
     );
 }
-
-// ── Postgres logs (issue #582) ────────────────────────────────────────────
 
 fn invoke_postgres_logs(
     mock: &MockServer,
@@ -390,8 +384,6 @@ async fn postgres_logs_minimal_query_and_sparse_human_output() {
     );
 }
 
-// ── Postgres slow query patterns (issue #585) ─────────────────────────────
-
 #[tokio::test]
 async fn postgres_slow_query_list_sends_exact_query_supports_oauth_and_preserves_json() {
     let mock = MockServer::start().await;
@@ -553,7 +545,6 @@ async fn postgres_slow_query_list_omits_filters_and_renders_sparse_human_output(
         ],
     );
     assert_success(&output);
-    // Column layout and absent cells: `render_slow_query_patterns` unit test.
     let stdout = String::from_utf8_lossy(&output.stdout);
     for value in [
         "query-1",
@@ -568,8 +559,6 @@ async fn postgres_slow_query_list_omits_filters_and_renders_sparse_human_output(
     let query: Vec<_> = requests[0].url.query_pairs().collect();
     assert_eq!(query.len(), 2, "unexpected query parameters: {query:?}");
 }
-
-// ── Postgres blocking queries (issue #1516) ───────────────────────────────
 
 #[tokio::test]
 async fn postgres_blocking_query_list_sends_exact_query_supports_oauth_and_preserves_json() {
@@ -735,7 +724,6 @@ async fn postgres_blocking_query_list_resolves_name_omits_filters_and_renders_hu
         ],
     );
     assert_success(&output);
-    // Column layout and absent cells: `render_blocking_queries` unit test.
     let stdout = String::from_utf8_lossy(&output.stdout);
     for value in [
         "ALTER TABLE events ADD COLUMN x int",
@@ -925,8 +913,6 @@ async fn postgres_slow_query_get_resolves_name_omits_optional_query_and_renders_
     );
 }
 
-// ── Postgres Prometheus metrics (issue #584) ──────────────────────────────
-
 #[tokio::test]
 async fn postgres_prometheus_service_uses_oauth_and_returns_a_json_string() {
     let mock = MockServer::start().await;
@@ -1024,13 +1010,6 @@ async fn postgres_prometheus_org_preserves_raw_text_and_agent_mode_is_json() {
     }
 }
 
-// ── Postgres deletion JSON output (issue #614) ────────────────────────────
-
-/// `postgres delete --json` must emit the Postgres resource object, not the
-/// raw `{"status":...,"requestId":...}` API envelope the delete endpoint
-/// itself returns: the handler fetches the resource before issuing the
-/// delete and renders that instead, consistent with every other
-/// `cloud postgres` subcommand.
 #[tokio::test]
 async fn postgres_delete_json_emits_the_resource_object_not_the_envelope() {
     let mock = MockServer::start().await;
@@ -1077,11 +1056,7 @@ async fn postgres_delete_json_emits_the_resource_object_not_the_envelope() {
     );
 }
 
-// ── Postgres update --name (issue #663) ────────────────────────────────────
-
-/// Non-tag updates must echo the current tag snapshot alongside the changed
-/// fields. Key-only and empty-value tags remain distinct under the API model's
-/// optional-value contract; an empty snapshot is the merge unit test.
+/// The API clears tags omitted from a PATCH, so non-tag updates echo the current snapshot.
 #[tokio::test]
 async fn postgres_update_preserves_tags_when_changing_other_fields() {
     let mock = MockServer::start().await;
@@ -1147,8 +1122,6 @@ async fn postgres_update_preserves_tags_when_changing_other_fields() {
 
 #[tokio::test]
 async fn postgres_update_without_tag_flags_refuses_incomplete_or_failed_reads() {
-    // Which snapshots are incomplete is `merge_response_tags_refuses_*`; here
-    // one incomplete and one failed read each stop before the PATCH.
     for response in [
         ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {}})),
         ResponseTemplate::new(500).set_body_json(serde_json::json!({"error": "read failed"})),
@@ -1183,8 +1156,6 @@ async fn postgres_update_without_tag_flags_refuses_incomplete_or_failed_reads() 
     }
 }
 
-// ── Postgres IP access rules (issue #1125) ────────────────────────────────
-
 const POSTGRES_ID: &str = "11111111-2222-3333-4444-555555555555";
 
 fn postgres_access_rules_response() -> Value {
@@ -1194,9 +1165,6 @@ fn postgres_access_rules_response() -> Value {
     ])
 }
 
-/// `--block-public-access` sends `[]`, and each `--ip-allow` becomes one rule
-/// without an `id`. A trailing `=` sends an empty description, as ClickHouse
-/// `--ip-allow` does. Omitting both is in `postgres_config_files_reach_every_write_path`.
 #[tokio::test]
 async fn postgres_create_sends_access_rules_only_when_asked() {
     let base = serde_json::json!({
@@ -1265,8 +1233,6 @@ async fn postgres_create_sends_access_rules_only_when_asked() {
     }
 }
 
-/// Rule changes ride the same PATCH as the preserved tag snapshot. A
-/// remove-only update sending `add: []` is the builder's unit test.
 #[tokio::test]
 async fn postgres_update_sends_access_rule_patch() {
     let postgres_path = format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}");
@@ -1357,8 +1323,6 @@ async fn postgres_get_human_output_shows_access_rules_and_restore_point() {
     }
 }
 
-// ── Postgres restore access rules ─────────────────────────────────────────
-
 const RESTORE_SOURCE_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
 /// The allow-all rules the restore endpoint creates on every restored service.
@@ -1416,8 +1380,7 @@ async fn mount_postgres_source(mock: &MockServer, service: Value, expected: u64)
         .await;
 }
 
-/// Mount the PATCH that replaces the restored service's rules. It must carry
-/// the restored tags, because the API clears tags a PATCH omits.
+/// Expects the follow-up PATCH to echo the restored tags, which the API otherwise clears.
 async fn mount_postgres_restored_patch(mock: &MockServer, patch: Value, applied: Value) {
     Mock::given(method("PATCH"))
         .and(path(format!(
@@ -1435,9 +1398,6 @@ async fn mount_postgres_restored_patch(mock: &MockServer, patch: Value, applied:
         .await;
 }
 
-/// UAT F1: a restored copy of a restricted source must not keep the restore
-/// endpoint's allow-all rules. The source's rules are read before restoring,
-/// then replace the defaults.
 #[tokio::test]
 async fn postgres_restore_copies_the_source_access_rules() {
     let mock = MockServer::start().await;
@@ -1469,7 +1429,6 @@ async fn postgres_restore_copies_the_source_access_rules() {
     assert_success(&output);
     let output: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output["ipAccessList"], applied);
-    // The restored service, not the source, is the one to poll.
     assert_eq!(
         output["next"]["command"],
         format!("clickhousectl cloud postgres get {POSTGRES_ID} --org-id org-1 --json")
@@ -1486,8 +1445,6 @@ async fn postgres_restore_copies_the_source_access_rules() {
     );
 }
 
-/// `--ip-allow` and `--block-public-access` replace the defaults without
-/// reading the source.
 #[tokio::test]
 async fn postgres_restore_access_flags_replace_the_default_rules() {
     for (flags, add) in [
@@ -1517,7 +1474,6 @@ async fn postgres_restore_access_flags_replace_the_default_rules() {
     }
 }
 
-/// A source whose rules already match the restore's defaults needs no PATCH.
 #[tokio::test]
 async fn postgres_restore_skips_the_patch_when_rules_already_match() {
     let mock = MockServer::start().await;
@@ -1539,8 +1495,6 @@ async fn postgres_restore_skips_the_patch_when_rules_already_match() {
     assert_eq!(received_request_shape(&mock).await.len(), 2);
 }
 
-/// Copying an incomplete rule list would silently drop restrictions, so the
-/// restore is refused before anything is created.
 #[tokio::test]
 async fn postgres_restore_refuses_a_source_without_complete_access_rules() {
     for source in [
@@ -1558,8 +1512,6 @@ async fn postgres_restore_refuses_a_source_without_complete_access_rules() {
     }
 }
 
-/// When the rules cannot be applied, the restored service still exists with
-/// allow-all rules, so the error names it and how to fix it.
 #[tokio::test]
 async fn postgres_restore_rule_failure_names_the_restored_service() {
     let mock = MockServer::start().await;
@@ -1585,8 +1537,6 @@ async fn postgres_restore_rule_failure_names_the_restored_service() {
     assert!(stderr.contains("--remove-ip-allow"), "{stderr}");
 }
 
-/// A sparse restore response omits the rule IDs, so they are read back from
-/// the restored service before the PATCH.
 #[tokio::test]
 async fn postgres_restore_reads_rules_omitted_from_a_sparse_response() {
     let mock = MockServer::start().await;
@@ -1627,8 +1577,6 @@ async fn postgres_restore_reads_rules_omitted_from_a_sparse_response() {
     assert_eq!(output["ipAccessList"], serde_json::json!([]));
 }
 
-// ── Postgres list --filter validation (issue #603) ────────────────────────
-
 fn postgres_list_response() -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(serde_json::json!({
         "result": [
@@ -1663,9 +1611,6 @@ fn postgres_list_response() -> ResponseTemplate {
     }))
 }
 
-/// `isPrimary` is a supported key (it is the `Primary` column), `state` matches
-/// the serde wire value including multi-word states, and an item whose field the
-/// API omitted matches nothing.
 #[tokio::test]
 async fn postgres_list_applies_supported_filters_client_side() {
     let mock = MockServer::start().await;
@@ -1691,7 +1636,6 @@ async fn postgres_list_applies_supported_filters_client_side() {
             .collect()
     };
 
-    // Each key's matching rules are the `apply_filter_*` unit tests.
     assert_eq!(names("isPrimary=false"), vec!["replica-pg".to_string()]);
     assert_eq!(
         names("state=restoring_backup"),
@@ -1779,8 +1723,6 @@ async fn postgres_list_shows_provider_and_standbys_in_human_output_and_preserves
         ])
     );
 }
-
-// ── Postgres promote / switchover role changes (issue #604) ───────────────
 
 async fn mount_postgres_service_response(
     mock: &MockServer,
@@ -1899,9 +1841,6 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
         );
         assert!(!stdout.contains("reset-password"), "{stdout}");
 
-        // Read replica `--json` prints the returned service and polls the new
-        // replica (restore's JSON output is asserted by the
-        // `postgres_restore_*` tests).
         if endpoint == "readReplica" {
             let service = serde_json::json!({"id": POSTGRES_ID});
             let json_mock = MockServer::start().await;
@@ -1927,8 +1866,7 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
     }
 }
 
-/// A sparse restore response sends the CLI to `get` for the rules it
-/// replaces; these already match `--block-public-access`, so nothing is patched.
+/// Returns empty `ipAccessList` so the post-restore check matches `--block-public-access` without patching.
 async fn mount_sparse_restored_get(mock: &MockServer, endpoint: &str) {
     if endpoint == "restoredService" {
         mount_postgres_service_response(
@@ -1967,8 +1905,6 @@ async fn mount_postgres_state(mock: &MockServer, command: &str, service: serde_j
         .await;
 }
 
-/// Each role command sends one state change and returns its acknowledgment.
-/// The exact request list proves the CLI performs no preflight or polling GET.
 #[tokio::test]
 async fn postgres_role_changes_issue_only_the_expected_state_patch() {
     for (command, ha_type) in [("promote", "async"), ("switchover", "sync")] {
@@ -2007,8 +1943,6 @@ async fn postgres_role_changes_issue_only_the_expected_state_patch() {
     }
 }
 
-/// Start a human-mode (no `--json`, no agent env) switchover so the test can
-/// close its stdout first (see the #598 tests).
 fn spawn_postgres_switchover_human(mock: &MockServer, project_dir: &Path) -> std::process::Child {
     let mut command = Command::new(clickhousectl_binary());
     command.isolated_env();
@@ -2035,8 +1969,6 @@ fn spawn_postgres_switchover_human(mock: &MockServer, project_dir: &Path) -> std
         .expect("failed to spawn clickhousectl")
 }
 
-/// A closed stdout must not turn an accepted switchover into a panic and exit
-/// 101 (#598).
 #[tokio::test]
 async fn postgres_switchover_human_output_survives_a_closed_stdout() {
     let mock = MockServer::start().await;
@@ -2063,9 +1995,6 @@ async fn postgres_switchover_human_output_survives_a_closed_stdout() {
     );
 }
 
-/// `certs get`, `reset-password` and `restart` each reach their own route:
-/// the certificate is written to `--output` with owner-only permissions, the
-/// password the caller chose is the PATCH body, and restart is a state PATCH.
 #[tokio::test]
 async fn postgres_certs_reset_password_and_restart_reach_their_routes() {
     use std::os::unix::fs::PermissionsExt;
@@ -2180,14 +2109,6 @@ async fn postgres_unknown_authority_error_preserves_api_detail_and_adds_ca_hint(
     }
 }
 
-// ── A well-formed but unknown id reads as not found (issue #666) ───────────
-//
-// The API answers HTTP 400 `Invalid <thing> id string:"<id>"` for a
-// syntactically valid UUID that resolves to nothing, so a by-id read reported
-// a bad request instead of a missing resource. The refinement is structural
-// (the status, plus whether the identifiers the CLI put in the path parse as
-// UUIDs), so a malformed id must still get the server's own answer.
-
 #[tokio::test]
 async fn postgres_get_unknown_well_formed_id_reads_as_not_found() {
     let mock = MockServer::start().await;
@@ -2210,8 +2131,6 @@ async fn postgres_get_unknown_well_formed_id_reads_as_not_found() {
     );
 }
 
-// ── Postgres by-id commands report a missing service like `get` (#1156) ──
-
 fn assert_postgres_not_found_json(output: &std::process::Output, server_message: &str) {
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
@@ -2224,9 +2143,6 @@ fn assert_postgres_not_found_json(output: &std::process::Output, server_message:
     assert_postgres_not_found_message(error["message"].as_str().unwrap(), server_message);
 }
 
-/// `postgres update` reads the service's tags before it patches. A missing
-/// service must stop there with the same answer `postgres get` gives, and
-/// must not send the PATCH.
 #[tokio::test]
 async fn postgres_update_of_a_missing_service_reads_as_not_found() {
     let server_message =
@@ -2257,9 +2173,8 @@ async fn postgres_update_of_a_missing_service_reads_as_not_found() {
     );
 }
 
-/// `--clear-tags` skips the tag read, so the PATCH is what fails. Its body is
-/// user input, so the CLI only calls the service missing after a GET of the
-/// service also rejects the id.
+/// `--clear-tags` skips the pre-PATCH tag read, so a PATCH 400 is only refined
+/// to not-found after a confirming GET also rejects the ID.
 #[tokio::test]
 async fn postgres_update_clear_tags_of_a_missing_service_reads_as_not_found() {
     let mock = MockServer::start().await;
@@ -2314,9 +2229,6 @@ fn postgres_config_patch_args(setting: &'static str) -> [&'static str; 8] {
     ]
 }
 
-/// A config PATCH for a deleted service answers 404; the confirming GET of
-/// the service agrees, so the command reports the service as missing. The
-/// JSON form of the answer is in the update and clear-tags tests.
 #[tokio::test]
 async fn postgres_config_patch_of_a_missing_service_reads_as_not_found() {
     let server_message = "NOT_FOUND: Postgres service not found";
@@ -2348,10 +2260,6 @@ async fn postgres_config_patch_of_a_missing_service_reads_as_not_found() {
     );
 }
 
-/// A config PATCH rejected for its body answers 400 too. The confirming GET
-/// returns a service that decodes, so the service exists and the server's
-/// validation message must reach the user unchanged rather than being
-/// misreported as a missing service.
 #[tokio::test]
 async fn postgres_config_patch_validation_400_keeps_the_servers_message() {
     let mock = MockServer::start().await;
@@ -2364,7 +2272,6 @@ async fn postgres_config_patch_validation_400_keeps_the_servers_message() {
         .expect(1)
         .mount(&mock)
         .await;
-    // The success envelope the `postgres get` tests decode.
     mount_postgres_service_response(
         &mock,
         "GET",
@@ -2399,10 +2306,6 @@ async fn postgres_config_patch_validation_400_keeps_the_servers_message() {
     );
 }
 
-/// When the confirming GET itself fails for another reason (a server error,
-/// or a permission the caller lacks), it cannot show the service is missing.
-/// The original PATCH error stands: its message, JSON code and exit code are
-/// unchanged, never not-found and never the GET's own failure.
 #[tokio::test]
 async fn postgres_config_patch_keeps_the_original_error_when_the_confirming_get_fails() {
     let args = postgres_config_patch_args("max_connections=1");
@@ -2472,9 +2375,6 @@ async fn postgres_config_patch_keeps_the_original_error_when_the_confirming_get_
     }
 }
 
-// Postgres config files must survive every advertised file-input path, PgConfig
-// (#591) and PgBouncer (#697) alike. Read-replica and restore bodies are
-// assembled in their handlers, so their exact bodies are asserted here.
 fn postgres_config_write_commands<'a>(
     pg_config_file: &'a str,
     pg_bouncer_file: &'a str,
@@ -2641,7 +2541,6 @@ async fn postgres_config_files_reach_every_write_path() {
     }
 }
 
-// `config patch` and `config replace` read `--file -` from stdin (#1297).
 #[tokio::test]
 async fn postgres_config_file_can_be_read_from_stdin() {
     let configuration = serde_json::json!({
@@ -2853,8 +2752,6 @@ async fn postgres_update_tag_diff_refuses_a_sparse_get_without_writing() {
         ],
     );
 
-    // Refused after the read and before any PATCH (the request shape below);
-    // the wording is unit-tested in `postgres::lifecycle`.
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         received_request_shape(&mock).await,
@@ -3345,8 +3242,6 @@ async fn postgres_backup_list_sends_pagination_and_renders_json_and_table() {
     }
 }
 
-// ── Postgres private endpoint (issue #1485) ───────────────────────────────
-
 const PG_PRIVATE_ENDPOINT_PATH: &str = "/v1/organizations/org-1/postgres/pg-1/privateEndpoint";
 
 fn private_endpoint_envelope(result: Value) -> ResponseTemplate {
@@ -3399,9 +3294,8 @@ async fn postgres_private_endpoint_create_sends_regions() {
     assert_eq!(endpoint["state"], "creating");
 }
 
-/// The PATCH replaces each list in full, so update reads the endpoint first and
-/// writes back the approvals it keeps; regions it was not asked to change are
-/// not sent.
+/// Each region's approval list is replaced in full on PATCH, so update reads
+/// current approvals first and omits unchanged regions.
 #[tokio::test]
 async fn postgres_private_endpoint_update_merges_into_the_current_approvals() {
     let mock = MockServer::start().await;
@@ -3451,7 +3345,6 @@ async fn postgres_private_endpoint_update_merges_into_the_current_approvals() {
     );
 }
 
-/// Delete returns no `result`, so the command prints the endpoint it read first.
 #[tokio::test]
 async fn postgres_private_endpoint_delete_prints_the_deleted_endpoint() {
     let mock = MockServer::start().await;

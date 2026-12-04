@@ -88,8 +88,7 @@ CONTEXT FOR AGENTS:
         region: String,
 
         /// Deprecated alias of --region
-        // Kept from 0.5.1 (#1275), from before --region accepted any region
-        // (#1383). Hidden from help; remove in 1.0.0.
+        // Hidden deprecated alias retained for backwards compatibility; remove in 1.0.0.
         #[arg(long, value_name = "REGION", conflicts_with = "region", hide = true)]
         custom_region: Option<String>,
 
@@ -997,13 +996,9 @@ pub struct JwtProviderTarget {
 }
 
 impl JwtProviderTarget {
-    /// The service selector and the validated provider name.
-    ///
-    /// Which positional holds the provider name depends on `--name`, so clap
-    /// cannot check it. The name becomes a request path segment: rejecting
-    /// anything outside the documented `[a-z0-9-]` alphabet keeps a value
-    /// such as `..` from redirecting the request to the service itself.
-    /// Length and reserved prefixes are left to Cloud.
+    /// Validate the provider name here because `--name` shifts which positional holds it.
+    /// Restricting to `[a-z0-9-]` prevents path-segment traversal (e.g. `..`); length
+    /// and reserved-prefix checks are left to Cloud.
     pub(in crate::cloud) fn parts(&self) -> crate::cloud::client::Result<(NameSelector, &str)> {
         let (selector, provider_name) = match &self.name {
             Some(name) => (
@@ -1131,39 +1126,18 @@ impl ServiceCommands {
     }
 }
 
-/// Prefix of an AWS PrivateLink VPC endpoint ID.
 const AWS_VPC_ENDPOINT_PREFIX: &str = "vpce-";
 
-/// Clap `value_parser` for flags that *add* a private endpoint ID to a service.
-///
-/// Adding an ID registers it org-wide and the API accepts any string, so a typo
-/// silently installs a dud entry that has to be unpicked from both the service
-/// and the organization (issue #611). Reject the cases that cannot be a real
-/// endpoint ID before the request is sent; clap reports this as a usage error.
-///
-/// Removal flags deliberately skip this check — a bogus ID that is already
-/// registered must stay removable.
+/// Clap `value_parser` for flags that add a private endpoint ID.
+/// The API accepts arbitrary strings and registers them org-wide, so reject
+/// clearly invalid IDs early; removal flags skip this so bogus IDs stay removable.
 fn parse_private_endpoint_id_arg(value: &str) -> std::result::Result<String, String> {
     validate_private_endpoint_id(value).map(|()| value.to_string())
 }
 
-/// The three providers use unrelated endpoint ID formats, and the provider is
-/// not known at parse time, so only checks that hold for every provider are
-/// applied:
-///
-/// * AWS PrivateLink IDs are `vpce-` plus 8 or 17 lowercase hex characters. The
-///   prefix is unmistakable, so a value carrying it anywhere must be exactly one
-///   well-formed AWS ID — that catches truncated IDs, uppercased IDs and a
-///   pasted VPC endpoint ARN.
-/// * GCP uses a numeric Private Service Connect connection ID and Azure uses a
-///   private endpoint Resource ID or `resourceGuid`. Neither has a marker that
-///   distinguishes a typo from a valid value, so they are only checked for
-///   emptiness and whitespace (illegal in all three formats). An Azure Resource
-///   ID is an absolute path and can name a resource `vpce-...`, so it is exempt
-///   from the AWS check.
-///
-/// Whether the endpoint exists and belongs to the caller is not checkable from
-/// the client; that remains an upstream API gap.
+/// Validate provider-agnostic rules (non-empty, no whitespace) plus AWS `vpce-`
+/// format when present. The cloud provider is unknown at parse time, and GCP/Azure
+/// IDs have no distinctive prefix to validate further.
 fn validate_private_endpoint_id(value: &str) -> std::result::Result<(), String> {
     if value.trim().is_empty() {
         return Err("private endpoint ID must not be empty".to_string());
@@ -1174,8 +1148,7 @@ fn validate_private_endpoint_id(value: &str) -> std::result::Result<(), String> 
              (pass each endpoint ID as its own flag value)"
         ));
     }
-    // Azure Resource IDs are absolute paths and can legitimately name a
-    // resource `vpce-...`, so they are exempt from the AWS-shaped check below.
+    // Azure Resource IDs are `/`-rooted paths whose resource name can contain `vpce-`.
     if value.starts_with('/') {
         return Ok(());
     }
@@ -1192,8 +1165,7 @@ fn validate_private_endpoint_id(value: &str) -> std::result::Result<(), String> 
     Ok(())
 }
 
-/// `vpce-` plus 8 (legacy) or 17 (current) lowercase hex characters, and nothing
-/// else.
+/// AWS uses 8 (legacy) or 17 (current) lowercase hex chars after `vpce-`.
 fn is_aws_vpc_endpoint_id(value: &str) -> bool {
     let Some(suffix) = value.strip_prefix(AWS_VPC_ENDPOINT_PREFIX) else {
         return false;
@@ -1468,7 +1440,6 @@ mod tests {
         };
         assert_eq!(custom_region.as_deref(), Some("sa-east-1"));
 
-        // Two values for one request field: rejected rather than picking one.
         let error = Cli::try_parse_from([
             "clickhousectl",
             "cloud",
@@ -1627,7 +1598,6 @@ mod tests {
             (vec!["--dotenv"], ".env"),
             (vec!["--dotenv", ".env.local"], ".env.local"),
             (vec!["--dotenv=config/app.env"], "config/app.env"),
-            // A following flag is not taken as the file.
             (vec!["--dotenv", "--org-id", "org-1"], ".env"),
         ] {
             let mut args = vec![
@@ -2641,9 +2611,6 @@ mod tests {
         );
     }
 
-    /// `clickhouse client` is a read: OAuth may run it. Its version selector
-    /// keeps the installed-numeric rule, `--query` repeats, and everything
-    /// after `--` reaches the native client untouched, even its own flags.
     #[test]
     fn parses_service_client_options() {
         let base = ["clickhousectl", "cloud", "clickhouse", "client"];
@@ -2991,19 +2958,13 @@ mod tests {
         assert_eq!(description.as_deref(), Some("production"));
     }
 
-    /// Non-AWS endpoint IDs have no marker that separates a typo from a valid
-    /// value, so they must pass through untouched (issue #611).
     #[test]
     fn parses_non_aws_private_endpoint_ids_unchanged() {
         for id in [
-            // GCP Private Service Connect connection ID.
             "102600141743718403",
-            // Azure private endpoint Resource ID.
             "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg/providers/\
              Microsoft.Network/privateEndpoints/pe-demo",
-            // Azure resourceGuid (legacy form).
             "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            // Legacy 8-character AWS VPC endpoint ID.
             "vpce-0123abcd",
         ] {
             let command = parse_service(&[
@@ -3067,8 +3028,6 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 
-    /// Removing an ID must never be format-checked: a bogus ID that is already
-    /// registered has to stay removable (issue #611).
     #[test]
     fn accepts_malformed_removed_private_endpoint_id_on_update() {
         let command = parse_service(&[
@@ -3098,7 +3057,6 @@ mod tests {
             "102600141743718403",
             "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
             "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/privateEndpoints/pe",
-            // An Azure resource may itself be named `vpce-...`.
             "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Network/privateEndpoints/\
              vpce-mine",
         ] {
@@ -3111,8 +3069,7 @@ mod tests {
 
     #[test]
     fn validate_private_endpoint_id_rejects_empty_values() {
-        // One message for every blank value: the blank branch runs before
-        // the shape check, which would quote each value differently.
+        // All blank variants should hit the empty-check branch with one uniform message.
         let errors: std::collections::HashSet<String> = ["", "   ", "\t"]
             .into_iter()
             .map(|id| validate_private_endpoint_id(id).expect_err("empty must be rejected"))
@@ -3123,27 +3080,19 @@ mod tests {
     #[test]
     fn validate_private_endpoint_id_rejects_malformed_values() {
         for id in [
-            // Two IDs squeezed into one quoted flag value.
             "vpce-0123456789abcdef0 vpce-0123abcd",
             "vpce-",
             "vpce-1",
             "vpce-xyz",
-            // 16 hex characters: one short of the current AWS length.
             "vpce-0123456789abcdef",
-            // 18 hex characters: one too many.
             "vpce-0123456789abcdef01",
-            // Non-hex character inside an otherwise correct-length ID.
             "vpce-0123456789abcdefg",
-            // AWS never issues uppercase IDs, so this would register a dud.
             "VPCE-0123456789ABCDEF0",
-            // Endpoint *service* name pasted instead of the endpoint ID.
             "com.amazonaws.vpce.us-east-1.vpce-svc-0123456789abcdef0",
-            // Full ARN pasted instead of the endpoint ID.
             "arn:aws:ec2:us-east-1:123456789012:vpc-endpoint/vpce-0123456789abcdef0",
         ] {
             let error = validate_private_endpoint_id(id)
                 .expect_err(&format!("{id} must be rejected, not accepted"));
-            // The message names the offending value so the fix is obvious.
             assert!(
                 error.contains(id),
                 "error for {id} should quote the value: {error}"

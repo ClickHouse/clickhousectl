@@ -523,9 +523,8 @@ def evaluate_workflow_run(
         return None
 
     live_job = one_job(jobs, LIVE_JOB_NAME)
-    # Planner-only is a property of the run, not of the conclusion it yields:
-    # an absent or skipped environment-bearing job means no live suite ran,
-    # whether the planner itself succeeded, failed, or was untrusted.
+    # An absent or skipped live job means no live suite ran, regardless of
+    # whether the planner succeeded, failed, or was untrusted.
     planner_only = live_job is None or live_job.get("conclusion") == "skipped"
 
     if not source_workflow_unchanged:
@@ -562,9 +561,8 @@ def evaluate_workflow_run(
                 planner_only=planner_only,
             )
         if expected_suites:
-            # A planner-only run (no run-cloud-integration labeled event)
-            # legitimately skips the environment-bearing job; the decision
-            # stays open and names the suites awaiting authorization.
+            # Planner-only runs legitimately skip the live job; keep the
+            # decision open with the suites awaiting authorization.
             return authorization_required_decision(run, expected_suites)
         return successful_no_suite_decision(run)
 
@@ -702,10 +700,8 @@ def reconcile(api: GitHubAPI, event: dict[str, Any], repository: str) -> None:
         print("Cloud run did not change the current decision")
         return
     if decision.planner_only:
-        # A planner-only run observed no live suite, so it must not replace a
-        # settled decision for the same exact head (a passed live run, an
-        # override, or a recorded failure that a maintainer must waive
-        # explicitly) with an authorization prompt or with its own failure.
+        # Planner-only runs observed no live suite, so they must not overwrite
+        # a settled decision (passed run, override, or failure) for the same head.
         existing = api.find_decision_check(head_sha)
         if existing is not None and existing.get("conclusion") not in (
             None,

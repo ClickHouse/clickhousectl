@@ -381,12 +381,9 @@ fn build_clickpipe_update_request(
         validate_clickpipe_patch_source(source, config_source)?;
     }
 
-    // The service accepts root `settings` on this PATCH but does not apply
-    // them: a settings-only body fails and a mixed body silently drops them
-    // (#824). Refuse them until ClickHouse/control-plane#44988 lands, then
-    // remove this check and restore `settings` to the no-op check below.
-    // Source-level `settings` (Postgres, MySQL, MongoDB) are applied and stay
-    // accepted.
+    // The PATCH endpoint ignores root `settings` (failing on a settings-only body
+    // and silently dropping them on a mixed body), while source-level `settings`
+    // (Postgres, MySQL, MongoDB) are applied.
     if request.settings.is_some() {
         return Err(CloudError::usage(format!(
             "invalid request body in config {config_source}: root `settings` cannot be \
@@ -551,8 +548,6 @@ mod tests {
         }
     }
 
-    /// Each PATCH source arm survives the strict parse and serializes back
-    /// exactly, including explicit zeros, `false` and empty lists.
     #[test]
     fn clickpipe_update_builder_round_trips_every_source_variant() {
         for patch in [
@@ -690,9 +685,8 @@ mod tests {
         .unwrap_err();
         assert_names(&error.message, &["`source.bigquery`"]);
         assert!(!error.message.contains(".?."), "{error}");
-        // The dedicated rejection, not the generic unknown-field one that the
-        // typed body would also produce: the pre-deserialization check refuses
-        // BigQuery while it lets another unknown source key through to serde.
+        // Pre-deserialization specifically rejects `source.bigquery` while
+        // leaving other unknown source keys to serde.
         assert!(
             validate_clickpipe_patch_required_fields(
                 &serde_json::json!({"source": {"bigquery": {}}}),
@@ -708,8 +702,6 @@ mod tests {
             .is_ok()
         );
 
-        // The error names the config source and the full field path, with no
-        // serde path placeholders.
         let unknown = build_clickpipe_update_request(
             serde_json::json!({"source": {"kafka": {"unknownOption": true}}}),
             crate::cloud::config::config_source_label("-"),
@@ -795,14 +787,10 @@ mod tests {
         ] {
             let error = build_clickpipe_update_request(invalid.clone(), "patch.json")
                 .expect_err(&format!("accepted invalid patch: {invalid}"));
-            // Every rejection is attributed to the config source it came from.
             assert!(error.message.contains("patch.json"), "{invalid}: {error}");
         }
     }
 
-    /// Root `settings` are refused (#824) whether alone or mixed with another
-    /// field, and the error points to the command that applies them. Null root
-    /// settings and source-level settings are unaffected.
     #[test]
     fn clickpipe_update_builder_rejects_root_settings() {
         for patch in [

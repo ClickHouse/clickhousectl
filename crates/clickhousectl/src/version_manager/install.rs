@@ -17,9 +17,8 @@ use std::process::Stdio;
 use std::time::Duration;
 use tar::Archive;
 
-/// Install a version spec, trying installed versions first before any remote call.
-/// An installed match is a successful no-op regardless of whether the spec is
-/// exact or partial.
+/// Satisfy `spec` from already-installed versions before hitting the network
+/// (unless `force` is set).
 pub async fn install_local_first(
     spec: &VersionSpec,
     platform: &Platform,
@@ -41,8 +40,7 @@ pub async fn install_local_first(
     install_resolved(&resolved, platform, force, structured_output).await
 }
 
-/// Like `install_local_first`, but returns an existing local version silently
-/// (matching `ensure_installed`'s semantics). For `clickhouse start -v <spec>`.
+/// Like [`install_local_first`], returning an existing local match silently.
 pub async fn ensure_installed_local_first(
     spec: &VersionSpec,
     platform: &Platform,
@@ -59,8 +57,6 @@ pub async fn ensure_installed_local_first(
     ensure_installed(&resolved, platform, structured_output).await
 }
 
-/// Installs a ClickHouse version using the multi-source resolution system.
-/// Returns the exact version string of the installed binary.
 pub async fn install_resolved(
     resolved: &ResolvedVersion,
     platform: &Platform,
@@ -70,9 +66,8 @@ pub async fn install_resolved(
     paths::ensure_dirs()?;
     let versions_dir = paths::versions_dir()?;
 
-    // The floating `latest`/master build has no version upfront and a stable
-    // URL whose content moves. Use the HTTP etag to skip the ~153MB download
-    // when master hasn't changed since the installed build.
+    // Floating `master` build has no upfront version; send its cached ETag to
+    // avoid re-downloading when unchanged.
     let is_master = matches!(
         resolved.source,
         DownloadSource::Builds { ref version_path } if version_path == "master"
@@ -84,7 +79,6 @@ pub async fn install_resolved(
         None
     };
 
-    // If we know the exact version upfront, check if already installed
     if let Some(ref version) = resolved.exact_version
         && is_installed(&paths::binary_path(version)?)
         && !force
@@ -92,8 +86,7 @@ pub async fn install_resolved(
         return Err(Error::VersionAlreadyInstalled(version.to_string()));
     }
 
-    // For builds source (minor versions like "25.12"), check if we already have
-    // an installed version matching that minor — avoids re-downloading ~150MB
+    // Reuse an already-installed build matching this minor unless `--force` is set.
     if !force
         && let DownloadSource::Builds { ref version_path } = resolved.source
         && version_path != "master"
@@ -178,12 +171,10 @@ pub async fn install_resolved(
         extract_tarball_auto(&download_path, staging.payload())?;
     }
 
-    // Make the binary executable
     let mut perms = std::fs::metadata(&binary_path)?.permissions();
     perms.set_mode(0o755);
     std::fs::set_permissions(&binary_path, perms)?;
 
-    // Detect the exact version from the binary
     let exact_version = if resolved.exact_version_known {
         resolved.exact_version.clone().unwrap()
     } else {
@@ -213,8 +204,7 @@ pub async fn install_resolved(
         |_| Ok(()),
     )?;
 
-    // Replacing a build on disk never affects already-running servers (they keep
-    // executing the old binary) — just say so, so the swap isn't silent.
+    // Running servers keep executing the old unlinked binary until restarted.
     drop(commit_lock);
     if notify_running_servers {
         eprintln!(
@@ -306,22 +296,18 @@ fn commit_staged_install_locked(
     Ok((replaced_existing, notify_running_servers))
 }
 
-/// Like `install_resolved`, but returns the existing version instead of erroring
-/// when already installed. Intended for cases like `clickhouse start --version` where
-/// the goal is "make sure this version is available" rather than "install this".
+/// Like [`install_resolved`], but treats an already-installed version as success.
 pub async fn ensure_installed(
     resolved: &ResolvedVersion,
     platform: &Platform,
     structured_output: bool,
 ) -> Result<String> {
-    // If we know the exact version upfront, return it if already installed
     if let Some(ref version) = resolved.exact_version
         && is_installed(&paths::binary_path(version)?)
     {
         return Ok(version.clone());
     }
 
-    // For builds source (minor versions), check if a matching minor is installed
     if let DownloadSource::Builds { ref version_path } = resolved.source
         && version_path != "master"
     {
@@ -333,28 +319,20 @@ pub async fn ensure_installed(
         }
     }
 
-    // Not installed (or a master/`latest` build whose exact version we can only
-    // learn after downloading) — delegate to install_resolved. For master builds
-    // try_resolve_local always returns None and the exact version isn't known
-    // upfront, so install_resolved downloads, detects the version, and may find it
-    // already installed. That's a success for the "ensure" contract, not an error:
-    // map VersionAlreadyInstalled back to the existing version.
+    // Versions unknown upfront (or racing installs) can return `VersionAlreadyInstalled`,
+    // which satisfies the "ensure" contract.
     match install_resolved(resolved, platform, false, structured_output).await {
         Err(Error::VersionAlreadyInstalled(version)) => Ok(version),
         other => other,
     }
 }
 
-/// How long `local install --binary` gives the copied file to answer `--version`.
 const BINARY_VERSION_TIMEOUT: Duration = Duration::from_secs(60);
-/// The most of each output stream that probe keeps. A file that writes more
-/// is not ClickHouse; its pipe is closed and it fails or times out.
+/// Per-stream cap for the `--version` probe; pipes close past this limit.
 const BINARY_VERSION_OUTPUT_LIMIT: u64 = 64 * 1024;
 
-/// Install a local ClickHouse build (#129): copy `source` into staging, ask the
-/// copy (never the original) for its version, and commit it under that
-/// version. A file that does not report a ClickHouse version leaves nothing
-/// installed, and an installed version is replaced only with `force`.
+/// Install a local ClickHouse binary by copying `source` into staging, probing
+/// the copy's `--version` (never executing `source` in place), and committing.
 pub async fn install_from_binary(
     source: &Path,
     force: bool,
@@ -402,7 +380,7 @@ pub async fn install_from_binary(
             excerpt(output.as_bytes())
         ))
     })?;
-    // The version becomes a directory under ~/.clickhouse/versions/ (#1291).
+    // Guard against path traversal since `version` becomes a directory name under `versions/`.
     paths::validate_installed_version(&version)?;
 
     let commit_lock = CommitLock::acquire(&versions_dir).await?;
@@ -426,8 +404,7 @@ pub async fn install_from_binary(
     Ok(version)
 }
 
-/// The reason `source` cannot be installed with `--binary`, if any. Symlinks
-/// are followed: `build/programs/clickhouse-server` links to the real binary.
+/// Follows symlinks since `build/programs/clickhouse-server` typically symlinks to `clickhouse`.
 fn check_source_binary(source: &Path) -> std::result::Result<(), String> {
     let metadata =
         std::fs::metadata(source).map_err(|error| format!("it cannot be read: {error}"))?;
@@ -437,8 +414,6 @@ fn check_source_binary(source: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Run `command` with no stdin and return its stdout, or why it did not
-/// succeed within `timeout`. The child is killed if the wait ends early.
 async fn run_version_probe(
     mut command: tokio::process::Command,
     timeout: Duration,
@@ -492,9 +467,8 @@ async fn run_version_probe(
     }
 }
 
-/// The version on the first `ClickHouse ...` line, as in
-/// "ClickHouse local version 25.12.9.61 (official build).", so another
-/// program's four-part version is never taken for one.
+/// Require a `ClickHouse ` line prefix so unrelated binaries with four-part
+/// versions are rejected.
 fn parse_clickhouse_version_output(output: &str) -> Option<String> {
     output
         .lines()
@@ -503,7 +477,6 @@ fn parse_clickhouse_version_output(output: &str) -> Option<String> {
         .find_map(|line| parse_version_output(line).ok())
 }
 
-/// The start of a foreign program's output, for an error message.
 fn excerpt(bytes: &[u8]) -> String {
     const MAX_CHARS: usize = 200;
     let text = String::from_utf8_lossy(bytes);
@@ -522,12 +495,9 @@ fn is_installed(binary_path: &Path) -> bool {
     binary_path.exists()
 }
 
-/// Whether a running managed server (in the current project) was started from
-/// this version. Recovers orphans first (like `local remove`) so a server that
-/// lost its metadata file is still counted.
+/// Recover orphans and check running managed servers under one lock so the
+/// process table is scanned once.
 fn version_in_use_by_running_server(version: &str) -> Result<bool> {
-    // One recovery pass, then a listing under the same lock, so the process
-    // table is scanned once.
     let Some(lock) = crate::local::server::lock_recovered_metadata()? else {
         return Ok(false);
     };
@@ -536,7 +506,6 @@ fn version_in_use_by_running_server(version: &str) -> Result<bool> {
         .any(|s| s.version == version))
 }
 
-/// Detect the version of a clickhouse binary by running `./clickhouse --version`
 fn detect_binary_version(binary_path: &std::path::Path) -> Result<String> {
     let output = std::process::Command::new(binary_path)
         .arg("--version")
@@ -560,10 +529,6 @@ fn detect_binary_version(binary_path: &std::path::Path) -> Result<String> {
     parse_version_output(&stdout)
 }
 
-/// Parse the version string from clickhouse --version output
-/// Example outputs:
-///   "ClickHouse client version 25.12.9.61 (official build)."
-///   "ClickHouse server version 25.12.9.61 (official build)."
 fn parse_version_output(output: &str) -> Result<String> {
     for word in output.split_whitespace() {
         let parts: Vec<&str> = word.trim_end_matches('.').split('.').collect();
@@ -578,9 +543,6 @@ fn parse_version_output(output: &str) -> Result<String> {
     )))
 }
 
-/// Extract a tarball, finding the clickhouse binary automatically.
-/// Handles both packages.clickhouse.com layout (usr/bin/clickhouse inside subdir)
-/// and GitHub releases layout (same structure).
 fn extract_tarball_auto(tarball_path: &std::path::Path, dest_dir: &std::path::Path) -> Result<()> {
     let final_binary = dest_dir.join("clickhouse");
     let partial_binary = dest_dir.join(".clickhouse.extracting");
@@ -847,7 +809,6 @@ mod tests {
     #[tokio::test]
     async fn master_install_use_and_ensure_transfer_one_body_without_head() {
         let fixture = MasterFixture::new().await;
-        // Preserve an existing default on install, then change it on use.
         let previous_binary = fixture
             .home
             .path()
@@ -1522,7 +1483,6 @@ mod tests {
                 "ClickHouse local version 25.12.9.61 (official build).\n",
                 "25.12.9.61",
             ),
-            // A local build has no build tag and may print a warning first.
             (
                 "warning: x\nClickHouse local version 26.1.1.1.\n",
                 "26.1.1.1",
@@ -1614,7 +1574,6 @@ mod tests {
             Duration::from_secs(20),
         )
         .await;
-        // The pipe closes at the limit, so the loop ends rather than the wait.
         assert!(started.elapsed() < Duration::from_secs(20));
         if let Ok(out) = result {
             assert!(out.len() as u64 <= BINARY_VERSION_OUTPUT_LIMIT);
@@ -1739,7 +1698,6 @@ mod tests {
 
         let error = extract_tarball_auto(&archive_path, temp.path()).unwrap_err();
 
-        // The link is rejected by name rather than followed or reported missing.
         assert!(matches!(&error, Error::Extract(_)), "{error:?}");
         let message = error.to_string();
         assert!(

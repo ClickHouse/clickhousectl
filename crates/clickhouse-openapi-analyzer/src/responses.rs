@@ -189,11 +189,8 @@ pub(crate) fn compare(
     }
 }
 
-/// Check one request-position model field against its property schema.
-/// Presence and requiredness are owned by `compare_fields`; this checks shape.
-/// A generic model's fields are checked with its default type arguments.
-/// Returns the findings rather than recording them, so callers can apply
-/// `request_shape_exemptions`.
+/// Check a request-position model field's shape (generic models use default
+/// type arguments). Returns findings so callers can apply `request_shape_exemptions`.
 pub(crate) fn check_request_field(
     rust: &RustInventory,
     spec: &OpenApiInventory,
@@ -342,7 +339,6 @@ pub(crate) fn compare_request_bodies(
     }
 }
 
-/// Whether a schema admits only `null`.
 fn null_only(schema: &Value) -> bool {
     schema.get("type").and_then(Value::as_str) == Some("null")
         || ["oneOf", "anyOf"].iter().any(|composition| {
@@ -353,18 +349,18 @@ fn null_only(schema: &Value) -> bool {
         })
 }
 
-/// How one arm of a request union disagrees with its `oneOf`/`anyOf` branches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ArmMismatch {
-    /// No arm carries branch `branch`'s model type.
-    Missing { branch: usize, expected: String },
-    /// An arm pairs with no branch: a duplicate, a second catch-all, a
-    /// non-tuple variant, or a model the spec does not list.
+    Missing {
+        branch: usize,
+        expected: String,
+    },
+    /// Duplicate, second catch-all, non-tuple variant, or unlisted model.
     Extra {
         variant: String,
         actual: Option<String>,
     },
-    /// The arm named for branch `branch`'s model carries another payload.
+    /// Arm named for `branch`'s model carries a different payload.
     WrongType {
         branch: usize,
         variant: String,
@@ -373,8 +369,6 @@ pub(crate) enum ArmMismatch {
     },
 }
 
-/// The request-position model type each branch names, when every branch is a
-/// component `$ref`; `None` leaves the composition to the other checks.
 fn ref_branch_types(branches: &[(usize, &Value)]) -> Option<Vec<(usize, String)>> {
     branches
         .iter()
@@ -465,7 +459,6 @@ pub(crate) fn union_arm_mismatches(
     mismatches
 }
 
-/// The inline object body property that `argument` names, if any.
 fn exploded_property<'a>(schema: &'a Value, argument: &str) -> Option<&'a str> {
     schema
         .get("properties")
@@ -475,8 +468,6 @@ fn exploded_property<'a>(schema: &'a Value, argument: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-/// The JSON request body schema and its pointer, following one
-/// `#/components/requestBodies` reference.
 fn request_body_schema(spec: &OpenApiInventory, pointer: &str) -> Option<(String, Value)> {
     let body = spec.document.pointer(pointer)?;
     let pointer = body
@@ -503,7 +494,6 @@ struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    /// "response" or "request", for messages.
     fn side(&self) -> &'static str {
         match self.direction {
             Direction::Response => "response",
@@ -548,8 +538,6 @@ impl Checker<'_> {
         );
     }
 
-    /// Report every request union arm that does not pair one-to-one with a
-    /// `$ref` branch of the composition at `pointer`.
     fn check_union_arms(
         &mut self,
         ty: &TypeNode,
@@ -752,8 +740,8 @@ impl Checker<'_> {
                         return;
                     }
                 }
-                // Named unions are checked by the existing direction-aware
-                // enum/inline-variant inventory. Never grant this to Value.
+                // Named unions are checked by the direction-aware union
+                // inventory; never grant this bypass to Value.
                 if (resolved.get("oneOf").is_some() || resolved.get("anyOf").is_some())
                     && self
                         .rust
@@ -800,9 +788,8 @@ impl Checker<'_> {
                         root,
                     );
                 } else if union {
-                    // A request union of component models pairs its tuple arms
-                    // with the branches here; inline object branches and
-                    // response unions keep the existing union inventory checks.
+                    // Request unions of component `$ref`s check arms here;
+                    // inline object branches and response unions use the union inventory.
                     if self.direction == Direction::Request
                         && let Some(expected) = ref_branch_types(&non_null)
                     {
@@ -1096,7 +1083,6 @@ mod tests {
             });
             (name.to_string(), payload)
         };
-        // Aliases, boxes, declaration order and one lossless catch-all pair.
         for arms in [
             vec![arm("A", Some("A")), arm("B", Some("B"))],
             vec![arm("Second", Some("Box<B>")), arm("First", Some("AliasA"))],

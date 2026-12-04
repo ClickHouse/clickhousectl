@@ -45,7 +45,6 @@ pub(crate) enum DownloadOutcome {
     NotModified,
 }
 
-/// Downloads from a DownloadSource to the specified path.
 pub async fn download_from_source(
     source: &DownloadSource,
     platform: &Platform,
@@ -54,8 +53,7 @@ pub async fn download_from_source(
     etag: Option<&str>,
 ) -> Result<DownloadOutcome> {
     let url = source.url(platform);
-    // Only the unit-test executable accepts an override, allowing isolated
-    // subprocess tests to exercise the actual local command dispatch.
+    // Test-only override so isolated subprocess tests can redirect master downloads.
     #[cfg(test)]
     let url = if matches!(source, DownloadSource::Builds { version_path } if version_path == "master")
     {
@@ -181,7 +179,6 @@ async fn download_once(
         })?;
     let status = response.status();
     if status == StatusCode::NOT_MODIFIED && etag.is_some() {
-        // No destination file or body stream is needed for a validated reuse.
         let _ = tokio::fs::remove_file(dest_path).await;
         return Ok(DownloadOutcome::NotModified);
     }

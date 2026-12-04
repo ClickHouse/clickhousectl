@@ -986,7 +986,6 @@ mod tests {
                 "{value}"
             );
         }
-        // The group itself is not executable without a leaf.
         assert!(Cli::try_parse_from(["clickhousectl", "cloud", "postgres", "backup"]).is_err());
     }
 
@@ -1023,7 +1022,6 @@ mod tests {
             .expect("expected parse error");
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
         assert_eq!(err.exit_code(), 2, "filter errors must be usage errors");
-        // Clap renders the parser's own diagnostic (unit-tested in lifecycle).
         let message = err.to_string();
         let diagnostic = parse_postgres_list_filter(filter).unwrap_err();
         assert!(message.contains(&diagnostic), "{message}");
@@ -1033,7 +1031,6 @@ mod tests {
     #[test]
     fn rejects_an_unknown_postgres_list_filter_key() {
         let message = list_filter_error("bogus=1");
-        // The valid keys are listed so the user can correct the invocation.
         for key in ["state", "region", "name", "provider", "isPrimary"] {
             assert!(message.contains(key), "{key} missing from: {message}");
         }
@@ -1042,7 +1039,6 @@ mod tests {
     #[test]
     fn rejects_a_postgres_list_filter_without_a_value() {
         list_filter_error("state=");
-        // Whitespace-only is empty too.
         list_filter_error("name=   ");
     }
 
@@ -1494,7 +1490,6 @@ mod tests {
             "pg1",
             "--region",
             "us-east-1",
-            // missing --size
         ])
         .err()
         .expect("expected parse error");
@@ -2566,7 +2561,6 @@ mod tests {
             assert_eq!(query_id, "query-1", "{selector:?}");
         }
 
-        // Options between the service ID and the query ID keep both in place.
         let cli = Cli::try_parse_from([
             "clickhousectl",
             "cloud",
@@ -2815,7 +2809,7 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
         assert!(error.to_string().contains("vpce-NOTHEX"));
 
-        // A stored ID must stay removable whatever its format (#611).
+        // Stored IDs must remain removable regardless of format.
         let command = parse_postgres(&private_endpoint_args(&[
             "update",
             "pg-1",

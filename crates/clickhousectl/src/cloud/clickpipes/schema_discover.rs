@@ -8,10 +8,6 @@ use crate::cloud::output::or_absent;
 use crate::cloud::shared::resolve_org_id;
 use tabled::{Table, Tabled, settings::Style};
 
-/// Discover the inferred schema for a Kafka, Kinesis, object-storage or
-/// Pub/Sub source without creating a ClickPipe (Beta). Side-effect-free, but
-/// the API gateway rejects OAuth/Bearer on this POST endpoint, so it is
-/// classified as a write command and requires API key auth.
 pub(super) async fn clickpipe_schema_discover(
     client: &CloudClient,
     command: &ClickPipeSchemaDiscoverCommands,
@@ -85,7 +81,6 @@ struct SchemaDiscoveryRow {
     is_virtual_disabled_default: String,
 }
 
-/// One table row per discovered field; an absent flag renders as an empty cell.
 fn schema_discovery_rows(
     fields: Vec<clickhouse_cloud_api::models::ClickPipeSchemaDiscoveryField>,
 ) -> Vec<SchemaDiscoveryRow> {

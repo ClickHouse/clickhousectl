@@ -28,8 +28,7 @@ impl CloudClient {
             .run_postgres_query_bearer(org_id, service_id, request)
             .await
             .map_err(|error| {
-                // This read-only route accepts OAuth only, so a 403 stays a
-                // generic refusal (#1225) and gains route-specific guidance.
+                // OAuth-only route: keep 403 as a generic refusal via `convert_error` and add OAuth guidance.
                 let forbidden_message = match &error {
                     clickhouse_cloud_api::Error::Api {
                         status: 403,
@@ -60,7 +59,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Fetch one page of a Postgres service's retained base backups.
     pub(super) async fn list_postgres_backups_page(
         &self,
         org_id: &str,
@@ -88,7 +86,6 @@ impl CloudClient {
         })
     }
 
-    /// Fetch raw Prometheus exposition text for a Postgres service.
     pub async fn get_postgres_prometheus(
         &self,
         org_id: &str,
@@ -104,7 +101,6 @@ impl CloudClient {
         .await
     }
 
-    /// Fetch raw Prometheus exposition text for all Postgres services in an organization.
     pub async fn get_postgres_org_prometheus(&self, org_id: &str) -> CloudResult<String> {
         self.api()
             .postgres_org_prometheus_get(org_id)
@@ -112,7 +108,6 @@ impl CloudClient {
             .map_err(|error| self.convert_error_for_organization(error, org_id))
     }
 
-    /// Fetch time-bucketed metrics for a Postgres service.
     pub async fn get_postgres_metrics(
         &self,
         org_id: &str,
@@ -139,7 +134,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Fetch aggregate slow query patterns for a Postgres service.
     pub async fn list_postgres_slow_query_patterns(
         &self,
         org_id: &str,
@@ -171,7 +165,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Fetch queries that waited on locks held by other queries.
     pub async fn list_postgres_blocking_queries(
         &self,
         org_id: &str,
@@ -200,7 +193,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Fetch one slow query pattern and its recent executions.
     pub async fn get_postgres_slow_query_pattern(
         &self,
         org_id: &str,
@@ -229,18 +221,9 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Convert a failed by-id Postgres request whose path names a
-    /// subresource of the service or whose body carries user input.
-    ///
-    /// [`CloudClient::convert_error_for_lookup`] reads a 400 or 404 against
-    /// well-formed ids as a missing service. That is sound only when the
-    /// path names the service itself and nothing else in the request is
-    /// user input (`get`). Here a 404 can mean the subresource is
-    /// absent and a 400 can be the body's validation failure, so the status
-    /// alone cannot tell. A GET of the service itself decides: when it also
-    /// rejects the well-formed ids, the service is missing and the original
-    /// error is reported as such; otherwise the original error stands. The
-    /// extra GET only happens after such a rejection.
+    /// Disambiguates a failed subresource or write request on a Postgres service.
+    /// On a 400/404 with well-formed IDs, probes `postgres_service_get` to tell a
+    /// missing service apart from a missing subresource or invalid request body.
     async fn convert_postgres_by_id_result<T>(
         &self,
         result: Result<T, clickhouse_cloud_api::Error>,
@@ -261,7 +244,6 @@ impl CloudClient {
         Err(self.convert_error_for_organization(error, org_id))
     }
 
-    /// Create a Postgres service.
     pub(super) async fn create_postgres_service(
         &self,
         org_id: &str,
@@ -275,7 +257,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Delete a Postgres service. The endpoint returns no resource.
     pub(super) async fn delete_postgres_service(
         &self,
         org_id: &str,
@@ -285,8 +266,8 @@ impl CloudClient {
             .postgres_service_delete(org_id, postgres_id)
             .await
             .map_err(|error| {
-                // Only a 404 reads as missing: the handler has just read the
-                // service, so a 400 is the API refusing this delete (#1226).
+                // Only a 404 indicates a missing service; `postgres_delete` just fetched it,
+                // so a 400 is the API refusing deletion (e.g. deletion protection).
                 if is_not_found(&error) {
                     self.convert_error_for_lookup(
                         error,
@@ -299,7 +280,6 @@ impl CloudClient {
         Ok(())
     }
 
-    /// Fetch a Postgres service's CA certificate as PEM text.
     pub(super) async fn get_postgres_service_certs(
         &self,
         org_id: &str,
@@ -315,7 +295,6 @@ impl CloudClient {
         .await
     }
 
-    /// Fetch a Postgres service's runtime configuration.
     pub(super) async fn get_postgres_config(
         &self,
         org_id: &str,
@@ -333,7 +312,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Replace a Postgres service's runtime configuration.
     pub(super) async fn replace_postgres_config(
         &self,
         org_id: &str,
@@ -352,7 +330,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Merge settings into a Postgres service's runtime configuration.
     pub(super) async fn patch_postgres_config(
         &self,
         org_id: &str,
@@ -371,7 +348,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Set a Postgres service's password.
     pub(super) async fn set_postgres_service_password(
         &self,
         org_id: &str,
@@ -390,7 +366,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Create a read replica of a Postgres service.
     pub(super) async fn create_postgres_read_replica(
         &self,
         org_id: &str,
@@ -409,7 +384,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Restore a Postgres service to a point in time as a new service.
     pub(super) async fn restore_postgres_service(
         &self,
         org_id: &str,
@@ -428,7 +402,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Update a Postgres service.
     pub(super) async fn patch_postgres_service(
         &self,
         org_id: &str,
@@ -447,7 +420,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Fetch a single Postgres service.
     pub async fn get_postgres_service(
         &self,
         org_id: &str,
@@ -458,7 +430,6 @@ impl CloudClient {
             .postgres_service_get(org_id, postgres_id)
             .await
             .map_err(|error| {
-                // This path identifies the Postgres service itself.
                 self.convert_error_for_lookup(
                     error,
                     ResourceLookup::in_org(ResourceKind::PostgresService, postgres_id, org_id),
@@ -467,7 +438,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Fetch Postgres server logs for a validated time window.
     pub(super) async fn list_postgres_logs(
         &self,
         org_id: &str,
@@ -496,7 +466,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Issue a `restart`/`promote`/`switchover` command against a Postgres service.
     pub async fn set_postgres_service_state(
         &self,
         org_id: &str,
@@ -516,7 +485,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Get the private endpoint service of a Postgres service.
     pub(super) async fn get_postgres_private_endpoint(
         &self,
         org_id: &str,
@@ -534,7 +502,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Create the private endpoint service of a Postgres service.
     pub(super) async fn create_postgres_private_endpoint(
         &self,
         org_id: &str,
@@ -553,7 +520,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Replace the approved VPC endpoints or supported regions it is given.
     pub(super) async fn update_postgres_private_endpoint(
         &self,
         org_id: &str,
@@ -572,7 +538,6 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Delete the private endpoint service of a Postgres service.
     pub(super) async fn delete_postgres_private_endpoint(
         &self,
         org_id: &str,

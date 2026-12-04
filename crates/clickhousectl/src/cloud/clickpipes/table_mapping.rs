@@ -6,9 +6,6 @@ use clickhouse_cloud_api::models::{
     ClickPipePostgresPipeTableMappingTableengine,
 };
 
-/// The source names a `--table-mapping` value carries before `:target_table`,
-/// so each source's errors spell its own format (`schema.table`,
-/// `database.collection`, `dataset.table`).
 struct TableMappingNouns {
     container: &'static str,
     item: &'static str,
@@ -27,7 +24,6 @@ const BIGQUERY_TABLE_MAPPING: TableMappingNouns = TableMappingNouns {
     item: "table",
 };
 
-/// Split `container.item:target_table` into its trimmed, non-empty parts.
 fn parse_table_mapping_parts(
     mapping: &str,
     nouns: &TableMappingNouns,
@@ -59,14 +55,12 @@ fn parse_table_mapping_parts(
     ))
 }
 
-/// Run a parts parser as a clap value parser, keeping the raw value.
 fn table_mapping_value(mapping: &str, nouns: &TableMappingNouns) -> Result<String, String> {
     parse_table_mapping_parts(mapping, nouns)
         .map(|_| mapping.to_string())
         .map_err(|error| error.message)
 }
 
-/// `schema.table:target_table`, for Postgres and MySQL.
 pub(super) fn parse_postgres_table_mapping_parts(
     mapping: &str,
 ) -> CloudResult<(String, String, String)> {
@@ -77,7 +71,6 @@ pub(super) fn parse_postgres_table_mapping(mapping: &str) -> Result<String, Stri
     table_mapping_value(mapping, &POSTGRES_TABLE_MAPPING)
 }
 
-/// `database.collection:target_table`, for MongoDB.
 pub(super) fn parse_mongodb_table_mapping_parts(
     mapping: &str,
 ) -> CloudResult<(String, String, String)> {
@@ -88,7 +81,6 @@ pub(super) fn parse_mongodb_table_mapping(mapping: &str) -> Result<String, Strin
     table_mapping_value(mapping, &MONGODB_TABLE_MAPPING)
 }
 
-/// `dataset.table:target_table`, for BigQuery.
 pub(super) fn parse_bigquery_table_mapping_parts(
     mapping: &str,
 ) -> CloudResult<(String, String, String)> {
@@ -295,8 +287,6 @@ pub(super) fn parse_mongodb_table_mapping_json(
     Ok(mapping)
 }
 
-/// Trims the names in `structuredIngestion` and rejects empty ones; the
-/// spec requires `excludedColumns` and `sortingKeys` entries to be unique.
 fn validate_mongodb_structured_ingestion(
     flag: &str,
     mut ingestion: clickhouse_cloud_api::models::ClickPipeMongoDBStructuredIngestion,
@@ -392,8 +382,6 @@ pub(super) fn parse_bigquery_table_mapping_json(
     Ok(mapping)
 }
 
-/// Wire field names `ClickPipePostgresPipeTableMapping` accepts, in the order
-/// the help text and the error messages list them.
 const POSTGRES_TABLE_MAPPING_JSON_FIELDS: &[&str] = &[
     "sourceSchemaName",
     "sourceTable",
@@ -406,15 +394,9 @@ const POSTGRES_TABLE_MAPPING_JSON_FIELDS: &[&str] = &[
     "tableEngine",
 ];
 
-/// One `--table-mapping-json` value, before validation.
-///
-/// The library's `ClickPipePostgresPipeTableMapping` is a request type and so
-/// strict: every field is required, which a hand-written mapping object is not
-/// expected to spell out. This mirror is all-`Option` so absence is
-/// representable, and each field is then resolved explicitly. It carries no
-/// `deny_unknown_fields`: unknown fields are reported against
-/// `POSTGRES_TABLE_MAPPING_JSON_FIELDS` instead, so the diagnostic names the
-/// wire fields rather than serde's view of this struct.
+/// All-`Option` mirror of `ClickPipePostgresPipeTableMapping` so hand-written JSON
+/// can omit defaulted fields. Deliberately omits `deny_unknown_fields` so unknown
+/// keys are reported against `POSTGRES_TABLE_MAPPING_JSON_FIELDS`.
 #[derive(serde::Deserialize)]
 struct PostgresTableMappingJson {
     #[serde(rename = "sourceSchemaName")]
@@ -437,9 +419,6 @@ struct PostgresTableMappingJson {
     table_engine: Option<String>,
 }
 
-/// Parse and validate one `--table-mapping-json` value into the library's
-/// table mapping. `position` is the flag's zero-based occurrence, so an error
-/// names the offending value instead of the whole request.
 pub(super) fn parse_postgres_table_mapping_json(
     position: usize,
     raw: &str,
@@ -495,9 +474,8 @@ pub(super) fn parse_postgres_table_mapping_json(
     let target_table = required("targetTable", mapping.target_table)?;
     let excluded_columns = entries("excludedColumns", mapping.excluded_columns)?;
     let sorting_keys = entries("sortingKeys", mapping.sorting_keys)?;
-    // The API applies `sortingKeys` only when `useCustomSortingKey` is true,
-    // so keys on their own would be silently ignored: turn the flag on for the
-    // caller, and reject the two spellings that contradict each other.
+    // The API ignores `sortingKeys` unless `useCustomSortingKey` is true, so
+    // infer `true` when keys are provided and reject contradictory combinations.
     let use_custom_sorting_key = match mapping.use_custom_sorting_key {
         Some(true) if sorting_keys.is_empty() => {
             return Err(invalid(
@@ -555,8 +533,6 @@ mod tests {
         )
         .unwrap();
 
-        // Absent optional fields fall back to the same request shape the
-        // simple `schema.table:target` form sends.
         assert_eq!(
             mapping,
             ClickPipePostgresPipeTableMapping {
@@ -595,8 +571,6 @@ mod tests {
 
     #[test]
     fn parse_postgres_table_mapping_json_enables_the_custom_sorting_key() {
-        // The API ignores `sortingKeys` unless `useCustomSortingKey` is true,
-        // so omitting the flag must not silently drop the keys.
         let mapping = parse_postgres_table_mapping_json(
             0,
             r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users",
@@ -606,8 +580,6 @@ mod tests {
         assert!(mapping.use_custom_sorting_key);
         assert_eq!(mapping.sorting_keys, ["created_at", "id"]);
 
-        // Without keys, the flag stays false and the pipe keeps the default
-        // ordering key.
         let mapping = parse_postgres_table_mapping_json(
             0,
             r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users"}"#,
@@ -634,7 +606,6 @@ mod tests {
     #[test]
     fn parse_postgres_table_mapping_json_rejects_invalid_objects() {
         let fields = POSTGRES_TABLE_MAPPING_JSON_FIELDS;
-        // serde's own diagnostic for a value, which the error passes through.
         let serde_detail = |raw: &str| {
             serde_json::from_value::<PostgresTableMappingJson>(serde_json::from_str(raw).unwrap())
                 .err()
@@ -642,10 +613,7 @@ mod tests {
                 .to_string()
         };
         let wrong_type = r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","sortingKeys":"id"}"#;
-        // Each input breaks one rule, so each fails on its own branch; the
-        // error names what it rejected.
         let cases: Vec<(&str, Vec<String>)> = vec![
-            // Not JSON, and not an object.
             (
                 "{ nope",
                 vec![
@@ -658,7 +626,6 @@ mod tests {
                 r#"["public.users"]"#,
                 fields.iter().map(|field| field.to_string()).collect(),
             ),
-            // A typo in a field name is rejected instead of being ignored.
             (
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","excludeColumns":["ssn"]}"#,
                 std::iter::once("excludeColumns")
@@ -670,9 +637,7 @@ mod tests {
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","engine":"Null","order":"id"}"#,
                 vec!["engine".into(), "order".into()],
             ),
-            // Wrong JSON type for a known field.
             (wrong_type, vec![serde_detail(wrong_type)]),
-            // Required fields, absent or empty.
             (
                 r#"{"sourceTable":"users","targetTable":"users"}"#,
                 vec!["sourceSchemaName".into()],
@@ -689,7 +654,6 @@ mod tests {
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"  "}"#,
                 vec!["targetTable".into()],
             ),
-            // Empty list entries.
             (
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","excludedColumns":["ssn",""]}"#,
                 vec!["excludedColumns".into()],
@@ -698,7 +662,6 @@ mod tests {
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","sortingKeys":[" "]}"#,
                 vec!["sortingKeys".into()],
             ),
-            // The two contradictions between sortingKeys and its flag.
             (
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","useCustomSortingKey":true}"#,
                 vec!["useCustomSortingKey".into(), "sortingKeys".into()],
@@ -707,9 +670,6 @@ mod tests {
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","sortingKeys":["id"],"useCustomSortingKey":false}"#,
                 vec!["useCustomSortingKey".into(), "sortingKeys".into()],
             ),
-            // An unknown table engine is caught here rather than reaching the
-            // API, because the engine cannot be changed after creation. The
-            // error names the field, the value and every accepted engine.
             (
                 r#"{"sourceSchemaName":"public","sourceTable":"users","targetTable":"users","tableEngine":"MergeTre"}"#,
                 ["tableEngine", "'MergeTre'"]
@@ -728,7 +688,6 @@ mod tests {
             let error = parse_postgres_table_mapping_json(0, raw).unwrap_err();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             assert_names(&error.message, &names);
-            // Every diagnostic names the offending flag occurrence.
             assert!(
                 error.message.starts_with("--table-mapping-json #1: "),
                 "{}",
@@ -736,8 +695,6 @@ mod tests {
             );
         }
 
-        // A missing or blank field names only that field, unlike the
-        // not-an-object error that lists them all.
         for (raw, field) in [
             (
                 r#"{"sourceTable":"users","targetTable":"users"}"#,
@@ -758,7 +715,6 @@ mod tests {
             assert_eq!(named, [&field], "{message}");
         }
 
-        // The two sortingKeys contradictions are told apart.
         let contradiction = |use_custom: &str, keys: &str| {
             parse_postgres_table_mapping_json(
                 0,
@@ -774,7 +730,6 @@ mod tests {
             contradiction("false", r#"["id"]"#)
         );
 
-        // The occurrence number is one-based over the flag's own values.
         let error = parse_postgres_table_mapping_json(2, "{ nope").unwrap_err();
         assert!(
             error.message.starts_with("--table-mapping-json #3: "),
@@ -911,8 +866,6 @@ mod tests {
     #[test]
     fn mongodb_table_mapping_json_rejects_invalid_structured_ingestion() {
         let base = r#""sourceDatabaseName":"db","sourceCollection":"c","targetTable":"t""#;
-        // Each input breaks one rule; the error names the offending field
-        // (and the duplicated entry).
         let cases: [(&str, &[&str]); 7] = [
             (r#"{}"#, &["`enabled`"]),
             (
@@ -965,7 +918,6 @@ mod tests {
             );
         }
 
-        // serde's diagnostics pass through; each names the field or value.
         for (config, name) in [
             (r#"{}"#, "`persistDeletedDocuments`"),
             (
@@ -1020,7 +972,6 @@ mod tests {
         let not_json = serde_json::from_str::<serde_json::Value>("{ nope")
             .unwrap_err()
             .to_string();
-        // Each input breaks one rule; the error names what it rejected.
         let mysql_cases: [(&str, &[&str]); 9] = [
             ("{ nope", &[&not_json]),
             (r#"["db.t"]"#, MYSQL_TABLE_MAPPING_JSON_FIELDS),

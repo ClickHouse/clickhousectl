@@ -6,9 +6,8 @@ use clickhouse_cloud_api::models::ServiceClickhouseSettingsPatchRequest;
 use std::collections::BTreeMap;
 use tabled::{Table, Tabled, settings::Style};
 
-// serde_json preserves i64/u64 integers, but falls back to f64 for overflow
-// and exponent/decimal literals. Reject that representation before it can be
-// rounded and sent, including numbers nested in future setting value shapes.
+// `serde_json` falls back to f64 for decimals, exponents, and i64/u64 overflow;
+// reject f64 recursively so values are never silently rounded.
 fn validate_setting_numbers(value: &serde_json::Value, source: &str) -> CloudResult<()> {
     match value {
         serde_json::Value::Number(number) if number.is_f64() => Err(CloudError::usage(format!(
@@ -303,7 +302,6 @@ mod tests {
             "settings file",
         )
         .unwrap_err();
-        // Names the input and shows the decoded map it should contain instead.
         assert!(error.message.starts_with("settings file"), "{error}");
         assert!(
             error.message.contains(r#"{"compatibility":"24.8"}"#),
@@ -359,7 +357,6 @@ mod tests {
                 parse_settings_map_document(&format!("{{\"value\":{literal}}}"), "stdin")
                     .expect_err(literal)
                     .to_string();
-            // Each names its input and the accepted integer range.
             for (source, message) in [("--setting #1 ('value')", assignment), ("stdin", document)] {
                 assert!(message.starts_with(source), "{literal}: {message}");
                 for bound in [i64::MIN.to_string(), u64::MAX.to_string()] {
@@ -399,7 +396,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
         let path = path.to_str().unwrap();
-        // A missing file, then one that is not valid UTF-8.
         for contents in [None, Some([0xff])] {
             if let Some(contents) = contents {
                 std::fs::write(path, contents).unwrap();

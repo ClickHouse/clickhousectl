@@ -10,8 +10,6 @@ use crate::cli::{Cli, Commands};
 use crate::cloud::cli::CloudCommands;
 use clap::Parser;
 
-/// Asserts `message` names every identifier in `names` (a flag, field,
-/// value or suggested command) without pinning the prose around them.
 #[track_caller]
 pub(super) fn assert_names(message: &str, names: &[&str]) {
     for name in names {
@@ -19,8 +17,7 @@ pub(super) fn assert_names(message: &str, names: &[&str]) {
     }
 }
 
-/// Whether `message` carries `value` as a whole word, so a number such as
-/// `8` is not matched inside `2000`.
+/// Whole-word match so a token like `8` does not match inside `2000`.
 pub(super) fn names_word(message: &str, value: &str) -> bool {
     message
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
@@ -48,8 +45,6 @@ pub(super) fn parse_clickpipe(args: &[&str]) -> ClickPipeCommands {
     *command
 }
 
-/// The `clickpipe create` validation message for a parsed command,
-/// dropping the source subcommand the usage error is reported against.
 pub(super) fn clickpipe_validation_message(command: &ClickPipeCommands) -> Option<String> {
     command
         .clickpipe_create_validation_error()
@@ -79,7 +74,6 @@ pub(super) fn clickpipe_parse_error(args: &[&str]) -> clap::Error {
     .unwrap_or_else(|| panic!("expected parse failure for: {}", args.join(" ")))
 }
 
-/// Broker credentials that satisfy the Kafka authentication requirement.
 const KAFKA_TEST_AUTH: [&str; 6] = [
     "--auth",
     "PLAIN",
@@ -89,14 +83,12 @@ const KAFKA_TEST_AUTH: [&str; 6] = [
     "password",
 ];
 
-/// Minimal `clickpipe create kafka` invocation, with PLAIN credentials.
 pub(super) fn kafka_create_cli_args() -> Vec<&'static str> {
     let mut args = kafka_create_cli_args_without_auth();
     args.extend(KAFKA_TEST_AUTH);
     args
 }
 
-/// Minimal `clickpipe create kafka` invocation, before any auth flags.
 pub(super) fn kafka_create_cli_args_without_auth() -> Vec<&'static str> {
     vec![
         "create",
@@ -137,17 +129,12 @@ pub(super) fn object_storage_create_cli_args() -> Vec<&'static str> {
     ]
 }
 
-/// Minimal `clickpipe schema-discover kafka <SERVICE_ID>` invocation, with
-/// PLAIN credentials.
 pub(super) fn kafka_discover_cli_args() -> Vec<&'static str> {
     let mut args = kafka_discover_cli_args_without_auth();
     args.extend(KAFKA_TEST_AUTH);
     args
 }
 
-/// Minimal `clickpipe schema-discover kafka <SERVICE_ID>` invocation, before
-/// any auth flags. `KafkaSourceFields` is flattened into both commands, so
-/// credential-pairing and authentication rules must hold for each.
 pub(super) fn kafka_discover_cli_args_without_auth() -> Vec<&'static str> {
     vec![
         "schema-discover",
@@ -193,8 +180,6 @@ pub(super) fn assert_write(args: &[&str], expected: bool) {
     );
 }
 
-/// Write a service-account key file and return its directory (which the
-/// caller keeps alive) plus the path to pass to --service-account-file.
 pub(super) fn service_account_key_file() -> (tempfile::TempDir, String) {
     use std::io::Write as _;
 
@@ -208,12 +193,9 @@ pub(super) fn service_account_key_file() -> (tempfile::TempDir, String) {
     (dir, path)
 }
 
-/// base64 of the `service_account_key_file` contents, which is what the
-/// request carries — the path is never sent.
+/// Base64 of `service_account_key_file` contents.
 pub(super) const SERVICE_ACCOUNT_KEY_BASE64: &str = "eyJ0eXBlIjoic2VydmljZV9hY2NvdW50In0=";
 
-/// The required Pub/Sub source flags, with a key path that is only read
-/// when a request is built.
 pub(super) fn pubsub_source_flags(service_account_file: &str) -> Vec<&str> {
     vec![
         "--topic",
@@ -229,8 +211,6 @@ pub(super) fn pubsub_source_flags(service_account_file: &str) -> Vec<&str> {
     ]
 }
 
-/// Parse `create pubsub` args, so the builder tests exercise the real
-/// clap defaults rather than hand-built structs.
 pub(super) fn parse_pubsub_create(flags: &[&str]) -> PubSubCreateArgs {
     let mut args = vec![
         "create",
@@ -256,7 +236,6 @@ pub(super) fn parse_pubsub_create(flags: &[&str]) -> PubSubCreateArgs {
     args
 }
 
-/// Parse `schema-discover pubsub` args and return the source fields.
 pub(super) fn parse_pubsub_discovery(flags: &[&str]) -> Box<PubSubSourceFields> {
     let mut args = vec!["schema-discover", "pubsub", "svc-1"];
     args.extend(flags.iter().copied());
@@ -272,8 +251,6 @@ pub(super) fn parse_pubsub_discovery(flags: &[&str]) -> Box<PubSubSourceFields> 
 
 pub(super) fn assert_pubsub_value(flag: &str, value: &str) {
     let mut flags = pubsub_source_flags("./sa-key.json");
-    // Replace the baseline value for a flag the minimal invocation already
-    // carries, so no flag is passed twice.
     match flags.iter().position(|arg| *arg == flag) {
         Some(index) => flags[index + 1] = value,
         None => flags.extend([flag, value]),
@@ -439,9 +416,6 @@ pub(super) fn assert_postgres_value(flag: &str, value: &str) {
         flag,
         value,
     ];
-    // Each auth mode gets only its own credential flags: the CLI rejects
-    // --username/--password with IAM_ROLE, so pairing them here would
-    // assert an invocation the CLI refuses to run.
     if flag == "--auth" && value == "IAM_ROLE" {
         args.extend(["--iam-role", "arn:aws:iam::123456789012:role/clickpipe"]);
     } else {
@@ -464,9 +438,6 @@ pub(super) fn assert_mysql_value(flag: &str, value: &str) {
         flag,
         value,
     ];
-    // Each auth mode gets only its own credential flags: the CLI rejects
-    // --username/--password with IAM_ROLE, so pairing them here would
-    // assert an invocation the CLI refuses to run.
     if flag == "--auth" && value == "IAM_ROLE" {
         args.extend(["--iam-role", "arn:aws:iam::123456789012:role/clickpipe"]);
     } else {
@@ -513,8 +484,6 @@ pub(super) fn assert_bigquery_value(flag: &str, value: &str) {
     ]);
 }
 
-/// One `--table-mapping-json` object with every field set, reused by the
-/// clap, validation and builder tests.
 pub(super) const MAXIMAL_TABLE_MAPPING_JSON: &str = r#"{
     "sourceSchemaName": "public",
     "sourceTable": "users",
@@ -527,7 +496,6 @@ pub(super) const MAXIMAL_TABLE_MAPPING_JSON: &str = r#"{
     "tableEngine": "ReplacingMergeTree"
 }"#;
 
-/// Minimal `clickpipe create mysql` invocation, before any auth flags.
 pub(super) fn mysql_create_cli_args() -> Vec<&'static str> {
     vec![
         "create",
@@ -542,8 +510,6 @@ pub(super) fn mysql_create_cli_args() -> Vec<&'static str> {
     ]
 }
 
-/// Parse `schema-discover object-storage` args and return the source
-/// fields, so the builder tests exercise the real clap defaults.
 pub(super) fn parse_object_storage_discovery(flags: &[&str]) -> Box<ObjectStorageSourceFields> {
     let mut args = vec!["schema-discover", "object-storage", "svc-1"];
     args.extend(flags.iter().copied());
@@ -638,8 +604,6 @@ pub(super) fn kafka_args() -> KafkaCreateArgs {
     }
 }
 
-/// Kafka source args with complete PLAIN credentials, for tests about
-/// other fields.
 pub(super) fn kafka_source_with_plain_auth() -> KafkaSourceFields {
     let mut source = kafka_args().source;
     source.auth = Some("PLAIN".into());

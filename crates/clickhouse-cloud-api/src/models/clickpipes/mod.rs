@@ -224,10 +224,9 @@ pub struct ClickPipeDestinationTableDefinitionResponse {
 /// `ClickPipeDestinationTableEngine` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickPipeDestinationTableEngine {
-    // columnIds only valid for SummingMergeTree. Skip when empty to avoid API
-    // rejection for MergeTree/ReplacingMergeTree/Null engines. Spec has no
-    // `required` array so the heuristic treats this as required; API rejects
-    // empty values despite that.
+    // `columnIds` is only valid for SummingMergeTree; skip when empty because
+    // the API rejects empty arrays for other engines despite the spec omitting
+    // `required[]`.
     #[serde(rename = "columnIds", skip_serializing_if = "Vec::is_empty")]
     pub column_ids: Vec<String>,
     pub r#type: ClickPipeDestinationTableEngineType,
@@ -276,10 +275,8 @@ pub struct ClickPipeFieldMappingResponse {
 /// `ClickPipeMutateDestination` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickPipeMutateDestination {
-    // The spec describes `columns`, `managedTable`, `table`, and
-    // `tableDefinition` as "Required field for all pipe types except database
-    // pipes (Postgres, MySQL, BigQuery)" — all four must be omitted entirely
-    // for database pipes, so none of them is in the schema's `required[]`.
+    // `columns`, `managedTable`, `table`, and `tableDefinition` must be omitted
+    // for database pipes (Postgres, MySQL, BigQuery) and are absent from `required[]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<ClickPipeDestinationColumn>>,
     pub database: String,
@@ -342,12 +339,11 @@ pub struct ClickPipePostRequest {
     #[serde(rename = "fieldMappings", skip_serializing_if = "Option::is_none")]
     pub field_mappings: Option<Vec<ClickPipeFieldMapping>>,
     pub name: String,
-    // scaling block default-serializes as {replicas: 0, ...} which the API
-    // rejects ("replicas: Not between 1 and 40"). Modeled as Option so the
-    // whole block is omitted when the caller doesn't set it.
+    // API rejects invalid/zeroed scaling blocks ("replicas: Not between 1 and 40");
+    // omit when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scaling: Option<ClickPipeScaling>,
-    // settings default-serializes as `{}` which the API also rejects.
+    // API rejects an empty `{}` settings object; omit when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<ClickPipeSettingsPutRequest>,
     pub source: ClickPipePostSource,
@@ -375,8 +371,7 @@ pub struct ClickPipePostSource {
     pub postgres: Option<ClickPipeMutatePostgresSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pubsub: Option<ClickPipePostPubSubSource>,
-    // The control plane accepted an object-storage create with this key
-    // omitted on 2026-09-05. Preserve that absence rather than inventing false.
+    // Optional on the wire; preserve omission rather than defaulting to `false`.
     #[serde(rename = "validateSamples", skip_serializing_if = "Option::is_none")]
     pub validate_samples: Option<bool>,
 }
@@ -446,13 +441,11 @@ pub struct ClickPipeScalingPatchRequest {
     pub replicas: Option<i64>,
 }
 
-/// Former request-position name for ClickPipe settings.
+/// Compatibility alias for [`ClickPipeSettingsPutRequest`].
 ///
-/// The spec now types `settings` in [`ClickPipePostRequest`] and
-/// [`ClickPipePatchRequest`] as `ClickPipeSettingsPutRequest`, leaving the
-/// `ClickPipeSettings` schema response-only ([`ClickPipeSettingsResponse`]).
-/// The two request structs had identical fields, so this alias keeps existing
-/// callers compiling with an unchanged wire body.
+/// [`ClickPipePostRequest`] and [`ClickPipePatchRequest`] use
+/// [`ClickPipeSettingsPutRequest`] while responses use
+/// [`ClickPipeSettingsResponse`].
 pub type ClickPipeSettings = ClickPipeSettingsPutRequest;
 
 /// `ClickPipeSettings` from the ClickHouse Cloud API, in response position.

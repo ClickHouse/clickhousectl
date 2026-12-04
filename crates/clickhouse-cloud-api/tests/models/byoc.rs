@@ -38,7 +38,6 @@ fn serialize_byoc_infrastructure_post_request() {
 
 #[test]
 fn byoc_infrastructure_post_request_requires_only_account_and_region() {
-    // Compile-time strictness: accountId and regionId are the spec's only required fields.
     let req = ByocInfrastructurePostRequest {
         access_model: None,
         restricted_facts: None,
@@ -552,7 +551,6 @@ fn byoc_customer_authorized_access_patch_request_omits_unset_fields() {
 }
 
 fn minimal_restricted_facts() -> ByocRestrictedFacts {
-    // Compile-time strictness: the spec requires exactly these five facts.
     ByocRestrictedFacts {
         backup_bucket: "backups".to_string(),
         cluster_name: "eks-1".to_string(),
@@ -749,7 +747,6 @@ fn byoc_config_and_details_decode_access_model_facts_and_connector() {
     let facts = details.restricted_facts.unwrap();
     assert_eq!(facts.cluster_name.as_deref(), Some("eks-1"));
     assert_eq!(facts.image_mode.as_deref(), Some("bundle"));
-    // Partial facts still deserialize: response fields are all optional.
     assert_eq!(facts.data_bucket, None);
     let connector = details.connector.unwrap();
     assert_eq!(
@@ -768,7 +765,6 @@ fn byoc_config_and_details_decode_access_model_facts_and_connector() {
         Some("2026-11-23T10:00:05Z".parse().unwrap())
     );
 
-    // A connector that has not reported yet is an empty object.
     let empty: ByocConnector = serde_json::from_str("{}").unwrap();
     assert_eq!(serde_json::to_value(&empty).unwrap(), serde_json::json!({}));
 }

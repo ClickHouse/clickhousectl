@@ -130,8 +130,6 @@ pub(super) fn apply_create_request_args(
     request: &mut clickhouse_cloud_api::models::ClickPipePostRequest,
     args: BuiltCreateRequestArgs,
 ) {
-    // `startPaused` and `fieldMappings` are optional in the spec; omit `false`
-    // and an empty list so existing create requests stay unchanged.
     request.start_paused = args.start_paused.then_some(true);
     request.source.validate_samples = args.validate_samples;
     request.scaling = args.scaling;
@@ -139,7 +137,6 @@ pub(super) fn apply_create_request_args(
     request.field_mappings = non_empty(args.field_mappings);
 }
 
-/// Print the standard "created" confirmation for any create_* handler.
 pub(super) fn print_created(
     clickpipe: &clickhouse_cloud_api::models::ClickPipe,
     json: bool,

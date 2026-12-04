@@ -1,10 +1,5 @@
-//! Subprocess coverage for `local udf` against a running server: deploy
-//! reloads and verifies, `reload` and `list` talk HTTP, a function the
-//! server never loads is an error, a rejected reload names the broken
-//! function, an unreachable server is not a rejection, and JSON keeps
-//! ClickHouse's error text out of `message` but in `details`.
-//! The server is this test binary re-executed as a fake ClickHouse that
-//! answers the readiness probes and logs every statement.
+//! Subprocess coverage for `local udf` against a running server.
+//! Re-executes this test binary (`fake_clickhouse_process`) as a fake ClickHouse server.
 
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -125,8 +120,7 @@ fn command(env: &Env) -> Command {
         .env("FAKE_CLICKHOUSE_FAIL_RETRY", &env.fail_retry_marker)
         .env("FAKE_CLICKHOUSE_FAILED_FUNCTIONS", &env.failed_functions)
         .env("FAKE_CLICKHOUSE_DROP_HTTP", &env.drop_http_marker)
-        // A function the fake never loads waits out the whole reload window;
-        // a second is still several reload attempts.
+        // Shorten reload timeout while still allowing multiple retries.
         .env("CHCTL_UDF_LOAD_TIMEOUT_MS", "1000")
         .current_dir(env.project.path());
     command
@@ -225,11 +219,8 @@ fn logged_queries(env: &Env) -> Vec<String> {
         .collect()
 }
 
-/// Re-executed by the fake ClickHouse script. Answers the TCP and HTTP
-/// readiness probes, then serves HTTP statements until killed: `my_fn` is the
-/// only loaded executable UDF, `SYSTEM RELOAD FUNCTIONS` and
-/// `system.user_defined_functions` follow the marker files in [`Env`], and
-/// anything else succeeds.
+/// Re-executed as the fake ClickHouse server: reports only `my_fn` as loaded
+/// and drives reload/status responses from the marker files in [`Env`].
 #[test]
 fn fake_clickhouse_process() {
     let (Ok(http_port), Ok(tcp_port), Ok(log), Ok(fail_reload)) = (
@@ -314,9 +305,6 @@ fn fake_clickhouse_process() {
     }
 }
 
-/// The names a `system.user_defined_functions` query selects from the
-/// fake's rows (see [`Env::failed_functions`]): `Failed` rows, plus rows
-/// with a loading error when the query asks for them.
 fn failed_function_names(rows: &str, sql: &str) -> String {
     let with_errors = sql.contains("loading_error_message != ''");
     rows.lines()
@@ -330,8 +318,6 @@ fn failed_function_names(rows: &str, sql: &str) -> String {
         .collect()
 }
 
-/// The fake's `system.functions` rows for the name-clash query: the rows
-/// whose name equals the queried `lower('NAME')` but for case.
 fn functions_named(sql: &str) -> String {
     const FUNCTIONS: [(&str, &str, &str, &str); 6] = [
         ("lower", "System", "", "1"),
@@ -488,7 +474,6 @@ fn a_rejected_reload_names_what_blocks_it_with_server_text_in_details() {
     let _server = start_server(&env);
     std::fs::write(&env.fail_reload_marker, "").unwrap();
 
-    // No culprit identified: blame no one and point at `list`.
     let json_mode = run(&env, &["local", "udf", "reload", "--json"]);
     assert_eq!(json_mode.status.code(), Some(1));
     let error: Value = serde_json::from_slice(&json_mode.stderr).unwrap();
@@ -511,14 +496,12 @@ fn a_rejected_reload_names_what_blocks_it_with_server_text_in_details() {
 
     let human = run(&env, &["local", "udf", "reload"]);
     assert_eq!(human.status.code(), Some(1));
-    // Human mode carries the server's own text.
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(
         stderr.contains("Code: 36. DB::Exception: Function configuration is invalid."),
         "{stderr}"
     );
 
-    // A deployed function ClickHouse reports as failed is named, and only it.
     write_udf(&env, "bad");
     std::fs::write(&env.failed_functions, "bad\n").unwrap();
     error_json(&run(&env, &["local", "udf", "deploy", "bad", "--json"]));
@@ -535,7 +518,6 @@ fn a_rejected_reload_names_what_blocks_it_with_server_text_in_details() {
     );
     assert!(!message.contains("my_fn"), "{message}");
 
-    // Once the reload succeeds, the rejection marker is cleared.
     let data = env.project.path().join(".clickhouse/servers/default/data");
     std::fs::write(data.join("user_defined_functions/my_fn.rejected"), "").unwrap();
     std::fs::remove_file(&env.fail_reload_marker).unwrap();
@@ -694,8 +676,7 @@ fn a_function_rejected_only_by_the_retry_reload_is_reported_as_rejected() {
     let env = setup();
     let _server = start_server(&env);
     write_udf(&env, "other_fn");
-    // The first reload succeeds; the fake never lists `other_fn`, so deploy
-    // reloads again, and that reload is rejected.
+    // Fake never lists `other_fn`, triggering a retry reload which `fail_retry_marker` rejects.
     std::fs::write(&env.fail_retry_marker, "").unwrap();
     std::fs::write(&env.failed_functions, "other_fn\n").unwrap();
 
@@ -736,8 +717,7 @@ fn a_function_that_loads_while_another_is_broken_deploys_with_a_warning() {
         "clickhousectl local udf remove bad --server default"
     );
 
-    // ClickHouse >= 26.2 reports per-function status: my_fn loaded its new
-    // definition, so only the reload failed, because of bad.
+    // ClickHouse >= 26.2 per-function status: `my_fn` loaded, reload failed due to `bad`.
     let json = deploy(&env, "my_fn");
     assert_eq!(json["loaded"], true);
     let warnings = json["warnings"].as_array().unwrap();
@@ -763,8 +743,7 @@ fn a_rejected_redeploy_of_a_loaded_function_is_blamed_on_it() {
     let _server = start_server(&env);
     write_udf(&env, "my_fn");
     deploy(&env, "my_fn");
-    // 26.2+: the earlier definition stays loaded with `Success`, and the
-    // rejection is only in `loading_error_message`.
+    // ClickHouse >= 26.2 keeps old definition as `Success` with error in `loading_error_message`.
     std::fs::write(&env.fail_reload_marker, "").unwrap();
     std::fs::write(
         &env.failed_functions,
@@ -816,15 +795,13 @@ fn older_servers_blame_unlisted_staged_functions_and_never_guess_about_loaded_on
         "{error}"
     );
 
-    // my_fn was loaded before, so an older server cannot show whether its
-    // new definition loaded: it is reported, naming the broken one.
+    // Older servers cannot confirm whether an already-loaded UDF's new definition loaded.
     let error = error_json(&run(&env, &["local", "udf", "deploy", "my_fn", "--json"]));
     assert_eq!(error["error"]["code"], "udf_rejected");
     assert_eq!(
         error["error"]["command"],
         "clickhousectl local udf remove bad --server default"
     );
-    // Blames bad and asks for my_fn's redeploy, never my_fn's removal.
     let message = error["error"]["message"].as_str().unwrap();
     assert!(
         message.contains("`clickhousectl local udf remove bad --server default`"),
@@ -837,14 +814,12 @@ fn older_servers_blame_unlisted_staged_functions_and_never_guess_about_loaded_on
     assert!(!message.contains("udf remove my_fn"), "{message}");
     assert!(!message.contains("DB::Exception"), "{message}");
 
-    // `reload` uses the same fallback.
     let error = error_json(&run(&env, &["local", "udf", "reload", "--json"]));
     assert_eq!(
         error["error"]["command"],
         "clickhousectl local udf remove bad --server default"
     );
 
-    // A name clash in the error text names its function too.
     std::fs::write(
         &env.fail_reload_marker,
         "Code: 609. DB::Exception: The function 'bad' already exists. \
@@ -857,7 +832,6 @@ fn older_servers_blame_unlisted_staged_functions_and_never_guess_about_loaded_on
         "clickhousectl local udf remove bad --server default"
     );
 
-    // No culprit identified, or one that is not deployed here: blame no one.
     error_json(&run(&env, &["local", "udf", "remove", "bad", "--json"]));
     std::fs::write(
         &env.fail_reload_marker,
@@ -878,8 +852,6 @@ fn older_servers_blame_unlisted_staged_functions_and_never_guess_about_loaded_on
         "Code: 50. DB::Exception: Unknown data type family: NotAType. (UNKNOWN_TYPE)"
     );
 
-    // 26.2+ naming only a function not deployed here: my_fn loaded, and
-    // the warning carries ClickHouse's text since no culprit is known.
     std::fs::write(&env.failed_functions, "handmade\n").unwrap();
     let json = deploy(&env, "my_fn");
     let warning = json["warnings"][0].as_str().unwrap();
@@ -907,7 +879,6 @@ fn remove_during_a_blocked_reload_says_what_was_removed_and_what_blocks() {
         error["error"]["command"],
         "clickhousectl local udf remove bad --server default"
     );
-    // Names what was removed, and the culprit's removal.
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("my_fn"), "{message}");
     assert!(
@@ -941,7 +912,6 @@ fn remove_during_a_blocked_reload_says_what_was_removed_and_what_blocks() {
     assert_eq!(human.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(stderr.contains("other_fn"), "{stderr}");
-    // Older servers: the staged function the server does not list is named.
     assert!(
         stderr.contains("`clickhousectl local udf remove bad --server default`"),
         "{stderr}"
@@ -969,7 +939,6 @@ fn an_unreachable_server_is_not_reported_as_a_rejection() {
 
     let human = run(&env, &["local", "udf", "reload"]);
     assert_eq!(human.status.code(), Some(1));
-    // Human mode adds the transport detail after the same message.
     let stderr = String::from_utf8_lossy(&human.stderr);
     assert!(stderr.contains(&format!("{message}: ")), "{stderr}");
 }
@@ -978,7 +947,6 @@ fn an_unreachable_server_is_not_reported_as_a_rejection() {
 fn deploy_refuses_a_name_the_running_server_already_uses_before_writing() {
     let env = setup();
     let data = env.project.path().join(".clickhouse/servers/default/data");
-    // A stopped server cannot be asked, so the files are only staged.
     let first = start_server(&env);
     stop_server(&env);
     drop(first);
@@ -987,9 +955,6 @@ fn deploy_refuses_a_name_the_running_server_already_uses_before_writing() {
     run(&env, &["local", "udf", "remove", "lower"]);
 
     let _server = start_server(&env);
-    // Each clash names the server-side function it collides with: the
-    // built-in, its alias target, its canonical lower-case spelling, or the
-    // SQL function and how it was made.
     for (name, expected) in [
         ("lower", &["lower", "default"][..]),
         ("lcase", &["lcase", "lower"][..]),
@@ -1021,7 +986,6 @@ fn deploy_refuses_a_name_the_running_server_already_uses_before_writing() {
             .any(|query| query.contains("system.functions") && query.contains("lower('sql_fn')")),
     );
 
-    // Our own executable UDF is free to be redeployed.
     write_udf(&env, "my_fn");
     assert_eq!(deploy(&env, "my_fn")["loaded"], true);
 }
@@ -1056,7 +1020,6 @@ fn list_flags_a_rejected_redeploy_until_a_reload_or_deploy_succeeds() {
     deploy(&env, "my_fn");
     assert_eq!(list_entry(&env, "my_fn")["last_deploy_rejected"], false);
 
-    // The earlier definition stays loaded, but the deployed files differ.
     let reject = || {
         std::fs::write(&env.fail_reload_marker, "").unwrap();
         error_json(&run(&env, &["local", "udf", "deploy", "my_fn", "--json"]));
@@ -1066,8 +1029,6 @@ fn list_flags_a_rejected_redeploy_until_a_reload_or_deploy_succeeds() {
     let entry = list_entry(&env, "my_fn");
     assert_eq!(entry["loaded"], true);
     assert_eq!(entry["last_deploy_rejected"], true);
-    // The human row flags the rejection on top of the loaded state, and a
-    // successful reload restores the plain row.
     let stale_row = human_list_row(&env, "my_fn");
     assert!(stale_row.contains("yes"), "{stale_row}");
 
@@ -1081,8 +1042,6 @@ fn list_flags_a_rejected_redeploy_until_a_reload_or_deploy_succeeds() {
     deploy(&env, "my_fn");
     assert_eq!(list_entry(&env, "my_fn")["last_deploy_rejected"], false);
 
-    // A blocked reload elsewhere leaves this function stale too, until the
-    // reload that `remove` sends succeeds.
     reject();
     write_udf(&env, "other_fn");
     std::fs::write(&env.fail_reload_marker, "").unwrap();

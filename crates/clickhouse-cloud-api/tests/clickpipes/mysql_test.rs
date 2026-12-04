@@ -1,5 +1,3 @@
-//! MySQL ClickPipe E2E — own CHC service, single stage.
-
 #[path = "../common/mod.rs"]
 mod common;
 mod driver;

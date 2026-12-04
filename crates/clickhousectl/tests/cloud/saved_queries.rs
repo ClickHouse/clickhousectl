@@ -10,8 +10,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-// ── Saved queries (#1029) ───────────────────────────────────────────────────
-
 const SAVED_QUERIES_PATH: &str = "/v1/organizations/org-1/services/svc-1/saved-queries";
 const SAVED_QUERY_ID: &str = "22222222-3333-4444-8555-666666666666";
 const SAVED_QUERY_OTHER_ID: &str = "33333333-4444-4555-8666-777777777777";
@@ -389,7 +387,6 @@ async fn saved_query_name_selector_pages_through_list_before_mutating() {
     assert_eq!(stdout.lines().count(), 1, "{stdout}");
     assert!(stdout.contains(SAVED_QUERY_ID), "{stdout}");
 
-    // An unknown name fails before any mutation.
     let missing = invoke_saved_query(
         &server,
         project.path(),

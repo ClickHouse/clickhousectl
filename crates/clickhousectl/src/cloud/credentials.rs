@@ -14,32 +14,25 @@ pub struct Credentials {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_secret: Option<String>,
-    /// The API the key pair was minted or verified against, recorded only when
-    /// it is not production (#1202). Absent means production, so files written
-    /// before the field existed keep resolving as they did.
+    /// Non-production API base URL this key pair belongs to; absent means production.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
-    /// Per-service Query API keys that versions before #1325 created and
-    /// stored, keyed by service ID. Never used to authenticate: the records
-    /// are kept opaque so a credential write does not drop one before
-    /// [`take_legacy_service_query_key`] has told the user about it.
+    /// Legacy per-service Query API key records, keyed by service ID. Never used to
+    /// authenticate; kept opaque until [`take_legacy_service_query_key`] retires them.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub service_query_keys: HashMap<String, serde_json::Value>,
-    /// What `cloud access request` granted the saved key. Any other write of
-    /// the key pair drops it; files without it keep working.
+    /// Grant from `cloud access request`, cleared whenever the key pair is overwritten another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_grant: Option<crate::cloud::grant::AccessGrant>,
 }
 
 impl Credentials {
-    /// A usable management credential pair, shared by resolution and status.
     pub(crate) fn api_credentials(&self) -> Option<(&str, &str)> {
         let key = self.api_key.as_deref()?;
         let secret = self.api_secret.as_deref()?;
         (!key.is_empty() && !secret.is_empty()).then_some((key, secret))
     }
 
-    /// The normalized API base URL the saved key pair belongs to.
     pub(crate) fn api_base_url(&self) -> String {
         self.api_url
             .as_deref()
@@ -48,18 +41,12 @@ impl Credentials {
     }
 }
 
-/// Saved API keys live with the project, so commands run anywhere beneath its
-/// root find them; outside any project they are in the current directory.
 pub fn credentials_path() -> std::io::Result<PathBuf> {
     Ok(init::local_dir()?.join(CREDENTIALS_FILE))
 }
 
-/// The directory the OAuth fallback can truthfully say holds no API key "or
-/// above": the current directory, when discovery searched from it upward and
-/// found no project, so there was no `credentials.json` to read. `None` when a
-/// project was found or named ([`init::PROJECT_DIR_ENV`]): only that project's
-/// key was read, and one in a directory above may exist. `this directory`
-/// when the current directory cannot be read.
+/// Directory where upward discovery found no project (so no `credentials.json` exists here or above).
+/// Returns `None` when a project was found or set via [`init::PROJECT_DIR_ENV`], since ancestors were not searched.
 pub(crate) fn no_key_search_dir() -> Option<String> {
     no_key_search_dir_for(init::project_root())
 }
@@ -110,9 +97,8 @@ fn lock_credentials_mutation_in(dir: &Path) -> CloudResult<std::fs::File> {
     })
 }
 
-/// Read the saved credentials, or `None` when no file exists. A file that
-/// cannot be read (tagged `io`) or parsed is an error naming its path, never
-/// "no credentials": resolution must not fall through to a lower tier (#1327).
+/// Read saved credentials, or `None` if absent. Read/parse errors propagate
+/// rather than returning `None` so auth resolution never silently falls through.
 pub(crate) fn try_load_credentials() -> CloudResult<Option<Credentials>> {
     load_credentials_from(&credentials_path()?)
 }
@@ -155,9 +141,7 @@ fn save_credentials_in(dir: &Path, creds: &Credentials) -> CloudResult<()> {
     Ok(())
 }
 
-/// Save a management key pair along with the API it belongs to: `api_url` is
-/// the resolved base URL the key was minted or verified against, not whether
-/// `--url` was passed.
+/// Save a management key pair with the resolved API base URL it belongs to.
 pub(crate) fn set_api_credentials(
     api_key: String,
     api_secret: String,
@@ -169,7 +153,6 @@ pub(crate) fn set_api_credentials(
     })
 }
 
-/// Save the key `cloud access request` issued along with what it granted.
 pub(crate) fn set_api_credentials_with_grant(
     api_key: String,
     api_secret: String,
@@ -197,22 +180,13 @@ fn set_api_credentials_in(
     save_credentials_in(dir, &creds)
 }
 
-/// The `api_url` to record for a key used against `api_url`: `None` for
-/// production, so a production key's file looks as it always has.
 fn stored_api_url(api_url: &str) -> Option<String> {
     let api_url = crate::cloud::auth::normalize_api_url(api_url);
     (api_url != crate::cloud::client::DEFAULT_BASE_URL).then_some(api_url)
 }
 
-/// Remove and return the stored Query API key record of `service_id`, if any.
-///
-/// Versions before #1325 created a per-service key and stored it here; such a
-/// record is no longer used, so the first command that touches the service
-/// drops it and reports the key that still exists in the organization.
-///
-/// Nothing is created when there is no record to drop: the check runs on
-/// every `cloud clickhouse query` and `delete`, and a stray `.clickhouse/` would
-/// mark the current directory as a project root (#1444).
+/// Remove and return any legacy per-service Query API key record for `service_id`.
+/// Must not create `.clickhouse/` when no record exists, since that would mark cwd as a project root.
 pub(crate) fn take_legacy_service_query_key(
     service_id: &str,
 ) -> CloudResult<Option<serde_json::Value>> {
@@ -258,7 +232,6 @@ mod tests {
             no_key_search_dir_for(Ok(&root(init::ProjectRootKind::Unmarked))).as_deref(),
             Some("/work/dir")
         );
-        // A found or named project: only its key was read.
         for kind in [
             init::ProjectRootKind::Marked,
             init::ProjectRootKind::Override,
@@ -310,7 +283,6 @@ mod tests {
         assert_eq!(raw["access_grant"]["roles"][0]["name"], "Service Admin");
         assert!(!raw["access_grant"].to_string().contains("secret"));
 
-        // `auth login --api-key` (set_api_credentials) drops it.
         set_api_credentials_in(
             &dir,
             "other".into(),
@@ -374,7 +346,6 @@ mod tests {
 
     #[test]
     fn legacy_credentials_round_trip() {
-        // Legacy creds files have only api_key/api_secret as bare strings.
         let raw = r#"{"api_key":"k","api_secret":"s"}"#;
         let creds: Credentials = serde_json::from_str(raw).unwrap();
         assert_eq!(creds.api_key.as_deref(), Some("k"));

@@ -1,6 +1,3 @@
-//! Kafka (Redpanda) ClickPipe E2E — own CHC service, both auth variants
-//! (SCRAM-SHA-512 + TLS, MUTUAL_TLS) on one service.
-
 #[path = "../common/mod.rs"]
 mod common;
 mod driver;

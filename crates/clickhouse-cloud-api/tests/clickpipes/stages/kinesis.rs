@@ -1,11 +1,5 @@
 #![allow(dead_code)]
 
-//! Kinesis ClickPipe stage: per-test stream + IAM_ROLE auth.
-//!
-//! Mirrors the S3 stage's IAM_ROLE pattern — the trust policy is scoped to
-//! the per-test CHC service principal, so the role can only be assumed by
-//! this one ClickPipes deployment.
-
 use std::time::Duration;
 
 use clickhouse_cloud_api::Client;
@@ -38,9 +32,6 @@ const KINESIS_SEED_RECORDS: &[(&str, &str)] = &[
 const DEFAULT_CLICKPIPE_READY_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_INGEST_TIMEOUT_SECS: u64 = 300;
 
-/// Kinesis ClickPipe stage: provision stream+role, seed 3 records, create pipe
-/// with IAM_ROLE auth + TRIM_HORIZON iterator, wait for Running, assert
-/// seeded rows arrive.
 pub async fn run_kinesis_stage(sctx: StageCtx<'_>) -> StageOutcome {
     let StageCtx {
         client,
@@ -104,28 +95,23 @@ async fn run_inner(
         ("suite".to_string(), "clickpipe_kinesis".to_string()),
     ];
 
-    // Build a Kinesis client pinned to the test region.
     let kinesis_config = aws_sdk_kinesis::config::Builder::from(aws_config)
         .region(aws_sdk_kinesis::config::Region::new(aws_region.to_string()))
         .build();
     let kinesis = aws_sdk_kinesis::Client::from_conf(kinesis_config);
 
-    // Register cleanup BEFORE awaiting creation — if create_stream succeeds
-    // partially (stream exists but never reaches ACTIVE), we still need
-    // teardown to drop it.
+    // Register before creation so a stream stuck before ACTIVE is still cleaned up.
     aws_cleanup.register_kinesis_stream(aws_region.to_string(), stream_name.clone());
     let stream_arn = create_kinesis_stream(&kinesis, &stream_name, &aws_tags).await?;
     eprintln!("  created kinesis stream {stream_name}");
 
-    // Seed 3 JSON records before pipe creation so TRIM_HORIZON sees them all.
+    // Seed before pipe creation so TRIM_HORIZON consumes all records.
     for (partition_key, body) in KINESIS_SEED_RECORDS {
         put_kinesis_record(&kinesis, &stream_name, partition_key, body.as_bytes()).await?;
     }
     eprintln!("  seeded {} kinesis records", KINESIS_SEED_RECORDS.len());
 
-    // Brief sleep so the records are durably committed before the pipe begins
-    // reading. Kinesis acks PutRecord synchronously, but a few seconds of
-    // padding avoids any edge cases in the consumer's initial poll.
+    // Brief pause after PutRecord before starting the consumer's initial shard poll.
     tokio::time::sleep(Duration::from_secs(3)).await;
 
     let read_policy = serde_json::json!({
@@ -159,9 +145,8 @@ async fn run_inner(
     aws_cleanup.register_iam_role(role_name.clone());
     eprintln!("  created iam role {role_name}");
 
-    // IAM has eventual consistency: a freshly-created role can take up to
-    // ~10s to be assumable. Sleep so ClickPipes' first connect doesn't trip
-    // on a transient AccessDenied.
+    // IAM roles are eventually consistent (~10s); wait so ClickPipes' first
+    // AssumeRole doesn't hit a transient AccessDenied.
     tokio::time::sleep(Duration::from_secs(10)).await;
 
     log_phase("Kinesis stage: create ClickPipe");

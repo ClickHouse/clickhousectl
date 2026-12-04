@@ -28,15 +28,12 @@ fn build_member_update_request(role_ids: &[String], clear_roles: bool) -> Member
 
 fn build_invitation_create_request(email: &str, role_ids: &[String]) -> InvitationPostRequest {
     InvitationPostRequest {
-        // The spec makes `assignedRoleIds` optional; keep sending it (possibly
-        // `[]`) so the create request is unchanged.
+        // Send `assignedRoleIds` explicitly (including `[]`) even though the schema marks it optional.
         assigned_role_ids: Some(role_ids.to_vec()),
         ..InvitationPostRequest::new(email.to_string())
     }
 }
 
-/// The notification-settings body: the `--file` document as given, or the
-/// one rule the flags describe. Clap guarantees exactly one of the two.
 pub(super) fn build_notification_settings_update_request(
     args: &NotificationSettingsUpdateArgs,
 ) -> CloudResult<MemberNotificationSettingsPatchRequest> {
@@ -382,7 +379,6 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        // Rules pass through in order; open-set values stay for the server to judge.
         assert_eq!(serde_json::to_value(&request).unwrap(), body);
 
         std::fs::write(&path, r#"{"rules": [], "extra": true}"#).unwrap();
@@ -468,7 +464,6 @@ mod tests {
 
         assert_eq!(request.email, "user@example.com");
         assert_eq!(request.assigned_role_ids, Some(vec![]));
-        // The spec makes `assignedRoleIds` optional; the wire request still sends `[]`.
         assert_eq!(
             serde_json::to_value(&request).unwrap()["assignedRoleIds"],
             serde_json::json!([])
