@@ -41,10 +41,8 @@ fn parse_object_storage_authentication(
         | Auth::IAM_USER
         | Auth::CONNECTION_STRING
         | Auth::SERVICE_ACCOUNT
-        | Auth::ServiceAccountWorkloadIdentity) => Ok(authentication),
-        Auth::PUBLIC => Err(CloudError::usage(
-            "unknown object-storage authentication method 'PUBLIC'",
-        )),
+        | Auth::ServiceAccountWorkloadIdentity
+        | Auth::PUBLIC) => Ok(authentication),
         Auth::Unknown(value) => Err(CloudError::usage(format!(
             "unknown object-storage authentication method '{value}'"
         ))),
@@ -103,7 +101,7 @@ pub struct ObjectStorageSourceFields {
     ///
     /// Inferred from credential flags when omitted; with no credentials, no
     /// authentication is sent. Workload identity is only valid for GCS.
-    #[arg(long, value_parser = AuthenticationValueParser { parse: parse_supported_object_storage_auth, values: &["IAM_ROLE", "IAM_USER", "CONNECTION_STRING", "SERVICE_ACCOUNT", "SERVICE_ACCOUNT_WORKLOAD_IDENTITY"] })]
+    #[arg(long, value_parser = AuthenticationValueParser { parse: parse_supported_object_storage_auth, values: &["IAM_ROLE", "IAM_USER", "CONNECTION_STRING", "SERVICE_ACCOUNT", "SERVICE_ACCOUNT_WORKLOAD_IDENTITY", "PUBLIC"] })]
     pub auth: Option<String>,
 
     /// Enable continuous ingestion
@@ -320,10 +318,28 @@ pub(in crate::cloud::clickpipes) fn validate_object_storage_source_args(
                 ));
             }
         }
-        Some(ClickPipePostObjectStorageSourceAuthentication::PUBLIC) => {
-            return Err(CloudError::usage(
-                "unknown object-storage authentication method 'PUBLIC'",
-            ));
+        Some(
+            clickhouse_cloud_api::models::ClickPipePostObjectStorageSourceAuthentication::PUBLIC,
+        ) => {
+            if matches!(
+                source_type,
+                ClickPipePostObjectStorageSourceType::Dospaces
+                    | ClickPipePostObjectStorageSourceType::Azureblobstorage
+            ) {
+                return Err(CloudError::usage(
+                    "PUBLIC authentication is not supported for --storage-type dospaces or azureblobstorage",
+                ));
+            }
+            if credential_groups != 0 {
+                return Err(CloudError::usage(
+                    "--auth PUBLIC cannot be combined with credential flags",
+                ));
+            }
+            if args.queue_url.is_some() {
+                return Err(CloudError::usage(
+                    "--queue-url cannot be used with --auth PUBLIC",
+                ));
+            }
         }
         Some(ClickPipePostObjectStorageSourceAuthentication::Unknown(value)) => {
             return Err(CloudError::usage(format!(
@@ -985,5 +1001,52 @@ mod tests {
             &build_object_storage_source(&with_key).unwrap_err().message,
             &["--auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY"],
         );
+    }
+
+    #[test]
+    fn object_storage_public_auth_rules() {
+        let mut args = ObjectStorageSourceFields {
+            source_url: "https://example-bucket.s3.amazonaws.com/data/*.parquet".into(),
+            storage_type: "s3".into(),
+            format: "Parquet".into(),
+            compression: "auto".into(),
+            delimiter: None,
+            skip_first_lines: None,
+            auth: Some("PUBLIC".into()),
+            iam_role: None,
+            access_key_id: None,
+            secret_key: None,
+            connection_string: None,
+            service_account_file: None,
+            continuous: false,
+            queue_url: None,
+            skip_initial_load: false,
+            start_after: None,
+            azure_container_name: None,
+            path: None,
+        };
+        let source = build_object_storage_source(&args).unwrap();
+        assert_eq!(
+            source.authentication,
+            Some(clickhouse_cloud_api::models::ClickPipePostObjectStorageSourceAuthentication::PUBLIC)
+        );
+
+        for unsupported in ["dospaces", "azureblobstorage"] {
+            args.storage_type = unsupported.into();
+            let err = build_object_storage_source(&args).unwrap_err();
+            assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+        }
+
+        args.storage_type = "s3".into();
+        args.iam_role = Some("arn:aws:iam::123456789012:role/test".into());
+        let err = build_object_storage_source(&args).unwrap_err();
+        assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+
+        args.iam_role = None;
+        args.continuous = true;
+        args.queue_url = Some("https://sqs.us-east-1.amazonaws.com/123456789012/MyQueue".into());
+        let err = build_object_storage_source(&args).unwrap_err();
+        assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+        assert_names(&err.message, &["--queue-url", "--auth PUBLIC"]);
     }
 }

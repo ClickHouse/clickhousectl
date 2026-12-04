@@ -10,7 +10,7 @@ Use `cloud clickpipe create <source> --help` for full flag bounds and defaults. 
 | --- | --- |
 | Kafka | Auth is required: pass `--auth`, or let it be inferred from one complete credential set (username/password, IAM access-key pair, IAM role, cert/key pair, or Event Hubs connection string); partial pairs fail. Confluent registries take username/password or OAuth client credentials (`--schema-registry-client-id`/`-secret`/`-token-url`); `get` never returns the secret. |
 | Kinesis | Use an IAM role or a complete access-key pair, plus stream, region, and initial position/format. |
-| Object storage | Grant read access via IAM role, access keys, Azure connection string, or GCP service account. `schema-discover` (Beta) requires a running destination service. |
+| Object storage | Grant read access via IAM role, access keys, Azure connection string, GCP service account, workload identity, or `PUBLIC` (S3, GCS, Cloudflare R2, OVH only; no credentials). `schema-discover` (Beta) requires a running destination service. |
 | Postgres / MySQL | Basic auth requires both username and password; `IAM_ROLE` (supported RDS/Aurora) requires a role ARN and rejects username/password. MySQL CDC needs `ROW` binlogs with `FULL` row images (72+ h retention), `SELECT`/`REPLICATION CLIENT`/`REPLICATION SLAVE`, and default `GTID` (or `FILE_POS`). |
 | MongoDB | CDC requires MongoDB 5.1+ replica set or sharded cluster with Change Streams and 24+ h oplog retention (72+ h for large snapshots), plus `readAnyDatabase` and `clusterMonitor`. |
 | BigQuery | Snapshot loads need a pre-created GCS staging bucket with read/export/staging permissions; CDC also needs a replication method and per-table CDC fields. |
@@ -72,9 +72,9 @@ Use `cloud clickpipe update <service-id> <clickpipe-id> --file patch.json` (`--f
 | `source.kinesis` | `authentication`, `iamRole`, `accessKey` |
 | `source.objectStorage` | `skipInitialLoad`, `startAfter`, `authentication`, `iamRole`, `connectionString`, `path`, `azureContainerName`, `accessKey`, `serviceAccountKey` |
 | `source.pubsub` | `authentication`* , `ackDeadline`, `serviceAccountKey` |
-| `source.postgres` | `credentials`, `host`, `port`, `database`, TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove` |
-| `source.mysql` | `credentials`, `host`* , `port`* , `authentication`, `iamRole`, TLS fields, `serverId`, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove` |
-| `source.mongodb` | `credentials`, `uri`* , `readPreference`* , TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove` |
+| `source.postgres` | `credentials`, `host`, `port`, `database`, `authentication`, `iamRole`, TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
+| `source.mysql` | `credentials`, `host`* , `port`* , `authentication`, `iamRole`, TLS fields, `serverId`, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
+| `source.mongodb` | `credentials`, `uri`* , `readPreference`* , TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
 
 TLS fields are `tlsHost`, `caCertificate`, `disableTls`, and `skipCertVerification`; `source` also accepts `validateSamples`. Entries in `tableMappingsToRemove[]` require `sourceSchemaName`, `sourceTable`, `targetTable` (MySQL) or `sourceDatabaseName`, `sourceCollection`, `targetTable` (MongoDB).
 
