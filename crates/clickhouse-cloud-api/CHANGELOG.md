@@ -18,6 +18,26 @@ minor version; read the entries before raising it.
 
 The vendored OpenAPI snapshot is refreshed from the live spec.
 
+The beta `observability_usage_cost_get` method reports an organization's daily,
+per-service observability (ClickStack) usage costs for `from_date` to `to_date`
+inclusive (at most 31 days) as `ApiResponse<ObservabilityUsageCost>`, with
+`ObservabilityUsageCostRecord` and `ObservabilityUsageCostMetric`. It needs
+`control-plane:organization:view-billing`.
+
+`Organization` gains `hipaa_contract_status: Option<String>`
+(`hipaaContractStatus`, read-only) and `is_pci_enabled: Option<bool>`
+(`isPciEnabled`). `OrganizationPatchRequest` gains `is_pci_enabled:
+Option<bool>` (`isPciEnabled`); struct-literal callers need `is_pci_enabled:
+None` or `..Default::default()`.
+
+`ByocReportedRestrictedFacts` replaces `ByocRestrictedFactsResponse` as the
+struct on `ByocInfrastructureDetails.restricted_facts` now that the OpenAPI
+spec separates reported restricted facts from the request schema.
+`ByocRestrictedFactsResponse` remains as a type alias to
+`ByocReportedRestrictedFacts`, so existing callers and
+`TryFrom<ByocRestrictedFactsResponse> for ByocRestrictedFacts` continue to
+compile unchanged.
+
 `ServiceClickhouseSettingsPatchRequest` gains `reset_settings: Option<Vec<String>>`
 (`resetSettings`) to reset named ClickHouse settings back to their platform
 default in the same PATCH request. Struct-literal callers need

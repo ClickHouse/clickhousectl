@@ -603,3 +603,27 @@ fn assignable_role_preserves_unknown_enum_values_without_legacy_catalog_fields()
     );
     assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
 }
+
+#[test]
+fn organization_compliance_fields_and_pci_patch() {
+    let org: Organization = serde_json::from_value(serde_json::json!({
+        "hipaaContractStatus": "signed",
+        "isPciEnabled": true
+    }))
+    .unwrap();
+    assert_eq!(org.hipaa_contract_status.as_deref(), Some("signed"));
+    assert_eq!(org.is_pci_enabled, Some(true));
+
+    let patch = OrganizationPatchRequest {
+        is_pci_enabled: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&patch).unwrap(),
+        serde_json::json!({"isPciEnabled": true})
+    );
+    assert_eq!(
+        serde_json::to_value(OrganizationPatchRequest::default()).unwrap(),
+        serde_json::json!({})
+    );
+}

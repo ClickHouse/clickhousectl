@@ -103,8 +103,18 @@ pub struct Organization {
     pub created_at: Option<jiff::Timestamp>,
     #[serde(rename = "enableCoreDumps", skip_serializing_if = "Option::is_none")]
     pub enable_core_dumps: Option<bool>,
+    /// Status of the organization's HIPAA business associate agreement
+    /// (`not_requested`, `in_progress`, `signed`, or future values). Read-only.
+    #[serde(
+        rename = "hipaaContractStatus",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hipaa_contract_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<uuid::Uuid>,
+    /// Whether PCI compliance is enabled for the organization.
+    #[serde(rename = "isPciEnabled", skip_serializing_if = "Option::is_none")]
+    pub is_pci_enabled: Option<bool>,
     /// Whether knowledge-based AI support, which answers support questions
     /// with a model trained on public documentation, is turned on in the
     /// organization settings. Read-only.
@@ -131,6 +141,9 @@ pub struct OrganizationCapabilities {
 pub struct OrganizationPatchRequest {
     #[serde(rename = "enableCoreDumps", skip_serializing_if = "Option::is_none")]
     pub enable_core_dumps: Option<bool>,
+    /// Turn PCI compliance on or off for the organization.
+    #[serde(rename = "isPciEnabled", skip_serializing_if = "Option::is_none")]
+    pub is_pci_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(rename = "privateEndpoints", skip_serializing_if = "Option::is_none")]

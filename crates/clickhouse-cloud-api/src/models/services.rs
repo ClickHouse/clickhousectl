@@ -2318,6 +2318,65 @@ pub struct InferenceUsageCostRecord {
     pub total_chc: Option<f64>,
 }
 
+/// `ObservabilityUsageCost` from the ClickHouse Cloud API (Beta).
+///
+/// Daily, per-service observability (ClickStack) usage costs for an organization.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ObservabilityUsageCost {
+    /// Empty when the organization has no usage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub costs: Option<Vec<ObservabilityUsageCostRecord>>,
+    /// Grand total cost in ClickHouse Credits (CHCs).
+    #[serde(rename = "grandTotalCHC", skip_serializing_if = "Option::is_none")]
+    pub grand_total_chc: Option<f64>,
+}
+
+/// `ObservabilityUsageCostMetric` from the ClickHouse Cloud API (Beta).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ObservabilityUsageCostMetric {
+    /// Signal the usage is for (`logs`, `traces`, `metrics`, `sessionReplays`, etc.).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metric: Option<String>,
+    /// Cost of this signal in ClickHouse Credits (CHCs).
+    #[serde(rename = "totalCHC", skip_serializing_if = "Option::is_none")]
+    pub total_chc: Option<f64>,
+    /// Unit `usage` is measured in (e.g. `GB`, `datapointMillions`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// Average price per unit in CHCs (`total_chc` divided by `usage`; zero when unused).
+    #[serde(rename = "unitPriceCHC", skip_serializing_if = "Option::is_none")]
+    pub unit_price_chc: Option<f64>,
+    /// Amount of usage, measured in `unit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<f64>,
+}
+
+/// `ObservabilityUsageCostRecord` from the ClickHouse Cloud API (Beta).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ObservabilityUsageCostRecord {
+    /// Cloud provider (`aws`, `gcp`, `azure`, or future providers).
+    #[serde(rename = "cloudProvider", skip_serializing_if = "Option::is_none")]
+    pub cloud_provider: Option<String>,
+    /// Date of the usage (ISO-8601 date, UTC).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// Unique ID of the ClickStack service.
+    #[serde(rename = "entityId", skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+    /// Name of the ClickStack service.
+    #[serde(rename = "entityName", skip_serializing_if = "Option::is_none")]
+    pub entity_name: Option<String>,
+    /// When `true` the record is immutable; unlocked records may still change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    /// Usage and cost for each signal that has usage; the costs add up to `total_chc`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<Vec<ObservabilityUsageCostMetric>>,
+    /// Total cost in CHCs for this service on this date.
+    #[serde(rename = "totalCHC", skip_serializing_if = "Option::is_none")]
+    pub total_chc: Option<f64>,
+}
+
 /// `ServiceProfile` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ServiceProfile {

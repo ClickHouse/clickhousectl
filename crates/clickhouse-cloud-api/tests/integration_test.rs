@@ -895,6 +895,24 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             })
             .await?;
 
+        failures
+            .run(&ctx, StepKind::NonBlocking, "org observability usage", || {
+                let client = client.clone();
+                let org_id = ctx.org_id.clone();
+                async move {
+                    let usage = client
+                        .observability_usage_cost_get(&org_id, "2026-10-01", "2026-10-31")
+                        .await?
+                        .result
+                        .ok_or("org observability usage returned no result")?;
+                    if usage.costs.is_none() {
+                        return Err("org observability usage returned no costs list".into());
+                    }
+                    Ok(())
+                }
+            })
+            .await?;
+
         log_phase("Provision Service");
 
         let list_before = failures
