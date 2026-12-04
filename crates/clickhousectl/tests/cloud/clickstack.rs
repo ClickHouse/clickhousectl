@@ -4,7 +4,7 @@ use std::io::Write as _;
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
-use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+use wiremock::matchers::{body_json, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
@@ -1299,4 +1299,279 @@ async fn clickstack_alert_silence_and_unsilence_send_the_silence_and_confirm_it(
     );
     assert_eq!(requests[2].method, wiremock::http::Method::DELETE);
     assert!(requests[2].body.is_empty());
+}
+
+#[tokio::test]
+async fn clickstack_app_commands_wire_crud_and_validate() {
+    let mock = MockServer::start().await;
+    let apps = "/v1/organizations/org-1/services/svc-1/clickstack/apps";
+    let app_json = serde_json::json!({
+        "id": "app-1",
+        "name": "Checkout health",
+        "isShared": true,
+        "versionId": "ver-1",
+        "code": "export default function App() { return <div />; }",
+        "purpose": "On-call view",
+        "canChangeIsShared": true
+    });
+    let list_response = serde_json::json!({
+        "status": 200,
+        "result": [{
+            "id": "app-1",
+            "name": "Checkout health",
+            "isShared": true,
+            "versionId": "ver-1"
+        }]
+    });
+    let create_body = serde_json::json!({
+        "name": "Checkout health",
+        "code": "export default function App() { return <div />; }",
+        "isShared": false,
+        "purpose": "On-call view"
+    });
+    let invalid_validate_body = serde_json::json!({
+        "name": "Broken app",
+        "code": "export default (",
+        "isShared": true,
+        "purpose": "Broken view"
+    });
+    let invalid_errors = serde_json::json!([
+        {"path": "code", "message": "Unexpected token"}
+    ]);
+    let update_body = serde_json::json!({
+        "name": "Checkout health",
+        "isShared": true,
+        "code": "export default function App() { return <main />; }",
+        "purpose": "Updated on-call view"
+    });
+
+    Mock::given(method("GET"))
+        .and(path(apps))
+        .and(query_param_is_missing("limit"))
+        .and(query_param_is_missing("offset"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list_response.clone()))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(apps))
+        .and(query_param("limit", "1000"))
+        .and(query_param("offset", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(list_response))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(format!("{apps}/validate")))
+        .and(body_json(&create_body))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "result": {
+                "valid": true,
+                "errors": [],
+                "normalized": create_body
+            }
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(format!("{apps}/validate")))
+        .and(body_json(&invalid_validate_body))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "result": {
+                "valid": false,
+                "errors": invalid_errors,
+                "normalized": null
+            }
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(apps))
+        .and(body_json(&create_body))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "result": app_json
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(format!("{apps}/app-1")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "result": app_json
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path(format!("{apps}/app-1")))
+        .and(body_json(&update_body))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "result": app_json
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("DELETE"))
+        .and(path(format!("{apps}/app-1")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "requestId": "req-1"
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let list_out = invoke_clickstack_cli(
+        &mock,
+        &["clickstack", "app", "list", "svc-1", "--org-id", "org-1"],
+        None,
+        true,
+    );
+    assert_success(&list_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&list_out.stdout).unwrap()[0]["id"],
+        "app-1"
+    );
+
+    let create_stdin = create_body.to_string();
+    let validate_out = invoke_clickstack_cli(
+        &mock,
+        &[
+            "clickstack",
+            "app",
+            "validate",
+            "svc-1",
+            "--file",
+            "-",
+            "--org-id",
+            "org-1",
+        ],
+        Some(create_stdin.as_str()),
+        true,
+    );
+    assert_success(&validate_out);
+    let validate_json: Value = serde_json::from_slice(&validate_out.stdout).unwrap();
+    assert_eq!(validate_json["valid"], true);
+    assert_eq!(validate_json["errors"], serde_json::json!([]));
+
+    let invalid_validate_stdin = invalid_validate_body.to_string();
+    let invalid_validate_out = invoke_clickstack_cli(
+        &mock,
+        &[
+            "clickstack",
+            "app",
+            "validate",
+            "svc-1",
+            "--file",
+            "-",
+            "--org-id",
+            "org-1",
+        ],
+        Some(invalid_validate_stdin.as_str()),
+        true,
+    );
+    assert_success(&invalid_validate_out);
+    let invalid_validate_json: Value =
+        serde_json::from_slice(&invalid_validate_out.stdout).unwrap();
+    assert_eq!(invalid_validate_json["valid"], false);
+    assert_eq!(invalid_validate_json["errors"], invalid_errors);
+
+    let create_out = invoke_clickstack_cli(
+        &mock,
+        &[
+            "clickstack",
+            "app",
+            "create",
+            "svc-1",
+            "--file",
+            "-",
+            "--org-id",
+            "org-1",
+        ],
+        Some(create_stdin.as_str()),
+        true,
+    );
+    assert_success(&create_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&create_out.stdout).unwrap()["id"],
+        "app-1"
+    );
+
+    let get_out = invoke_clickstack_cli(
+        &mock,
+        &[
+            "clickstack",
+            "app",
+            "get",
+            "svc-1",
+            "--name",
+            "Checkout health",
+            "--org-id",
+            "org-1",
+        ],
+        None,
+        true,
+    );
+    assert_success(&get_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&get_out.stdout).unwrap()["id"],
+        "app-1"
+    );
+
+    let update_stdin = update_body.to_string();
+    let update_out = invoke_clickstack_cli(
+        &mock,
+        &[
+            "clickstack",
+            "app",
+            "update",
+            "svc-1",
+            "app-1",
+            "--file",
+            "-",
+            "--org-id",
+            "org-1",
+        ],
+        Some(update_stdin.as_str()),
+        true,
+    );
+    assert_success(&update_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&update_out.stdout).unwrap()["id"],
+        "app-1"
+    );
+
+    let delete_out = invoke_clickstack_cli(
+        &mock,
+        &[
+            "clickstack",
+            "app",
+            "delete",
+            "svc-1",
+            "app-1",
+            "--org-id",
+            "org-1",
+        ],
+        None,
+        true,
+    );
+    assert_success(&delete_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&delete_out.stdout).unwrap(),
+        serde_json::json!({"deleted": "app-1"})
+    );
 }
