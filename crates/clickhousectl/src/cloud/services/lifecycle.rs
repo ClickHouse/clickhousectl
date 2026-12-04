@@ -249,7 +249,7 @@ pub(super) async fn service_dotenv(
     if !vars.iter().any(|(key, _)| *key == "CLICKHOUSE_HOST") {
         return Err(CloudError::new(format!(
             "the API returned no endpoints for service {service_id}, so there is no host to \
-             write; check `clickhousectl cloud clickhouse get {service_id}`"
+             write; check `clickhousectl cloud clickhouse get --clickhouse {service_id}`"
         )));
     }
 
@@ -330,7 +330,6 @@ pub(super) struct CreateServiceOptions {
     pub(super) name: String,
     pub(super) provider: String,
     pub(super) region: String,
-    pub(super) custom_region: Option<String>,
     pub(super) min_replica_memory_gb: Option<u32>,
     pub(super) max_replica_memory_gb: Option<u32>,
     pub(super) num_replicas: Option<u32>,
@@ -478,10 +477,7 @@ fn build_create_service_request(options: &CreateServiceOptions) -> CloudResult<S
         "provider",
         ServicePostRequestProvider::VALUES,
     )?;
-    let region = match options.custom_region.as_deref() {
-        Some(region) => parse_region(region, "--custom-region")?,
-        None => parse_region(&options.region, "--region")?,
-    };
+    let region = parse_region(&options.region, "--region")?;
 
     Ok(ServicePostRequest {
         min_replica_memory_gb: options.min_replica_memory_gb.map(f64::from),
@@ -711,7 +707,12 @@ enum ServiceOperation {
 
 fn service_next(org_id: &str, service_id: &str, operation: ServiceOperation) -> NextStep {
     use ServiceState::*;
-    let poll = NextStep::poll(&["clickhouse", "get", service_id], org_id, "state").every(5);
+    let poll = NextStep::poll(
+        &["clickhouse", "get", "--clickhouse", service_id],
+        org_id,
+        "state",
+    )
+    .every(5);
     match operation {
         ServiceOperation::Create | ServiceOperation::Start | ServiceOperation::Wake => {
             poll.until(&[Running]).fail_on(&[Failed])
@@ -727,7 +728,7 @@ fn service_next(org_id: &str, service_id: &str, operation: ServiceOperation) -> 
 fn service_query_hint(service_id: Option<uuid::Uuid>) -> Option<String> {
     service_id.map(|id| {
         format!(
-            "Run SQL with: clickhousectl cloud clickhouse query {} --query \"SELECT 1\"\n\
+            "Run SQL with: clickhousectl cloud clickhouse query --clickhouse {} --query \"SELECT 1\"\n\
              (the Query API endpoint is provisioned automatically on first use)",
             id
         )
@@ -744,13 +745,13 @@ fn service_credentials_block(password: Option<&str>, service_id: Option<uuid::Uu
         (None, Some(id)) => format!(
             "WARNING: the API response omitted the one-time password, so it cannot be shown.\n\
              The service was created; reset the password to get a usable credential:\n  \
-             clickhousectl cloud clickhouse reset-password {}",
+             clickhousectl cloud clickhouse reset-password --clickhouse {}",
             id
         ),
         (None, None) => "WARNING: the API response omitted the one-time password, so it cannot be \
                          shown.\nThe service was created; once you have its id, reset the password \
-                         with `clickhousectl cloud clickhouse reset-password <service-id>` to get a \
-                         usable credential."
+                         with `clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>` to \
+                         get a usable credential."
             .to_string(),
     }
 }
@@ -798,9 +799,9 @@ pub(super) async fn service_create(
             if !vars.iter().any(|(key, _)| *key == "CLICKHOUSE_HOST") {
                 eprintln!(
                     "Warning: the API response had no endpoints, so {} has no host or ports. \
-                     Add them later with `clickhousectl cloud clickhouse dotenv {}`.",
+                     Add them later with `clickhousectl cloud clickhouse dotenv --clickhouse {}`.",
                     path.display(),
-                    service_id.map_or_else(|| "<service-id>".to_string(), |id| id.to_string())
+                    service_id.map_or_else(|| "<ID>".to_string(), |id| id.to_string())
                 );
             }
             Some(DotenvWritten {
@@ -982,7 +983,7 @@ fn service_delete_conflict(error: CloudError, service_id: &str) -> CloudError {
     let api_message = error.message.clone();
     let message = format!(
         "service could not be deleted because of a conflict. If it is running, use --force to \
-         stop it first, or `clickhousectl cloud clickhouse stop {service_id}`. API response: \
+         stop it first, or `clickhousectl cloud clickhouse stop --clickhouse {service_id}`. API response: \
          {api_message}"
     );
     CloudError { message, ..error }
@@ -999,6 +1000,7 @@ pub(super) fn service_delete_protected(
         &[
             "clickhouse",
             "update",
+            "--clickhouse",
             service_id,
             "--deletion-protection",
             "false",
@@ -1093,7 +1095,8 @@ pub(super) async fn service_delete(
             let what = format!("the stop of service {service_id}");
             let hint = format!(
                 "the service was not deleted; check it with `clickhousectl cloud clickhouse get \
-                 {service_id}`, then rerun `clickhousectl cloud clickhouse delete {service_id} --force`"
+                 --clickhouse {service_id}`, then rerun `clickhousectl cloud clickhouse delete \
+                 --clickhouse {service_id} --force`"
             );
             let wait = Wait {
                 what: &what,
@@ -1466,7 +1469,7 @@ mod tests {
         let hint = service_query_hint(Some(id)).unwrap();
         assert!(
             hint.contains(
-                "clickhousectl cloud clickhouse query a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6 \
+                "clickhousectl cloud clickhouse query --clickhouse a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6 \
                  --query \"SELECT 1\""
             ),
             "{hint}"
@@ -1502,15 +1505,16 @@ mod tests {
         let block = service_credentials_block(None, Some(id));
         assert!(!block.contains(&format!("Password: {ABSENT}")));
         assert!(block.contains(
-            "clickhousectl cloud clickhouse reset-password a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6"
+            "clickhousectl cloud clickhouse reset-password --clickhouse a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6"
         ));
     }
 
     #[test]
     fn service_credentials_block_warns_generically_when_the_service_id_is_absent() {
         assert!(
-            service_credentials_block(None, None)
-                .contains("clickhousectl cloud clickhouse reset-password <service-id>")
+            service_credentials_block(None, None).contains(
+                "clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>"
+            )
         );
     }
 
@@ -1582,7 +1586,7 @@ mod tests {
         assert!(
             rewritten
                 .message
-                .contains("`clickhousectl cloud clickhouse stop svc-1`"),
+                .contains("`clickhousectl cloud clickhouse stop --clickhouse svc-1`"),
             "{rewritten}"
         );
         assert!(
@@ -1672,19 +1676,20 @@ mod tests {
             let command = detail.command.as_deref().expect("command");
             let args = shlex::split(command).unwrap();
             assert_eq!(
-                &args[..8],
+                &args[..9],
                 [
                     "clickhousectl",
                     "cloud",
                     "clickhouse",
                     "update",
+                    "--clickhouse",
                     "svc-1",
                     "--deletion-protection",
                     "false",
-                    "--org-id"
+                    "--org"
                 ]
             );
-            assert_eq!(args[8], "org-1");
+            assert_eq!(args[9], "org-1");
             assert!(error.message.contains(command), "{error}");
         };
 
@@ -2336,50 +2341,30 @@ mod tests {
 
     #[test]
     fn build_create_service_request_sends_an_unlisted_region_as_is() {
-        for options in [
-            CreateServiceOptions {
-                region: "sa-east-1".to_string(),
-                ..minimal_create_options()
-            },
-            CreateServiceOptions {
-                custom_region: Some("sa-east-1".to_string()),
-                ..minimal_create_options()
-            },
-        ] {
-            let request = build_create_service_request(&options).unwrap();
-            assert_eq!(
-                request.region,
-                ServicePostRequestRegion::Unknown("sa-east-1".to_string())
-            );
-            assert_eq!(
-                serde_json::to_value(&request).unwrap()["region"],
-                "sa-east-1"
-            );
-        }
+        let request = build_create_service_request(&CreateServiceOptions {
+            region: "sa-east-1".to_string(),
+            ..minimal_create_options()
+        })
+        .unwrap();
+        assert_eq!(
+            request.region,
+            ServicePostRequestRegion::Unknown("sa-east-1".to_string())
+        );
+        assert_eq!(
+            serde_json::to_value(&request).unwrap()["region"],
+            "sa-east-1"
+        );
     }
 
     #[test]
     fn build_create_service_request_rejects_a_blank_region() {
-        for (options, flag) in [
-            (
-                CreateServiceOptions {
-                    region: "  ".to_string(),
-                    ..minimal_create_options()
-                },
-                "--region",
-            ),
-            (
-                CreateServiceOptions {
-                    custom_region: Some("  ".to_string()),
-                    ..minimal_create_options()
-                },
-                "--custom-region",
-            ),
-        ] {
-            let error = build_create_service_request(&options).unwrap_err();
-            assert_eq!(error.kind, CloudErrorKind::Usage);
-            assert!(error.to_string().contains(flag), "{error}");
-        }
+        let error = build_create_service_request(&CreateServiceOptions {
+            region: "  ".to_string(),
+            ..minimal_create_options()
+        })
+        .unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        assert!(error.to_string().contains("--region"), "{error}");
     }
 
     fn rejected_create(status: u16) -> CloudError {

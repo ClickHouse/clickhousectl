@@ -39,7 +39,7 @@ fn udf_test_command(
     if json {
         cmd.arg("--json");
     }
-    cmd.args(["udf", "--org-id", "org-1"])
+    cmd.args(["udf", "--org", "a0000000-0000-4000-8000-000000000001"])
         .args(args)
         .stdin(Stdio::null());
     cmd
@@ -57,29 +57,40 @@ fn udf_definition(kind: &str, create: bool) -> Value {
 async fn udf_all_reads_preserve_pagination_and_sparse_responses_with_oauth() {
     for (args, suffix, list) in [
         (vec!["list"], "", true),
-        (vec!["get", "my_udf"], "/my_udf", false),
+        (vec!["get", "--udf", "my_udf"], "/my_udf", false),
         (
-            vec!["attachment", "list", "my_udf"],
+            vec!["attachment", "list", "--udf", "my_udf"],
             "/my_udf/attachments",
             true,
         ),
         (
-            vec!["attachment", "get", "my_udf", "svc-1"],
-            "/my_udf/attachments/svc-1",
+            vec![
+                "attachment",
+                "get",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+            ],
+            "/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
             false,
         ),
-        (vec!["version", "list", "my_udf"], "/my_udf/versions", true),
+        (
+            vec!["version", "list", "--udf", "my_udf"],
+            "/my_udf/versions",
+            true,
+        ),
     ] {
         let server = MockServer::start().await;
         let project = tempfile::tempdir().unwrap();
-        let item = serde_json::json!({"functionName":"my_udf", "serviceId":"svc-1", "version":2, "status":"future", "deterministic":false});
+        let item = serde_json::json!({"functionName":"my_udf", "serviceId":"b0000000-0000-4000-8000-00000000000b", "version":2, "status":"future", "deterministic":false});
         let result = if list {
             serde_json::json!([item])
         } else {
             item
         };
         Mock::given(method("GET"))
-            .and(path(format!("/v1/organizations/org-1/udfs{suffix}")))
+            .and(path(format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs{suffix}")))
             .and(header("authorization", "Bearer test-bearer-token"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(if list { serde_json::json!({"result":result,"nextCursor":"next page","limit":2,"totalCount":3}) } else { serde_json::json!({"result":result}) }),
@@ -117,28 +128,48 @@ async fn udf_all_reads_preserve_pagination_and_sparse_responses_with_oauth() {
 #[tokio::test]
 async fn udf_delete_attach_detach_methods_and_auth() {
     for (args, suffix, verb, expected_body) in [
-        (vec!["delete", "my_udf"], "/my_udf", "DELETE", None),
+        (vec!["delete", "--udf", "my_udf"], "/my_udf", "DELETE", None),
         (
-            vec!["version", "delete", "my_udf", "2"],
+            vec!["version", "delete", "--udf", "my_udf", "--version", "2"],
             "/my_udf/versions/2",
             "DELETE",
             None,
         ),
         (
-            vec!["detach", "my_udf", "svc-1"],
-            "/my_udf/attachments/svc-1",
+            vec![
+                "detach",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+            ],
+            "/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
             "DELETE",
             None,
         ),
         (
-            vec!["attach", "my_udf", "svc-1"],
-            "/my_udf/attachments/svc-1",
+            vec![
+                "attach",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+            ],
+            "/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
             "PUT",
             Some(serde_json::json!({})),
         ),
         (
-            vec!["attach", "my_udf", "svc-1", "--version", "2"],
-            "/my_udf/attachments/svc-1",
+            vec![
+                "attach",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+                "--version",
+                "2",
+            ],
+            "/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
             "PUT",
             Some(serde_json::json!({"version":2})),
         ),
@@ -146,7 +177,9 @@ async fn udf_delete_attach_detach_methods_and_auth() {
         let server = MockServer::start().await;
         let project = tempfile::tempdir().unwrap();
         Mock::given(method(verb))
-            .and(path(format!("/v1/organizations/org-1/udfs{suffix}")))
+            .and(path(format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs{suffix}"
+            )))
             .and(header("authorization", "Basic dWRmLWtleTp1ZGYtc2VjcmV0"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(if verb == "DELETE" {
@@ -180,11 +213,72 @@ async fn udf_delete_attach_detach_methods_and_auth() {
 }
 
 #[tokio::test]
+async fn udf_service_operations_fall_back_to_the_pinned_service_and_the_flag_wins() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const PINNED: &str = "c0000000-0000-4000-8000-00000000000c";
+    const FLAGGED: &str = "d0000000-0000-4000-8000-00000000000d";
+    let server = MockServer::start().await;
+    let project = tempfile::tempdir().unwrap();
+    let state = project.path().join(".clickhouse");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("context.json"),
+        serde_json::json!({
+            "version": 1,
+            "api_url": format!("{}/v1", server.uri()),
+            "org": {"id": ORG},
+            "clickhouse": {"id": PINNED}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for (verb, service) in [("GET", PINNED), ("DELETE", PINNED), ("GET", FLAGGED)] {
+        Mock::given(method(verb))
+            .and(path(format!(
+                "/v1/organizations/{ORG}/udfs/my_udf/attachments/{service}"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    for args in [
+        vec!["attachment", "get", "--udf", "my_udf"],
+        vec!["detach", "--udf", "my_udf"],
+        vec![
+            "attachment",
+            "get",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            FLAGGED,
+        ],
+    ] {
+        let output = udf_test_command(&server, project.path(), false, true, &args)
+            .output()
+            .unwrap();
+        assert_success(&output);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.contains(PINNED),
+            !args.contains(&FLAGGED),
+            "{stderr}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn udf_delete_commands_print_human_confirmations() {
     for (args, suffix, expected) in [
-        (vec!["delete", "my_udf"], "/my_udf", &["my_udf"][..]),
         (
-            vec!["version", "delete", "my_udf", "2"],
+            vec!["delete", "--udf", "my_udf"],
+            "/my_udf",
+            &["my_udf"][..],
+        ),
+        (
+            vec!["version", "delete", "--udf", "my_udf", "--version", "2"],
             "/my_udf/versions/2",
             &["my_udf", "2"][..],
         ),
@@ -192,7 +286,9 @@ async fn udf_delete_commands_print_human_confirmations() {
         let server = MockServer::start().await;
         let project = tempfile::tempdir().unwrap();
         Mock::given(method("DELETE"))
-            .and(path(format!("/v1/organizations/org-1/udfs{suffix}")))
+            .and(path(format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs{suffix}"
+            )))
             .and(header("authorization", "Basic dWRmLWtleTp1ZGYtc2VjcmV0"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -219,13 +315,21 @@ async fn udf_empty_lists_have_named_empty_states_and_readable_pagination() {
     let mut empty_states = std::collections::BTreeSet::new();
     for (args, suffix) in [
         (vec!["list"], ""),
-        (vec!["attachment", "list", "my_udf"], "/my_udf/attachments"),
-        (vec!["version", "list", "my_udf"], "/my_udf/versions"),
+        (
+            vec!["attachment", "list", "--udf", "my_udf"],
+            "/my_udf/attachments",
+        ),
+        (
+            vec!["version", "list", "--udf", "my_udf"],
+            "/my_udf/versions",
+        ),
     ] {
         let server = MockServer::start().await;
         let project = tempfile::tempdir().unwrap();
         Mock::given(method("GET"))
-            .and(path(format!("/v1/organizations/org-1/udfs{suffix}")))
+            .and(path(format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs{suffix}"
+            )))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": [], "limit":100, "nextCursor":"next page", "totalCount":0
             })))
@@ -269,7 +373,7 @@ async fn udf_create_and_version_upload_full_definitions_without_auth_leakage() {
             definition.to_string(),
         )
         .unwrap();
-        Mock::given(method("POST")).and(path("/v1/organizations/org-1/udfUploads/url"))
+        Mock::given(method("POST")).and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfUploads/url"))
             .and(header("authorization", "Basic dWRmLWtleTp1ZGYtc2VjcmV0"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result":{
                 "uploadId":"fresh-upload", "uploadUrl":format!("{}/artifact?signature=upload-secret", storage.uri())
@@ -289,7 +393,7 @@ async fn udf_create_and_version_upload_full_definitions_without_auth_leakage() {
             expected.as_object_mut().unwrap().remove("poolSize");
         }
         let suffix = if create { "" } else { "/my_udf/versions" };
-        Mock::given(method("POST")).and(path(format!("/v1/organizations/org-1/udfs{suffix}")))
+        Mock::given(method("POST")).and(path(format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs{suffix}")))
             .and(header("authorization", "Basic dWRmLWtleTp1ZGYtc2VjcmV0"))
             .and(body_json(expected))
             .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"result":{"functionName":"my_udf","version":2,"status":"building","deterministic":false}})))
@@ -297,7 +401,7 @@ async fn udf_create_and_version_upload_full_definitions_without_auth_leakage() {
         let mut args = if create {
             vec!["create"]
         } else {
-            vec!["version", "create", "my_udf"]
+            vec!["version", "create", "--udf", "my_udf"]
         };
         args.extend([
             "--file",
@@ -382,7 +486,9 @@ async fn udf_upload_failures_never_create_or_leak_presigned_url() {
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"result":session}))
         };
         Mock::given(method("POST"))
-            .and(path("/v1/organizations/org-1/udfUploads/url"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfUploads/url",
+            ))
             .respond_with(response)
             .expect(1)
             .mount(&server)
@@ -442,6 +548,7 @@ async fn udf_version_create_file_strips_a_matching_function_name() {
     let args = [
         "version",
         "create",
+        "--udf",
         "my_udf",
         "--file",
         "udf.json",
@@ -449,7 +556,7 @@ async fn udf_version_create_file_strips_a_matching_function_name() {
         "code.zip",
     ];
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfUploads/url"))
+        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfUploads/url"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result":{
             "uploadId":"fresh-upload", "uploadUrl":format!("{}/artifact?signature=s", storage.uri())
         }})))
@@ -465,7 +572,9 @@ async fn udf_version_create_file_strips_a_matching_function_name() {
     let mut expected = udf_definition("executable", false);
     expected["uploadId"] = serde_json::json!("fresh-upload");
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf/versions"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/versions",
+        ))
         .and(body_json(expected))
         .respond_with(ResponseTemplate::new(201).set_body_json(
             serde_json::json!({"result":{"functionName":"my_udf","version":2,"status":"building"}}),
@@ -480,7 +589,7 @@ async fn udf_version_create_file_strips_a_matching_function_name() {
 
     let mismatch = MockServer::start().await;
     let mut renamed = args;
-    renamed[2] = "other_udf";
+    renamed[3] = "other_udf";
     let output = udf_test_command(&mismatch, project.path(), false, true, &renamed)
         .output()
         .unwrap();
@@ -501,7 +610,7 @@ async fn udf_create_api_failures_consume_one_upload_attempt() {
         udf_definition("executable", true).to_string(),
     )
     .unwrap();
-    Mock::given(method("POST")).and(path("/v1/organizations/org-1/udfUploads/url"))
+    Mock::given(method("POST")).and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfUploads/url"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result":{
             "uploadId":"one-attempt", "uploadUrl":format!("{}/code?signature=upload-secret", storage.uri())
         }}))).expect(1).mount(&server).await;
@@ -512,7 +621,9 @@ async fn udf_create_api_failures_consume_one_upload_attempt() {
         .mount(&storage)
         .await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
         .respond_with(
             ResponseTemplate::new(424)
                 .set_body_json(serde_json::json!({"error":"build dependency unavailable"})),
@@ -542,7 +653,9 @@ async fn udf_stdin_minimal_definition_and_sparse_human_output() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("code.zip"), b"PK\x03\x04archive").unwrap();
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfUploads/url"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfUploads/url",
+        ))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"result":{
                 "uploadId":"fresh-upload", "uploadUrl":format!("{}/code", storage.uri())
@@ -560,7 +673,9 @@ async fn udf_stdin_minimal_definition_and_sparse_human_output() {
     let mut expected = udf_definition("executable", true);
     expected["uploadId"] = serde_json::json!("fresh-upload");
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
         .and(body_json(expected))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"result":{}})))
         .expect(1)
@@ -586,27 +701,29 @@ async fn udf_stdin_minimal_definition_and_sparse_human_output() {
     assert_success(&child.wait_with_output().unwrap());
     for (args, suffix, result) in [
         (
-            vec!["get", "my_udf"],
+            vec!["get", "--udf", "my_udf"],
             "/my_udf",
             serde_json::json!({"functionName":null}),
         ),
         (vec!["list"], "", serde_json::json!([{}])),
         (
-            vec!["attachment", "list", "my_udf"],
+            vec!["attachment", "list", "--udf", "my_udf"],
             "/my_udf/attachments",
             serde_json::json!([
-                {"functionName": "my_udf", "serviceId": "svc-1", "version": 2, "status": "deployed"},
+                {"functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 2, "status": "deployed"},
                 {}
             ]),
         ),
         (
-            vec!["version", "list", "my_udf"],
+            vec!["version", "list", "--udf", "my_udf"],
             "/my_udf/versions",
             serde_json::json!([]),
         ),
     ] {
         Mock::given(method("GET"))
-            .and(path(format!("/v1/organizations/org-1/udfs{suffix}")))
+            .and(path(format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs{suffix}"
+            )))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!({"result":result,"nextCursor":"next"})),
@@ -632,7 +749,12 @@ async fn udf_stdin_minimal_definition_and_sparse_human_output() {
                 rows,
                 [
                     ["name", "service_id", "version", "status"],
-                    ["my_udf", "svc-1", "2", "deployed"],
+                    [
+                        "my_udf",
+                        "b0000000-0000-4000-8000-00000000000b",
+                        "2",
+                        "deployed"
+                    ],
                     ["-", "-", "-", "-"],
                 ],
                 "{stdout}"
@@ -679,7 +801,9 @@ fn project_udf(project: &Path, name: &str, runtime: &str) -> std::path::PathBuf 
 
 async fn mount_udf_upload_session(server: &MockServer, storage: &MockServer) {
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfUploads/url"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfUploads/url",
+        ))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {
                 "uploadId": "fresh-upload",
@@ -720,7 +844,9 @@ async fn udf_create_name_packages_the_directory_and_reads_its_udf_json() {
     udf_dir(&shared.path().join("udfs"), "my_udf", "python3.11");
     mount_udf_upload_session(&server, &storage).await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
         .and(body_json(serde_json::json!({
             "functionName": "my_udf", "type": "executable", "runtime": "python3.11",
             "arguments": [{"name": "x", "type": "UInt64"}], "returnType": "UInt64",
@@ -738,6 +864,7 @@ async fn udf_create_name_packages_the_directory_and_reads_its_udf_json() {
         true,
         &[
             "create",
+            "--name",
             "my_udf",
             "--dir",
             shared.path().join("udfs").to_str().unwrap(),
@@ -767,7 +894,9 @@ async fn udf_version_create_name_archives_native_layout_and_drops_the_name() {
     project_udf(project.path(), "my_udf", "native");
     mount_udf_upload_session(&server, &storage).await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf/versions"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/versions",
+        ))
         .and(body_json(serde_json::json!({
             "type": "executable", "runtime": "native",
             "arguments": [{"name": "x", "type": "UInt64"}], "returnType": "UInt64",
@@ -782,7 +911,7 @@ async fn udf_version_create_name_archives_native_layout_and_drops_the_name() {
         project.path(),
         false,
         true,
-        &["version", "create", "my_udf"],
+        &["version", "create", "--udf", "my_udf"],
     )
     .output()
     .unwrap();
@@ -819,13 +948,19 @@ async fn udf_directory_problems_report_local_udf_codes() {
     std::fs::remove_file(no_binary.join("amd64/main")).unwrap();
 
     for (args, code) in [
-        (vec!["create", "symlinked"], "udf_source_invalid"),
+        (vec!["create", "--name", "symlinked"], "udf_source_invalid"),
         (
-            vec!["version", "create", "not_json"],
+            vec!["version", "create", "--udf", "not_json"],
             "udf_definition_invalid",
         ),
         (
-            vec!["deploy", "no_binary", "--service", "svc-1"],
+            vec![
+                "deploy",
+                "--udf",
+                "no_binary",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+            ],
             "udf_source_invalid",
         ),
     ] {
@@ -849,8 +984,14 @@ async fn udf_directory_problems_report_local_udf_codes() {
     )
     .unwrap();
     for args in [
-        vec!["create", "renamed"],
-        vec!["deploy", "renamed", "--service", "svc-1"],
+        vec!["create", "--name", "renamed"],
+        vec![
+            "deploy",
+            "--udf",
+            "renamed",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
     ] {
         let output = udf_test_command(&server, project.path(), false, true, &args)
             .output()
@@ -871,7 +1012,7 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
     let project = tempfile::tempdir().unwrap();
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(idle_424.clone())
         .expect(1)
@@ -882,7 +1023,13 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
         project.path(),
         false,
         true,
-        &["attach", "my_udf", "svc-1"],
+        &[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
     )
     .output()
     .unwrap();
@@ -894,21 +1041,23 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
     assert_eq!(error["error"]["code"], "service_idle", "{error}");
     assert_eq!(
         error["error"]["command"],
-        "clickhousectl cloud clickhouse wake svc-1"
+        "clickhousectl cloud clickhouse wake --clickhouse b0000000-0000-4000-8000-00000000000b"
     );
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(idle_424)
         .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("PATCH"))
-        .and(path("/v1/organizations/org-1/services/svc-1/state"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
+        ))
         .and(body_json(serde_json::json!({"command": "awake"})))
         .respond_with(
             ResponseTemplate::new(200)
@@ -918,7 +1067,9 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services/svc-1"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": {"state": "running"}})),
@@ -927,10 +1078,10 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf/attachments/svc-1"))
+        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b"))
         .and(body_json(serde_json::json!({"version": 2})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {
-            "functionName": "my_udf", "serviceId": "svc-1", "version": 2, "status": "provisioning"
+            "functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 2, "status": "provisioning"
         }})))
         .expect(1)
         .mount(&server)
@@ -940,7 +1091,16 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
         project.path(),
         false,
         true,
-        &["attach", "my_udf", "svc-1", "--version", "2", "--wake"],
+        &[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--version",
+            "2",
+            "--wake",
+        ],
     )
     .output()
     .unwrap();
@@ -958,10 +1118,10 @@ async fn udf_attach_reports_idle_services_and_wakes_them_with_wake() {
     assert_eq!(
         calls,
         [
-            "PUT /v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
-            "PATCH /v1/organizations/org-1/services/svc-1/state",
-            "GET /v1/organizations/org-1/services/svc-1",
-            "PUT /v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "PUT /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
+            "PATCH /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
+            "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+            "PUT /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ]
     );
 }
@@ -988,7 +1148,7 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
         let project = tempfile::tempdir().unwrap();
         Mock::given(method("PUT"))
             .and(path(
-                "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
             ))
             .respond_with(ResponseTemplate::new(424).set_body_json(body))
             .expect(1)
@@ -999,7 +1159,13 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
             project.path(),
             false,
             true,
-            &["attach", "my_udf", "svc-1"],
+            &[
+                "attach",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+            ],
         )
         .output()
         .unwrap();
@@ -1012,7 +1178,7 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
     let project = tempfile::tempdir().unwrap();
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(424).set_body_json(serde_json::json!({
             "error": "service is idle", "code": "SERVICE_IDLE", "serviceState": "idle",
@@ -1022,7 +1188,9 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
         .mount(&server)
         .await;
     Mock::given(method("PATCH"))
-        .and(path("/v1/organizations/org-1/services/svc-1/state"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": {"state": "awaking"}})),
@@ -1031,7 +1199,9 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services/svc-1"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": {"state": "stopped"}})),
@@ -1044,7 +1214,14 @@ async fn udf_attach_reports_stopped_and_not_running_services_with_their_codes() 
         project.path(),
         false,
         true,
-        &["attach", "my_udf", "svc-1", "--wake"],
+        &[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--wake",
+        ],
     )
     .output()
     .unwrap();
@@ -1059,7 +1236,7 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
     let project = tempfile::tempdir().unwrap();
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(424).set_body_json(serde_json::json!({
             "error": "service is idle", "code": "SERVICE_IDLE", "serviceState": "idle",
@@ -1069,7 +1246,9 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
         .mount(&server)
         .await;
     Mock::given(method("PATCH"))
-        .and(path("/v1/organizations/org-1/services/svc-1/state"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
+        ))
         .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
             "status": 409, "error": "service state is changing"
         })))
@@ -1077,7 +1256,9 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services/svc-1"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": {"state": "provisioning"}})),
@@ -1086,7 +1267,9 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services/svc-1"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": {"state": "running"}})),
@@ -1095,10 +1278,10 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
         .await;
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {
-            "functionName": "my_udf", "serviceId": "svc-1", "version": 1, "status": "provisioning"
+            "functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 1, "status": "provisioning"
         }})))
         .expect(1)
         .mount(&server)
@@ -1108,7 +1291,14 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
         project.path(),
         false,
         true,
-        &["attach", "my_udf", "svc-1", "--wake"],
+        &[
+            "attach",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--wake",
+        ],
     )
     .output()
     .unwrap();
@@ -1123,18 +1313,20 @@ async fn udf_attach_wake_waits_out_a_failed_wake_while_the_service_comes_up() {
     assert_eq!(
         calls,
         [
-            "PUT /v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
-            "PATCH /v1/organizations/org-1/services/svc-1/state",
-            "GET /v1/organizations/org-1/services/svc-1",
-            "GET /v1/organizations/org-1/services/svc-1",
-            "PUT /v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "PUT /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
+            "PATCH /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/state",
+            "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+            "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+            "PUT /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ]
     );
 }
 
 async fn mount_deploy_service(server: &MockServer, service: &str, state: &str) {
     Mock::given(method("GET"))
-        .and(path(format!("/v1/organizations/org-1/services/{service}")))
+        .and(path(format!(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/{service}"
+        )))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": {"state": state}})),
@@ -1159,7 +1351,7 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             std::fs::write(&file, definition.to_string()).unwrap();
         }
         mount_udf_upload_session(&server, &storage).await;
-        mount_deploy_service(&server, "svc-1", "running").await;
+        mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", "running").await;
         let new_version = if existing { 2 } else { 1 };
         let udf_body = |version: i64, status: &str| {
             serde_json::json!({"result": {
@@ -1174,13 +1366,17 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "NOT_FOUND"}))
         };
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/udfs/my_udf"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+            ))
             .respond_with(first_get)
             .up_to_n_times(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/udfs/my_udf"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(udf_body(
                 if existing {
                     new_version + 1
@@ -1207,7 +1403,7 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
                 ),
             ] {
                 let mock = Mock::given(method("GET"))
-                    .and(path("/v1/organizations/org-1/udfs/my_udf/versions"))
+                    .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/versions"))
                     .and(query_param("limit", "100"));
                 let mock = if let Some(cursor) = cursor {
                     mock.and(query_param("cursor", cursor))
@@ -1229,7 +1425,9 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
         });
         if existing {
             Mock::given(method("POST"))
-                .and(path("/v1/organizations/org-1/udfs/my_udf/versions"))
+                .and(path(
+                    "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/versions",
+                ))
                 .and(body_json(definition))
                 .respond_with(ResponseTemplate::new(201).set_body_json(udf_body(2, "building")))
                 .expect(1)
@@ -1239,7 +1437,9 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             let mut create = definition;
             create["functionName"] = serde_json::json!("my_udf");
             Mock::given(method("POST"))
-                .and(path("/v1/organizations/org-1/udfs"))
+                .and(path(
+                    "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+                ))
                 .and(body_json(create))
                 .respond_with(ResponseTemplate::new(201).set_body_json(udf_body(1, "building")))
                 .expect(1)
@@ -1247,18 +1447,18 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
                 .await;
         }
         Mock::given(method("PUT"))
-            .and(path("/v1/organizations/org-1/udfs/my_udf/attachments/svc-1"))
+            .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b"))
             .and(body_json(serde_json::json!({"version": new_version})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {
-                "functionName": "my_udf", "serviceId": "svc-1", "version": new_version, "status": "provisioning"
+                "functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": new_version, "status": "provisioning"
             }})))
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/udfs/my_udf/attachments/svc-1"))
+            .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {
-                "functionName": "my_udf", "serviceId": "svc-1", "version": new_version, "status": "deployed"
+                "functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": new_version, "status": "deployed"
             }})))
             .expect(1)
             .mount(&server)
@@ -1270,7 +1470,15 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             project.path(),
             false,
             json,
-            &["deploy", "my_udf", "--service", "svc-1", "--timeout", "30"],
+            &[
+                "deploy",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "b0000000-0000-4000-8000-00000000000b",
+                "--timeout",
+                "30",
+            ],
         )
         .output()
         .unwrap();
@@ -1290,7 +1498,7 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             assert_eq!(result["attachment"]["version"], 1);
         } else {
             assert_eq!(stdout.lines().count(), 1, "{stdout}");
-            for identifier in ["my_udf", "2", "svc-1"] {
+            for identifier in ["my_udf", "2", "b0000000-0000-4000-8000-00000000000b"] {
                 assert!(stdout.contains(identifier), "{identifier}: {stdout}");
             }
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1303,8 +1511,14 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
                 waits[0].contains("my_udf") && waits[0].contains("30s"),
                 "{stderr}"
             );
-            assert!(!waits[0].contains("svc-1"), "{stderr}");
-            assert!(waits[1].contains("svc-1"), "{stderr}");
+            assert!(
+                !waits[0].contains("b0000000-0000-4000-8000-00000000000b"),
+                "{stderr}"
+            );
+            assert!(
+                waits[1].contains("b0000000-0000-4000-8000-00000000000b"),
+                "{stderr}"
+            );
         }
         let calls: Vec<String> = server
             .received_requests()
@@ -1314,25 +1528,25 @@ async fn udf_deploy_creates_or_versions_then_attaches_the_built_version() {
             .map(|request| format!("{} {}", request.method, request.url.path()))
             .collect();
         let publish = if existing {
-            "POST /v1/organizations/org-1/udfs/my_udf/versions"
+            "POST /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/versions"
         } else {
-            "POST /v1/organizations/org-1/udfs"
+            "POST /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs"
         };
         let mut expected_calls = vec![
-            "GET /v1/organizations/org-1/services/svc-1",
-            "GET /v1/organizations/org-1/udfs/my_udf",
-            "POST /v1/organizations/org-1/udfUploads/url",
+            "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b",
+            "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+            "POST /v1/organizations/a0000000-0000-4000-8000-000000000001/udfUploads/url",
             publish,
-            "GET /v1/organizations/org-1/udfs/my_udf",
-            "PUT /v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
-            "GET /v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+            "PUT /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
+            "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ];
         if existing {
             expected_calls.splice(
                 5..5,
                 [
-                    "GET /v1/organizations/org-1/udfs/my_udf/versions",
-                    "GET /v1/organizations/org-1/udfs/my_udf/versions",
+                    "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/versions",
+                    "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/versions",
                 ],
             );
         }
@@ -1359,10 +1573,12 @@ async fn udf_deploy_native_archives_only_the_architecture_directories() {
     let project = tempfile::tempdir().unwrap();
     project_udf(project.path(), "native_udf", "native");
     mount_udf_upload_session(&server, &storage).await;
-    mount_deploy_service(&server, "svc-1", "running").await;
+    mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", "running").await;
     let ready = serde_json::json!({"result": {"functionName": "native_udf", "version": 1, "status": "ready"}});
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/native_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/native_udf",
+        ))
         .respond_with(
             ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "NOT_FOUND"})),
         )
@@ -1370,28 +1586,32 @@ async fn udf_deploy_native_archives_only_the_architecture_directories() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/native_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/native_udf",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(ready.clone()))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
         .respond_with(ResponseTemplate::new(201).set_body_json(ready))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
-        .and(path("/v1/organizations/org-1/udfs/native_udf/attachments/svc-1"))
+        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/native_udf/attachments/b0000000-0000-4000-8000-00000000000b"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {
-            "functionName": "native_udf", "serviceId": "svc-1", "version": 1, "status": "deployed"
+            "functionName": "native_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 1, "status": "deployed"
         }})))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/native_udf/attachments/svc-1"))
+        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/native_udf/attachments/b0000000-0000-4000-8000-00000000000b"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": {
-            "functionName": "native_udf", "serviceId": "svc-1", "version": 1, "status": "deployed"
+            "functionName": "native_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 1, "status": "deployed"
         }})))
         .expect(1)
         .mount(&server)
@@ -1401,7 +1621,13 @@ async fn udf_deploy_native_archives_only_the_architecture_directories() {
         project.path(),
         false,
         true,
-        &["deploy", "native_udf", "--service", "svc-1"],
+        &[
+            "deploy",
+            "--udf",
+            "native_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
     )
     .output()
     .unwrap();
@@ -1433,9 +1659,11 @@ async fn udf_deploy_failures_after_publish_name_the_built_version() {
     let project = tempfile::tempdir().unwrap();
     project_udf(project.path(), "my_udf", "python3.11");
     mount_udf_upload_session(&server, &storage).await;
-    mount_deploy_service(&server, "svc-1", "running").await;
+    mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", "running").await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        ))
         .respond_with(
             ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "NOT_FOUND"})),
         )
@@ -1445,19 +1673,23 @@ async fn udf_deploy_failures_after_publish_name_the_built_version() {
     let ready =
         serde_json::json!({"result": {"functionName": "my_udf", "version": 1, "status": "ready"}});
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(ready.clone()))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
         .respond_with(ResponseTemplate::new(201).set_body_json(ready))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(424).set_body_json(serde_json::json!({
             "error": "service is stopped", "code": "SERVICE_STOPPED", "serviceState": "stopped",
@@ -1471,7 +1703,13 @@ async fn udf_deploy_failures_after_publish_name_the_built_version() {
         project.path(),
         false,
         true,
-        &["deploy", "my_udf", "--service", "svc-1"],
+        &[
+            "deploy",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
     )
     .output()
     .unwrap();
@@ -1480,18 +1718,21 @@ async fn udf_deploy_failures_after_publish_name_the_built_version() {
     let message = error["error"]["message"].as_str().unwrap();
     assert!(message.contains("SERVICE_STOPPED"), "{message}");
     assert!(
-        message.contains("cloud clickhouse start svc-1"),
+        message
+            .contains("cloud clickhouse start --clickhouse b0000000-0000-4000-8000-00000000000b"),
         "{message}"
     );
     assert!(
-        message.contains("`clickhousectl cloud udf attach my_udf svc-1 --version 1`"),
+        message.contains("`clickhousectl cloud udf attach --udf my_udf --clickhouse b0000000-0000-4000-8000-00000000000b --version 1`"),
         "{message}"
     );
 }
 
 async fn mount_deploy_new_udf(server: &MockServer, status: &str) {
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        ))
         .respond_with(
             ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "NOT_FOUND"})),
         )
@@ -1502,12 +1743,16 @@ async fn mount_deploy_new_udf(server: &MockServer, status: &str) {
         "functionName": "my_udf", "version": 1, "status": status
     }});
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(built.clone()))
         .mount(server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
         .respond_with(ResponseTemplate::new(201).set_body_json(built))
         .expect(1)
         .mount(server)
@@ -1523,11 +1768,11 @@ async fn udf_deploy_idle_at_attach_resumes_with_a_waking_attach() {
     let project = tempfile::tempdir().unwrap();
     project_udf(project.path(), "my_udf", "python3.11");
     mount_udf_upload_session(&server, &storage).await;
-    mount_deploy_service(&server, "svc-1", "running").await;
+    mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", "running").await;
     mount_deploy_new_udf(&server, "ready").await;
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(424).set_body_json(serde_json::json!({
             "error": "service is idle", "code": "SERVICE_IDLE", "serviceState": "idle",
@@ -1541,7 +1786,14 @@ async fn udf_deploy_idle_at_attach_resumes_with_a_waking_attach() {
         project.path(),
         false,
         true,
-        &["deploy", "my_udf", "--service", "svc-1", "--no-wake"],
+        &[
+            "deploy",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--no-wake",
+        ],
     )
     .output()
     .unwrap();
@@ -1549,13 +1801,14 @@ async fn udf_deploy_idle_at_attach_resumes_with_a_waking_attach() {
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "service_idle", "{error}");
     assert_eq!(
-        error["error"]["command"], "clickhousectl cloud udf attach my_udf svc-1 --version 1 --wake",
+        error["error"]["command"],
+        "clickhousectl cloud udf attach --udf my_udf --clickhouse b0000000-0000-4000-8000-00000000000b --version 1 --wake",
         "{error}"
     );
     let message = error["error"]["message"].as_str().unwrap();
     assert!(!message.contains("cloud clickhouse wake"), "{message}");
     assert!(
-        message.contains("`clickhousectl cloud udf attach my_udf svc-1 --version 1 --wake`"),
+        message.contains("`clickhousectl cloud udf attach --udf my_udf --clickhouse b0000000-0000-4000-8000-00000000000b --version 1 --wake`"),
         "{message}"
     );
     assert!(
@@ -1574,14 +1827,20 @@ async fn udf_deploy_failed_build_offers_no_resume() {
     let project = tempfile::tempdir().unwrap();
     project_udf(project.path(), "my_udf", "python3.11");
     mount_udf_upload_session(&server, &storage).await;
-    mount_deploy_service(&server, "svc-1", "running").await;
+    mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", "running").await;
     mount_deploy_new_udf(&server, "error").await;
     let output = udf_test_command(
         &server,
         project.path(),
         false,
         true,
-        &["deploy", "my_udf", "--service", "svc-1"],
+        &[
+            "deploy",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
     )
     .output()
     .unwrap();
@@ -1642,11 +1901,12 @@ async fn udf_deploy_rejects_an_unknown_service_before_publishing() {
         ])
         .args([
             "udf",
-            "--org-id",
+            "--org",
             org,
             "deploy",
+            "--udf",
             "my_udf",
-            "--service",
+            "--clickhouse",
             service,
         ])
         .stdin(Stdio::null())
@@ -1668,27 +1928,39 @@ async fn udf_deploy_rejects_an_unusable_service_before_publishing() {
             "idle",
             true,
             "service_idle",
-            Some("clickhousectl cloud clickhouse wake svc-1"),
+            Some(
+                "clickhousectl cloud clickhouse wake --clickhouse b0000000-0000-4000-8000-00000000000b",
+            ),
         ),
         (
             "stopped",
             false,
             "service_stopped",
-            Some("clickhousectl cloud clickhouse start svc-1"),
+            Some(
+                "clickhousectl cloud clickhouse start --clickhouse b0000000-0000-4000-8000-00000000000b",
+            ),
         ),
         (
             "stopped",
             true,
             "service_stopped",
-            Some("clickhousectl cloud clickhouse start svc-1"),
+            Some(
+                "clickhousectl cloud clickhouse start --clickhouse b0000000-0000-4000-8000-00000000000b",
+            ),
         ),
         ("terminated", false, "service_not_running", None),
     ] {
         let server = MockServer::start().await;
         let project = tempfile::tempdir().unwrap();
         project_udf(project.path(), "my_udf", "python3.11");
-        mount_deploy_service(&server, "svc-1", state).await;
-        let mut args = vec!["deploy", "my_udf", "--service", "svc-1"];
+        mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", state).await;
+        let mut args = vec![
+            "deploy",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ];
         if no_wake {
             args.push("--no-wake");
         }
@@ -1701,7 +1973,9 @@ async fn udf_deploy_rejects_an_unusable_service_before_publishing() {
         assert_eq!(error["error"]["command"].as_str(), command, "{error}");
         assert_eq!(
             deploy_calls(&server).await,
-            ["GET /v1/organizations/org-1/services/svc-1"],
+            [
+                "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b"
+            ],
             "{state}"
         );
     }
@@ -1716,11 +1990,13 @@ async fn udf_deploy_proceeds_on_an_idle_service_without_waking_it_early() {
     let project = tempfile::tempdir().unwrap();
     project_udf(project.path(), "my_udf", "python3.11");
     mount_udf_upload_session(&server, &storage).await;
-    mount_deploy_service(&server, "svc-1", "idle").await;
+    mount_deploy_service(&server, "b0000000-0000-4000-8000-00000000000b", "idle").await;
     let ready =
         serde_json::json!({"result": {"functionName": "my_udf", "version": 1, "status": "ready"}});
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        ))
         .respond_with(
             ResponseTemplate::new(404).set_body_json(serde_json::json!({"error": "NOT_FOUND"})),
         )
@@ -1728,22 +2004,26 @@ async fn udf_deploy_proceeds_on_an_idle_service_without_waking_it_early() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/udfs/my_udf"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(ready.clone()))
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/udfs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs",
+        ))
         .respond_with(ResponseTemplate::new(201).set_body_json(ready))
         .expect(1)
         .mount(&server)
         .await;
     let attached = serde_json::json!({"result": {
-        "functionName": "my_udf", "serviceId": "svc-1", "version": 1, "status": "deployed"
+        "functionName": "my_udf", "serviceId": "b0000000-0000-4000-8000-00000000000b", "version": 1, "status": "deployed"
     }});
     Mock::given(method("PUT"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(attached.clone()))
         .expect(1)
@@ -1751,7 +2031,7 @@ async fn udf_deploy_proceeds_on_an_idle_service_without_waking_it_early() {
         .await;
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org-1/udfs/my_udf/attachments/svc-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/udfs/my_udf/attachments/b0000000-0000-4000-8000-00000000000b",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(attached))
         .expect(1)
@@ -1762,13 +2042,22 @@ async fn udf_deploy_proceeds_on_an_idle_service_without_waking_it_early() {
         project.path(),
         false,
         true,
-        &["deploy", "my_udf", "--service", "svc-1"],
+        &[
+            "deploy",
+            "--udf",
+            "my_udf",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+        ],
     )
     .output()
     .unwrap();
     assert_success(&output);
     let calls = deploy_calls(&server).await;
-    assert_eq!(calls[0], "GET /v1/organizations/org-1/services/svc-1");
+    assert_eq!(
+        calls[0],
+        "GET /v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b"
+    );
     assert!(
         !calls.iter().any(|call| call.starts_with("PATCH ")),
         "{calls:?}"

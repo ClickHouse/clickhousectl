@@ -1,27 +1,28 @@
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
+/// The key list a `--key <NAME>` lookup reads.
+const KEY_BY_NAME: Conditional = Conditional::name_lookup("key", &[&op::OPENAPI_KEY_GET_LIST]);
+
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("key list", &[&op::OPENAPI_KEY_GET_LIST]),
     Permission::api("key create", &[&op::OPENAPI_KEY_CREATE]),
-    Permission::api("key get", &[&op::OPENAPI_KEY_GET])
-        .when(&[Conditional::flag("name", &[&op::OPENAPI_KEY_GET_LIST])]),
-    Permission::api("key update", &[&op::OPENAPI_KEY_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::OPENAPI_KEY_GET_LIST])]),
-    Permission::api("key delete", &[&op::OPENAPI_KEY_DELETE])
-        .when(&[Conditional::flag("name", &[&op::OPENAPI_KEY_GET_LIST])]),
+    Permission::api("key get", &[&op::OPENAPI_KEY_GET]).when(&[KEY_BY_NAME]),
+    Permission::api("key update", &[&op::OPENAPI_KEY_UPDATE]).when(&[KEY_BY_NAME]),
+    Permission::api("key delete", &[&op::OPENAPI_KEY_DELETE]).when(&[KEY_BY_NAME]),
 ];
 
 use crate::cloud::client::{
-    CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult,
+    CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult, Scope,
 };
 use crate::cloud::output::{or_absent, print_human};
-use crate::cloud::shared::{NameSelector, NamedResource};
+use crate::cloud::selectors::{IdPattern, ResourceFlag};
 use crate::cloud::shared::{
     format_rfc3339, parse_datetime, parse_ip_access_entries, parse_rfc3339, resolve_org_id,
 };
 use crate::cloud::types::DeleteResponse;
-use clap::{Subcommand, builder::PossibleValuesParser};
+use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::{Args, Subcommand};
 #[cfg(test)]
 use clickhouse_cloud_api::models::IpAccessListEntry;
 use clickhouse_cloud_api::models::{
@@ -58,7 +59,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Omitting --ip-allow creates an empty IP allowlist, which denies all network access.
-  The management resource ID identifies the key for get, update, and delete.
+  Pass the management ID (`id`) to --key for get, update, and delete.
   The authentication key ID and secret are credentials; a generated secret is printed once.")]
     Create {
         /// Key name
@@ -96,16 +97,14 @@ CONTEXT FOR AGENTS:
 
     /// Get API key details
     Get {
-        /// Management resource ID
         #[command(flatten)]
-        key_id: NameSelector,
+        key: KeyTarget,
     },
 
     /// Update an API key
     Update {
-        /// Management resource ID
         #[command(flatten)]
-        key_id: NameSelector,
+        key: KeyTarget,
 
         /// New key name
         #[arg(long = "new-name", id = "new_name")]
@@ -146,10 +145,40 @@ CONTEXT FOR AGENTS:
 
     /// Delete an API key
     Delete {
-        /// Management resource ID
         #[command(flatten)]
-        key_id: NameSelector,
+        key: KeyTarget,
     },
+}
+
+/// `--key <ID_OR_NAME>`: management key IDs are UUIDs.
+const KEY: ResourceFlag = ResourceFlag::new("key", ResourceKind::ApiKey, IdPattern::UUID);
+
+/// `--key <ID_OR_NAME>`: the API key a command acts on.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct KeyTarget {
+    /// Management key ID or exact name (from `cloud key list`)
+    #[arg(
+        long = "key",
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    key: String,
+}
+
+impl KeyTarget {
+    /// The key's management ID: the value itself, else the one key with exactly that name
+    /// across every page.
+    async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
+        if KEY.is_id(&self.key) {
+            return Ok(self.key.clone());
+        }
+        let org_id = resolve_org_id(client).await?;
+        KEY.resolve(Scope::Organization(&org_id), &self.key, || async {
+            let rows = client.list_api_keys(&org_id, None).await?;
+            Ok(rows.into_iter().map(|row| (row.name, row.id)).collect())
+        })
+        .await
+    }
 }
 
 impl KeyCommands {
@@ -191,16 +220,9 @@ pub async fn run(client: &CloudClient, command: KeyCommands, json: bool) -> Clou
             };
             key_create(client, options, json).await
         }
-        KeyCommands::Get { key_id } => {
-            key_get(
-                client,
-                &key_id.resolve(client, NamedResource::Key).await?,
-                json,
-            )
-            .await
-        }
+        KeyCommands::Get { key } => key_get(client, &key.resolve(client).await?, json).await,
         KeyCommands::Update {
-            key_id,
+            key,
             name,
             role_id,
             clear_roles,
@@ -220,22 +242,9 @@ pub async fn run(client: &CloudClient, command: KeyCommands, json: bool) -> Clou
                 ip_allow,
                 clear_ip_allow,
             };
-            key_update(
-                client,
-                &key_id.resolve(client, NamedResource::Key).await?,
-                options,
-                json,
-            )
-            .await
+            key_update(client, &key.resolve(client).await?, options, json).await
         }
-        KeyCommands::Delete { key_id } => {
-            key_delete(
-                client,
-                &key_id.resolve(client, NamedResource::Key).await?,
-                json,
-            )
-            .await
-        }
+        KeyCommands::Delete { key } => key_delete(client, &key.resolve(client).await?, json).await,
     }
 }
 
@@ -437,7 +446,7 @@ async fn key_list(
                     .map(|value| format!(" --limit={value}"))
                     .unwrap_or_default();
                 println!(
-                    "More API keys are available. Rerun this command with --org-id={org}{limit} --cursor={cursor} to continue, or use --all."
+                    "More API keys are available. Rerun this command with --org={org}{limit} --cursor={cursor} to continue, or use --all."
                 );
             } else {
                 println!(
@@ -581,8 +590,9 @@ async fn key_create(
     } else {
         print!("{}", render_key_created(name, resource_id, &material));
         if deny_all {
+            let key = resource_id.map_or_else(|| "<ID_OR_NAME>".to_string(), ToString::to_string);
             eprintln!(
-                "Warning: no --ip-allow entries were supplied; the empty IP allowlist denies all network access. Add an allowed IP/CIDR with `cloud key update <resource-id> --ip-allow <IP_OR_CIDR>`."
+                "Warning: no --ip-allow entries were supplied; the empty IP allowlist denies all network access. Add an allowed IP/CIDR with `cloud key update --key {key} --ip-allow <IP_OR_CIDR>`."
             );
         }
     }
@@ -906,18 +916,31 @@ mod tests {
     }
 
     #[test]
-    fn key_management_commands_have_positional_resource_selectors() {
-        use clap::CommandFactory;
-        let mut root = KeyCli::command();
-        root.build();
+    fn key_management_commands_require_one_key_selector() {
         for command in ["get", "update", "delete"] {
-            let child = root.find_subcommand(command).unwrap();
-            let id = child
-                .get_arguments()
-                .find(|arg| arg.get_id() == "resource_id")
-                .unwrap();
-            assert!(id.is_positional());
-            assert_eq!(id.get_value_names().unwrap(), &["ID"]);
+            for value in ["00000000-0000-4000-8000-000000000001", "ci key"] {
+                let (KeyCommands::Get { key }
+                | KeyCommands::Update { key, .. }
+                | KeyCommands::Delete { key }) = parse_top_level_key(&[
+                    "clickhousectl",
+                    "cloud",
+                    "key",
+                    command,
+                    "--key",
+                    value,
+                ])
+                else {
+                    panic!("expected key {command}");
+                };
+                assert_eq!(key.key, value);
+            }
+            let error = Cli::try_parse_from(["clickhousectl", "cloud", "key", command])
+                .err()
+                .expect("--key is required");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
         }
     }
 
@@ -953,7 +976,7 @@ mod tests {
         assert!(hash_key_secret.is_none());
 
         let KeyCommands::Update {
-            key_id,
+            key,
             name,
             role_id,
             clear_roles,
@@ -962,11 +985,11 @@ mod tests {
             state,
             ip_allow,
             clear_ip_allow,
-        } = parse_top_level_key(&["clickhousectl", "cloud", "key", "update", "key-1"])
+        } = parse_top_level_key(&["clickhousectl", "cloud", "key", "update", "--key", "key-1"])
         else {
             panic!("expected key update");
         };
-        assert_eq!(key_id.id.as_deref(), Some("key-1"));
+        assert_eq!(key.key, "key-1");
         assert!(name.is_none());
         assert!(role_id.is_empty());
         assert!(!clear_roles);
@@ -1004,7 +1027,7 @@ mod tests {
             "2025-12-31T23:59:59Z",
             "--state",
             "disabled",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
 
@@ -1052,6 +1075,7 @@ mod tests {
                 "cloud",
                 "key",
                 "update",
+                "--key",
                 "key-1",
                 "--state",
                 "broken",
@@ -1076,6 +1100,7 @@ mod tests {
             "cloud",
             "key",
             "update",
+            "--key",
             "key-1",
             "--new-name",
             "renamed",
@@ -1091,12 +1116,12 @@ mod tests {
             "10.0.0.0/8=office",
             "--ip-allow",
             "2001:db8::/32=\u{6771}\u{4eac}",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
 
         let KeyCommands::Update {
-            key_id,
+            key,
             name,
             role_id,
             clear_roles,
@@ -1109,7 +1134,7 @@ mod tests {
         else {
             panic!("expected key update");
         };
-        assert_eq!(key_id.id.as_deref(), Some("key-1"));
+        assert_eq!(key.key, "key-1");
         assert_eq!(name.as_deref(), Some("renamed"));
         assert_eq!(role_id, vec!["role-1", "role-2"]);
         assert!(!clear_roles);
@@ -1132,7 +1157,7 @@ mod tests {
             ["--clear-ip-allow", "--ip-allow", "10.0.0.0/8"],
         ] {
             let result = Cli::try_parse_from(
-                ["clickhousectl", "cloud", "key", "update", "key-1"]
+                ["clickhousectl", "cloud", "key", "update", "--key", "key-1"]
                     .into_iter()
                     .chain(flags),
             );
@@ -1145,7 +1170,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_key_expires_at_timestamps() {
-        for command in [&["create", "--name", "k"][..], &["update", "key-1"]] {
+        for command in [
+            &["create", "--name", "k"][..],
+            &["update", "--key", "key-1"],
+        ] {
             let result = Cli::try_parse_from(
                 ["clickhousectl", "cloud", "key"]
                     .into_iter()
@@ -1170,6 +1198,7 @@ mod tests {
             "cloud",
             "key",
             "update",
+            "--key",
             "key-1",
             "--clear-expiry",
         ]);
@@ -1193,7 +1222,7 @@ mod tests {
             ["--expires-at", "2030-01-01T00:00:00Z", "--clear-expiry"],
         ] {
             let result = Cli::try_parse_from(
-                ["clickhousectl", "cloud", "key", "update", "key-1"]
+                ["clickhousectl", "cloud", "key", "update", "--key", "key-1"]
                     .into_iter()
                     .chain(flags),
             );
@@ -1304,12 +1333,16 @@ mod tests {
     #[test]
     fn key_write_classification_is_exhaustive() {
         assert!(!parse_key(&["clickhousectl", "cloud", "key", "list"]).is_write());
-        assert!(!parse_key(&["clickhousectl", "cloud", "key", "get", "key-1"]).is_write());
+        assert!(!parse_key(&["clickhousectl", "cloud", "key", "get", "--key", "key-1"]).is_write());
         assert!(
             parse_key(&["clickhousectl", "cloud", "key", "create", "--name", "key",]).is_write()
         );
-        assert!(parse_key(&["clickhousectl", "cloud", "key", "update", "key-1",]).is_write());
-        assert!(parse_key(&["clickhousectl", "cloud", "key", "delete", "key-1"]).is_write());
+        assert!(
+            parse_key(&["clickhousectl", "cloud", "key", "update", "--key", "key-1",]).is_write()
+        );
+        assert!(
+            parse_key(&["clickhousectl", "cloud", "key", "delete", "--key", "key-1"]).is_write()
+        );
     }
 
     #[test]

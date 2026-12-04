@@ -1450,36 +1450,40 @@ mod tests {
     fn primary_json_file_aliases_capture_only_canonical_argument_names() {
         for (command, aliases) in [
             (
-                vec!["backup", "bucket", "create", "SECRET-SERVICE"],
+                vec!["backup", "bucket", "create"],
                 vec!["file", "config-file", "config"],
             ),
             (
-                vec!["clickhouse", "settings", "set", "SECRET-SERVICE"],
+                vec![
+                    "clickhouse",
+                    "settings",
+                    "set",
+                    "--clickhouse",
+                    "SECRET-SERVICE",
+                ],
                 vec!["file", "settings-file"],
             ),
         ] {
+            let flags = if command[0] == "backup" {
+                vec!["file"]
+            } else {
+                vec!["clickhouse", "file"]
+            };
             for alias in aliases {
                 let flag = format!("--{alias}");
                 let mut args = vec!["chctl", "cloud"];
                 args.extend(command.iter().copied());
                 args.extend([flag.as_str(), "SECRET-PATH.json"]);
                 let inv = capture_from(&args);
-                assert_eq!(inv.flags, ["file"]);
-                assert_eq!(
-                    inv.positionals,
-                    if command[0] == "backup" {
-                        vec!["service_id"]
-                    } else {
-                        vec!["resource_id"]
-                    }
-                );
+                assert_eq!(inv.flags, flags);
+                assert!(inv.positionals.is_empty());
                 let json =
                     serde_json::to_string(&build_payload(&inv, 0, &env_of(&[]), None)).unwrap();
                 assert!(!json.contains("SECRET"), "file value leaked: {json}");
 
                 args.extend(["--file", "SECRET-OTHER.json"]);
                 let lossy = capture_lossy_from(&args);
-                assert_eq!(lossy.flags, ["file"]);
+                assert_eq!(lossy.flags, flags);
                 assert_eq!(lossy.outcome, Some(Outcome::OtherParseError));
                 let json =
                     serde_json::to_string(&build_payload(&lossy, 2, &env_of(&[]), None)).unwrap();
@@ -1496,16 +1500,16 @@ mod tests {
         for (tail, flags) in [
             (
                 vec![
-                    "--org-name",
+                    "--org",
                     "SECRET-ORG",
                     "clickhouse",
                     "update",
-                    "--name",
+                    "--clickhouse",
                     "SECRET-TARGET",
                     "--new-name",
                     "SECRET-REPLACEMENT",
                 ],
-                vec!["name", "new-name", "org-name"],
+                vec!["clickhouse", "new-name", "org"],
             ),
             (
                 vec!["member", "get", "--email", "SECRET-EMAIL"],
@@ -1515,14 +1519,14 @@ mod tests {
                 vec![
                     "postgres",
                     "restore",
-                    "--source-name",
+                    "--postgres",
                     "SECRET-SOURCE",
                     "--name",
                     "SECRET-NEW",
                     "--restore-target",
                     "2026-09-01T12:00:00Z",
                 ],
-                vec!["name", "restore-target", "source-name"],
+                vec!["name", "postgres", "restore-target"],
             ),
         ] {
             let mut args = vec!["chctl", "cloud"];
@@ -1536,20 +1540,21 @@ mod tests {
 
     #[test]
     fn capture_reports_names_only_never_values_or_positionals() {
-        for position in 3..=6 {
+        for position in [3, 4, 5, 7] {
             let mut args = vec![
                 "clickhousectl",
                 "cloud",
                 "--json",
                 "clickhouse",
                 "get",
+                "--clickhouse",
                 "SECRET-SERVICE-ID",
             ];
-            args.splice(position..position, ["--org-id", "SECRET-ORG"]);
+            args.splice(position..position, ["--org", "SECRET-ORG"]);
             let inv = capture_from(&args);
             assert_eq!(inv.command, "cloud clickhouse get");
-            assert_eq!(inv.flags, ["json", "org-id"]);
-            assert_eq!(inv.positionals, ["resource_id"]);
+            assert_eq!(inv.flags, ["clickhouse", "json", "org"]);
+            assert!(inv.positionals.is_empty());
             let json = serde_json::to_string(&build_payload(&inv, 0, &env_of(&[]), None)).unwrap();
             assert!(!json.contains("SECRET"), "payload leaked a value: {json}");
         }
@@ -2030,12 +2035,12 @@ mod tests {
             "clickhousectl",
             "cloud",
             "clickhouse",
-            "get",
-            "--org-id",
+            "delete",
+            "--org",
             "list",
         ]);
-        assert_eq!(inv.command, "cloud clickhouse get");
-        assert_eq!(inv.flags, ["org-id"]);
+        assert_eq!(inv.command, "cloud clickhouse delete");
+        assert_eq!(inv.flags, ["org"]);
         assert_eq!(inv.outcome, Some(Outcome::MissingRequired));
     }
 
@@ -2046,11 +2051,11 @@ mod tests {
             "cloud",
             "clickhouse",
             "list",
-            "--org-id=SECRET-ORG",
+            "--org=SECRET-ORG",
             "junk-token",
         ]);
         assert_eq!(inv.command, "cloud clickhouse list");
-        assert_eq!(inv.flags, ["org-id"]);
+        assert_eq!(inv.flags, ["org"]);
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
         assert!(!json.contains("SECRET"), "inline value leaked: {json}");
     }
@@ -2089,12 +2094,12 @@ mod tests {
         for (spellings, rest, canonical) in [
             (
                 &["clickhouse", "ch", "service"][..],
-                &["get", "svc-1"][..],
+                &["get", "--clickhouse", "svc-1"][..],
                 "cloud clickhouse get",
             ),
             (
                 &["postgres", "pg"][..],
-                &["get", "pg-1"][..],
+                &["get", "--postgres", "pg-1"][..],
                 "cloud postgres get",
             ),
         ] {
@@ -2185,7 +2190,7 @@ mod tests {
             "clickhouse",
             "list",
             "-Z",
-            "--org-id",
+            "--org",
             "SECRET-ORG",
         ]);
         assert_eq!(inv.command, "cloud clickhouse list");
@@ -2240,14 +2245,17 @@ mod tests {
             "--json",
             "clickhouse",
             "get",
+            "--clickhouse",
             "SECRET-SERVICE-ID",
-            "--org-id",
+            "--org",
             "SECRET-ORG",
             "--wat",
             "SECRET-TRAILING",
         ]);
         assert_eq!(inv.command, "cloud clickhouse get");
         assert_eq!(inv.outcome, Some(Outcome::UnknownArgument));
+        // The walk consumed both selector values and stopped only at `--wat`.
+        assert_eq!(inv.flags, ["clickhouse", "json", "org"]);
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
         assert!(!json.contains("SECRET"), "payload leaked a value: {json}");
     }
@@ -2360,8 +2368,15 @@ mod tests {
             "ghp_0123456789abcdefghijklmnopqrstuvwxyz",
         ];
         for hostile in HOSTILE {
-            let inv = capture_from(&["clickhousectl", "cloud", "clickhouse", "get", hostile]);
-            assert_eq!(inv.positionals, ["resource_id"]);
+            let inv = capture_from(&[
+                "clickhousectl",
+                "cloud",
+                "clickhouse",
+                "get",
+                "--clickhouse",
+                hostile,
+            ]);
+            assert!(inv.positionals.is_empty());
             let json = serde_json::to_string(&build_payload(&inv, 0, &env_of(&[]), None)).unwrap();
             assert!(!json.contains(hostile), "leaked {hostile}: {json}");
 
@@ -2370,10 +2385,11 @@ mod tests {
                 "cloud",
                 "clickhouse",
                 "get",
+                "--clickhouse",
                 hostile,
                 "--frobnicate",
             ]);
-            assert_eq!(inv.positionals, ["resource_id"]);
+            assert!(inv.positionals.is_empty());
             let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
             assert!(!json.contains(hostile), "leaked {hostile}: {json}");
 

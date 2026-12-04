@@ -296,7 +296,7 @@ pub(super) async fn service_settings_set(
     json: bool,
 ) -> CloudResult<()> {
     // Parse before organization discovery so malformed local input never
-    // causes an HTTP request, even when --org-id was omitted.
+    // causes an HTTP request, even when --org was omitted.
     let settings = if !assignments.is_empty() || settings_file.is_some() {
         Some(read_service_settings(assignments, settings_file)?)
     } else {

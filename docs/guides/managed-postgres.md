@@ -2,18 +2,18 @@
 
 [All documentation](../README.md)
 
-Use an [API key](../reference/authentication.md) for writes; read-only SQL via `cloud postgres query` uses an OAuth-only route. All single-service `cloud postgres` commands accept `--name <postgres-name>` in place of `<postgres-id>`, and `restore` / `read-replica create` accept `--source-name <postgres-name>`.
+Use an [API key](../reference/authentication.md) for writes; read-only SQL via `cloud postgres query` uses an OAuth-only route. Commands on an existing service select it with `--postgres <ID_OR_NAME>` (an ID or exact name), else the project's `cloud use --postgres <ID_OR_NAME>` pin ([select an organization and services](../reference/authentication.md#select-an-organization-and-services)). `delete`, `reset-password`, `restart`, `switchover`, `promote` and `private-endpoint delete` require `--postgres` and ignore the pin. On `restore` and `read-replica create`, `--postgres` is the source and `--name` names the new service.
 
 ## Create and connect with verified TLS
 
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
+clickhousectl cloud postgres get --postgres <ID_OR_NAME>
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output ca.pem
 ```
 
-- Save the initial password and connection string: later `get` calls omit credentials. If creation omits them, run `clickhousectl cloud postgres reset-password <postgres-id> --generate`.
+- Save the initial password and connection string: later `get` calls omit credentials. If creation omits them, run `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate`.
 - Creation is asynchronous; poll `get` until `state=running`. In JSON mode without `--output`, `certs get` wraps the PEM in `{"certificate": "..."}`.
 - GCP is in private preview (`--provider gcp`; run `postgres create --help` for options).
 
@@ -34,16 +34,16 @@ clickhousectl cloud postgres create --name app-db \
   --ip-allow '203.0.113.0/24:5432=office' --ip-allow '203.0.113.0/24:6432=office'
 ```
 
-`get` lists IPv4 rules with IDs (IPv6 rules are not shown). On `update`, `--remove-ip-allow <rule-id>` runs before `--add-ip-allow`. Rule updates can partially succeed: after a failure, inspect `get` before retrying.
+`get` lists IPv4 rules with IDs (IPv6 rules are not shown). On `update`, `--remove-ip-allow <RULE_ID>` runs before `--add-ip-allow`. Rule updates can partially succeed: after a failure, inspect `get` before retrying.
 
 ## Connect privately over AWS PrivateLink (Beta)
 
 For AWS services in private-endpoint-enabled organizations (takes 5 to 10 minutes; poll `get` until `available` for `endpointServiceName`):
 
 ```bash
-clickhousectl cloud postgres private-endpoint create <postgres-id>
-clickhousectl cloud postgres private-endpoint get <postgres-id>
-clickhousectl cloud postgres private-endpoint update <postgres-id> \
+clickhousectl cloud postgres private-endpoint create --postgres <ID_OR_NAME>
+clickhousectl cloud postgres private-endpoint get --postgres <ID_OR_NAME>
+clickhousectl cloud postgres private-endpoint update --postgres <ID_OR_NAME> \
   --add-vpc-endpoint 'vpce-0123456789abcdef0=Production VPC'
 ```
 
@@ -55,7 +55,7 @@ Create the interface VPC endpoint in AWS using `endpointServiceName`, approve it
 
 ```bash
 clickhousectl cloud auth login
-clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"
+clickhousectl cloud postgres query --postgres <ID_OR_NAME> --query "SELECT version()"
 ```
 
 - Input: `--query`, `--queries-file PATH`, or stdin (`--queries-file -`), nonempty UTF-8. `--database` defaults to `postgres`. Multi-statement scripts return only the final statement's result. Queries are never retried automatically; use `psql` for writes.
@@ -64,9 +64,9 @@ clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"
 ## Change configuration and verify it took effect
 
 ```bash
-clickhousectl cloud postgres config get <postgres-id> --json
-clickhousectl cloud postgres config patch <postgres-id> --set log_min_duration_statement=1000
-clickhousectl cloud postgres restart <postgres-id>
+clickhousectl cloud postgres config get --postgres <ID_OR_NAME> --json
+clickhousectl cloud postgres config patch --postgres <ID_OR_NAME> --set log_min_duration_statement=1000
+clickhousectl cloud postgres restart --postgres <ID_OR_NAME>
 ```
 
 - Exit 0 means accepted, not active. When a change requires a restart, record `SELECT pg_postmaster_start_time()` in `psql`, run `restart`, wait for connections to recover, confirm a later timestamp, and verify with `SHOW <setting>`.
@@ -85,22 +85,22 @@ clickhousectl cloud postgres restart <postgres-id>
 ## Monitor and recover
 
 ```bash
-clickhousectl cloud postgres logs <postgres-id> --from-date <RFC3339-start> --to-date <RFC3339-end> --limit 100
-clickhousectl cloud postgres metrics <postgres-id> --from-date <RFC3339-start> --to-date <RFC3339-end>
-clickhousectl cloud postgres blocking-queries list <postgres-id> --from-date <RFC3339-start> --to-date <RFC3339-end>
-clickhousectl cloud postgres backup list <postgres-id>
+clickhousectl cloud postgres logs --postgres <ID_OR_NAME> --from-date <RFC3339-start> --to-date <RFC3339-end> --limit 100
+clickhousectl cloud postgres metrics --postgres <ID_OR_NAME> --from-date <RFC3339-start> --to-date <RFC3339-end>
+clickhousectl cloud postgres blocking-queries list --postgres <ID_OR_NAME> --from-date <RFC3339-start> --to-date <RFC3339-end>
+clickhousectl cloud postgres backup list --postgres <ID_OR_NAME>
 ```
 
 - **`logs`:** Strictly ordered window (`--to-date` after `--from-date`, max 30 days), `--limit`/`--offset` pagination, exact `--severity` match (case-insensitive).
-- **`metrics` and `slow-queries`:** Ordered RFC 3339 bounds with at most millisecond precision (`slow-queries list` end bound is inclusive at minute granularity). Pass pattern dimensions from `slow-queries list` into `slow-queries get` (with `--name`, `<query-id>` stays positional: `slow-queries get --name <name> <query-id>`); `--timestamp` is validated as UTC milliseconds, though recent executions cover the last 24 hours.
+- **`metrics` and `slow-queries`:** Ordered RFC 3339 bounds with at most millisecond precision (`slow-queries list` end bound is inclusive at minute granularity). Pass the pattern's `--query-id` and dimensions from `slow-queries list` into `slow-queries get`; `--timestamp` is validated as UTC milliseconds, though recent executions cover the last 24 hours.
 - **`blocking-queries list` (Beta):** Requires enabling blocking-query collection in the Cloud console; strictly ordered window with at most millisecond precision (max 31 days). Filter waiting sessions with `--db-name`, `--db-user`, `--app` (`--app ""` matches empty app names).
 - **`prometheus service|org`:** Emits Prometheus exposition text (encoded as one JSON string in JSON mode).
 
 ### Restore, read replicas, promote, and switchover
 
 ```bash
-clickhousectl cloud postgres restore <postgres-id> --name restored-app --restore-target <RFC3339-time>
-clickhousectl cloud postgres read-replica create <postgres-id> --name app-db-ro
+clickhousectl cloud postgres restore --postgres <ID_OR_NAME> --name restored-app --restore-target <RFC3339-time>
+clickhousectl cloud postgres read-replica create --postgres <ID_OR_NAME> --name app-db-ro
 ```
 
 - **Point-in-time restore:** Targets an RFC 3339 time within retention (check `get` for earliest restorable time). **Because the restore API initializes allow-all IPv4 rules on 5432 and 6432**, `restore` replaces them with the source's current IPv4 rules (or your `--ip-allow`/`--block-public-access` flags). If post-restore rule replacement fails, the restored service still exists with allow-all IPv4 rules: remove them with `update --remove-ip-allow`. Check IPv6 rules in the console.
@@ -112,7 +112,7 @@ clickhousectl cloud postgres read-replica create <postgres-id> --name app-db-ro
 **Deletion permanently removes the service and its data, even while running (no stop required).**
 
 ```bash
-clickhousectl cloud postgres delete <postgres-id>
+clickhousectl cloud postgres delete --postgres <ID_OR_NAME>
 ```
 
-Enable or disable deletion protection (when enabled for the organization) with `clickhousectl cloud postgres update <postgres-id> --deletion-protection true|false`.
+Enable or disable deletion protection (when enabled for the organization) with `clickhousectl cloud postgres update --postgres <ID_OR_NAME> --deletion-protection true|false`.

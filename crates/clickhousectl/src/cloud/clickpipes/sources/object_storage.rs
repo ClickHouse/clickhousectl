@@ -5,9 +5,10 @@ use crate::cloud::clickpipes::create::{
 use crate::cloud::clickpipes::sources::{AuthenticationValueParser, read_gcp_service_account_file};
 use crate::cloud::clickpipes::{ClickPipeSourceKind, parse_enum};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
 use clap::Args;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 
 pub(in crate::cloud::clickpipes) const OBJECT_STORAGE_FORMATS: &[&str] = &[
     "JSONEachRow",
@@ -59,9 +60,8 @@ pub(in crate::cloud::clickpipes) fn parse_supported_object_storage_auth(
 
 #[derive(Args)]
 pub struct ObjectStorageSchemaDiscoverArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     #[command(flatten)]
     pub source: ObjectStorageSourceFields,
@@ -163,9 +163,8 @@ pub struct ObjectStorageSourceFields {
 
 #[derive(Args, Debug)]
 pub struct ObjectStorageCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -417,6 +416,7 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_object_storage(
     let parsed_columns = args.destination.parsed_columns()?;
     let source = build_object_storage_source(&args.source)?;
     let destination = args.destination.build(parsed_columns)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
 
     let mut request = ClickPipePostRequest {
@@ -441,7 +441,7 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_object_storage(
     apply_create_request_args(&mut request, request_args);
 
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
     print_created(&clickpipe, json)?;
     Ok(())
@@ -481,6 +481,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "object-storage",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -523,13 +524,13 @@ mod tests {
             "path/*.csv",
             "--service-account-file",
             "/tmp/account.json",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected object-storage create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.source.source_url, "https://bucket.example/data/*.csv");
         assert_eq!(args.source.format, "CSV");
@@ -569,6 +570,7 @@ mod tests {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -612,6 +614,7 @@ mod tests {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -637,6 +640,7 @@ mod tests {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -671,8 +675,9 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "object-storage",
-            "--org-id",
+            "--org",
             "org-object-storage",
+            "--clickhouse",
             "svc-object-storage",
             "--source-url",
             "https://bucket.example/data/*.csv",
@@ -707,7 +712,10 @@ mod tests {
         else {
             panic!("expected object-storage schema discovery");
         };
-        assert_eq!(args.service_id, "svc-object-storage");
+        assert_eq!(
+            args.service.clickhouse.as_deref(),
+            Some("svc-object-storage")
+        );
         let args = args.source;
 
         assert_eq!(args.source_url, "https://bucket.example/data/*.csv");
@@ -736,6 +744,7 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "object-storage",
+            "--clickhouse",
             "svc-object-storage",
             "--source-url",
             "https://bucket.example/data/*.json",
@@ -764,6 +773,7 @@ mod tests {
         let base = [
             "schema-discover",
             "object-storage",
+            "--clickhouse",
             "svc-object-storage",
             "--source-url",
             "https://bucket.example/data/*.json",

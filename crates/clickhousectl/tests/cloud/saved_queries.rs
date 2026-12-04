@@ -10,7 +10,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const SAVED_QUERIES_PATH: &str = "/v1/organizations/org-1/services/svc-1/saved-queries";
+const SAVED_QUERIES_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/saved-queries";
+const SVC: &str = "b0000000-0000-4000-8000-00000000000b";
 const SAVED_QUERY_ID: &str = "22222222-3333-4444-8555-666666666666";
 const SAVED_QUERY_OTHER_ID: &str = "33333333-4444-4555-8666-777777777777";
 
@@ -32,7 +33,8 @@ fn saved_query_response() -> Value {
 fn saved_query_create_args(extra: &[&'static str]) -> Vec<&'static str> {
     let mut args = vec![
         "create",
-        "svc-1",
+        "--clickhouse",
+        SVC,
         "--name",
         "orders",
         "--sql",
@@ -43,8 +45,8 @@ fn saved_query_create_args(extra: &[&'static str]) -> Vec<&'static str> {
         "id=default-id",
         "--param",
         "region=eu=west",
-        "--org-id",
-        "org-1",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
     ];
     args.extend_from_slice(extra);
     args
@@ -204,7 +206,9 @@ async fn saved_query_all_verbs_use_exact_routes_auth_and_bodies() {
         true,
         &[
             "update",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--saved-query",
             SAVED_QUERY_ID,
             "--new-name",
             "orders v2",
@@ -212,8 +216,8 @@ async fn saved_query_all_verbs_use_exact_routes_auth_and_bodies() {
             "-",
             "--database",
             "default",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         Some("SELECT count() FROM orders\n"),
     );
@@ -229,7 +233,15 @@ async fn saved_query_all_verbs_use_exact_routes_auth_and_bodies() {
         false,
         true,
         &[
-            "list", "svc-1", "--cursor", "page /+?", "--limit", "2", "--org-id", "org-1",
+            "list",
+            "--clickhouse",
+            SVC,
+            "--cursor",
+            "page /+?",
+            "--limit",
+            "2",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
     );
@@ -249,7 +261,15 @@ async fn saved_query_all_verbs_use_exact_routes_auth_and_bodies() {
         project.path(),
         false,
         true,
-        &["get", "svc-1", SAVED_QUERY_ID, "--org-id", "org-1"],
+        &[
+            "get",
+            "--clickhouse",
+            SVC,
+            "--saved-query",
+            SAVED_QUERY_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&get);
@@ -263,7 +283,15 @@ async fn saved_query_all_verbs_use_exact_routes_auth_and_bodies() {
         project.path(),
         false,
         true,
-        &["delete", "svc-1", SAVED_QUERY_ID, "--org-id", "org-1"],
+        &[
+            "delete",
+            "--clickhouse",
+            SVC,
+            "--saved-query",
+            SAVED_QUERY_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&delete);
@@ -303,15 +331,16 @@ async fn saved_query_sql_file_path_is_sent_verbatim() {
         true,
         &[
             "create",
-            "svc-1",
+            "--clickhouse",
+            SVC,
             "--name",
             "orders",
             "--sql-file",
             file.to_str().unwrap(),
             "--database",
             "default",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
     );
@@ -366,7 +395,15 @@ async fn saved_query_name_selector_pages_through_list_before_mutating() {
         project.path(),
         false,
         true,
-        &["get", "svc-1", "--name", "orders", "--org-id", "org-1"],
+        &[
+            "get",
+            "--clickhouse",
+            SVC,
+            "--saved-query",
+            "orders",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&get);
@@ -379,7 +416,15 @@ async fn saved_query_name_selector_pages_through_list_before_mutating() {
         project.path(),
         false,
         false,
-        &["delete", "svc-1", "--name", "orders", "--org-id", "org-1"],
+        &[
+            "delete",
+            "--clickhouse",
+            SVC,
+            "--saved-query",
+            "orders",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&delete);
@@ -392,7 +437,15 @@ async fn saved_query_name_selector_pages_through_list_before_mutating() {
         project.path(),
         false,
         true,
-        &["delete", "svc-1", "--name", "absent", "--org-id", "org-1"],
+        &[
+            "delete",
+            "--clickhouse",
+            SVC,
+            "--saved-query",
+            "absent",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_eq!(missing.status.code(), Some(1));
@@ -433,7 +486,13 @@ async fn saved_query_human_list_renders_table_and_next_cursor() {
         project.path(),
         false,
         false,
-        &["list", "svc-1", "--org-id", "org-1"],
+        &[
+            "list",
+            "--clickhouse",
+            SVC,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&output);

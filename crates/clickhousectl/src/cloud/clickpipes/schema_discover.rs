@@ -17,9 +17,9 @@ pub(super) async fn clickpipe_schema_discover(
         ClickPipeSchemaDiscoveryRequest, ClickPipeSchemaDiscoverySource,
     };
 
-    let (service_id, request) = match command {
+    let (service, request) = match command {
         ClickPipeSchemaDiscoverCommands::Kafka(args) => (
-            &args.service_id,
+            &args.service,
             ClickPipeSchemaDiscoveryRequest {
                 source: ClickPipeSchemaDiscoverySource {
                     kafka: Some(build_kafka_source(&args.source)?),
@@ -30,7 +30,7 @@ pub(super) async fn clickpipe_schema_discover(
             },
         ),
         ClickPipeSchemaDiscoverCommands::Kinesis(args) => (
-            &args.service_id,
+            &args.service,
             ClickPipeSchemaDiscoveryRequest {
                 source: ClickPipeSchemaDiscoverySource {
                     kafka: None,
@@ -41,17 +41,18 @@ pub(super) async fn clickpipe_schema_discover(
             },
         ),
         ClickPipeSchemaDiscoverCommands::ObjectStorage(args) => (
-            &args.service_id,
+            &args.service,
             build_object_storage_schema_discovery_request(&args.source)?,
         ),
         ClickPipeSchemaDiscoverCommands::PubSub(args) => (
-            &args.service_id,
+            &args.service,
             build_pubsub_schema_discovery_request(&args.source)?,
         ),
     };
+    let service_id = service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
     let response = client
-        .click_pipe_schema_discovery(&org_id, service_id, &request)
+        .click_pipe_schema_discovery(&org_id, &service_id, &request)
         .await?;
 
     if json {

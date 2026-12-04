@@ -260,9 +260,9 @@ impl Cli {
         let mut args = vec![
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             service_id,
-            "--org-id",
+            "--org",
             &self.org_id,
             "--query",
             "SELECT 1",

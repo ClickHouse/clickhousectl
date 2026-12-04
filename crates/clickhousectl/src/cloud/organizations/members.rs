@@ -1,14 +1,65 @@
-use super::cli::{NotificationSettingsListArgs, NotificationSettingsUpdateArgs};
+use super::cli::{
+    InvitationSelector, MemberSelector, NotificationSettingsListArgs,
+    NotificationSettingsUpdateArgs,
+};
 use super::org::print_next_cursor;
-use crate::cloud::client::{CloudClient, Result as CloudResult};
+use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
 use crate::cloud::config::read_typed_config;
 use crate::cloud::output::{ABSENT, or_absent, print_human};
+use crate::cloud::selectors::{IdPattern, ResourceFlag};
 use crate::cloud::shared::resolve_org_id;
 use clickhouse_cloud_api::models::{
     InvitationPostRequest, MemberNotificationSettingsPatchRequest, MemberPatchRequest,
     NotificationSetting, NotificationSettingRule,
 };
 use tabled::{Table, Tabled, settings::Style};
+
+/// The ID flag an `--email` match falls back to when the address is not unique.
+const USER_ID: ResourceFlag = ResourceFlag::new("user-id", ResourceKind::Member, IdPattern::UUID);
+const INVITATION_ID: ResourceFlag =
+    ResourceFlag::new("invitation-id", ResourceKind::Invitation, IdPattern::UUID);
+
+impl MemberSelector {
+    /// The user ID: `--user-id` as is, else the member whose stored email is exactly `--email`.
+    pub(super) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
+        let email = match (&self.user_id, &self.email) {
+            (Some(user_id), _) => return Ok(user_id.clone()),
+            (None, Some(email)) => email,
+            (None, None) => {
+                return Err(CloudError::usage("supply --user-id or --email"));
+            }
+        };
+        let org_id = resolve_org_id(client).await?;
+        let rows = client.list_members(&org_id).await?;
+        USER_ID.select(
+            Scope::Organization(&org_id),
+            email,
+            rows.iter()
+                .map(|row| (row.email.as_deref(), row.user_id.as_ref())),
+        )
+    }
+}
+
+impl InvitationSelector {
+    /// The invitation ID: `--invitation-id` as is, else the invitation sent to exactly `--email`.
+    pub(super) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
+        let email = match (&self.invitation_id, &self.email) {
+            (Some(invitation_id), _) => return Ok(invitation_id.clone()),
+            (None, Some(email)) => email,
+            (None, None) => {
+                return Err(CloudError::usage("supply --invitation-id or --email"));
+            }
+        };
+        let org_id = resolve_org_id(client).await?;
+        let rows = client.list_invitations(&org_id).await?;
+        INVITATION_ID.select(
+            Scope::Organization(&org_id),
+            email,
+            rows.iter()
+                .map(|row| (row.email.as_deref(), row.id.as_ref())),
+        )
+    }
+}
 
 // `..Default::default()` fills the `deprecated-fields`-gated fields; without the
 // feature every field is listed, so the update is needless only in that build.
@@ -41,7 +92,7 @@ pub(super) fn build_notification_settings_update_request(
         return read_typed_config(file);
     }
     let Some(effect) = args.effect else {
-        return Err(crate::cloud::client::CloudError::usage(
+        return Err(CloudError::usage(
             "supply --effect with --notification and --resource, or --file",
         ));
     };
@@ -486,5 +537,93 @@ mod tests {
         );
         #[cfg(feature = "deprecated-fields")]
         assert!(request.role.is_none());
+    }
+
+    const ORG_ID: &str = "00000000-0000-4000-8000-0000000000a1";
+    const ONE: &str = "00000000-0000-4000-8000-0000000000b1";
+    const TWO: &str = "00000000-0000-4000-8000-0000000000b2";
+    const THREE: &str = "00000000-0000-4000-8000-0000000000b3";
+
+    /// Members and invitations listed under `route`, keyed by `id_field`.
+    async fn listed(server: &wiremock::MockServer, route: &str, id_field: &str) {
+        use wiremock::matchers::{method, path};
+        let row = |id: &str, email: &str| serde_json::json!({ id_field: id, "email": email });
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!("/v1/organizations/{ORG_ID}/{route}")))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "result": [
+                    row(ONE, "dev@example.com"),
+                    row(TWO, "Dev@example.com"),
+                    row(TWO, "twice@example.com"),
+                    row(THREE, "twice@example.com"),
+                ]}),
+            ))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_email_selects_one_exact_match_and_duplicates_name_the_id_flag() {
+        let server = wiremock::MockServer::start().await;
+        listed(&server, "members", "userId").await;
+        listed(&server, "invitations", "id").await;
+        let client = CloudClient::for_tests(&server.uri(), None).with_org(Some(ORG_ID.into()));
+
+        let member = |user_id: Option<&str>, email: Option<&str>| MemberSelector {
+            user_id: user_id.map(str::to_string),
+            email: email.map(str::to_string),
+        };
+        let invitation = |invitation_id: Option<&str>, email: Option<&str>| InvitationSelector {
+            invitation_id: invitation_id.map(str::to_string),
+            email: email.map(str::to_string),
+        };
+        assert_eq!(
+            member(Some("opaque"), None).resolve(&client).await.unwrap(),
+            "opaque"
+        );
+        assert_eq!(
+            invitation(Some("opaque"), None)
+                .resolve(&client)
+                .await
+                .unwrap(),
+            "opaque"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        assert_eq!(
+            member(None, Some("dev@example.com"))
+                .resolve(&client)
+                .await
+                .unwrap(),
+            ONE
+        );
+        assert_eq!(
+            invitation(None, Some("dev@example.com"))
+                .resolve(&client)
+                .await
+                .unwrap(),
+            ONE
+        );
+
+        for (error, flag) in [
+            (
+                member(None, Some("twice@example.com"))
+                    .resolve(&client)
+                    .await
+                    .unwrap_err(),
+                "--user-id",
+            ),
+            (
+                invitation(None, Some("twice@example.com"))
+                    .resolve(&client)
+                    .await
+                    .unwrap_err(),
+                "--invitation-id",
+            ),
+        ] {
+            for identifier in [flag, TWO, THREE] {
+                assert!(error.message.contains(identifier), "{error}");
+            }
+        }
     }
 }

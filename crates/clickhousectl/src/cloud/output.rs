@@ -216,7 +216,7 @@ pub fn print_error(error: &crate::error::Error) {
 /// commands (shape documented in `docs/reference/automation.md`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct NextStep {
-    /// Poll command with resolved IDs, `--org-id`, and `--json`.
+    /// Poll command with resolved IDs, `--org`, and `--json`.
     pub(crate) command: String,
     pub(crate) field: &'static str,
     pub(crate) until: Vec<Value>,
@@ -275,7 +275,7 @@ pub(crate) fn cloud_command(args: &[&str], org_id: &str) -> String {
             .unwrap_or_else(|_| arg.to_string())
     };
     let mut command = String::from("clickhousectl cloud");
-    for arg in args.iter().copied().chain(["--org-id", org_id]) {
+    for arg in args.iter().copied().chain(["--org", org_id]) {
         command.push(' ');
         command.push_str(&quote(arg));
     }
@@ -932,7 +932,9 @@ mod tests {
             message: "rejected".into(),
             host: None,
             port: None,
-            command: Some("clickhousectl cloud clickhouse query-endpoint get svc-1".into()),
+            command: Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1".into(),
+            ),
             api_key_id: Some("key-1".into()),
         };
         let value = serde_json::to_value(CloudErrorOutput { error: &detail }).unwrap();
@@ -942,7 +944,7 @@ mod tests {
                 "error": {
                     "code": "query_key_bound_rejected",
                     "message": "rejected",
-                    "command": "clickhousectl cloud clickhouse query-endpoint get svc-1",
+                    "command": "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1",
                     "api_key_id": "key-1",
                 }
             })
@@ -951,13 +953,17 @@ mod tests {
 
     #[test]
     fn next_step_serializes_a_runnable_poll() {
-        let next = NextStep::poll(&["clickhouse", "get", "svc 1"], "org-1", "state")
-            .until(&["running"])
-            .every(5);
+        let next = NextStep::poll(
+            &["clickhouse", "get", "--clickhouse", "svc 1"],
+            "org-1",
+            "state",
+        )
+        .until(&["running"])
+        .every(5);
         assert_eq!(
             serde_json::to_value(&next).unwrap(),
             json!({
-                "command": "clickhousectl cloud clickhouse get 'svc 1' --org-id org-1 --json",
+                "command": "clickhousectl cloud clickhouse get --clickhouse 'svc 1' --org org-1 --json",
                 "field": "state",
                 "until": ["running"],
                 "fail_on": [],
@@ -973,7 +979,11 @@ mod tests {
 
     #[test]
     fn json_with_next_adds_next_to_objects_only() {
-        let next = NextStep::poll(&["clickhouse", "get", "svc-1"], "org-1", "state");
+        let next = NextStep::poll(
+            &["clickhouse", "get", "--clickhouse", "svc-1"],
+            "org-1",
+            "state",
+        );
         let with: Value = serde_json::from_str(
             &json_with_next(&json!({"id": "svc-1"}), Some(next.clone())).unwrap(),
         )

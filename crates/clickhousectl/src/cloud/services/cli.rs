@@ -1,5 +1,5 @@
 use crate::cloud::backups::{BackupConfigCommands, SnapshotCommands};
-use crate::cloud::shared::NameSelector;
+use crate::cloud::selectors::{ClickHouseSelector, ExplicitClickHouseSelector};
 use crate::cloud::shared::parse_tag_filter;
 use crate::local::cli::ClientVersionArg;
 use clap::builder::NonEmptyStringValueParser;
@@ -22,9 +22,8 @@ pub enum ServiceCommands {
 
     /// Get service details
     Get {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Write the service's connection settings to a .env file
@@ -36,9 +35,8 @@ CONTEXT FOR AGENTS:
   An existing file is edited in place: only these keys are replaced, so a CLICKHOUSE_PASSWORD
   already in it is kept.")]
     Dotenv {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Write to .env.local instead of .env
         #[arg(long)]
@@ -68,9 +66,9 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Omitting --ip-allow opens the service to 0.0.0.0/0 (\"Allow all\").
-  The initial password is printed once — save it; `cloud clickhouse reset-password <id>` issues a new one.
+  The initial password is printed once — save it; `cloud clickhouse reset-password` issues a new one.
   --dotenv writes it and the connection settings to the file instead, keeping it out of the output.
-  Returns before the service is up: poll `cloud clickhouse get <id>` until state is `running` (minutes).")]
+  Returns before the service is up: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running` (minutes).")]
     Create {
         /// Service name
         #[arg(long)]
@@ -86,11 +84,6 @@ CONTEXT FOR AGENTS:
         /// listed. Cloud validates it.
         #[arg(long, default_value = "us-east-1", value_parser = NonEmptyStringValueParser::new())]
         region: String,
-
-        /// Deprecated alias of --region
-        // Hidden deprecated alias retained for backwards compatibility; remove in 1.0.0.
-        #[arg(long, value_name = "REGION", conflicts_with = "region", hide = true)]
-        custom_region: Option<String>,
 
         /// Minimum memory per replica in GB
         ///
@@ -155,7 +148,7 @@ CONTEXT FOR AGENTS:
         ip_allow: Vec<String>,
 
         /// Backup ID to restore from
-        #[arg(long)]
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
         backup_id: Option<String>,
 
         /// Backup's encryption_config.json file, or - for stdin (private preview)
@@ -235,14 +228,13 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Irreversible. A running service cannot be deleted: stop it first, or pass --force.
   A service with deletion protection on is refused, and --force does not stop it: turn it off
-    first (`cloud clickhouse update <id> --deletion-protection false`).
+    first (`cloud clickhouse update --clickhouse <ID_OR_NAME> --deletion-protection false`).
   --force stops the service and waits up to 10 minutes for the stop, with progress lines on stderr.
   If the wait times out (code `timeout`) or the service leaves the stop path, nothing is deleted:
-    check `cloud clickhouse get <id>`, then rerun.")]
+    check `cloud clickhouse get --clickhouse <ID_OR_NAME>`, then rerun.")]
     Delete {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ExplicitClickHouseSelector,
 
         /// Stop the service first if it is running, then delete (waits up to 10 min)
         #[arg(long)]
@@ -253,34 +245,30 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Resumes a stopped service; an idle service wakes on its own when queried.
-  Returns as soon as the start is accepted: poll `cloud clickhouse get <id>` until state is `running`.")]
+  Returns once the start is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running`.")]
     Start {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Wake an idled service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Wakes an idle service; use `cloud clickhouse start <id>` for a stopped service.
-  Returns as soon as the wake is accepted: poll `cloud clickhouse get <id>` until state is `running`.")]
+  Wakes an idle service; use `cloud clickhouse start --clickhouse <ID_OR_NAME>` for a stopped service.
+  Returns once the wake is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `running`.")]
     Wake {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Stop a service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Idles the service: compute billing stops, data is preserved.
-  Returns as soon as the stop is accepted: poll `cloud clickhouse get <id>` until state is `stopped`
-    or `idle`.")]
+  Returns once the stop is accepted: poll `cloud clickhouse get --clickhouse <ID_OR_NAME>` until `stopped` or `idle`.")]
     Stop {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ExplicitClickHouseSelector,
     },
 
     /// Update service configuration
@@ -290,9 +278,8 @@ CONTEXT FOR AGENTS:
   --remove-ip-allow/--remove-private-endpoint-id/--remove-tag are idempotent: removing something
     absent exits 0 with a warning on stderr.")]
     Update {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// New service name
         #[arg(long = "new-name", id = "new_name")]
@@ -359,9 +346,8 @@ CONTEXT FOR AGENTS:
 
     /// Update service scaling and idle behaviour
     Scale {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Minimum memory per replica in GB
         ///
@@ -436,9 +422,8 @@ CONTEXT FOR AGENTS:
   With --new-password-hash no plaintext is returned; --new-double-sha1-hash alone still triggers
     generation.")]
     ResetPassword {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ExplicitClickHouseSelector,
 
         /// SHA256 password hash encoded as base64
         #[arg(long)]
@@ -524,9 +509,8 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Output is always raw Prometheus exposition text; --json is accepted for consistency but ignored.")]
     Prometheus {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Whether to request filtered metrics
         #[arg(long)]
@@ -534,22 +518,10 @@ CONTEXT FOR AGENTS:
     },
 
     /// Run SQL over HTTP via the Query API
-    #[command(
-        group(ArgGroup::new("service_selector").required(true).args(["name", "id", "service_id"])),
-        after_help = QUERY_AFTER_HELP
-    )]
+    #[command(after_help = QUERY_AFTER_HELP)]
     Query {
-        /// Service ID to query
-        #[arg(conflicts_with_all = ["name", "id"], value_parser = NonEmptyStringValueParser::new())]
-        service_id: Option<String>,
-
-        /// Service name to query
-        #[arg(long, conflicts_with_all = ["id", "service_id"])]
-        name: Option<String>,
-
-        /// Service ID to query
-        #[arg(long, hide = true, conflicts_with_all = ["name", "service_id"])]
-        id: Option<String>,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
         /// SQL to run: a single statement, and never read from stdin
         #[arg(long, short, conflicts_with = "queries_file")]
@@ -585,9 +557,8 @@ CONTEXT FOR AGENTS:
 /// native client's own arguments.
 #[derive(clap::Args, Debug)]
 pub struct ServiceClientArgs {
-    /// Service ID
     #[command(flatten)]
-    pub service_id: NameSelector,
+    pub service: ClickHouseSelector,
 
     /// Installed local client version (25.12+; default: the default version)
     ///
@@ -610,9 +581,8 @@ pub struct ServiceClientArgs {
 pub enum QueryEndpointCommands {
     /// Get the Query API endpoint configuration
     Get {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Create or update the Query API endpoint
@@ -623,9 +593,8 @@ CONTEXT FOR AGENTS:
   First creation requires --allowed-origins; use '*' explicitly for all.
   Avoid concurrent changes to the same endpoint.")]
     Create {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Endpoint-wide role to grant (required, repeatable)
         #[arg(long, required = true, value_parser = PossibleValuesParser::new(QueryEndpointRole::VALUES))]
@@ -646,9 +615,8 @@ CONTEXT FOR AGENTS:
 
     /// Delete the Query API endpoint
     Delete {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ExplicitClickHouseSelector,
     },
 }
 
@@ -656,9 +624,8 @@ CONTEXT FOR AGENTS:
 pub enum PrivateEndpointCommands {
     /// Create a private endpoint connection
     Create {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Private endpoint ID (AWS VPC endpoint ID, GCP PSC connection ID, or
         /// Azure private endpoint Resource ID / resourceGuid)
@@ -672,9 +639,8 @@ pub enum PrivateEndpointCommands {
 
     /// Get the private endpoint configuration
     GetConfig {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 }
 
@@ -698,22 +664,24 @@ pub enum ServiceProfileCommands {
 pub enum ServiceSettingsCommands {
     /// List configured ClickHouse settings
     List {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Get a ClickHouse setting
     Get {
         #[command(flatten)]
-        target: ServiceSettingTarget,
+        service: ClickHouseSelector,
+
+        /// Setting name (from `cloud clickhouse settings list`)
+        #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
+        setting: String,
     },
 
     /// Get the configurable ClickHouse settings schema
     Schema {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Set or reset ClickHouse settings
@@ -721,15 +689,14 @@ pub enum ServiceSettingsCommands {
         group(ArgGroup::new("settings_input").required(true).multiple(true).args(["setting", "settings_file", "reset"])),
         after_help = "\
 CONTEXT FOR AGENTS:
-  Discover supported names and types with `settings schema <service-id>`.
+  Discover supported names and types with `settings schema`.
   --setting values are JSON literals; quote string values inside the argument.
   --file reads a JSON settings map; `-` reads stdin. --reset restores defaults.
   Only named settings change."
     )]
     Set {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Setting as NAME=JSON_VALUE (repeatable)
         #[arg(long, value_name = "NAME=JSON_VALUE", conflicts_with = "settings_file")]
@@ -752,61 +719,20 @@ CONTEXT FOR AGENTS:
     /// Reset a ClickHouse setting to its platform default
     Unset {
         #[command(flatten)]
-        target: ServiceSettingTarget,
+        service: ClickHouseSelector,
+
+        /// Setting name to reset
+        #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
+        setting: String,
     },
-}
-
-/// Keep the natural setting key required while allowing options between the
-/// service ID and key. Clap's allow_missing_positional would shift the ID into
-/// the key slot when an option follows it; the explicit --name decides grammar.
-#[derive(clap::Args)]
-pub struct ServiceSettingTarget {
-    /// Service ID, or setting name with --name
-    #[arg(value_name = "ID_OR_SETTING_NAME", value_parser = NonEmptyStringValueParser::new())]
-    id_or_setting_name: String,
-    /// Setting name when selecting by service ID
-    #[arg(
-        value_name = "SETTING_NAME",
-        required_unless_present = "name",
-        conflicts_with = "name",
-        value_parser = NonEmptyStringValueParser::new(),
-    )]
-    setting_name: Option<String>,
-    /// Exact service name within the selected organization
-    #[arg(long)]
-    name: Option<String>,
-}
-
-impl ServiceSettingTarget {
-    pub(in crate::cloud) fn parts(&self) -> (NameSelector, &str) {
-        match &self.name {
-            Some(name) => (
-                NameSelector {
-                    id: None,
-                    name: Some(name.clone()),
-                },
-                &self.id_or_setting_name,
-            ),
-            None => (
-                NameSelector {
-                    id: Some(self.id_or_setting_name.clone()),
-                    name: None,
-                },
-                self.setting_name
-                    .as_deref()
-                    .expect("clap requires the setting name with a positional ID"),
-            ),
-        }
-    }
 }
 
 #[derive(Subcommand)]
 pub enum ScalingScheduleCommands {
     /// Get the scaling schedule
     Get {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Create or replace the scaling schedule
@@ -817,9 +743,8 @@ CONTEXT FOR AGENTS:
   Hours and weekdays are UTC.
   Omit response-only baseConfig and each entry's id and isActiveNow when setting a schedule.")]
     Set {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// JSON request file (use "-" for stdin)
         #[arg(long, value_name = "PATH")]
@@ -831,9 +756,8 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Deletes every scheduled entry. An active entry returns to the service's base scaling config.")]
     Delete {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ExplicitClickHouseSelector,
     },
 }
 
@@ -841,16 +765,14 @@ CONTEXT FOR AGENTS:
 pub enum UpgradeWindowCommands {
     /// Get the service upgrade window
     Get {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Set the service upgrade window
     Set {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Start day: 0=Sunday through 6=Saturday
         #[arg(
@@ -870,9 +792,8 @@ pub enum UpgradeWindowCommands {
         after_help = "CONTEXT FOR AGENTS:\n  Restores the default upgrade scheduling behaviour."
     )]
     Delete {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ExplicitClickHouseSelector,
     },
 }
 
@@ -880,9 +801,8 @@ pub enum UpgradeWindowCommands {
 pub enum ReplicaAwareRoutingCommands {
     /// Get replica aware routing settings
     Get {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Update replica aware routing settings
@@ -893,9 +813,8 @@ pub enum ReplicaAwareRoutingCommands {
             .args(["http_enabled", "native_enabled"])
     ))]
     Update {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Turn routing on or off for HTTP connections
         #[arg(long, value_name = "BOOL")]
@@ -911,9 +830,8 @@ pub enum ReplicaAwareRoutingCommands {
 pub enum JwtProviderCommands {
     /// List JWT providers (Beta)
     List {
-        /// Service ID
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Get JWT provider details (Beta)
@@ -929,7 +847,11 @@ CONTEXT FOR AGENTS:
     under an existing name fails with 409, so change it with `jwt-provider update`.")]
     Create {
         #[command(flatten)]
-        target: JwtProviderTarget,
+        service: ClickHouseSelector,
+
+        /// JWT provider name: lowercase letters, digits and hyphens
+        #[arg(long, value_parser = parse_jwt_provider_name)]
+        name: String,
 
         /// Expected `iss` claim of the tokens
         #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
@@ -984,61 +906,29 @@ CONTEXT FOR AGENTS:
     },
 }
 
-/// The service selector plus the provider's natural key, with the same
-/// grammar as [`ServiceSettingTarget`]: `<ID> <PROVIDER_NAME>` or
-/// `--name <SERVICE> <PROVIDER_NAME>`.
+/// The service plus the provider's natural key.
 #[derive(clap::Args)]
 pub struct JwtProviderTarget {
-    /// Service ID, or provider name with --name
-    #[arg(value_name = "ID_OR_PROVIDER_NAME", value_parser = NonEmptyStringValueParser::new())]
-    id_or_provider_name: String,
-    /// JWT provider name when selecting by service ID
-    #[arg(
-        value_name = "PROVIDER_NAME",
-        required_unless_present = "name",
-        conflicts_with = "name",
-        value_parser = NonEmptyStringValueParser::new(),
-    )]
-    provider_name: Option<String>,
-    /// Exact service name within the selected organization
-    #[arg(long)]
-    name: Option<String>,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
+    /// JWT provider name (from `cloud clickhouse jwt-provider list`)
+    #[arg(long = "jwt-provider", value_name = "NAME", value_parser = parse_jwt_provider_name)]
+    pub jwt_provider: String,
 }
 
-impl JwtProviderTarget {
-    /// Validate the provider name here because `--name` shifts which positional holds it.
-    /// Restricting to `[a-z0-9-]` prevents path-segment traversal (e.g. `..`); length
-    /// and reserved-prefix checks are left to Cloud.
-    pub(in crate::cloud) fn parts(&self) -> crate::cloud::client::Result<(NameSelector, &str)> {
-        let (selector, provider_name) = match &self.name {
-            Some(name) => (
-                NameSelector {
-                    id: None,
-                    name: Some(name.clone()),
-                },
-                self.id_or_provider_name.as_str(),
-            ),
-            None => (
-                NameSelector {
-                    id: Some(self.id_or_provider_name.clone()),
-                    name: None,
-                },
-                self.provider_name
-                    .as_deref()
-                    .expect("clap requires the provider name with a positional ID"),
-            ),
-        };
-        if provider_name.is_empty()
-            || !provider_name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return Err(crate::cloud::client::CloudError::usage(format!(
-                "invalid JWT provider name '{provider_name}': use lowercase letters, digits and hyphens"
-            )));
-        }
-        Ok((selector, provider_name))
+/// Restricting provider names to `[a-z0-9-]` prevents path-segment traversal
+/// (e.g. `..`); length and reserved-prefix checks are left to Cloud.
+fn parse_jwt_provider_name(value: &str) -> std::result::Result<String, String> {
+    if value.is_empty()
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(format!(
+            "invalid JWT provider name '{value}': use lowercase letters, digits and hyphens"
+        ));
     }
+    Ok(value.to_string())
 }
 
 impl JwtProviderCommands {
@@ -1191,12 +1081,26 @@ mod tests {
     #[test]
     fn primary_json_file_argument_contract() {
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickhouse", "settings", "set", "svc-1"],
+            &[
+                "cloud",
+                "clickhouse",
+                "settings",
+                "set",
+                "--clickhouse",
+                "svc-1",
+            ],
             "settings_file",
             &["settings-file"],
         );
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickhouse", "scaling-schedule", "set", "svc-1"],
+            &[
+                "cloud",
+                "clickhouse",
+                "scaling-schedule",
+                "set",
+                "--clickhouse",
+                "svc-1",
+            ],
             "file",
             &[],
         );
@@ -1247,7 +1151,6 @@ mod tests {
             name,
             provider,
             region,
-            custom_region,
             min_replica_memory_gb,
             max_replica_memory_gb,
             num_replicas,
@@ -1283,7 +1186,6 @@ mod tests {
         assert_eq!(name, "default-service");
         assert_eq!(provider, "aws");
         assert_eq!(region, "us-east-1");
-        assert!(custom_region.is_none());
         assert!(min_replica_memory_gb.is_none());
         assert!(max_replica_memory_gb.is_none());
         assert!(num_replicas.is_none());
@@ -1366,14 +1268,13 @@ mod tests {
             "--enable-core-dumps",
             "false",
             "--deletion-protection",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Create {
             name,
             provider,
             region,
-            custom_region,
             min_replica_memory_gb,
             max_replica_memory_gb,
             num_replicas,
@@ -1430,41 +1331,6 @@ mod tests {
         assert!(private_preview_terms_checked);
         assert_eq!(enable_core_dumps, Some(false));
         assert!(deletion_protection);
-        assert!(custom_region.is_none());
-    }
-
-    #[test]
-    fn parses_deprecated_custom_region_and_rejects_it_with_region() {
-        let command = parse_service(&[
-            "clickhousectl",
-            "cloud",
-            "clickhouse",
-            "create",
-            "--name",
-            "s",
-            "--custom-region",
-            "sa-east-1",
-        ]);
-        let ServiceCommands::Create { custom_region, .. } = command else {
-            panic!("expected service create");
-        };
-        assert_eq!(custom_region.as_deref(), Some("sa-east-1"));
-
-        let error = Cli::try_parse_from([
-            "clickhousectl",
-            "cloud",
-            "clickhouse",
-            "create",
-            "--name",
-            "s",
-            "--region",
-            "us-east-1",
-            "--custom-region",
-            "sa-east-1",
-        ])
-        .err()
-        .expect("--region with --custom-region should fail");
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]
@@ -1519,7 +1385,7 @@ mod tests {
             "tag:env=prod",
             "--filter",
             "tag:team=analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::List { filter } = command else {
@@ -1574,31 +1440,23 @@ mod tests {
             "cloud",
             "clickhouse",
             "dotenv",
+            "--clickhouse",
             "svc-1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!command.is_write());
-        let ServiceCommands::Dotenv { service_id, local } = command else {
+        let ServiceCommands::Dotenv { service, local } = command else {
             panic!("expected service dotenv");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert!(!local);
 
-        let command = parse_service(&[
-            "clickhousectl",
-            "cloud",
-            "clickhouse",
-            "dotenv",
-            "--name",
-            "analytics",
-            "--local",
-        ]);
-        let ServiceCommands::Dotenv { service_id, local } = command else {
+        let command = parse_service(&["clickhousectl", "cloud", "clickhouse", "dotenv", "--local"]);
+        let ServiceCommands::Dotenv { service, local } = command else {
             panic!("expected service dotenv");
         };
-        assert_eq!(service_id.name.as_deref(), Some("analytics"));
-        assert!(service_id.id.is_none());
+        assert!(service.clickhouse.is_none());
         assert!(local);
     }
 
@@ -1608,7 +1466,7 @@ mod tests {
             (vec!["--dotenv"], ".env"),
             (vec!["--dotenv", ".env.local"], ".env.local"),
             (vec!["--dotenv=config/app.env"], "config/app.env"),
-            (vec!["--dotenv", "--org-id", "org-1"], ".env"),
+            (vec!["--dotenv", "--org", "org-1"], ".env"),
         ] {
             let mut args = vec![
                 "clickhousectl",
@@ -1690,7 +1548,9 @@ mod tests {
     fn parses_jwt_provider_create_with_every_flag_and_classifies_writes() {
         let command = jwt_provider_command(&[
             "create",
+            "--clickhouse",
             "svc-1",
+            "--name",
             "okta",
             "--issuer",
             "https://auth.example.com",
@@ -1700,12 +1560,13 @@ mod tests {
             "https://auth.example.com/jwks.json",
             "--roles-claim",
             "clickhouse:roles",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(command.is_write());
         let JwtProviderCommands::Create {
-            target,
+            service,
+            name,
             issuer,
             audience,
             jwks_url,
@@ -1714,23 +1575,21 @@ mod tests {
         else {
             panic!("expected jwt-provider create");
         };
-        let (selector, provider_name) = target.parts().unwrap();
-        assert_eq!(selector.id.as_deref(), Some("svc-1"));
-        assert!(selector.name.is_none());
-        assert_eq!(provider_name, "okta");
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
+        assert_eq!(name, "okta");
         assert_eq!(issuer, "https://auth.example.com");
         assert_eq!(audience, "analytics");
         assert_eq!(jwks_url, "https://auth.example.com/jwks.json");
         assert_eq!(roles_claim.as_deref(), Some("clickhouse:roles"));
 
         for (args, write) in [
-            (vec!["list", "svc-1"], false),
-            (vec!["get", "svc-1", "okta"], false),
-            (vec!["delete", "svc-1", "okta"], true),
+            (vec!["list", "--clickhouse", "svc-1"], false),
+            (vec!["get", "--jwt-provider", "okta"], false),
+            (vec!["delete", "--jwt-provider", "okta"], true),
             (
                 vec![
                     "update",
-                    "svc-1",
+                    "--jwt-provider",
                     "okta",
                     "--issuer",
                     "i",
@@ -1752,7 +1611,7 @@ mod tests {
     fn jwt_provider_update_roles_claim_is_optional() {
         let JwtProviderCommands::Update { roles_claim, .. } = jwt_provider_command(&[
             "update",
-            "svc-1",
+            "--jwt-provider",
             "okta",
             "--issuer",
             "i",
@@ -1769,14 +1628,14 @@ mod tests {
     #[test]
     fn jwt_provider_configuration_flags_reject_empty_values() {
         for flag in ["--issuer", "--audience", "--jwks-url", "--roles-claim"] {
-            for action in ["create", "update"] {
+            for (action, key) in [("create", "--name"), ("update", "--jwt-provider")] {
                 let mut args = vec![
                     "clickhousectl",
                     "cloud",
                     "clickhouse",
                     "jwt-provider",
                     action,
-                    "svc-1",
+                    key,
                     "okta",
                     "--issuer",
                     "i",
@@ -1799,59 +1658,65 @@ mod tests {
     }
 
     #[test]
-    fn jwt_provider_target_reads_the_provider_name_after_a_service_name() {
+    fn jwt_provider_targets_take_the_service_from_the_pin_and_require_the_provider() {
         for action in ["get", "delete"] {
-            let command = jwt_provider_command(&[action, "--name", "analytics", "okta"]);
+            let command = jwt_provider_command(&[action, "--jwt-provider", "okta"]);
             let (JwtProviderCommands::Get { target } | JwtProviderCommands::Delete { target }) =
                 command
             else {
                 panic!("expected jwt-provider {action}");
             };
-            let (selector, provider_name) = target.parts().unwrap();
-            assert_eq!(selector.name.as_deref(), Some("analytics"));
-            assert!(selector.id.is_none());
-            assert_eq!(provider_name, "okta");
+            assert!(target.service.clickhouse.is_none());
+            assert_eq!(target.jwt_provider, "okta");
 
-            let prefix = [
+            let error = Cli::try_parse_from([
                 "clickhousectl",
                 "cloud",
                 "clickhouse",
                 "jwt-provider",
                 action,
-            ];
-            for suffix in [
-                vec!["svc-1"],
-                vec!["--name", "analytics"],
-                vec!["svc-1", "okta", "--name", "analytics"],
-            ] {
-                assert!(Cli::try_parse_from(prefix.into_iter().chain(suffix)).is_err());
-            }
+                "--clickhouse",
+                "svc-1",
+            ])
+            .err()
+            .unwrap();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
         }
     }
 
     #[test]
-    fn jwt_provider_target_rejects_names_outside_the_documented_alphabet() {
-        for selector in [vec!["svc-1"], vec!["--name", "analytics"]] {
+    fn jwt_provider_names_outside_the_documented_alphabet_are_rejected() {
+        let config = ["--issuer", "i", "--audience", "a", "--jwks-url", "u"];
+        for (action, key, rest) in [
+            ("get", "--jwt-provider", &[][..]),
+            ("create", "--name", &config[..]),
+        ] {
             for provider_name in ["..", "a/b", "Okta", "okta_1", "a?b"] {
-                let mut args = vec!["get"];
-                args.extend(selector.iter().copied());
-                args.push(provider_name);
-                let JwtProviderCommands::Get { target } = jwt_provider_command(&args) else {
-                    panic!("expected jwt-provider get");
-                };
-                let error = target.parts().unwrap_err();
+                let error = Cli::try_parse_from(
+                    ["clickhousectl", "cloud", "clickhouse", "jwt-provider"]
+                        .into_iter()
+                        .chain([action, key, provider_name])
+                        .chain(rest.iter().copied()),
+                )
+                .err()
+                .unwrap_or_else(|| panic!("{action} {provider_name}"));
                 assert_eq!(
-                    error.kind,
-                    crate::cloud::client::CloudErrorKind::Usage,
-                    "{provider_name}"
+                    error.kind(),
+                    clap::error::ErrorKind::ValueValidation,
+                    "{action} {provider_name}"
                 );
+                assert!(error.to_string().contains(key), "{error}");
             }
         }
-        let JwtProviderCommands::Get { target } = jwt_provider_command(&["get", "svc-1", "okta-2"])
+        let JwtProviderCommands::Get { target } =
+            jwt_provider_command(&["get", "--jwt-provider", "okta-2"])
         else {
             panic!("expected jwt-provider get");
         };
-        assert_eq!(target.parts().unwrap().1, "okta-2");
+        assert_eq!(target.jwt_provider, "okta-2");
     }
 
     #[test]
@@ -1862,15 +1727,16 @@ mod tests {
             "clickhouse",
             "scaling-schedule",
             "get",
+            "--clickhouse",
             "svc-1",
         ]);
         let ServiceCommands::ScalingSchedule {
-            command: ScalingScheduleCommands::Get { service_id },
+            command: ScalingScheduleCommands::Get { service },
         } = get
         else {
             panic!("expected scaling schedule get");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
 
         let set = parse_service(&[
             "clickhousectl",
@@ -1878,19 +1744,20 @@ mod tests {
             "clickhouse",
             "scaling-schedule",
             "set",
+            "--clickhouse",
             "svc-1",
             "--file",
             "-",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::ScalingSchedule {
-            command: ScalingScheduleCommands::Set { service_id, file },
+            command: ScalingScheduleCommands::Set { service, file },
         } = set
         else {
             panic!("expected scaling schedule set");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(file, "-");
 
         assert_write(
@@ -1900,6 +1767,7 @@ mod tests {
                 "clickhouse",
                 "scaling-schedule",
                 "get",
+                "--clickhouse",
                 "svc-1",
             ],
             false,
@@ -1911,6 +1779,7 @@ mod tests {
                 "clickhouse",
                 "scaling-schedule",
                 leaf,
+                "--clickhouse",
                 "svc-1",
             ];
             if leaf == "set" {
@@ -1928,6 +1797,7 @@ mod tests {
             "clickhouse",
             "scaling-schedule",
             "set",
+            "--clickhouse",
             "svc-1",
         ])
         .err()
@@ -1946,18 +1816,19 @@ mod tests {
             "clickhouse",
             "upgrade-window",
             "set",
+            "--clickhouse",
             "svc-1",
             "--weekday",
             "3",
             "--start-hour",
             "12",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::UpgradeWindow {
             command:
                 UpgradeWindowCommands::Set {
-                    service_id,
+                    service,
                     weekday,
                     start_hour,
                 },
@@ -1965,7 +1836,7 @@ mod tests {
         else {
             panic!("expected upgrade-window set");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(weekday, 3);
         assert_eq!(start_hour, "12");
 
@@ -1976,6 +1847,7 @@ mod tests {
                 "clickhouse",
                 "upgrade-window",
                 "get",
+                "--clickhouse",
                 "svc-1",
             ],
             false,
@@ -1987,6 +1859,7 @@ mod tests {
                 "clickhouse",
                 "upgrade-window",
                 "set",
+                "--clickhouse",
                 "svc-1",
                 "--weekday",
                 "0",
@@ -2002,6 +1875,7 @@ mod tests {
                 "clickhouse",
                 "upgrade-window",
                 "delete",
+                "--clickhouse",
                 "svc-1",
             ],
             true,
@@ -2018,18 +1892,18 @@ mod tests {
         ];
         let parse_update = |flags: &[&str]| {
             let mut args = base.to_vec();
-            args.extend(["update", "svc-1"]);
+            args.extend(["update", "--clickhouse", "svc-1"]);
             args.extend(flags);
             match parse_service(&args) {
                 ServiceCommands::ReplicaAwareRouting {
                     command:
                         ReplicaAwareRoutingCommands::Update {
-                            service_id,
+                            service,
                             http_enabled,
                             native_enabled,
                         },
                 } => {
-                    assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+                    assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
                     (http_enabled, native_enabled)
                 }
                 _ => panic!("expected replica-aware-routing update"),
@@ -2049,26 +1923,32 @@ mod tests {
         );
 
         let ServiceCommands::ReplicaAwareRouting {
-            command: ReplicaAwareRoutingCommands::Get { service_id },
+            command: ReplicaAwareRoutingCommands::Get { service },
         } = parse_service(&[
             "clickhousectl",
             "cloud",
             "clickhouse",
             "replica-aware-routing",
             "get",
-            "--name",
+            "--clickhouse",
             "analytics",
         ])
         else {
             panic!("expected replica-aware-routing get");
         };
-        assert_eq!(service_id.name.as_deref(), Some("analytics"));
+        assert_eq!(service.clickhouse.as_deref(), Some("analytics"));
 
         let mut get = base.to_vec();
-        get.extend(["get", "svc-1"]);
+        get.extend(["get", "--clickhouse", "svc-1"]);
         assert_write(&get, false);
         let mut update = base.to_vec();
-        update.extend(["update", "svc-1", "--native-enabled", "true"]);
+        update.extend([
+            "update",
+            "--clickhouse",
+            "svc-1",
+            "--native-enabled",
+            "true",
+        ]);
         assert_write(&update, true);
     }
 
@@ -2080,6 +1960,7 @@ mod tests {
             "clickhouse",
             "replica-aware-routing",
             "update",
+            "--clickhouse",
             "svc-1",
         ];
         let error = Cli::try_parse_from(base)
@@ -2111,6 +1992,7 @@ mod tests {
                 "clickhouse",
                 "upgrade-window",
                 "set",
+                "--clickhouse",
                 "svc-1",
                 "--start-hour",
                 "6",
@@ -2121,6 +2003,7 @@ mod tests {
                 "clickhouse",
                 "upgrade-window",
                 "set",
+                "--clickhouse",
                 "svc-1",
                 "--weekday",
                 "2",
@@ -2144,6 +2027,7 @@ mod tests {
                 "clickhouse",
                 "upgrade-window",
                 "set",
+                "--clickhouse",
                 "svc-1",
                 "--weekday",
                 "2",
@@ -2162,7 +2046,14 @@ mod tests {
 
     #[test]
     fn parses_service_body_command_defaults() {
-        let update = parse_service(&["clickhousectl", "cloud", "clickhouse", "update", "svc-1"]);
+        let update = parse_service(&[
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "update",
+            "--clickhouse",
+            "svc-1",
+        ]);
         let crate::cloud::cli::ServiceCommands::Update {
             name,
             add_ip_allow,
@@ -2194,7 +2085,14 @@ mod tests {
         assert!(remove_tag.is_empty());
         assert!(enable_core_dumps.is_none());
 
-        let scale = parse_service(&["clickhousectl", "cloud", "clickhouse", "scale", "svc-1"]);
+        let scale = parse_service(&[
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "scale",
+            "--clickhouse",
+            "svc-1",
+        ]);
         let crate::cloud::cli::ServiceCommands::Scale {
             min_replica_memory_gb,
             max_replica_memory_gb,
@@ -2225,6 +2123,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "reset-password",
+            "--clickhouse",
             "svc-1",
         ]);
         let crate::cloud::cli::ServiceCommands::ResetPassword {
@@ -2244,6 +2143,7 @@ mod tests {
             "clickhouse",
             "query-endpoint",
             "create",
+            "--clickhouse",
             "svc-1",
             "--role",
             "sql_console_read_only",
@@ -2272,6 +2172,7 @@ mod tests {
             "clickhouse",
             "private-endpoint",
             "create",
+            "--clickhouse",
             "svc-1",
             "--endpoint-id",
             "vpce-0123456789abcdef0",
@@ -2294,7 +2195,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             "svc-1",
             "--query",
             "SELECT 1",
@@ -2316,6 +2217,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "update",
+            "--clickhouse",
             "svc-1",
             "--add-ip-allow",
             "2001:db8::/32=office",
@@ -2335,7 +2237,7 @@ mod tests {
             "true",
         ]);
         let ServiceCommands::Update {
-            service_id,
+            service,
             add_ip_allow,
             remove_ip_allow,
             add_private_endpoint_id,
@@ -2349,7 +2251,7 @@ mod tests {
         else {
             panic!("expected service update");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(add_ip_allow, vec!["2001:db8::/32=office"]);
         assert_eq!(remove_ip_allow, vec!["0.0.0.0/0"]);
         assert_eq!(add_private_endpoint_id, vec!["pe-1"]);
@@ -2367,6 +2269,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "update",
+            "--clickhouse",
             "svc-1",
             "--new-name",
             "renamed",
@@ -2398,11 +2301,11 @@ mod tests {
             "false",
             "--deletion-protection",
             "false",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Update {
-            service_id,
+            service,
             name,
             add_ip_allow,
             remove_ip_allow,
@@ -2421,7 +2324,7 @@ mod tests {
             panic!("expected service update");
         };
 
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(deletion_protection, Some(false));
         assert_eq!(name.as_deref(), Some("renamed"));
         assert_eq!(
@@ -2447,6 +2350,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "update",
+            "--clickhouse",
             "svc-1",
             "--remove-tag",
             "legacy",
@@ -2491,6 +2395,7 @@ mod tests {
                 "cloud",
                 "clickhouse",
                 "update",
+                "--clickhouse",
                 "svc-1",
                 first_flag,
                 first_value,
@@ -2557,6 +2462,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "scale",
+            "--clickhouse",
             "svc-1",
             "--autoscaling-mode",
             "vertical",
@@ -2572,7 +2478,7 @@ mod tests {
             "15",
             "--profile",
             "v1-highmem-s",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::Scale {
@@ -2609,6 +2515,7 @@ mod tests {
                 "cloud",
                 "clickhouse",
                 "scale",
+                "--clickhouse",
                 "svc-1",
                 "--num-replicas",
                 "3",
@@ -2632,24 +2539,21 @@ mod tests {
             client
         };
 
-        let client = parse_client(&["svc-1"]);
-        assert_eq!(client.service_id.id.as_deref(), Some("svc-1"));
-        assert!(client.service_id.name.is_none());
+        let client = parse_client(&["--clickhouse", "svc-1"]);
+        assert_eq!(client.service.clickhouse.as_deref(), Some("svc-1"));
         assert!(client.version.is_none());
         assert!(client.query.is_empty());
         assert!(client.args.is_empty());
-        assert_write(&[&base[..], &["svc-1"]].concat(), false);
+        assert_write(&[&base[..], &["--clickhouse", "svc-1"]].concat(), false);
 
         let client = parse_client(&[
-            "--name",
-            "prod",
             "-v",
             "25.12",
             "-q",
             "SELECT 1",
             "--query",
             "SELECT 2",
-            "--org-id",
+            "--org",
             "org-1",
             "--",
             "--format",
@@ -2657,8 +2561,7 @@ mod tests {
             "--host",
             "elsewhere",
         ]);
-        assert_eq!(client.service_id.name.as_deref(), Some("prod"));
-        assert!(client.service_id.id.is_none());
+        assert!(client.service.clickhouse.is_none());
         assert_eq!(
             client
                 .version
@@ -2668,46 +2571,33 @@ mod tests {
         assert_eq!(client.query, ["SELECT 1", "SELECT 2"]);
         assert_eq!(client.args, ["--format", "CSV", "--host", "elsewhere"]);
 
-        for invalid in [
-            &[][..],
-            &["svc-1", "--name", "prod"],
-            &["svc-1", "--version", "latest"],
-        ] {
-            let args: Vec<&str> = base.iter().chain(invalid).copied().collect();
-            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
-        }
+        let args: Vec<&str> = base
+            .iter()
+            .chain(&["--clickhouse", "svc-1", "--version", "latest"])
+            .copied()
+            .collect();
+        assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
     }
 
     #[test]
     fn parses_service_query_options() {
-        let command = parse_service(&[
-            "clickhousectl",
-            "cloud",
-            "clickhouse",
-            "query",
-            "--id",
-            "svc-1",
-        ]);
+        let command = parse_service(&["clickhousectl", "cloud", "clickhouse", "query"]);
         let crate::cloud::cli::ServiceCommands::Query {
-            name,
-            id,
+            service,
             query,
             queries_file,
             database,
             format,
             no_auto_enable,
-            ..
         } = command
         else {
             panic!("expected service query");
         };
-        assert!(name.is_none());
-        assert_eq!(id.as_deref(), Some("svc-1"));
+        assert!(service.clickhouse.is_none());
         assert!(query.is_none());
         assert!(queries_file.is_none());
         assert!(database.is_none());
         assert!(format.is_none());
-
         assert!(!no_auto_enable);
 
         let command = parse_service(&[
@@ -2715,7 +2605,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "query",
-            "--name",
+            "--clickhouse",
             "analytics",
             "--query",
             "SELECT 1",
@@ -2723,31 +2613,26 @@ mod tests {
             "default",
             "--format",
             "CSV",
-            "--org-id",
+            "--org",
             "org-1",
             "--no-auto-enable",
         ]);
         let crate::cloud::cli::ServiceCommands::Query {
-            name,
-            id,
+            service,
             query,
             queries_file,
             database,
             format,
             no_auto_enable,
-            ..
         } = command
         else {
             panic!("expected service query");
         };
-
-        assert_eq!(name.as_deref(), Some("analytics"));
-        assert!(id.is_none());
+        assert_eq!(service.clickhouse.as_deref(), Some("analytics"));
         assert_eq!(query.as_deref(), Some("SELECT 1"));
         assert!(queries_file.is_none());
         assert_eq!(database.as_deref(), Some("default"));
         assert_eq!(format.as_deref(), Some("CSV"));
-
         assert!(no_auto_enable);
     }
 
@@ -2758,7 +2643,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "query",
-            "--id",
+            "--clickhouse",
             "svc-1",
             "--query",
             "SELECT 1",
@@ -2778,45 +2663,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_service_query_without_name_or_id() {
-        let error = Cli::try_parse_from([
-            "clickhousectl",
-            "cloud",
-            "clickhouse",
-            "query",
-            "--query",
-            "SELECT 1",
-        ])
-        .err()
-        .expect("service query without a selector should fail");
-
-        assert_eq!(
-            error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-        let message = error.to_string();
-        assert!(message.contains("--name <NAME>"), "{message}");
-        assert!(message.contains("--id <ID>"), "{message}");
-    }
-
-    #[test]
-    fn rejects_service_query_name_with_id() {
-        let result = Cli::try_parse_from([
-            "clickhousectl",
-            "cloud",
-            "clickhouse",
-            "query",
-            "--name",
-            "analytics",
-            "--id",
-            "svc-1",
-            "--query",
-            "SELECT 1",
-        ]);
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn parses_query_endpoint_arguments() {
         let command = parse_service(&[
             "clickhousectl",
@@ -2824,6 +2670,7 @@ mod tests {
             "clickhouse",
             "query-endpoint",
             "create",
+            "--clickhouse",
             "svc-1",
             "--role",
             "sql_console_read_only",
@@ -2836,14 +2683,14 @@ mod tests {
             "--replace-open-api-keys",
             "--allowed-origins",
             "https://example.com",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::QueryEndpoint { command } = command else {
             panic!("expected query-endpoint command");
         };
         let crate::cloud::services::QueryEndpointCommands::Create {
-            service_id,
+            service,
             role,
             open_api_key,
             allowed_origins,
@@ -2852,7 +2699,7 @@ mod tests {
         else {
             panic!("expected query-endpoint create");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert!(replace_open_api_keys);
         assert_eq!(role, vec!["sql_console_read_only", "sql_console_admin"]);
         assert_eq!(open_api_key, vec!["key-1", "key-2"]);
@@ -2865,22 +2712,26 @@ mod tests {
                 "clickhouse",
                 "query-endpoint",
                 action,
+                "--clickhouse",
                 "svc-1",
-                "--org-id",
+                "--org",
                 "org-1",
             ]);
             let crate::cloud::cli::ServiceCommands::QueryEndpoint { command } = command else {
                 panic!("expected query-endpoint command");
             };
-            match command {
-                crate::cloud::services::QueryEndpointCommands::Get { service_id }
-                | crate::cloud::services::QueryEndpointCommands::Delete { service_id } => {
-                    assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+            let selected = match command {
+                crate::cloud::services::QueryEndpointCommands::Get { service } => {
+                    service.clickhouse
+                }
+                crate::cloud::services::QueryEndpointCommands::Delete { service } => {
+                    Some(service.clickhouse)
                 }
                 crate::cloud::services::QueryEndpointCommands::Create { .. } => {
                     panic!("expected query-endpoint {action}")
                 }
-            }
+            };
+            assert_eq!(selected.as_deref(), Some("svc-1"));
         }
     }
 
@@ -2892,6 +2743,7 @@ mod tests {
             "clickhouse",
             "query-endpoint",
             "create",
+            "--clickhouse",
             "svc-1",
         ];
         let missing_role = Cli::try_parse_from(prefix).err().unwrap();
@@ -2928,6 +2780,7 @@ mod tests {
             "clickhouse",
             "query-endpoint",
             "create",
+            "--clickhouse",
             "svc-1",
             "--role",
             "admin",
@@ -2944,26 +2797,27 @@ mod tests {
             "clickhouse",
             "private-endpoint",
             "create",
+            "--clickhouse",
             "svc-1",
             "--endpoint-id",
             "vpce-0123456789abcdef0",
             "--description",
             "production",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::PrivateEndpoint { command } = command else {
             panic!("expected private-endpoint command");
         };
         let crate::cloud::services::PrivateEndpointCommands::Create {
-            service_id,
+            service,
             endpoint_id,
             description,
         } = command
         else {
             panic!("expected private-endpoint create");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(endpoint_id, "vpce-0123456789abcdef0");
         assert_eq!(description.as_deref(), Some("production"));
     }
@@ -2983,6 +2837,7 @@ mod tests {
                 "clickhouse",
                 "private-endpoint",
                 "create",
+                "--clickhouse",
                 "svc-1",
                 "--endpoint-id",
                 id,
@@ -3008,6 +2863,7 @@ mod tests {
                 "clickhouse",
                 "private-endpoint",
                 "create",
+                "--clickhouse",
                 "svc-1",
                 "--endpoint-id",
                 id,
@@ -3029,6 +2885,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "update",
+            "--clickhouse",
             "svc-1",
             "--add-private-endpoint-id",
             "vpce-nope",
@@ -3045,6 +2902,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "update",
+            "--clickhouse",
             "svc-1",
             "--remove-private-endpoint-id",
             "vpce-nope",
@@ -3117,14 +2975,15 @@ mod tests {
             "cloud",
             "clickhouse",
             "get",
+            "--clickhouse",
             "svc-1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
-        let crate::cloud::cli::ServiceCommands::Get { service_id } = command else {
+        let crate::cloud::cli::ServiceCommands::Get { service } = command else {
             panic!("expected service get");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
 
         for action in ["start", "wake", "stop"] {
             let command = parse_service(&[
@@ -3132,18 +2991,18 @@ mod tests {
                 "cloud",
                 "clickhouse",
                 action,
+                "--clickhouse",
                 "svc-1",
-                "--org-id",
+                "--org",
                 "org-1",
             ]);
-            match command {
-                crate::cloud::cli::ServiceCommands::Start { service_id }
-                | crate::cloud::cli::ServiceCommands::Wake { service_id }
-                | crate::cloud::cli::ServiceCommands::Stop { service_id } => {
-                    assert_eq!(service_id.id.as_deref(), Some("svc-1"));
-                }
+            let selected = match command {
+                crate::cloud::cli::ServiceCommands::Start { service }
+                | crate::cloud::cli::ServiceCommands::Wake { service } => service.clickhouse,
+                crate::cloud::cli::ServiceCommands::Stop { service } => Some(service.clickhouse),
                 _ => panic!("expected service {action}"),
-            }
+            };
+            assert_eq!(selected.as_deref(), Some("svc-1"));
         }
 
         let command = parse_service(&[
@@ -3151,6 +3010,7 @@ mod tests {
             "cloud",
             "clickhouse",
             "prometheus",
+            "--clickhouse",
             "svc-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Prometheus {
@@ -3167,20 +3027,21 @@ mod tests {
             "cloud",
             "clickhouse",
             "prometheus",
+            "--clickhouse",
             "svc-1",
             "--filtered-metrics",
             "true",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let crate::cloud::cli::ServiceCommands::Prometheus {
-            service_id,
+            service,
             filtered_metrics,
         } = command
         else {
             panic!("expected service prometheus");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
 
         assert_eq!(filtered_metrics, Some(true));
     }
@@ -3189,7 +3050,14 @@ mod tests {
     fn top_level_write_classification_covers_every_service_command() {
         assert_write(&["clickhousectl", "cloud", "clickhouse", "list"], false);
         assert_write(
-            &["clickhousectl", "cloud", "clickhouse", "get", "svc-1"],
+            &[
+                "clickhousectl",
+                "cloud",
+                "clickhouse",
+                "get",
+                "--clickhouse",
+                "svc-1",
+            ],
             false,
         );
         assert_write(
@@ -3212,6 +3080,7 @@ mod tests {
                     "clickhouse",
                     "settings",
                     action,
+                    "--clickhouse",
                     "svc-1",
                 ],
                 false,
@@ -3224,7 +3093,7 @@ mod tests {
                 "clickhouse",
                 "settings",
                 "get",
-                "svc-1",
+                "--setting",
                 "compatibility",
             ],
             false,
@@ -3236,6 +3105,7 @@ mod tests {
                 "clickhouse",
                 "settings",
                 "set",
+                "--clickhouse",
                 "svc-1",
                 "--setting",
                 "compatibility=\"24.8\"",
@@ -3249,7 +3119,7 @@ mod tests {
                 "clickhouse",
                 "settings",
                 "unset",
-                "svc-1",
+                "--setting",
                 "compatibility",
             ],
             true,
@@ -3260,6 +3130,7 @@ mod tests {
                 "cloud",
                 "clickhouse",
                 "prometheus",
+                "--clickhouse",
                 "svc-1",
             ],
             false,
@@ -3270,8 +3141,6 @@ mod tests {
                 "cloud",
                 "clickhouse",
                 "query",
-                "--id",
-                "svc-1",
                 "--query",
                 "SELECT 1",
             ],
@@ -3298,7 +3167,14 @@ mod tests {
             "reset-password",
         ] {
             assert_write(
-                &["clickhousectl", "cloud", "clickhouse", action, "svc-1"],
+                &[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    action,
+                    "--clickhouse",
+                    "svc-1",
+                ],
                 true,
             );
         }
@@ -3309,6 +3185,7 @@ mod tests {
                 "clickhouse",
                 "query-endpoint",
                 "get",
+                "--clickhouse",
                 "svc-1",
             ],
             false,
@@ -3320,6 +3197,7 @@ mod tests {
                 "clickhouse",
                 "query-endpoint",
                 action,
+                "--clickhouse",
                 "svc-1",
             ];
             if action == "create" {
@@ -3334,6 +3212,7 @@ mod tests {
                 "clickhouse",
                 "private-endpoint",
                 "get-config",
+                "--clickhouse",
                 "svc-1",
             ],
             false,
@@ -3345,6 +3224,7 @@ mod tests {
                 "clickhouse",
                 "private-endpoint",
                 "create",
+                "--clickhouse",
                 "svc-1",
                 "--endpoint-id",
                 "ep-1",
@@ -3358,7 +3238,6 @@ mod tests {
                 "clickhouse",
                 "backup-config",
                 "get",
-                "svc-1",
             ],
             false,
         );
@@ -3369,7 +3248,6 @@ mod tests {
                 "clickhouse",
                 "backup-config",
                 "update",
-                "svc-1",
                 "--backup-period-hours",
                 "24",
             ],
@@ -3405,18 +3283,19 @@ mod tests {
             "clickhouse",
             "settings",
             "set",
+            "--clickhouse",
             "svc-1",
             "--setting",
             "compatibility=\"24.8\"",
             "--setting",
             "enable_analyzer=1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let ServiceCommands::Settings {
             command:
                 ServiceSettingsCommands::Set {
-                    service_id,
+                    service,
                     setting,
                     settings_file,
                     reset,
@@ -3425,7 +3304,7 @@ mod tests {
         else {
             panic!("expected settings set");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(setting, ["compatibility=\"24.8\"", "enable_analyzer=1"]);
         assert!(settings_file.is_none());
         assert!(reset.is_empty());
@@ -3436,6 +3315,7 @@ mod tests {
             "clickhouse",
             "settings",
             "set",
+            "--clickhouse",
             "svc-1",
             "--reset",
             "compatibility",
@@ -3464,6 +3344,7 @@ mod tests {
             "clickhouse",
             "settings",
             "set",
+            "--clickhouse",
             "svc-1",
             "--setting",
             "enable_analyzer=1",
@@ -3485,6 +3366,7 @@ mod tests {
             "clickhouse",
             "settings",
             "set",
+            "--clickhouse",
             "svc-1",
             "--file",
             "-",
@@ -3506,6 +3388,7 @@ mod tests {
             "clickhouse",
             "settings",
             "set",
+            "--clickhouse",
             "svc-1",
         ])
         .err()
@@ -3521,6 +3404,7 @@ mod tests {
             "clickhouse",
             "settings",
             "set",
+            "--clickhouse",
             "svc-1",
             "--setting",
             "compatibility=\"24.8\"",
@@ -3530,5 +3414,122 @@ mod tests {
         .err()
         .expect("conflicting settings inputs should fail");
         assert_eq!(conflict.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn settings_get_and_unset_take_the_setting_by_flag_and_the_service_from_the_pin() {
+        for operation in ["get", "unset"] {
+            let prefix = [
+                "clickhousectl",
+                "cloud",
+                "clickhouse",
+                "settings",
+                operation,
+            ];
+            let parse = |args: &[&str]| {
+                let mut full = prefix.to_vec();
+                full.extend(args);
+                let ServiceCommands::Settings { command } = parse_service(&full) else {
+                    panic!("expected settings {operation}");
+                };
+                match command {
+                    ServiceSettingsCommands::Get { service, setting }
+                    | ServiceSettingsCommands::Unset { service, setting } => {
+                        (service.clickhouse, setting)
+                    }
+                    _ => panic!("expected settings {operation}"),
+                }
+            };
+            assert_eq!(
+                parse(&["--setting", "max_threads"]),
+                (None, "max_threads".to_string())
+            );
+            assert_eq!(
+                parse(&["--setting", "max_threads", "--clickhouse", "analytics"]),
+                (Some("analytics".to_string()), "max_threads".to_string())
+            );
+            let error = Cli::try_parse_from(prefix.into_iter().chain(["--clickhouse", "svc-1"]))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+        }
+    }
+
+    #[test]
+    fn disruptive_commands_require_an_explicit_service_and_the_rest_use_the_pin() {
+        let parse = |path: &[&str], selector: &[&str], rest: &[&str]| {
+            Cli::try_parse_from(
+                ["clickhousectl", "cloud", "clickhouse"]
+                    .into_iter()
+                    .chain(path.iter().copied())
+                    .chain(selector.iter().copied())
+                    .chain(rest.iter().copied()),
+            )
+        };
+        let explicit: &[(&[&str], &[&str])] = &[
+            (&["delete"], &[]),
+            (&["stop"], &[]),
+            (&["reset-password"], &[]),
+            (&["query-endpoint", "delete"], &[]),
+            (&["scaling-schedule", "delete"], &[]),
+            (&["upgrade-window", "delete"], &[]),
+        ];
+        for (path, rest) in explicit {
+            assert_eq!(
+                parse(path, &[], rest).err().unwrap().kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{path:?}"
+            );
+            assert!(parse(path, &["--clickhouse", "analytics"], rest).is_ok());
+        }
+        let pinnable: &[(&[&str], &[&str])] = &[
+            (&["get"], &[]),
+            (&["dotenv"], &[]),
+            (&["start"], &[]),
+            (&["wake"], &[]),
+            (&["update"], &["--new-name", "renamed"]),
+            (&["scale"], &[]),
+            (&["prometheus"], &[]),
+            (&["query"], &["--query", "SELECT 1"]),
+            (&["client"], &[]),
+            (&["settings", "list"], &[]),
+            (&["settings", "schema"], &[]),
+            (&["settings", "set"], &["--setting", "max_threads=4"]),
+            (&["scaling-schedule", "get"], &[]),
+            (&["scaling-schedule", "set"], &["--file", "schedule.json"]),
+            (&["query-endpoint", "get"], &[]),
+            (
+                &["query-endpoint", "create"],
+                &["--role", "sql_console_read_only"],
+            ),
+            (&["private-endpoint", "get-config"], &[]),
+            (
+                &["private-endpoint", "create"],
+                &["--endpoint-id", "endpoint"],
+            ),
+            (&["upgrade-window", "get"], &[]),
+            (
+                &["upgrade-window", "set"],
+                &["--weekday", "1", "--start-hour", "0"],
+            ),
+            (&["replica-aware-routing", "get"], &[]),
+            (
+                &["replica-aware-routing", "update"],
+                &["--http-enabled", "true"],
+            ),
+            (&["jwt-provider", "list"], &[]),
+        ];
+        for (path, rest) in pinnable {
+            for selector in [&[][..], &["--clickhouse", "analytics"]] {
+                assert!(
+                    parse(path, selector, rest).is_ok(),
+                    "{path:?} {selector:?}: {:?}",
+                    parse(path, selector, rest).err()
+                );
+            }
+        }
     }
 }

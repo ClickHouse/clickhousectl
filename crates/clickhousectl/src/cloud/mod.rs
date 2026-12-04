@@ -19,6 +19,7 @@ pub mod postgres;
 pub mod query_api_endpoints;
 pub(crate) mod saved_key;
 pub mod saved_queries;
+pub(crate) mod selectors;
 pub mod services;
 mod shared;
 pub mod types;
@@ -71,23 +72,16 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
             )
             .await;
         }
-        // Showing or clearing the pin is local; pinning resolves the org.
-        CloudCommands::Use(use_args) if args.org_id.is_none() && args.org_name.is_none() => {
+        // Showing or clearing pins is local; pinning resolves what it pins.
+        CloudCommands::Use(use_args) if args.org.is_none() && use_args.pins_no_service() => {
             return context::run_local(&use_args, json).map_err(cloud_error_to_top_level);
         }
         // Access negotiation refreshes and uses only the OAuth user identity,
         // bypassing normal API-key precedence and the ordinary OAuth write gate.
-        CloudCommands::Access { command, org } => {
-            return access::run(
-                command,
-                args.url.as_deref(),
-                org.or(args.org_id),
-                args.org_name,
-                args.debug,
-                json,
-            )
-            .await
-            .map_err(cloud_error_to_top_level);
+        CloudCommands::Access { command } => {
+            return access::run(command, args.url.as_deref(), args.org, args.debug, json)
+                .await
+                .map_err(cloud_error_to_top_level);
         }
         command => command,
     };
@@ -123,8 +117,7 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         args.url.as_deref(),
     )
     .map_err(cloud_error_to_top_level)?
-    .with_organization_id(args.org_id)
-    .with_organization_name(args.org_name);
+    .with_org(args.org);
 
     if !json
         && let Some(notice) =

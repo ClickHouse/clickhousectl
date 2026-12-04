@@ -46,19 +46,55 @@ Key precedence and failure rules:
 - **Special routes:** `cloud access` always uses OAuth (even when API keys exist; `--debug` prints the OAuth source and API URL). `cloud postgres query` accepts **OAuth only**; clear all higher-priority API key sources first.
 - Every executable Cloud command's `--help` lists its bundled API-key permission requirements offline.
 
-## Select an organization
+## Select an organization and services
 
-Organization-scoped commands resolve the organization in order: `--org-id <id>` (or exact `--org-name <name>`), then the project's pinned organization, then the sole reachable organization. Multiple organizations with no selector exit 2 and list IDs/names; an ambiguous `--org-name` exits 1 with matching IDs.
+Organization-scoped commands resolve the organization in order: `--org <ID_OR_NAME>`, then the project's pinned organization, then the sole reachable organization. A UUID is used as the organization ID; any other value must match exactly one organization name. Multiple organizations with no selector exit 2 and list IDs/names; an ambiguous name exits 1 with the matching IDs to pass to `--org`.
+
+Commands that take `--clickhouse <ID_OR_NAME>` or `--postgres <ID_OR_NAME>` resolve the service by the flag, then the project's pinned service. Unlike the organization, a service is never auto-detected: with neither they exit 2 naming the flag and the `cloud use` command that pins one. A flag always overrides its pin for that invocation.
+
+Destructive and disruptive commands require the service flag and ignore the service pin (the organization pin still applies):
+
+- ClickHouse: `clickhouse delete`, `clickhouse stop`, `clickhouse reset-password`, `clickhouse query-endpoint delete`, `clickhouse scaling-schedule delete`, `clickhouse upgrade-window delete`, `backup bucket delete`.
+- Postgres: `postgres delete`, `postgres reset-password`, `postgres restart`, `postgres switchover`, `postgres promote`, `postgres private-endpoint delete`.
+
+Deletes of a named child (such as `clickpipe delete --clickpipe <ID_OR_NAME>`) may use the pinned parent service, since the child is always explicit.
 
 ```bash
-clickhousectl cloud use --org-name <org-name>   # pin (or --org-id <org-id>)
-clickhousectl cloud use                         # show current pin
-clickhousectl cloud use --clear                 # unpin
+clickhousectl cloud use --org <ID_OR_NAME>                       # pin the organization
+clickhousectl cloud use --clickhouse <ID_OR_NAME>                # pin a ClickHouse service (needs an org pin)
+clickhousectl cloud use --org acme --postgres <ID_OR_NAME>       # pin both in one command
+clickhousectl cloud use                                          # show the pins
+clickhousectl cloud use --clear [org|clickhouse|postgres]        # unpin one slot, or everything
 ```
 
-- `cloud use` verifies the org and saves `.clickhouse/context.json` in the project root (refused in `$HOME`). Commands using the pin print a note to stderr without changing stdout/JSON.
-- Pins are scoped to the API URL they were set against and ignored with a warning on another API (or if written by a newer CLI version). Showing and clearing need no credentials.
-- Resource `--name` lookups require list permission and fail on ambiguity (a child `--name` never selects a parent service). Member/invitation `--email` matches case-sensitively.
+- `cloud use` verifies each value (a GET for an ID, a list for a name) and saves only the resolved IDs to `.clickhouse/context.json` in the project root (refused in `$HOME`; written atomically).
+- A service pin belongs to the pinned organization: pinning a service needs an organization pin (or `--org` in the same command), and pinning a different organization clears the service pins not set in that command. The output (and JSON `cleared`) names what was cleared. `--clear org` clears everything; `--clear` cannot be combined with `--org`, `--clickhouse` or `--postgres` (exit 2).
+- Commands using a pin print one note per pin to stderr without changing stdout/JSON. If a pinned service no longer exists, the not-found error names the pin and how to clear or replace it.
+- Pins are scoped to the API URL they were set against and ignored with a warning on another API (or if written by a newer CLI version). Showing and clearing need no credentials. JSON output carries `org`, `clickhouse`, `postgres` (each `{id}` or `null`), `api_url`, `path`, and `cleared` after a change.
+- A name passed to any selector is looked up in the parent's list (which needs list permission; each command's `--help` shows it as `When --<flag> is a name`) and must match exactly one resource; an ambiguous name exits 1 with the matching IDs to pass instead.
+
+### Selector flags
+
+Cloud commands take no positional arguments: every existing resource is selected by a flag. `--name` only names a new resource (`create`, `restore`, `read-replica create`), and `--new-name` renames one.
+
+| Resource | Flag | Accepts |
+| --- | --- | --- |
+| Organization | `--org` (on every `cloud` command) | UUID, else exact name |
+| ClickHouse service | `--clickhouse` | UUID, else exact name |
+| Postgres service | `--postgres` (the source on `restore` and `read-replica create`) | UUID, else exact name |
+| ClickPipe | `--clickpipe` | UUID, else exact name |
+| Query API endpoint | `--endpoint` | UUID, else exact name |
+| Saved query | `--saved-query` | UUID, else exact name |
+| API key | `--key` | UUID, else exact name |
+| Organization role | `--role` (on `org role`) | UUID, else exact name |
+| BYOC infrastructure | `--byoc` | UUID, else exact display name |
+| ClickStack source, role, dashboard, alert, webhook, saved search, app | `--source`, `--role`, `--dashboard`, `--alert`, `--webhook`, `--saved-search`, `--app` | 24-hex-character ID, else exact name (an alert matches its displayName or name template) |
+| Member | `--user-id`, or `--email` | ID, or exact stored email (case-sensitive) |
+| Invitation | `--invitation-id`, or `--email` | ID, or exact stored email (case-sensitive) |
+| Backup, snapshot, activity, reverse private endpoint, preview feature, slow query | `--backup-id`, `--snapshot-id`, `--activity-id`, `--endpoint-id`, `--preview-id`, `--query-id` | ID only (the API has no name) |
+| ClickHouse setting, JWT provider, quota, UDF | `--setting`, `--jwt-provider`, `--quota`, `--udf` (and `--version` for a UDF version) | Natural key (the API has no separate ID) |
+
+A value with the resource's ID shape is always used as an ID, so a resource whose name looks like an ID must be selected by its ID.
 
 ## Request scoped write access
 
@@ -66,9 +102,9 @@ clickhousectl cloud use --clear                 # unpin
 
 ```bash
 clickhousectl cloud access roles
-clickhousectl cloud access roles --org <org-id> --policies --json
+clickhousectl cloud access roles --org <ID_OR_NAME> --policies --json
 clickhousectl cloud access request --purpose "Create analytics service"
-clickhousectl cloud access request --org <org-id> \
+clickhousectl cloud access request --org <ID_OR_NAME> \
   --perms role:<role-uuid>,role:<another-role-uuid> \
   --key-name agent-key --purpose "CI deploy" --json
 ```
@@ -85,7 +121,7 @@ clickhousectl cloud access request --org <org-id> \
 | `--purpose <TEXT>` | **Required** (`1` to `200` chars), shown to the approver in the browser |
 | `--key-name <NAME>` | Optional (`1` to `100` chars) |
 | `--perms role:<UUID>` | Optional (repeatable or comma-separated, max 100 distinct UUIDs); omit for manual browser selection. Proposal is validated atomically; the approver may grant different roles |
-| `--org <ID>` / `--org-name <NAME>` | Organization selection uses your OAuth membership list and ignores `cloud use` pins. Zero or multiple memberships with no selector exit `1` |
+| `--org <ID_OR_NAME>` | Organization selection uses your OAuth membership list and ignores `cloud use` pins. Zero or multiple memberships with no selector exit `1` |
 | `--timeout-seconds` / `CLICKHOUSE_CLOUD_ACCESS_TIMEOUT_SECONDS` | Local approval wait (default `120`s, positive integer `<= 4294967295`; not read from `.env`). Server pending deadline (10 min) still wins if earlier. Timeout message: `"access request approval wait timed out after N seconds"` or `"access request expired"` |
 
 - **PKCE loopback handshake:** Starts a loopback server (`127.0.0.1` or `[::1]`), files the request, opens and prints the approval URL on stderr (even with `--json`), and exchanges the redirect code + PKCE verifier for the key. The browser must run on the same machine because the CLI never polls request status. Each HTTP call times out at 30s with no automatic retry.
@@ -96,15 +132,15 @@ clickhousectl cloud access request --org <org-id> \
 
 ```bash
 clickhousectl cloud org role list
-clickhousectl cloud key create --name ci-key --role-id <role-id> \
+clickhousectl cloud key create --name ci-key --role-id <ROLE_ID> \
   --expires-at <future-RFC3339-time> --ip-allow '203.0.113.10/32=CI runner'
 clickhousectl cloud key list --all --json
-clickhousectl cloud key update <key-id> --state disabled
+clickhousectl cloud key update --key ci-key --state disabled
 ```
 
-- **API keys:** **Omitting `--ip-allow` on `key create` denies all network access** (use `0.0.0.0/0` only intentionally). The secret is shown once; management `id` (for `get`/`update`/`delete`/bindings) differs from authentication `keyId`/`keySecret`. `key list` is paginated (`--limit`, `--cursor`, or `--all`). On `key update`, omitted fields are preserved; `--clear-expiry`, `--clear-roles`, and `--clear-ip-allow` explicitly clear them.
-- **Members and invitations:** Manage with `cloud member list|get|update|remove`, `cloud member notification-settings list|update` (Beta), and `cloud invitation list|create|get|delete`. **`cloud member remove` is immediate with no confirmation.** Omitting member role flags preserves assignments (`--clear-roles` removes all). Member notification overrides (empty list = role defaults apply) apply atomically via flags or `--file` (`-` for stdin); `--effect inherit` removes an override.
-- **Custom roles:** `cloud org role create|update --file` (`-` for stdin; only custom roles can be updated/deleted). Root updates are partial, but supplied `actors` or `policies` replace their full list (`allowDeny`: `ALLOW`|`DENY`; SQL `roleV2`: `sql-console-readonly`|`sql-console-admin`).
+- **API keys:** **Omitting `--ip-allow` on `key create` denies all network access** (use `0.0.0.0/0` only intentionally). The secret is shown once; `get`/`update`/`delete` select a key with `--key`, which takes its management `id` or exact name (the management `id`, also used for bindings, differs from authentication `keyId`/`keySecret`). `key list` is paginated (`--limit`, `--cursor`, or `--all`). On `key update`, omitted fields are preserved; `--clear-expiry`, `--clear-roles`, and `--clear-ip-allow` explicitly clear them.
+- **Members and invitations:** Manage with `cloud member list|get|update|remove`, `cloud member notification-settings list|update` (Beta), and `cloud invitation list|create|get|delete`. Select a member with `--user-id` or `--email`, and an invitation with `--invitation-id` or `--email` (exact stored address; display names are not selectors). **`cloud member remove` is immediate with no confirmation.** Omitting member role flags preserves assignments (`--clear-roles` removes all). Member notification overrides (empty list = role defaults apply) apply atomically via flags or `--file` (`-` for stdin); `--effect inherit` removes an override.
+- **Custom roles:** `cloud org role get|update|delete` select a role with `--role` (ID or exact name). `cloud org role create|update --file` (`-` for stdin; only custom roles can be updated/deleted). Root updates are partial, but supplied `actors` or `policies` replace their full list (`allowDeny`: `ALLOW`|`DENY`; SQL `roleV2`: `sql-console-readonly`|`sql-console-admin`).
 
 For organization quotas, billing, notifications, activity logs, preview features, and BYOC infrastructure, see [Organization, BYOC, and activity](organization.md).
 

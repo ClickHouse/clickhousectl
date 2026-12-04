@@ -91,7 +91,7 @@ CONTEXT FOR AGENTS:
     /// Show the identity behind the active credentials (Beta)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Works with OAuth or API key credentials and needs no --org-id.
+  Works with OAuth or API key credentials and needs no --org.
   Use it to confirm who you are and which orgs you can use; exits 4 if the credentials are rejected.")]
     Whoami,
     /// Create a ClickHouse Cloud account

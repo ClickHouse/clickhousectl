@@ -1,23 +1,44 @@
-use super::permissions::{Conditional, Declaration as Permission};
+use super::permissions::{
+    CLICKHOUSE_BY_NAME, CONFIRM_SERVICE, Conditional, Declaration as Permission,
+};
 use clickhouse_cloud_api::meta::operations as op;
 
+/// The saved-query list a `--saved-query <NAME>` lookup reads.
+const SAVED_QUERY_BY_NAME: Conditional =
+    Conditional::name_lookup("saved-query", &[&op::SAVED_QUERY_LIST]);
+
 pub(super) const PERMISSIONS: &[Permission] = &[
-    Permission::api("saved-query list", &[&op::SAVED_QUERY_LIST]),
-    Permission::api("saved-query get", &[&op::SAVED_QUERY_GET])
-        .when(&[Conditional::flag("name", &[&op::SAVED_QUERY_LIST])]),
-    Permission::api("saved-query create", &[&op::SAVED_QUERY_CREATE]),
-    Permission::api("saved-query update", &[&op::SAVED_QUERY_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::SAVED_QUERY_LIST])]),
-    Permission::api("saved-query delete", &[&op::SAVED_QUERY_DELETE])
-        .when(&[Conditional::flag("name", &[&op::SAVED_QUERY_LIST])]),
+    Permission::api("saved-query list", &[&op::SAVED_QUERY_LIST]).when(&[CLICKHOUSE_BY_NAME]),
+    Permission::api("saved-query get", &[&op::SAVED_QUERY_GET]).when(&[
+        CLICKHOUSE_BY_NAME,
+        SAVED_QUERY_BY_NAME,
+        CONFIRM_SERVICE,
+    ]),
+    Permission::api("saved-query create", &[&op::SAVED_QUERY_CREATE])
+        .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api("saved-query update", &[&op::SAVED_QUERY_UPDATE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        SAVED_QUERY_BY_NAME,
+        CONFIRM_SERVICE,
+    ]),
+    Permission::api("saved-query delete", &[&op::SAVED_QUERY_DELETE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        SAVED_QUERY_BY_NAME,
+        CONFIRM_SERVICE,
+    ]),
 ];
+
+/// `--saved-query <ID_OR_NAME>`: saved query IDs are UUIDs.
+const SAVED_QUERY: ResourceFlag =
+    ResourceFlag::new("saved-query", ResourceKind::SavedQuery, IdPattern::UUID);
 
 use crate::cloud::client::{
     CloudClient, CloudError, LookupPage, ResourceKind, ResourceLookup, Result as CloudResult,
     Scope, read_flag_file_bytes,
 };
 use crate::cloud::output::{or_absent, print_human};
-use crate::cloud::shared::{NameSelector, resolve_org_id, select_named_id};
+use crate::cloud::selectors::{ClickHouseSelector, IdPattern, ResourceFlag};
+use crate::cloud::shared::resolve_org_id;
 use crate::cloud::types::DeleteResponse;
 use crate::failure::{ApiFailure, FailureKind};
 use clap::builder::NonEmptyStringValueParser;
@@ -42,9 +63,8 @@ pub struct SavedQueryArgs {
 pub enum SavedQueryCommands {
     /// List saved queries
     List {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// Cursor from nextCursor
         #[arg(long, allow_hyphen_values = true)]
         cursor: Option<String>,
@@ -56,9 +76,8 @@ pub enum SavedQueryCommands {
     Get(SavedQueryTarget),
     /// Create a saved query
     Create {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// Saved query name, unique within the service
         #[arg(long)]
         name: String,
@@ -84,12 +103,15 @@ pub enum SavedQueryCommands {
 
 #[derive(Args)]
 pub struct SavedQueryTarget {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    service_id: String,
-    /// Saved query ID
     #[command(flatten)]
-    query_id: NameSelector,
+    service: ClickHouseSelector,
+    /// Saved query ID or exact name (from `cloud saved-query list`)
+    #[arg(
+        long = "saved-query",
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    saved_query: String,
 }
 
 #[derive(Args)]
@@ -136,38 +158,37 @@ fn parse_param(raw: &str) -> Result<(String, String), String> {
 pub async fn run(client: &CloudClient, args: SavedQueryArgs, json: bool) -> CloudResult<()> {
     match args.command {
         SavedQueryCommands::Create {
-            service_id,
+            service,
             name,
             body,
         } => {
             let request = build_saved_query_request(name, read_sql(&body)?, body)?;
+            let service = service.resolve(client).await?;
             let org = resolve_org_id(client).await?;
             output(
-                &client
-                    .create_saved_query(&org, &service_id, &request)
-                    .await?,
+                &client.create_saved_query(&org, &service, &request).await?,
                 json,
             )
         }
         SavedQueryCommands::Update { target, name, body } => {
             let request = build_saved_query_request(name, read_sql(&body)?, body)?;
-            let query_id = resolve_query_id(client, &target).await?;
-            let org = resolve_org_id(client).await?;
+            let (org, service, query) = target.resolve(client).await?;
             output(
                 &client
-                    .update_saved_query(&org, &target.service_id, &query_id, &request)
+                    .update_saved_query(&org, &service, &query, &request)
                     .await?,
                 json,
             )
         }
         SavedQueryCommands::List {
-            service_id,
+            service,
             cursor,
             limit,
         } => {
+            let service = service.resolve(client).await?;
             let org = resolve_org_id(client).await?;
             let page = client
-                .list_saved_queries_page(&org, &service_id, cursor.as_deref(), limit)
+                .list_saved_queries_page(&org, &service, cursor.as_deref(), limit)
                 .await?;
             if json {
                 output(&page, true)
@@ -177,25 +198,16 @@ pub async fn run(client: &CloudClient, args: SavedQueryArgs, json: bool) -> Clou
             }
         }
         SavedQueryCommands::Get(target) => {
-            let query_id = resolve_query_id(client, &target).await?;
-            let org = resolve_org_id(client).await?;
-            output(
-                &client
-                    .get_saved_query(&org, &target.service_id, &query_id)
-                    .await?,
-                json,
-            )
+            let (org, service, query) = target.resolve(client).await?;
+            output(&client.get_saved_query(&org, &service, &query).await?, json)
         }
         SavedQueryCommands::Delete(target) => {
-            let query_id = resolve_query_id(client, &target).await?;
-            let org = resolve_org_id(client).await?;
-            let data = client
-                .delete_saved_query(&org, &target.service_id, &query_id)
-                .await?;
+            let (org, service, query) = target.resolve(client).await?;
+            let data = client.delete_saved_query(&org, &service, &query).await?;
             if json {
                 output(&data, true)
             } else {
-                println!("Deleted saved query {query_id}");
+                println!("Deleted saved query {query}");
                 Ok(())
             }
         }
@@ -268,45 +280,40 @@ fn build_saved_query_request(
     })
 }
 
-async fn resolve_query_id(client: &CloudClient, target: &SavedQueryTarget) -> CloudResult<String> {
-    let name = match (&target.query_id.id, &target.query_id.name) {
-        (Some(id), None) => return Ok(id.clone()),
-        (None, Some(name)) => name,
-        _ => {
-            return Err(CloudError::usage(
-                "supply exactly one positional saved query ID or --name",
-            ));
-        }
-    };
-    let org = resolve_org_id(client).await?;
-    let service_id = target.service_id.as_str();
-    let rows = CloudClient::collect_lookup_pages(
-        "saved query",
-        |cursor| {
-            let org = org.as_str();
-            async move {
-                let page = client
-                    .list_saved_queries_page(org, service_id, cursor.as_deref(), Some(100))
-                    .await?;
-                Ok(LookupPage {
-                    items: page.result,
-                    total_count: page.total_count,
-                    next_cursor: page.next_cursor,
-                })
-            }
-        },
-        |item: &PublicSavedQueryListItem| item.id,
-    )
-    .await?;
-    select_named_id(
-        ResourceKind::SavedQuery,
-        Scope::Service {
+impl SavedQueryTarget {
+    /// The organization, service, and saved query IDs this target names.
+    async fn resolve(&self, client: &CloudClient) -> CloudResult<(String, String, String)> {
+        let service = self.service.resolve(client).await?;
+        let org = resolve_org_id(client).await?;
+        let scope = Scope::Service {
             org_id: &org,
-            service_id: &target.service_id,
-        },
-        name,
-        rows.iter().map(|r| (r.name.as_deref(), r.id.as_ref())),
-    )
+            service_id: &service,
+        };
+        let query = SAVED_QUERY
+            .resolve(scope, &self.saved_query, || async {
+                let rows = CloudClient::collect_lookup_pages(
+                    "saved query",
+                    |cursor| {
+                        let (org, service) = (org.as_str(), service.as_str());
+                        async move {
+                            let page = client
+                                .list_saved_queries_page(org, service, cursor.as_deref(), Some(100))
+                                .await?;
+                            Ok(LookupPage {
+                                items: page.result,
+                                total_count: page.total_count,
+                                next_cursor: page.next_cursor,
+                            })
+                        }
+                    },
+                    |item: &PublicSavedQueryListItem| item.id,
+                )
+                .await?;
+                Ok(rows.into_iter().map(|row| (row.name, row.id)).collect())
+            })
+            .await?;
+        Ok((org, service, query))
+    }
 }
 
 fn output<T: Serialize>(data: &T, json: bool) -> CloudResult<()> {
@@ -573,13 +580,15 @@ mod tests {
     #[test]
     fn saved_query_clap_classifies_reads_and_writes() {
         for (args, write) in [
-            (vec!["list", "svc"], false),
-            (vec!["get", "svc", "query"], false),
-            (vec!["get", "svc", "--name", "daily"], false),
+            (vec!["list"], false),
+            (vec!["get", "--saved-query", "query"], false),
+            (
+                vec!["get", "--clickhouse", "svc", "--saved-query", "daily"],
+                false,
+            ),
             (
                 vec![
                     "create",
-                    "svc",
                     "--name",
                     "daily",
                     "--sql",
@@ -592,7 +601,7 @@ mod tests {
             (
                 vec![
                     "update",
-                    "svc",
+                    "--saved-query",
                     "query",
                     "--new-name",
                     "daily",
@@ -603,7 +612,7 @@ mod tests {
                 ],
                 true,
             ),
-            (vec!["delete", "svc", "query"], true),
+            (vec!["delete", "--saved-query", "query"], true),
         ] {
             assert_eq!(parse(&args).is_write(), write, "{args:?}");
         }
@@ -612,9 +621,10 @@ mod tests {
     #[test]
     fn saved_query_clap_parses_create_body_flags() {
         let args = parse(&[
-            "--org-id",
+            "--org",
             "org",
             "create",
+            "--clickhouse",
             "svc",
             "--name",
             "daily",
@@ -628,14 +638,14 @@ mod tests {
             "region=eu=west",
         ]);
         let SavedQueryCommands::Create {
-            service_id,
+            service,
             name,
             body,
         } = args.command
         else {
             panic!("create")
         };
-        assert_eq!(service_id, "svc");
+        assert_eq!(service.clickhouse.as_deref(), Some("svc"));
         assert_eq!(name, "daily");
         assert_eq!(body.sql.as_deref(), Some("SELECT {id:UInt32}"));
         assert!(body.sql_file.is_none());
@@ -653,8 +663,7 @@ mod tests {
     fn saved_query_clap_parses_update_target_and_rename() {
         let args = parse(&[
             "update",
-            "svc",
-            "--name",
+            "--saved-query",
             "old",
             "--new-name",
             "new",
@@ -662,32 +671,36 @@ mod tests {
             "query.sql",
             "--database",
             "default",
-            "--org-id",
+            "--org",
             "org",
         ]);
         let SavedQueryCommands::Update { target, name, body } = args.command else {
             panic!("update")
         };
-        assert_eq!(target.service_id, "svc");
-        assert!(target.query_id.id.is_none());
-        assert_eq!(target.query_id.name.as_deref(), Some("old"));
+        assert!(target.service.clickhouse.is_none());
+        assert_eq!(target.saved_query, "old");
         assert_eq!(name, "new");
         assert!(body.sql.is_none());
         assert_eq!(body.sql_file.as_deref(), Some("query.sql"));
         assert!(body.params.is_empty());
         for command in ["get", "delete"] {
-            let target = match parse(&[command, "svc", "query"]).command {
-                SavedQueryCommands::Get(target) | SavedQueryCommands::Delete(target) => target,
-                _ => panic!("target"),
-            };
-            assert_eq!(target.service_id, "svc");
-            assert_eq!(target.query_id.id.as_deref(), Some("query"));
+            let target =
+                match parse(&[command, "--clickhouse", "svc", "--saved-query", "q"]).command {
+                    SavedQueryCommands::Get(target) | SavedQueryCommands::Delete(target) => target,
+                    _ => panic!("target"),
+                };
+            assert_eq!(target.service.clickhouse.as_deref(), Some("svc"));
+            assert_eq!(target.saved_query, "q");
+            assert_eq!(
+                try_parse(&[command]).err().unwrap().kind(),
+                ErrorKind::MissingRequiredArgument
+            );
         }
     }
 
     #[test]
     fn saved_query_clap_body_constraints() {
-        let create = ["create", "svc", "--name", "q", "--database", "default"];
+        let create = ["create", "--name", "q", "--database", "default"];
         assert_eq!(
             try_parse(&create).err().unwrap().kind(),
             ErrorKind::MissingRequiredArgument
@@ -699,25 +712,18 @@ mod tests {
             ErrorKind::ArgumentConflict
         );
         for args in [
-            vec![
-                "create",
-                "svc",
-                "--sql",
-                "SELECT 1",
-                "--database",
-                "default",
-            ],
-            vec!["create", "svc", "--name", "q", "--sql", "SELECT 1"],
+            vec!["create", "--sql", "SELECT 1", "--database", "default"],
+            vec!["create", "--name", "q", "--sql", "SELECT 1"],
             vec![
                 "update",
-                "svc",
+                "--saved-query",
                 "query",
                 "--sql",
                 "SELECT 1",
                 "--database",
                 "default",
             ],
-            vec!["update", "svc", "--new-name", "q", "--sql", "SELECT 1"],
+            vec!["update", "--new-name", "q", "--sql", "SELECT 1"],
         ] {
             assert_eq!(
                 try_parse(&args).err().unwrap().kind(),
@@ -739,26 +745,19 @@ mod tests {
     #[test]
     fn saved_query_clap_pagination_defaults_and_bounds() {
         let SavedQueryCommands::List {
-            service_id,
+            service,
             cursor,
             limit,
-        } = parse(&["list", "svc"]).command
+        } = parse(&["list"]).command
         else {
             panic!("list")
         };
-        assert_eq!(service_id, "svc");
+        assert!(service.clickhouse.is_none());
         assert!(cursor.is_none());
         assert!(limit.is_none());
         for limit_value in ["1", "100"] {
-            let SavedQueryCommands::List { cursor, limit, .. } = parse(&[
-                "list",
-                "svc",
-                "--cursor",
-                "-next+/=",
-                "--limit",
-                limit_value,
-            ])
-            .command
+            let SavedQueryCommands::List { cursor, limit, .. } =
+                parse(&["list", "--cursor", "-next+/=", "--limit", limit_value]).command
             else {
                 panic!("list")
             };
@@ -767,10 +766,7 @@ mod tests {
         }
         for value in ["-1", "0", "101", "not-a-number"] {
             assert_eq!(
-                try_parse(&["list", "svc", "--limit", value])
-                    .err()
-                    .unwrap()
-                    .kind(),
+                try_parse(&["list", "--limit", value]).err().unwrap().kind(),
                 ErrorKind::ValueValidation,
                 "{value}"
             );

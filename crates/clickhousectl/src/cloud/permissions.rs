@@ -15,11 +15,27 @@ pub(super) type Operations = &'static [&'static OperationMetadata];
 pub(super) const CONFIRM_SERVICE: Conditional =
     Conditional::new("If the request answers 404", &[&operations::INSTANCE_GET]);
 
+/// The service list a `--clickhouse <NAME>` lookup needs (an ID or the pin needs none).
+pub(super) const CLICKHOUSE_BY_NAME: Conditional =
+    Conditional::name_lookup("clickhouse", &[&operations::INSTANCE_GET_LIST]);
+
+/// The service list a `--postgres <NAME>` lookup needs (an ID or the pin needs none).
+pub(super) const POSTGRES_BY_NAME: Conditional =
+    Conditional::name_lookup("postgres", &[&operations::POSTGRES_SERVICE_GET_LIST]);
+
+#[derive(Clone, Copy, Debug)]
+enum FlagCondition {
+    /// The call happens whenever the flag is passed.
+    Passed,
+    /// The call resolves a name given to a unified `--<flag> <ID_OR_NAME>` selector.
+    Name,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Conditional {
     pub condition: &'static str,
     pub operations: Operations,
-    flag: Option<&'static str>,
+    flag: Option<(&'static str, FlagCondition)>,
     rendered: bool,
 }
 
@@ -38,7 +54,18 @@ impl Conditional {
         Self {
             condition: flag,
             operations,
-            flag: Some(flag),
+            flag: Some((flag, FlagCondition::Passed)),
+            rendered: true,
+        }
+    }
+
+    /// Name lookup behind an `--<flag> <ID_OR_NAME>` selector on the owning command:
+    /// rendered "When --<flag> is a name", since an ID needs no lookup.
+    pub const fn name_lookup(flag: &'static str, operations: Operations) -> Self {
+        Self {
+            condition: flag,
+            operations,
+            flag: Some((flag, FlagCondition::Name)),
             rendered: true,
         }
     }
@@ -54,10 +81,11 @@ impl Conditional {
     }
 
     fn label(&self) -> String {
-        self.flag.map_or_else(
-            || self.condition.to_owned(),
-            |flag| format!("With --{flag}"),
-        )
+        match self.flag {
+            None => self.condition.to_owned(),
+            Some((flag, FlagCondition::Passed)) => format!("With --{flag}"),
+            Some((flag, FlagCondition::Name)) => format!("When --{flag} is a name"),
+        }
     }
 }
 
@@ -67,7 +95,7 @@ pub(super) struct Declaration {
     pub required: Operations,
     pub conditional: &'static [Conditional],
     pub authorization: Option<&'static str>,
-    /// Organization resolution is lazy and adds a list call without --org-id.
+    /// Organization resolution is lazy and adds a list call without an `--org` ID.
     pub organization: bool,
     pub oauth_only: bool,
 }
@@ -122,7 +150,7 @@ impl Declaration {
             .iter()
             .copied()
             .chain(self.organization.then_some(Conditional::new(
-                "Without --org-id",
+                "Without an --org ID",
                 &[&operations::ORGANIZATION_GET_LIST],
             )))
     }
@@ -316,7 +344,7 @@ fn decorate_tree(
             .remove(path)
             .ok_or_else(|| format!("cloud {path}: missing permission declaration"))?;
         for group in declaration.conditional {
-            if let Some(flag) = group.flag
+            if let Some((flag, _)) = group.flag
                 && !command
                     .get_arguments()
                     .any(|argument| argument.get_long() == Some(flag))
@@ -515,6 +543,74 @@ mod tests {
         };
         assert!(validate_declaration(&Declaration::api("sample", &[&UNKNOWN])).is_err());
         assert!(validate_declaration(&Declaration::api("sample", &[&STALE])).is_err());
+    }
+
+    /// A `--<flag> <ID_OR_NAME>` selector lists its resource for a name, so the
+    /// command declares that lookup (`--org` is covered by `Declaration::organization`).
+    #[test]
+    fn every_id_or_name_selector_declares_its_name_lookup() {
+        fn walk(command: &Command, path: &str, missing: &mut Vec<String>) {
+            if let Some(declaration) = declarations().find(|declaration| declaration.path == path) {
+                let selectors = command.get_arguments().filter(|arg| {
+                    arg.get_long() != Some("org")
+                        && arg
+                            .get_value_names()
+                            .is_some_and(|names| names.iter().any(|name| name == "ID_OR_NAME"))
+                });
+                for arg in selectors {
+                    let flag = arg.get_long().unwrap();
+                    if !declaration
+                        .conditional
+                        .iter()
+                        .any(|group| group.flag.is_some_and(|(declared, _)| declared == flag))
+                    {
+                        missing.push(format!("cloud {path} --{flag}"));
+                    }
+                }
+            }
+            for child in command.get_subcommands() {
+                let child_path = match path {
+                    "" => child.get_name().to_string(),
+                    _ => format!("{path} {}", child.get_name()),
+                };
+                walk(child, &child_path, missing);
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut missing = Vec::new();
+        walk(command.find_subcommand("cloud").unwrap(), "", &mut missing);
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    #[test]
+    fn name_lookups_read_as_a_condition_on_the_unified_flag_and_must_exist() {
+        assert_eq!(CLICKHOUSE_BY_NAME.label(), "When --clickhouse is a name");
+        assert_eq!(POSTGRES_BY_NAME.label(), "When --postgres is a name");
+        const SAMPLE: Declaration = Declaration::api("sample", &[])
+            .when(&[Conditional::name_lookup(
+                "clickhouse",
+                &[&operations::INSTANCE_GET],
+            )])
+            .unscoped();
+        let lines = permission_lines(&SAMPLE);
+        assert!(!lines.is_empty());
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("(When --clickhouse is a name)")),
+            "{lines:?}"
+        );
+        const MISSING: Declaration = Declaration::api("org get", &[&operations::ORGANIZATION_GET])
+            .when(&[CLICKHOUSE_BY_NAME]);
+        let registry = declarations()
+            .filter(|declaration| declaration.path != "org get")
+            .chain([&MISSING]);
+        assert!(
+            decorate_with(raw_command(), registry)
+                .unwrap_err()
+                .contains("--clickhouse")
+        );
     }
 
     #[test]

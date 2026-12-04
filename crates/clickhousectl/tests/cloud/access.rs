@@ -70,7 +70,7 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
                 command.args(["--org", ORG]);
             }
             if selector == "name" {
-                command.args(["--org-name", "Selected org"]);
+                command.args(["--org", "Selected org"]);
             }
             let output = command.output().unwrap();
             assert_eq!(
@@ -117,7 +117,9 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
 async fn access_roles_defaults_to_the_compact_summary() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org/roles"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": assignable_roles_fixture()})),
@@ -132,7 +134,14 @@ async fn access_roles_defaults_to_the_compact_summary() {
         .env("DO_NOT_TRACK", "1")
         .env("HOME", dir.path().join("home"))
         .current_dir(dir.path())
-        .args(["cloud", "access", "roles", "--json", "--org", "org"])
+        .args([
+            "cloud",
+            "access",
+            "roles",
+            "--json",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -175,7 +184,9 @@ async fn access_roles_empty_and_optional_tags_are_valid() {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/org/roles"))
+                .and(path(
+                    "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+                ))
                 .respond_with(
                     ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": roles})),
                 )
@@ -185,7 +196,7 @@ async fn access_roles_empty_and_optional_tags_are_valid() {
             let dir = tempfile::tempdir().unwrap();
             write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
             let output = access_roles_command(dir.path(), json)
-                .args(["--org", "org"])
+                .args(["--org", "c0000000-0000-4000-8000-00000000000c"])
                 .output()
                 .unwrap();
             assert_eq!(
@@ -250,7 +261,9 @@ async fn access_roles_rejects_incomplete_menus_before_any_success_output() {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/org/roles"))
+                .and(path(
+                    "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+                ))
                 .and(header("authorization", "Bearer test-bearer-token"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(response.clone()))
                 .expect(1)
@@ -259,7 +272,7 @@ async fn access_roles_rejects_incomplete_menus_before_any_success_output() {
             let dir = tempfile::tempdir().unwrap();
             write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
             let output = access_roles_command(dir.path(), json)
-                .args(["--org", "org"])
+                .args(["--org", "c0000000-0000-4000-8000-00000000000c"])
                 .output()
                 .unwrap();
             assert_eq!(
@@ -291,7 +304,9 @@ async fn access_roles_preserves_server_denials_without_fallback() {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/other-org/roles"))
+                .and(path(
+                    "/v1/organizations/d0000000-0000-4000-8000-00000000000d/roles",
+                ))
                 .and(header("authorization", "Bearer test-bearer-token"))
                 .respond_with(
                     ResponseTemplate::new(status)
@@ -303,7 +318,7 @@ async fn access_roles_preserves_server_denials_without_fallback() {
             let dir = tempfile::tempdir().unwrap();
             write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
             let output = access_roles_command(dir.path(), json)
-                .args(["--org", "other-org"])
+                .args(["--org", "d0000000-0000-4000-8000-00000000000d"])
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(exit));
@@ -334,7 +349,9 @@ async fn access_roles_requires_and_refreshes_oauth_despite_basic_credentials() {
                 .expect(1).mount(&issuer).await;
         }
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org/roles"))
+            .and(path(
+                "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+            ))
             .and(header("authorization", "Bearer refreshed-bearer-token"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": []})),
@@ -345,7 +362,7 @@ async fn access_roles_requires_and_refreshes_oauth_despite_basic_credentials() {
         let output = access_roles_command(dir.path(), true)
             .args([
                 "--org",
-                "org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--url",
                 &target.uri(),
                 "--api-key",
@@ -378,35 +395,6 @@ async fn access_roles_requires_and_refreshes_oauth_despite_basic_credentials() {
     }
 }
 
-#[test]
-fn access_roles_selector_conflicts_exit_usage_before_oauth() {
-    for args in [
-        vec!["cloud", "--org-id=one", "access", "roles", "--org=two"],
-        vec![
-            "cloud",
-            "--org-name=one",
-            "access",
-            "roles",
-            "--org-name=two",
-        ],
-        vec!["cloud", "access", "--org=one", "roles", "--org-id=two"],
-        vec!["cloud", "--org-name=one", "access", "roles", "--org=one"],
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        access_credentials(dir.path());
-        let output = Command::new(clickhousectl_binary())
-            .env_clear()
-            .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-    }
-}
-
 #[tokio::test]
 async fn access_request_authorization_code_handoff_keeps_stdout_final_and_credentials_safe() {
     use base64::Engine as _;
@@ -414,9 +402,11 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
     const A: &str = "21111111-1111-1111-9999-000000000007";
     const B: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const C: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
-    const FILE_PATH: &str = "/v1/organizations/org/accessRequests/authorizationCode";
-    const TOKEN_PATH: &str = "/v1/organizations/org/accessRequests/authorizationCode/token";
-    const STATUS_PATH: &str = "/v1/organizations/org/accessRequests/request-1";
+    const FILE_PATH: &str =
+        "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/authorizationCode";
+    const TOKEN_PATH: &str = "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/authorizationCode/token";
+    const STATUS_PATH: &str =
+        "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/request-1";
     let mut tasks = Vec::new();
     for json in [false, true] {
         for scenario in [
@@ -551,7 +541,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 // The granted roles' names come from the OAuth role listing;
                 // `grants-many` leaves it unmocked, so the lookup fails and ids stay.
                 if scenario != "grants-many" {
-                    Mock::given(method("GET")).and(path("/v1/organizations/org/roles"))
+                    Mock::given(method("GET")).and(path("/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles"))
                         .and(header("authorization", "Bearer test-bearer-token"))
                         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": [
                             {"id": B, "name": "Service Admin", "type": "system", "policies": [
@@ -565,7 +555,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 let mut command = Command::new(clickhousectl_binary());
                 command.env_clear().env("DO_NOT_TRACK", "1").env("HOME", dir.path().join("home"))
                     .env("PATH", dir.path().join("empty-path")).current_dir(dir.path())
-                    .args(["cloud", "access", "request", "--org", "org", "--debug", "--purpose", "test purpose"])
+                    .args(["cloud", "access", "request", "--org", "c0000000-0000-4000-8000-00000000000c", "--debug", "--purpose", "test purpose"])
                     .stdout(Stdio::piped()).stderr(Stdio::piped());
                 if json { command.arg("--json"); }
                 match scenario {
@@ -690,7 +680,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                             assert_eq!(result["grantedRoles"], serde_json::json!([{"id": B, "name": "Service Admin"}, {"id": C, "name": null}]));
                         }
                         assert_eq!(result["requestId"], "request-1");
-                        assert_eq!(result["organizationId"], "org");
+                        assert_eq!(result["organizationId"], "c0000000-0000-4000-8000-00000000000c");
                         assert_eq!(result["credentialsPath"], credentials_path.canonicalize().unwrap().display().to_string());
                         assert_eq!(result["requestedRoleIds"], if proposed {serde_json::json!([A, B])} else {serde_json::json!([])});
                         if scenario == "grants-many" {
@@ -718,7 +708,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     let grant = &stored["access_grant"];
                     assert_eq!(grant["api_key"], "issued-key");
                     assert_eq!(grant["key_id"], "issued-id");
-                    assert_eq!(grant["organization_id"], "org");
+                    assert_eq!(grant["organization_id"], "c0000000-0000-4000-8000-00000000000c");
                     assert_eq!(grant["request_id"], "request-1");
                     assert_eq!(grant["expires_at"], if expiry {serde_json::json!("2026-11-09T13:37:36Z")} else {Value::Null});
                     assert!(!grant.to_string().contains("issued-secret"));
@@ -846,7 +836,7 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path(
-                "/v1/organizations/selected/accessRequests/authorizationCode",
+                "/v1/organizations/e0000000-0000-4000-8000-00000000000e/accessRequests/authorizationCode",
             ))
             .and(header("authorization", "Bearer test-bearer-token"))
             .respond_with(
@@ -874,7 +864,7 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
                 "request",
                 "--debug",
                 "--org",
-                "selected",
+                "e0000000-0000-4000-8000-00000000000e",
                 "--perms",
                 &format!("role:{first},role:{system}"),
                 "--perms",
@@ -997,7 +987,7 @@ async fn access_request_perms_usage_validation_precedes_oauth_and_network() {
         .current_dir(dir.path())
         .args([
             "cloud",
-            "--org-id=one",
+            "--org=one",
             "access",
             "request",
             "--org=two",
@@ -1072,7 +1062,9 @@ async fn access_roles_discovery_gives_up_within_the_operation_bound() {
     let started = std::time::Instant::now();
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org/roles"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!([]))
@@ -1084,7 +1076,7 @@ async fn access_roles_discovery_gives_up_within_the_operation_bound() {
     let tokens = access_credentials(dir.path());
     write_oauth_tokens(&tokens, &server.uri());
     let output = access_roles_command(dir.path(), true)
-        .args(["--org", "org"])
+        .args(["--org", "c0000000-0000-4000-8000-00000000000c"])
         .output()
         .unwrap();
     assert_eq!(
@@ -1208,7 +1200,7 @@ async fn access_request_missing_or_unrefreshable_identity_never_falls_back_to_ba
         command.args([
             "--url",
             &server.uri(),
-            "--org-id",
+            "--org",
             "11111111-2222-3333-4444-555555555555",
         ]);
         if token_state == "rejected" {
@@ -1282,7 +1274,7 @@ async fn access_request_refreshes_oauth_despite_stored_basic_and_preserves_login
         .args([
             "--url",
             &target.uri(),
-            "--org-id",
+            "--org",
             "11111111-2222-3333-4444-555555555555",
         ])
         .env("CLICKHOUSECTL_AUTH_URL", format!("{}/", issuer.uri()))
@@ -1415,13 +1407,13 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
         let mut command = access_command(dir.path());
         match scenario {
             "named" => {
-                command.args(["--org-name", "Second"]);
+                command.args(["--org", "Second"]);
             }
             "case-mismatch" => {
-                command.args(["--org-name", "second"]);
+                command.args(["--org", "second"]);
             }
             "ambiguous-name" => {
-                command.args(["--org-name", "First"]);
+                command.args(["--org", "First"]);
             }
             "explicit" => {
                 command.args(["--org", TWO]);
@@ -1452,41 +1444,11 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
 fn access_organization_conflicts_fail_usage_before_authentication() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
-        vec![
-            "cloud",
-            "--org-id=first",
-            "access",
-            "request",
-            "--org-id=second",
-        ],
-        vec![
-            "cloud",
-            "--org-id=first",
-            "access",
-            "request",
-            "--org=second",
-        ],
-        vec![
-            "cloud",
-            "access",
-            "--org=first",
-            "request",
-            "--org-id=second",
-        ],
-        vec![
-            "cloud",
-            "--org-name=first",
-            "access",
-            "request",
-            "--org-name=second",
-        ],
-        vec![
-            "cloud",
-            "--org-name=same",
-            "access",
-            "request",
-            "--org=same",
-        ],
+        vec!["cloud", "--org=first", "access", "request", "--org=second"],
+        vec!["cloud", "--org=first", "access", "request", "--org=second"],
+        vec!["cloud", "access", "--org=first", "request", "--org=second"],
+        vec!["cloud", "--org=first", "access", "request", "--org=second"],
+        vec!["cloud", "--org=same", "access", "request", "--org=same"],
     ] {
         let output = Command::new(clickhousectl_binary())
             .env_clear()
@@ -1510,7 +1472,9 @@ fn access_organization_conflicts_fail_usage_before_authentication() {
 async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     let server = MockServer::start().await;
     Mock::given(method("PATCH"))
-        .and(path("/v1/organizations/org/services/svc-1"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/b0000000-0000-4000-8000-00000000000b",
+        ))
         .respond_with(
             ResponseTemplate::new(403)
                 .set_body_json(serde_json::json!({"error": "FORBIDDEN", "status": 403})),
@@ -1518,7 +1482,9 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org/services"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": []})))
         .mount(&server)
         .await;
@@ -1548,13 +1514,20 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
             .env("DO_NOT_TRACK", "1")
             .env("HOME", dir.path().join("home"))
             .current_dir(dir.path())
-            .args(["cloud", "--org-id", "org"])
+            .args(["cloud", "--org", "c0000000-0000-4000-8000-00000000000c"])
             .args(args)
             .output()
             .unwrap()
     };
     for json in [false, true] {
-        let mut args = vec!["clickhouse", "update", "svc-1", "--new-name", "renamed"];
+        let mut args = vec![
+            "clickhouse",
+            "update",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--new-name",
+            "renamed",
+        ];
         if json {
             args.push("--json");
         }
@@ -1674,7 +1647,9 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
 
         if oauth {
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/org/roles"))
+                .and(path(
+                    "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+                ))
                 .and(header("authorization", "Bearer test-bearer-token"))
                 .respond_with(
                     ResponseTemplate::new(200)
@@ -1688,7 +1663,14 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
                 .env("DO_NOT_TRACK", "1")
                 .env("HOME", dir.path().join("home"))
                 .current_dir(dir.path())
-                .args(["cloud", "access", "roles", "--json", "--org", "org"])
+                .args([
+                    "cloud",
+                    "access",
+                    "roles",
+                    "--json",
+                    "--org",
+                    "c0000000-0000-4000-8000-00000000000c",
+                ])
                 .output()
                 .unwrap();
             assert_success(&output);

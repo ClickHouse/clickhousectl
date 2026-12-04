@@ -114,7 +114,7 @@ Browser OAuth is **read-only**. Creating or changing resources requires an API k
 - **Existing API key (interactive):** run `clickhousectl cloud auth login --interactive` to save a key without placing its secret in shell history.
 - **CI or `.env`:** set `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` in your environment (or a git-ignored `.env` file in the project root).
 
-OAuth tokens are global (`~/.clickhouse/tokens.json`); saved API keys and organization pins (`clickhousectl cloud use --org-name <name>`) belong to the project (`.clickhouse/`). See [authentication and access](docs/reference/authentication.md) for precedence, organization selection, and logout.
+OAuth tokens are global (`~/.clickhouse/tokens.json`); saved API keys and organization and service pins (`clickhousectl cloud use --org <ID_OR_NAME>`) belong to the project (`.clickhouse/`). See [authentication and access](docs/reference/authentication.md) for precedence, organization selection, and logout.
 
 ### Create and query ClickHouse
 
@@ -122,9 +122,9 @@ Provision a ClickHouse Cloud service, run SQL directly over the Query API, or op
 
 ```bash
 clickhousectl cloud clickhouse create --name analytics --provider aws --region us-east-1
-clickhousectl cloud clickhouse get <service-id>
-clickhousectl cloud clickhouse query <service-id> --query "SELECT version()"
-clickhousectl cloud clickhouse client <service-id>
+clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT version()"
+clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME>
 ```
 
 From there you can scale replicas and profiles, tune settings, manage IP allowlists and backups, or write connection details to `.env` with `cloud clickhouse dotenv`. See [Cloud services](docs/guides/cloud-service.md) and [SQL and Query API behavior](docs/reference/query-api.md).
@@ -136,9 +136,9 @@ Provision a managed Postgres service, download its CA certificate for `psql`, or
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
-clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"
+clickhousectl cloud postgres get --postgres <ID_OR_NAME>
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output ca.pem
+clickhousectl cloud postgres query --postgres <ID_OR_NAME> --query "SELECT version()"
 ```
 
 Manage network access, AWS PrivateLink, Postgres/PgBouncer config, HA standbys, read replicas, logs, metrics, and point-in-time recovery. See the [ClickHouse Managed Postgres guide](docs/guides/managed-postgres.md).
@@ -149,15 +149,15 @@ Ingest from object storage, streams (Kafka, Kinesis, Pub/Sub), or databases (Pos
 
 ```bash
 S3_URL="https://example-bucket.s3.amazonaws.com/events/**"
-clickhousectl cloud clickpipe schema-discover object-storage <service-id> \
+clickhousectl cloud clickpipe schema-discover object-storage --clickhouse <ID_OR_NAME> \
   --storage-type s3 --source-url "$S3_URL" --format JSONEachRow \
   --iam-role "$S3_IAM_ROLE_ARN" --json > discovery.json
 
-clickhousectl cloud clickpipe create object-storage <service-id> \
+clickhousectl cloud clickpipe create object-storage --clickhouse <ID_OR_NAME> \
   --name s3-events --storage-type s3 --source-url "$S3_URL" \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" \
   --database default --table s3_events --columns-from discovery.json
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
+clickhousectl cloud clickpipe get --clickhouse <ID_OR_NAME> --clickpipe s3-events
 ```
 
 See the [ClickPipes guide](docs/guides/clickpipes.md) for Managed Postgres CDC setup, monitoring, and safe updates, and [ClickPipe configuration](docs/reference/clickpipe-configuration.md) for mappings, credentials, scaling, and private connectivity.
@@ -167,9 +167,9 @@ See the [ClickPipes guide](docs/guides/clickpipes.md) for Managed Postgres CDC s
 Manage sources, roles, saved searches, dashboards, alerts, and webhooks for an existing Managed ClickStack service:
 
 ```bash
-clickhousectl cloud clickstack source list <service-id>
-clickhousectl cloud clickstack dashboard validate <service-id> --file dashboard.json
-clickhousectl cloud clickstack dashboard create <service-id> --file dashboard.json
+clickhousectl cloud clickstack source list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickstack dashboard validate --clickhouse <ID_OR_NAME> --file dashboard.json
+clickhousectl cloud clickstack dashboard create --clickhouse <ID_OR_NAME> --file dashboard.json
 ```
 
 See the [ClickStack guide](docs/guides/clickstack.md) for JSON templates, webhooks, alerting, silencing, and safe updates.

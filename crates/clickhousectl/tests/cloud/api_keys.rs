@@ -18,7 +18,9 @@ async fn run_key_create_with_requests(
 ) -> (std::process::Output, Vec<Value>) {
     let mock = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/keys"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/keys",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": result,
             "status": 200,
@@ -29,7 +31,15 @@ async fn run_key_create_with_requests(
 
     let url = mock.uri();
     let mut args: Vec<&str> = vec![
-        "cloud", "--url", &url, "key", "create", "--name", "ci", "--org-id", "org-1",
+        "cloud",
+        "--url",
+        &url,
+        "key",
+        "create",
+        "--name",
+        "ci",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
     ];
     args.extend(extra_args);
 
@@ -114,7 +124,7 @@ async fn key_create_human_output_shows_the_secret_and_warns_about_deny_all() {
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert!(stderr.starts_with("Warning: "), "{stderr}");
     assert!(
-        stderr.contains("`cloud key update <resource-id> --ip-allow <IP_OR_CIDR>`"),
+        stderr.contains("`cloud key update --key aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee --ip-allow"),
         "{stderr}"
     );
 }
@@ -161,7 +171,9 @@ async fn key_create_succeeds_for_a_pre_hashed_key_without_generated_material() {
 async fn api_key_create_passes_every_flag_and_allowlist_description() {
     let create = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/v1/organizations/org-1/keys"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/keys",
+        ))
         .and(body_json(serde_json::json!({
             "name": "described-key",
             "state": "disabled",
@@ -201,8 +213,8 @@ async fn api_key_create_passes_every_flag_and_allowlist_description() {
             "198.51.100.4",
             "--ip-allow",
             "2001:db8::/32=production",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -225,9 +237,10 @@ async fn invoke_key_update(server: &MockServer, flags: &[&str]) -> std::process:
             "--json",
             "key",
             "update",
-            "key-1",
-            "--org-id",
-            "org-1",
+            "--key",
+            UPDATE_KEY_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .args(flags)
         .stdin(Stdio::null())
@@ -271,7 +284,9 @@ async fn key_update_passes_every_flag_to_the_exact_body() {
     for (flags, expected) in cases {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/v1/organizations/org-1/keys/key-1"))
+            .and(path(format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/keys/{UPDATE_KEY_ID}"
+            )))
             .and(wiremock::matchers::basic_auth(
                 "expiry-test-key",
                 "expiry-test-secret",
@@ -291,8 +306,10 @@ async fn key_update_passes_every_flag_to_the_exact_body() {
     }
 }
 
-const API_KEYS_PATH: &str = "/v1/organizations/org-1/keys";
+const API_KEYS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/keys";
 const KEY_PAGE_CURSOR: &str = "opaque +/&?=雪";
+/// A management key ID, so `--key` sends it as is without listing keys.
+const UPDATE_KEY_ID: &str = "cccccccc-dddd-4eee-8fff-000000000001";
 const PAGED_KEY_ID: &str = "11111111-2222-3333-4444-555555555555";
 const OTHER_PAGED_KEY_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
@@ -368,7 +385,13 @@ async fn key_pagination_list_collects_all_pages_in_json_and_human_output() {
             }),
         )
         .await;
-        let args = ["key", "list", "--all", "--org-id", "org-1"];
+        let args = [
+            "key",
+            "list",
+            "--all",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ];
         let output = if human {
             invoke_cli_with_cloud_credentials_human(&mock, &args)
         } else {
@@ -401,7 +424,15 @@ async fn key_pagination_omits_a_null_cursor_from_the_page() {
         serde_json::json!({"result": result, "nextCursor": null}),
     )
     .await;
-    let output = invoke_cli_with_cloud_credentials(&mock, &["key", "list", "--org-id", "org-1"]);
+    let output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "key",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
     assert_success(&output);
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
@@ -441,7 +472,14 @@ async fn key_pagination_name_lookup_finds_later_match_and_rejects_cross_page_amb
             .await;
         let output = invoke_cli_with_cloud_credentials(
             &mock,
-            &["key", command, "--name", "target", "--org-id", "org-1"],
+            &[
+                "key",
+                command,
+                "--key",
+                "target",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ],
         );
         if ambiguous {
             assert_eq!(output.status.code(), Some(1));
@@ -449,7 +487,9 @@ async fn key_pagination_name_lookup_finds_later_match_and_rejects_cross_page_amb
             let error = cloud_runtime_error(&output);
             let message = error["message"].as_str().unwrap();
             assert!(message.contains("'target'"), "{message}");
-            assert_eq!(digits(message), "2", "{message}");
+            for identifier in ["--key", PAGED_KEY_ID, OTHER_PAGED_KEY_ID] {
+                assert!(message.contains(identifier), "{message}");
+            }
         } else {
             assert_success(&output);
             assert_eq!(
@@ -490,9 +530,22 @@ async fn key_pagination_later_page_errors_prevent_partial_output_and_name_resolu
         )
         .await;
         let args = if lookup {
-            vec!["key", "get", "--name", "target", "--org-id", "org-1"]
+            vec![
+                "key",
+                "get",
+                "--key",
+                "target",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ]
         } else {
-            vec!["key", "list", "--all", "--org-id", "org-1"]
+            vec![
+                "key",
+                "list",
+                "--all",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ]
         };
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_eq!(output.status.code(), Some(exit), "{output:?}");
@@ -517,7 +570,15 @@ async fn key_pagination_default_is_one_page_with_metadata() {
         "limit": 250, "totalCount": 501, "nextCursor": KEY_PAGE_CURSOR
     });
     mount_key_page(&mock, None, 200, body.clone()).await;
-    let output = invoke_cli_with_cloud_credentials(&mock, &["key", "list", "--org-id", "org-1"]);
+    let output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "key",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
     assert_success(&output);
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
@@ -542,7 +603,14 @@ async fn key_pagination_explicit_page_forwards_limit_and_opaque_cursor() {
     let output = invoke_cli_with_cloud_credentials(
         &mock,
         &[
-            "key", "list", "--org-id", "org-1", "--limit", "25", "--cursor", cursor,
+            "key",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+            "--limit",
+            "25",
+            "--cursor",
+            cursor,
         ],
     );
     assert_success(&output);
@@ -576,7 +644,15 @@ async fn key_pagination_all_sends_limit_on_every_page() {
     mount_key_page(&mock, Some(""), 200, serde_json::json!({"result": []})).await;
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["key", "list", "--org-id", "org-1", "--all", "--limit", "1"],
+        &[
+            "key",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+            "--all",
+            "--limit",
+            "1",
+        ],
     );
     assert_success(&output);
     assert_eq!(
@@ -608,7 +684,14 @@ async fn key_pagination_human_continuation_preserves_shell_tokens_and_page_conte
         .await;
         let output = invoke_cli_with_cloud_credentials_human(
             &mock,
-            &["key", "list", "--org-id", "org-1", "--limit", "25"],
+            &[
+                "key",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+                "--limit",
+                "25",
+            ],
         );
         assert_success(&output);
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -617,16 +700,18 @@ async fn key_pagination_human_continuation_preserves_shell_tokens_and_page_conte
             assert!(stdout.contains("--json"), "{stdout}");
             assert!(!stdout.contains('\u{1b}'), "{stdout}");
         } else {
-            let (_, flags) = stdout.split_once("with --org-id=").unwrap();
+            let (_, flags) = stdout.split_once("with --org=").unwrap();
             let (flags, _) = flags.split_once(" to continue").unwrap();
             let roundtrip = Command::new("sh")
-                .args(["-c", &format!("printf '%s\\n' --org-id={flags}")])
+                .args(["-c", &format!("printf '%s\\n' --org={flags}")])
                 .output()
                 .unwrap();
             assert!(roundtrip.status.success());
             assert_eq!(
                 String::from_utf8(roundtrip.stdout).unwrap(),
-                format!("--org-id=org-1\n--limit=25\n--cursor={cursor}\n")
+                format!(
+                    "--org=a0000000-0000-4000-8000-000000000001\n--limit=25\n--cursor={cursor}\n"
+                )
             );
         }
         assert_eq!(mock.received_requests().await.unwrap().len(), 1);

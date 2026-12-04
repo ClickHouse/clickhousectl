@@ -10,8 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-const MANUAL_QUERY_ENDPOINT_PATH: &str =
-    "/v1/organizations/org-1/services/svc-1/serviceQueryEndpoint";
+const MANUAL_QUERY_ENDPOINT_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/serviceQueryEndpoint";
 
 async fn manual_query_endpoint_mock(get_response: ResponseTemplate) -> MockServer {
     let mock = MockServer::start().await;
@@ -38,9 +37,10 @@ fn manual_query_endpoint_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
         "clickhouse",
         "query-endpoint",
         "create",
-        "svc-1",
-        "--org-id",
-        "org-1",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
         "--role",
         "sql_console_read_only",
     ];
@@ -196,7 +196,8 @@ async fn query_endpoint_create_refuses_failed_or_incomplete_get_without_writing(
     }
 }
 
-const QUERY_API_ENDPOINTS_PATH: &str = "/v1/organizations/org-1/services/svc-1/query-api-endpoints";
+const SVC: &str = "b0000000-0000-4000-8000-00000000000b";
+const QUERY_API_ENDPOINTS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/query-api-endpoints";
 const QUERY_API_ENDPOINT_ID: &str = "11111111-2222-3333-8444-555555555555";
 const QUERY_API_KEY_ID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
@@ -375,10 +376,11 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         false,
         true,
         &[
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "create",
-            "svc-1",
+            "--clickhouse",
+            SVC,
             file_flag,
             config_path.to_str().unwrap(),
         ],
@@ -398,12 +400,14 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         true,
         &[
             "update",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
             QUERY_API_ENDPOINT_ID,
             file_flag,
             "-",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         Some(&request_stdin),
     );
@@ -418,7 +422,13 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         project.path(),
         false,
         true,
-        &["list", "svc-1", "--org-id", "org-1"],
+        &[
+            "list",
+            "--clickhouse",
+            SVC,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&list_output);
@@ -431,7 +441,15 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         project.path(),
         false,
         true,
-        &["get", "svc-1", QUERY_API_ENDPOINT_ID, "--org-id", "org-1"],
+        &[
+            "get",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
+            QUERY_API_ENDPOINT_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&get);
@@ -446,10 +464,12 @@ async fn query_api_endpoint_all_verbs_use_exact_routes_auth_and_complete_bodies_
         true,
         &[
             "delete",
-            "svc-1",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
             QUERY_API_ENDPOINT_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
     );
@@ -519,7 +539,15 @@ async fn query_api_endpoint_reads_support_oauth_and_preserve_reserved_list_curso
         true,
         true,
         &[
-            "list", "svc-1", "--cursor", "page /+?", "--limit", "2", "--org-id", "org-1",
+            "list",
+            "--clickhouse",
+            SVC,
+            "--cursor",
+            "page /+?",
+            "--limit",
+            "2",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         None,
     );
@@ -538,7 +566,15 @@ async fn query_api_endpoint_reads_support_oauth_and_preserve_reserved_list_curso
         project.path(),
         true,
         true,
-        &["get", "svc-1", QUERY_API_ENDPOINT_ID, "--org-id", "org-1"],
+        &[
+            "get",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
+            QUERY_API_ENDPOINT_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&get);
@@ -596,7 +632,15 @@ async fn query_api_endpoint_human_reads_tolerate_sparse_fields_and_show_next_cur
         project.path(),
         false,
         false,
-        &["get", "svc-1", QUERY_API_ENDPOINT_ID, "--org-id", "org-1"],
+        &[
+            "get",
+            "--clickhouse",
+            SVC,
+            "--endpoint",
+            QUERY_API_ENDPOINT_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&get);
@@ -606,7 +650,13 @@ async fn query_api_endpoint_human_reads_tolerate_sparse_fields_and_show_next_cur
         project.path(),
         false,
         false,
-        &["list", "svc-1", "--org-id", "org-1"],
+        &[
+            "list",
+            "--clickhouse",
+            SVC,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&list);
@@ -655,7 +705,13 @@ async fn query_api_endpoint_human_reads_tolerate_sparse_fields_and_show_next_cur
         empty_project.path(),
         false,
         false,
-        &["list", "svc-1", "--org-id", "org-1"],
+        &[
+            "list",
+            "--clickhouse",
+            SVC,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
         None,
     );
     assert_success(&empty);

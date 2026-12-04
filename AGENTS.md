@@ -27,7 +27,7 @@ Done: `cargo fmt --all`, relevant clippy/test configurations clean, path classif
 - `crates/clickhouse-cloud-api/`: typed Cloud API client published to crates.io.
 - `crates/clickhouse-openapi-analyzer/`: private OpenAPI/Rust drift tooling.
 - Read `crates/clickhouse-cloud-api/AGENTS.md` before editing either library crate. Land API-library changes and CLI exposure in separate PRs; CLI coverage is intentional, not 100%.
-- Project-local data lives in `.clickhouse/` (local servers/configs, saved project API key `credentials.json`, `cloud use` org pin `context.json`). Global data lives in `~/.clickhouse/` (installed ClickHouse binaries, global configs, OAuth `tokens.json`).
+- Project-local data lives in `.clickhouse/` (local servers/configs, saved project API key `credentials.json`, `cloud use` org and service pins `context.json`). Global data lives in `~/.clickhouse/` (installed ClickHouse binaries, global configs, OAuth `tokens.json`).
 - Project root discovery (`init::project_root`) walks up to the nearest user-owned `.clickhouse/`, stopping before `$HOME`; `local init` uses cwd. `CLICKHOUSECTL_PROJECT_DIR` overrides discovery and `local init`'s cwd.
 
 ## Skills
@@ -42,6 +42,7 @@ Follow the matching repository skill before editing in its area:
 ## CLI invariants
 
 - **CloudClient wrappers:** Cloud handlers call `CloudClient` methods co-located in their domain module, never `client.api()` directly. `src/cloud/client.rs` owns client construction, credential precedence, error conversion, and response unwrapping. Sole exception: `run_service_query{,_bearer}` in `src/cloud/services/client.rs` return the raw library error and unread `reqwest::Response` so query paths can stream and classify errors before `convert_query_error`; do not copy that shape.
+- **Cloud selectors (`src/cloud/selectors.rs`):** Cloud commands take no positionals (only `clickhouse client`'s trailing args). A parent service is `ClickHouseSelector`/`PostgresSelector` (flag, else the `cloud use` pin, never auto-detected); destructive or disruptive commands use `Explicit*Selector` (flag required, pin ignored). A named child is `--<resource> <ID_OR_NAME>` via `ResourceFlag` + `IdPattern`, an ID-only child `--<resource>-id`, a natural key a plain flag; `--name` only names a new resource. Declare name lookups with `CLICKHOUSE_BY_NAME`/`POSTGRES_BY_NAME`/`Conditional::name_lookup`.
 - **Auth boundaries:** OAuth login is read-only; write commands fail before any HTTP call unless API-key auth is active. `cloud access` is the deliberate exception: it uses OAuth directly to request and inspect scoped project API keys.
 - **Output mode:** Cloud and local commands support `--json` unless there is good reason not to. `json_output()` in `main.rs` (`--json` or `is_ai_agent::detect()`, disabled by `CLICKHOUSECTL_AUTO_JSON=0`) is the only output-mode decision.
 - **Errors and exit codes:** `0` success, `1` error, `2` usage (clap), `3` cancelled, `4` auth required, `ChildExit(code)` passthrough (`Error::exit_code()`). `CloudError.kind` maps `Auth` (401 or missing/expired credentials; not 403) to exit 4 and `Usage` (runtime input validation) to clap-rendered exit 2. JSON mode renders every Cloud runtime failure (including auth and cancellation) via `cloud::output::print_error`; usage errors keep clap text. Output mode never changes exit codes or human messages.

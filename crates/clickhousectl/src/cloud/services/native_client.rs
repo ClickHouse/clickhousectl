@@ -21,7 +21,7 @@ pub(crate) async fn service_client(client: &CloudClient, args: ServiceClientArgs
     let (version, binary) = resolve_installed_client(args.version)?;
     ensure_login_supported(&version)?;
 
-    let endpoint = resolve_native_endpoint(client, &args.service_id)
+    let endpoint = resolve_native_endpoint(client, &args.service)
         .await
         .map_err(cloud_error_to_top_level)?;
     let client_args = native_client_args(&endpoint, &args.query, &args.args);
@@ -40,19 +40,18 @@ fn ensure_login_supported(version: &str) -> Result<()> {
 
 async fn resolve_native_endpoint(
     client: &CloudClient,
-    selector: &crate::cloud::shared::NameSelector,
+    selector: &crate::cloud::selectors::ClickHouseSelector,
 ) -> crate::cloud::client::Result<NativeEndpoint> {
+    // A missing selection is a usage error before any request.
+    let selection = selector
+        .selection(client)
+        .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let org_id = resolve_org_id(client)
         .await
         .map_err(|error| error.at_stage(FailureStage::OrgResolution))?;
-    let service = resolve_service(
-        client,
-        &org_id,
-        selector.name.as_deref(),
-        selector.id.as_deref(),
-    )
-    .await
-    .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
+    let (_, service) = resolve_service(client, &org_id, selection)
+        .await
+        .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let service_name = or_absent(service.name.as_deref());
     let endpoint = native_secure_endpoint(service.endpoints.as_deref()).ok_or_else(|| {
         CloudError::new(format!(
@@ -105,6 +104,18 @@ fn native_client_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_selected_service_is_a_usage_error_before_any_request() {
+        let server = wiremock::MockServer::start().await;
+        let client = CloudClient::for_tests(&server.uri(), None);
+        let error = resolve_native_endpoint(&client, &Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
+        assert!(error.message.contains("--clickhouse"), "{error}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 
     fn endpoint(host: &str, port: i64) -> NativeEndpoint {
         NativeEndpoint {

@@ -17,7 +17,7 @@ Start with the [README](../README.md) for installation and quickstarts. These do
 
 | Topic | Reference |
 | --- | --- |
-| OAuth, `cloud access`, API keys, precedence, org pins, roles, logout | [Cloud authentication and access](reference/authentication.md) |
+| OAuth, `cloud access`, API keys, precedence, org and service pins, [selector flags](reference/authentication.md#selector-flags), roles, logout | [Cloud authentication and access](reference/authentication.md) |
 | Org settings, quotas, billing, notifications, activity log, BYOC | [Organization, BYOC, and activity](reference/organization.md) |
 | Key binding, SQL input/output, timeouts, named endpoints, saved queries | [SQL and Query API behavior](reference/query-api.md) |
 | Source auth, table mappings, scaling, partial updates, private connectivity | [ClickPipe configuration](reference/clickpipe-configuration.md) |

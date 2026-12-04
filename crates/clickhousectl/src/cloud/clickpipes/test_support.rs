@@ -93,6 +93,7 @@ pub(super) fn kafka_create_cli_args_without_auth() -> Vec<&'static str> {
     vec![
         "create",
         "kafka",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -115,6 +116,7 @@ pub(super) fn object_storage_create_cli_args() -> Vec<&'static str> {
     vec![
         "create",
         "object-storage",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -139,6 +141,7 @@ pub(super) fn kafka_discover_cli_args_without_auth() -> Vec<&'static str> {
     vec![
         "schema-discover",
         "kafka",
+        "--clickhouse",
         "svc-1",
         "--brokers",
         "broker:9092",
@@ -153,6 +156,7 @@ pub(super) fn postgres_cli_args(mapping: Option<&str>) -> Vec<&str> {
     let mut args = vec![
         "create",
         "postgres",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -215,6 +219,7 @@ pub(super) fn parse_pubsub_create(flags: &[&str]) -> PubSubCreateArgs {
     let mut args = vec![
         "create",
         "pubsub",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -237,7 +242,7 @@ pub(super) fn parse_pubsub_create(flags: &[&str]) -> PubSubCreateArgs {
 }
 
 pub(super) fn parse_pubsub_discovery(flags: &[&str]) -> Box<PubSubSourceFields> {
-    let mut args = vec!["schema-discover", "pubsub", "svc-1"];
+    let mut args = vec!["schema-discover", "pubsub", "--clickhouse", "svc-1"];
     args.extend(flags.iter().copied());
     let ClickPipeCommands::SchemaDiscover {
         command: ClickPipeSchemaDiscoverCommands::PubSub(source),
@@ -265,6 +270,7 @@ pub(super) fn assert_object_storage_value(flag: &str, value: &str) {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -284,6 +290,7 @@ pub(super) fn assert_object_storage_value(flag: &str, value: &str) {
         "object-storage",
         "--column",
         "id:Int64",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -305,6 +312,7 @@ pub(super) fn assert_kafka_value(flag: &str, value: &str) {
         parse_clickpipe(&[
             "create",
             "kafka",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -328,6 +336,7 @@ pub(super) fn assert_kafka_value(flag: &str, value: &str) {
     parse_clickpipe(&[
         "create",
         "kafka",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -355,6 +364,7 @@ pub(super) fn assert_kinesis_value(flag: &str, value: &str) {
         let mut args = vec![
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -380,6 +390,7 @@ pub(super) fn assert_kinesis_value(flag: &str, value: &str) {
     parse_clickpipe(&[
         "create",
         "kinesis",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -404,6 +415,7 @@ pub(super) fn assert_postgres_value(flag: &str, value: &str) {
     let mut args = vec![
         "create",
         "postgres",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -428,6 +440,7 @@ pub(super) fn assert_mysql_value(flag: &str, value: &str) {
     let mut args = vec![
         "create",
         "mysql",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -450,6 +463,7 @@ pub(super) fn assert_mongodb_value(flag: &str, value: &str) {
     parse_clickpipe(&[
         "create",
         "mongodb",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -470,6 +484,7 @@ pub(super) fn assert_bigquery_value(flag: &str, value: &str) {
     parse_clickpipe(&[
         "create",
         "bigquery",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -500,6 +515,7 @@ pub(super) fn mysql_create_cli_args() -> Vec<&'static str> {
     vec![
         "create",
         "mysql",
+        "--clickhouse",
         "svc-1",
         "--name",
         "pipe-1",
@@ -511,7 +527,7 @@ pub(super) fn mysql_create_cli_args() -> Vec<&'static str> {
 }
 
 pub(super) fn parse_object_storage_discovery(flags: &[&str]) -> Box<ObjectStorageSourceFields> {
-    let mut args = vec!["schema-discover", "object-storage", "svc-1"];
+    let mut args = vec!["schema-discover", "object-storage", "--clickhouse", "svc-1"];
     args.extend(flags.iter().copied());
     let ClickPipeCommands::SchemaDiscover {
         command: ClickPipeSchemaDiscoverCommands::ObjectStorage(source),
@@ -554,7 +570,9 @@ pub(super) const MAXIMAL_BIGQUERY_TABLE_MAPPING_JSON: &str = r#"{
 
 pub(super) fn kafka_args() -> KafkaCreateArgs {
     KafkaCreateArgs {
-        service_id: "svc".into(),
+        service: crate::cloud::selectors::ClickHouseSelector {
+            clickhouse: Some("svc".into()),
+        },
         name: "pipe".into(),
         request: ClickPipeCreateRequestArgs::default(),
         source: KafkaSourceFields {

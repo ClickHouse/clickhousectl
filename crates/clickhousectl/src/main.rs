@@ -89,23 +89,18 @@ async fn run_main() {
                 cloud::permissions::set_running_command(names.join(" "));
             }
             let read_only_telemetry_status = is_read_only_telemetry_status(&cli.command);
-            let access_validation = match &cli.command {
-                Commands::Cloud(args) => args.validate_access_selectors(&argv),
-                _ => Ok(()),
-            };
-            let run_result =
-                match access_validation.and_then(|()| validate_post_parse(&cli, &mut cmd)) {
-                    Ok(()) => run_parsed(cli, read_only_telemetry_status).await,
-                    Err(e) => {
-                        stdout::record(e.print());
-                        RunOutcome {
-                            exit_code: e.exit_code(),
-                            is_child_exit: false,
-                            defer_telemetry_notice: false,
-                            local_failure: None,
-                        }
+            let run_result = match validate_post_parse(&cli, &mut cmd) {
+                Ok(()) => run_parsed(cli, read_only_telemetry_status).await,
+                Err(e) => {
+                    stdout::record(e.print());
+                    RunOutcome {
+                        exit_code: e.exit_code(),
+                        is_child_exit: false,
+                        defer_telemetry_notice: false,
+                        local_failure: None,
                     }
-                };
+                }
+            };
             let RunOutcome {
                 exit_code,
                 is_child_exit,
@@ -211,15 +206,6 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
     let Commands::Cloud(args) = &cli.command else {
         return Ok(());
     };
-    if args.has_organization_selector_conflict() {
-        let cloud = cmd
-            .find_subcommand_mut("cloud")
-            .expect("cloud command must exist");
-        return Err(cloud.error(
-            ErrorKind::ArgumentConflict,
-            "--org-id cannot be used with --org-name",
-        ));
-    }
     if args.has_use_clear_selector_conflict() {
         let use_command = cmd
             .find_subcommand_mut("cloud")
@@ -227,7 +213,7 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
             .expect("cloud use command must exist");
         return Err(use_command.error(
             ErrorKind::ArgumentConflict,
-            "--clear cannot be used with --org-name or --org-id",
+            "--clear cannot be used with --org",
         ));
     }
 
@@ -694,6 +680,7 @@ mod tests {
             "clickstack".to_owned(),
             "alert".to_owned(),
             "list".to_owned(),
+            "--clickhouse".to_owned(),
             "svc-1".to_owned(),
         ];
         for index in 0..51 {
@@ -721,7 +708,7 @@ mod tests {
                 "--json",
                 "clickhouse",
                 "query",
-                "--id",
+                "--clickhouse",
                 "svc-1",
                 "--query",
                 "SELECT 1",
@@ -733,7 +720,7 @@ mod tests {
                 "cloud",
                 "clickhouse",
                 "query",
-                "--id",
+                "--clickhouse",
                 "svc-1",
                 "--query",
                 "SELECT 1",
@@ -765,6 +752,7 @@ mod tests {
             "clickpipe",
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -879,6 +867,7 @@ mod tests {
                 "clickpipe",
                 operation,
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--stream-name",
                 "stream",
@@ -933,6 +922,7 @@ mod tests {
             "clickpipe",
             "reverse-private-endpoint",
             "create",
+            "--clickhouse",
             "svc-1",
             "--description",
             "warehouse",

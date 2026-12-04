@@ -11,7 +11,7 @@
 - **Read-only keys and role errors:**
   - Binding is a write: an unbound read-only key exits 1 with `query_key_bind_forbidden` (carrying `api_key_id` and `command`) without changing anything. Bind it once with a write-capable key (adding `--allowed-origins '*'` if no endpoint exists):
     ```bash
-    clickhousectl cloud clickhouse query-endpoint create <service-id> --role <role> --open-api-key <key-id>
+    clickhousectl cloud clickhouse query-endpoint create --clickhouse <ID_OR_NAME> --role <ROLE> --open-api-key <key-id>
     ```
   - A key already listed in the endpoint is not rebound; if still rejected after the readiness window, the command exits 1 with `query_key_bound_rejected`.
   - If a statement returns HTTP 403 while a `SELECT 1` probe succeeds, the endpoint role lacks SQL grants; the CLI reports the failure (exit 1) without rebinding or retrying.
@@ -22,7 +22,7 @@
 
 | Flag | Meaning |
 | --- | --- |
-| `<service-id>` or `--name <name>` | Target ClickHouse Cloud service |
+| `--clickhouse <ID_OR_NAME>` | Target ClickHouse Cloud service (else the `cloud use` pin) |
 | `--query` / `-q <SQL>` | Inline UTF-8 SQL statement (conflicts with `--queries-file`; never reads stdin) |
 | `--queries-file <PATH\|->` | Read SQL from file or `-` for stdin |
 | `--database <NAME>` | Target database |
@@ -35,7 +35,7 @@
 - Because `--query` never reads stdin, stream `INSERT` plus data together:
   ```bash
   printf 'INSERT INTO trips FORMAT CSV\n' | cat - data.csv | \
-    clickhousectl cloud clickhouse query <service-id>
+    clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME>
   ```
 - Format defaults: `PrettyCompact` (TTY), `TabSeparated` (piped), `JSONEachRow` (`--json` or auto-JSON). Statements returning 0 bytes (such as `CREATE TABLE`, `INSERT`, or empty `SELECT`) print `OK` to **stderr** (including in `--json` mode).
 
@@ -45,7 +45,7 @@
 - Idle services are woken automatically in either auth mode (stopped services fail with `service_stopped`; start with `cloud clickhouse start`). Always check the exit status even if stdout contains partial rows.
 - For bulk loads, binary formats (`RowBinary`/`Native`), multi-statement scripts, or long queries, use `cloud clickhouse client` (ClickHouse 25.12+, browser login, requires service IP allowlist):
   ```bash
-  clickhousectl cloud clickhouse client <service-id> -- --queries-file backfill.sql
+  clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME> -- --queries-file backfill.sql
   ```
 
 Common JSON error codes: `query_timeout`, `query_key_bind_forbidden`, `query_key_bound_rejected`, `service_stopped`, `sql_error`.
@@ -56,7 +56,7 @@ Earlier CLI versions created per-service keys (`clickhousectl-query-<service-nam
 
 ```bash
 clickhousectl cloud key list
-clickhousectl cloud key delete <key-id>
+clickhousectl cloud key delete --key <ID_OR_NAME>
 ```
 
 Once deleted, the next first-use bind prunes the stale endpoint binding.
@@ -82,10 +82,11 @@ Separate from the service-level Query API binding above. Define `name`, `sql`, `
 ```
 
 ```bash
-clickhousectl cloud query-api-endpoint create <service-id> --file endpoint.json
-clickhousectl cloud query-api-endpoint get <service-id> <endpoint-id>
+clickhousectl cloud query-api-endpoint create --clickhouse <ID_OR_NAME> --file endpoint.json
+clickhousectl cloud query-api-endpoint get --clickhouse <ID_OR_NAME> --endpoint <ID_OR_NAME>
 ```
 
+- `--clickhouse` falls back to the `cloud use` pin; `--endpoint` (on `get`, `update` and `delete`) takes the endpoint's ID or exact name (a name pages through the list first).
 - `update` replaces the complete definition (omitted `parameters`/`allowedOrigins` become empty; do not resubmit raw `get` output). User-owned endpoints are read-only here.
 - `list --json` returns `{items, pagination}`; continue with `pagination.nextCursor` via `--cursor` (`--limit` `1` to `100`).
 - Call the returned `url` with the bound key's authentication `keyId:keySecret` (not management ID) and supply every SQL placeholder explicitly:
@@ -99,10 +100,10 @@ clickhousectl cloud query-api-endpoint get <service-id> <endpoint-id>
 ### Saved queries (`cloud saved-query`)
 
 ```bash
-clickhousectl cloud saved-query create <service-id> --name "Order count" \
+clickhousectl cloud saved-query create --clickhouse <ID_OR_NAME> --name "Order count" \
   --sql 'SELECT count() FROM orders WHERE status = {status:String}' \
   --database default --param status=paid
-clickhousectl cloud saved-query get <service-id> <query-id>
+clickhousectl cloud saved-query get --clickhouse <ID_OR_NAME> --saved-query <ID_OR_NAME>
 ```
 
-`saved-query update` replaces the complete definition and **requires `--new-name <name>`** (even to keep the current name), `--database`, `--sql` or `--sql-file` (`-` reads stdin; max 4,194,304 chars), and every `--param` to retain (duplicate keys fail locally). `list` is paginated via `nextCursor`.
+`saved-query update` replaces the complete definition and **requires `--new-name <name>`** (even to keep the current name), `--database`, `--sql` or `--sql-file` (`-` reads stdin; max 4,194,304 chars), and every `--param` to retain (duplicate keys fail locally). `list` is paginated via `nextCursor`. `--clickhouse` falls back to the `cloud use` pin; `--saved-query` takes the query's ID or exact name (a name pages through the list first).

@@ -474,9 +474,10 @@ impl ResourceKind {
             // scope flag whatever scope the caller recorded.
             _ if self == Self::Organization => base.to_string(),
             Scope::Account => base.to_string(),
-            Scope::Organization(org_id) => format!("{base} --org-id {org_id}"),
+            Scope::Organization(org_id) => format!("{base} --org {org_id}"),
+            // Every service-scoped kind is a child of a ClickHouse service.
             Scope::Service { org_id, service_id } => {
-                format!("{base} {service_id} --org-id {org_id}")
+                format!("{base} --clickhouse {service_id} --org {org_id}")
             }
         }
     }
@@ -612,11 +613,14 @@ enum PinDir {
 }
 
 pub struct CloudClient {
-    organization_id: Option<String>,
-    organization_name: Option<String>,
+    /// `--org`: an organization ID, or an exact name to look up.
+    org_selector: Option<String>,
     resolved_organization_id: tokio::sync::OnceCell<String>,
     pin_dir: PinDir,
-    active_pin: std::sync::OnceLock<crate::cloud::context::ActivePin>,
+    /// The project's `cloud use` pins, loaded on first use.
+    pins: std::sync::OnceLock<Option<crate::cloud::context::ProjectPins>>,
+    /// Pin slots this run has consumed; each notes its use on stderr once.
+    pins_used: std::sync::Mutex<std::collections::BTreeSet<crate::cloud::context::PinSlot>>,
     lib_client: clickhouse_cloud_api::Client,
     auth_mode: AuthMode,
     auth_source: AuthSource,
@@ -632,23 +636,15 @@ fn lib_base_url(cli_base_url: &str) -> String {
 }
 
 impl CloudClient {
-    pub(super) fn with_organization_id(mut self, organization_id: Option<String>) -> Self {
-        self.organization_id = organization_id;
+    pub(super) fn with_org(mut self, org: Option<String>) -> Self {
+        self.org_selector = org;
         self.resolved_organization_id = tokio::sync::OnceCell::new();
         self
     }
 
-    pub(super) fn with_organization_name(mut self, name: Option<String>) -> Self {
-        self.organization_name = name;
-        self.resolved_organization_id = tokio::sync::OnceCell::new();
-        self
-    }
-
-    pub(super) fn organization_selector(&self) -> (Option<&str>, Option<&str>) {
-        (
-            self.organization_id.as_deref(),
-            self.organization_name.as_deref(),
-        )
+    /// The `--org` value as given.
+    pub(super) fn org_selector(&self) -> Option<&str> {
+        self.org_selector.as_deref()
     }
 
     #[cfg(test)]
@@ -657,26 +653,67 @@ impl CloudClient {
         self
     }
 
-    fn pinned_org(&self) -> Result<Option<String>> {
+    fn project_pins(&self) -> Result<Option<&crate::cloud::context::ProjectPins>> {
+        if let Some(pins) = self.pins.get() {
+            return Ok(pins.as_ref());
+        }
         let dir = match &self.pin_dir {
-            PinDir::Project => crate::init::local_dir()?,
+            PinDir::Project => Some(crate::init::local_dir()?),
             #[cfg(test)]
-            PinDir::Off => return Ok(None),
+            PinDir::Off => None,
             #[cfg(test)]
-            PinDir::Dir(dir) => dir.clone(),
+            PinDir::Dir(dir) => Some(dir.clone()),
         };
-        let Some(pin) = crate::cloud::context::pinned_org_for(&dir, &self.base_url)? else {
+        let loaded = match dir {
+            Some(dir) => crate::cloud::context::project_pins(&dir, &self.base_url)?,
+            None => None,
+        };
+        Ok(self.pins.get_or_init(|| loaded).as_ref())
+    }
+
+    /// The ID pinned in `slot` by `cloud use`, noting its use on stderr once per run.
+    pub(crate) fn pinned(&self, slot: crate::cloud::context::PinSlot) -> Result<Option<String>> {
+        let Some(pins) = self.project_pins()? else {
             return Ok(None);
         };
-        let id = pin.org.id.clone();
-        let _ = self.active_pin.set(pin);
-        Ok(Some(id))
+        let Some(id) = pins.get(slot) else {
+            return Ok(None);
+        };
+        let first_use = self
+            .pins_used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(slot);
+        if first_use {
+            crate::cloud::context::note_pin_used(slot, id, pins);
+        }
+        Ok(Some(id.to_string()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn used_pins(&self) -> Vec<crate::cloud::context::PinSlot> {
+        self.pins_used.lock().unwrap().iter().copied().collect()
+    }
+
+    /// The pins file and ID of `slot` when this run took the value from the pin.
+    fn used_pin(
+        &self,
+        slot: crate::cloud::context::PinSlot,
+    ) -> Option<(&str, &crate::cloud::context::ProjectPins)> {
+        let used = self
+            .pins_used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&slot);
+        let pins = self.pins.get()?.as_ref()?;
+        used.then(|| pins.get(slot).map(|id| (id, pins))).flatten()
     }
 
     /// If `error` is a 403/404 under a pinned org, confirm via `list_organizations` whether
     /// the pin is stale and annotate it; keep `error` unchanged if still listed or listing fails.
     pub(super) async fn explain_pinned_org_error(&self, error: CloudError) -> CloudError {
-        let Some(pin) = self.active_pin.get() else {
+        use crate::cloud::context::PinSlot;
+        let Some((pinned, pins)) = self.used_pin(PinSlot::Org) else {
             return error;
         };
         let refused = |failure: Option<ApiFailure>| {
@@ -695,35 +732,30 @@ impl CloudClient {
         let absent = organizations.iter().all(|organization| {
             organization
                 .id
-                .is_some_and(|id| !id.to_string().eq_ignore_ascii_case(&pin.org.id))
+                .is_some_and(|id| !id.to_string().eq_ignore_ascii_case(pinned))
         });
         if absent {
-            crate::cloud::context::stale_pin_error(error, pin)
+            crate::cloud::context::stale_pin_error(error, PinSlot::Org, pinned, pins)
         } else {
             error
         }
     }
 
-    /// Lazily resolve and cache the org ID: explicit flag -> project pin -> sole accessible org.
+    /// Lazily resolve and cache the org ID: `--org` (an ID, else an exact name) -> project
+    /// pin -> sole accessible org.
     pub(super) async fn resolve_organization_id(&self) -> Result<String> {
         self.resolved_organization_id
             .get_or_try_init(|| async {
-                match (&self.organization_id, &self.organization_name) {
-                    (Some(_), Some(_)) => {
-                        Err(CloudError::usage("--org-id conflicts with --org-name"))
+                match &self.org_selector {
+                    Some(value) => {
+                        crate::cloud::selectors::ORG
+                            .resolve(Scope::Account, value, || async {
+                                let rows = self.list_organizations().await?;
+                                Ok(rows.into_iter().map(|row| (row.name, row.id)).collect())
+                            })
+                            .await
                     }
-                    (Some(id), None) => Ok(id.clone()),
-                    (None, Some(name)) => {
-                        let rows = self.list_organizations().await?;
-                        crate::cloud::shared::select_named_id_or(
-                            ResourceKind::Organization,
-                            Scope::Account,
-                            name,
-                            rows.iter().map(|r| (r.name.as_deref(), r.id.as_ref())),
-                            |ids| format!("choose one with --org-id <ID>: {}", ids.join(", ")),
-                        )
-                    }
-                    (None, None) => match self.pinned_org()? {
+                    None => match self.pinned(crate::cloud::context::PinSlot::Org)? {
                         Some(id) => Ok(id),
                         None => self.get_default_org_id().await,
                     },
@@ -864,11 +896,11 @@ impl CloudClient {
 
         Ok(Self {
             lib_client,
-            organization_id: None,
-            organization_name: None,
+            org_selector: None,
             resolved_organization_id: tokio::sync::OnceCell::new(),
             pin_dir: PinDir::Project,
-            active_pin: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::new(),
+            pins_used: Default::default(),
             auth_mode,
             auth_source: resolved.source,
             base_url: resolved.base_url,
@@ -889,11 +921,11 @@ impl CloudClient {
         }
         Self {
             lib_client,
-            organization_id: None,
-            organization_name: None,
+            org_selector: None,
             resolved_organization_id: tokio::sync::OnceCell::new(),
             pin_dir: PinDir::Off,
-            active_pin: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::new(),
+            pins_used: Default::default(),
             auth_mode: AuthMode::Basic {
                 key: "test_key".into(),
                 secret: "test_secret".into(),
@@ -920,11 +952,11 @@ impl CloudClient {
                 lib_base_url(base_url),
                 "test_token",
             ),
-            organization_id: None,
-            organization_name: None,
+            org_selector: None,
             resolved_organization_id: tokio::sync::OnceCell::new(),
             pin_dir: PinDir::Off,
-            active_pin: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::new(),
+            pins_used: Default::default(),
             auth_mode: AuthMode::Bearer {
                 token: "test_token".into(),
             },
@@ -1174,7 +1206,7 @@ impl CloudClient {
             lookup.scope_clause(),
             error.message,
         );
-        CloudError {
+        let error = CloudError {
             message: message.clone(),
             ..error
         }
@@ -1185,7 +1217,28 @@ impl CloudClient {
             port: None,
             command: Some(lookup.kind.list_command(lookup.scope)),
             api_key_id: None,
-        })
+        });
+        self.explain_pinned_service_error(error, lookup)
+    }
+
+    /// A missing service whose ID came from a `cloud use` pin names the pin and how to clear it.
+    fn explain_pinned_service_error(
+        &self,
+        error: CloudError,
+        lookup: &ResourceLookup<'_>,
+    ) -> CloudError {
+        use crate::cloud::context::PinSlot;
+        let slot = match lookup.kind {
+            ResourceKind::Service => PinSlot::Clickhouse,
+            ResourceKind::PostgresService => PinSlot::Postgres,
+            _ => return error,
+        };
+        match self.used_pin(slot) {
+            Some((pinned, pins)) if pinned.eq_ignore_ascii_case(lookup.id) => {
+                crate::cloud::context::stale_pin_error(error, slot, pinned, pins)
+            }
+            _ => error,
+        }
     }
 
     /// Single conversion boundary from `clickhouse_cloud_api::Error`, attaching its variant-derived `ApiFailure`.
@@ -1330,11 +1383,11 @@ mod tests {
         );
         CloudClient {
             lib_client,
-            organization_id: None,
-            organization_name: None,
+            org_selector: None,
             resolved_organization_id: tokio::sync::OnceCell::new(),
             pin_dir: PinDir::Off,
-            active_pin: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::new(),
+            pins_used: Default::default(),
             auth_mode: AuthMode::Basic {
                 key: "test_key".into(),
                 secret: "test_secret".into(),
@@ -1366,11 +1419,9 @@ mod tests {
                 organization
             );
         }
-        let client = client.with_organization_id(Some("explicit-org".into()));
-        assert_eq!(
-            client.resolve_organization_id().await.unwrap(),
-            "explicit-org"
-        );
+        let explicit = "00000000-0000-0000-0000-000000000002";
+        let client = client.with_org(Some(explicit.into()));
+        assert_eq!(client.resolve_organization_id().await.unwrap(), explicit);
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
@@ -1381,10 +1432,11 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         let only = "00000000-0000-0000-0000-000000000001";
+        let flag = "00000000-0000-0000-0000-000000000002";
         Mock::given(method("GET"))
             .and(path("/v1/organizations"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "result": [{"id": only}]
+                "result": [{"id": only, "name": "only"}]
             })))
             .mount(&server)
             .await;
@@ -1392,16 +1444,22 @@ mod tests {
         let client = || CloudClient::for_tests(&server.uri(), None).with_pin_dir(tmp.path());
 
         pin(tmp.path(), &server.uri(), "pinned-org");
-        let flagged = client().with_organization_id(Some("flag-org".into()));
-        assert_eq!(flagged.resolve_organization_id().await.unwrap(), "flag-org");
-        assert!(flagged.active_pin.get().is_none());
+        let flagged = client().with_org(Some(flag.into()));
+        assert_eq!(flagged.resolve_organization_id().await.unwrap(), flag);
+        assert!(flagged.used_pins().is_empty());
         let pinned = client();
         assert_eq!(
             pinned.resolve_organization_id().await.unwrap(),
             "pinned-org"
         );
-        assert!(pinned.active_pin.get().is_some());
+        assert_eq!(pinned.used_pins(), [crate::cloud::context::PinSlot::Org]);
         assert!(server.received_requests().await.unwrap().is_empty());
+
+        // A name is looked up even with a pin.
+        let named = client().with_org(Some("only".into()));
+        assert_eq!(named.resolve_organization_id().await.unwrap(), only);
+        assert!(named.used_pins().is_empty());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
         pin(
             tmp.path(),
@@ -1410,8 +1468,8 @@ mod tests {
         );
         let other_api = client();
         assert_eq!(other_api.resolve_organization_id().await.unwrap(), only);
-        assert!(other_api.active_pin.get().is_none());
-        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert!(other_api.used_pins().is_empty());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -1470,7 +1528,7 @@ mod tests {
 
         let client = CloudClient::for_tests(&server.uri(), None)
             .with_pin_dir(tmp.path())
-            .with_organization_id(Some("flag-org".into()));
+            .with_org(Some(other.into()));
         client.resolve_organization_id().await.unwrap();
         let error = client.explain_pinned_org_error(refused(404)).await;
         assert_eq!(error.message, "REFUSED");
@@ -1486,11 +1544,11 @@ mod tests {
         );
         let client = CloudClient {
             lib_client,
-            organization_id: None,
-            organization_name: None,
+            org_selector: None,
             resolved_organization_id: tokio::sync::OnceCell::new(),
             pin_dir: PinDir::Off,
-            active_pin: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::new(),
+            pins_used: Default::default(),
             auth_mode: AuthMode::Bearer {
                 token: "test_token".into(),
             },
@@ -1749,11 +1807,11 @@ mod tests {
                 DEFAULT_LIB_BASE_URL,
                 "test_token",
             ),
-            organization_id: None,
-            organization_name: None,
+            org_selector: None,
             resolved_organization_id: tokio::sync::OnceCell::new(),
             pin_dir: PinDir::Off,
-            active_pin: std::sync::OnceLock::new(),
+            pins: std::sync::OnceLock::new(),
+            pins_used: Default::default(),
             auth_mode: AuthMode::Bearer {
                 token: "test_token".into(),
             },
@@ -1920,7 +1978,7 @@ mod tests {
             &err,
             &[ORG_UUID],
             "BAD_REQUEST: Invalid service id string:\"",
-            &format!("clickhousectl cloud clickhouse list --org-id {ORG_UUID}"),
+            &format!("clickhousectl cloud clickhouse list --org {ORG_UUID}"),
         );
         assert_eq!(err.kind, CloudErrorKind::Generic);
     }
@@ -1935,7 +1993,7 @@ mod tests {
             &err,
             &[ORG_UUID],
             "BAD_REQUEST: Invalid Postgres service id string:\"",
-            &format!("clickhousectl cloud postgres list --org-id {ORG_UUID}"),
+            &format!("clickhousectl cloud postgres list --org {ORG_UUID}"),
         );
     }
 
@@ -1996,7 +2054,7 @@ mod tests {
         assert_eq!(details.message, err.message);
         assert_eq!(
             details.command.as_deref(),
-            Some(format!("clickhousectl cloud postgres list --org-id {ORG_UUID}").as_str())
+            Some(format!("clickhousectl cloud postgres list --org {ORG_UUID}").as_str())
         );
         assert_eq!(details.api_key_id, None);
 
@@ -2131,6 +2189,58 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_service_from_a_pin_names_the_pin_and_how_to_clear_it() {
+        use crate::cloud::context::PinSlot;
+        use crate::cloud::context::tests::{pin, pin_service};
+        const OTHER: &str = "00000000-0000-4000-8000-0000000000c2";
+        let tmp = tempfile::tempdir().unwrap();
+        let api = "http://127.0.0.1:1";
+        pin(tmp.path(), api, ORG_UUID);
+        pin_service(tmp.path(), api, PinSlot::Clickhouse, NIL_UUID);
+        pin_service(tmp.path(), api, PinSlot::Postgres, NIL_UUID);
+        let missing = |client: &CloudClient, kind, id| {
+            client.convert_error_for_lookup(
+                not_found_404(),
+                ResourceLookup::in_org(kind, id, ORG_UUID),
+            )
+        };
+        let client = CloudClient::for_tests(api, None).with_pin_dir(tmp.path());
+        // A pin this run has not read explains nothing.
+        let error = missing(&client, ResourceKind::Service, NIL_UUID);
+        assert!(!error.message.contains("cloud use"), "{error}");
+
+        assert_eq!(
+            client.pinned(PinSlot::Clickhouse).unwrap().as_deref(),
+            Some(NIL_UUID)
+        );
+        let error = missing(&client, ResourceKind::Service, NIL_UUID);
+        for identifier in ["cloud use --clear clickhouse", "context.json", NIL_UUID] {
+            assert!(error.message.contains(identifier), "{error}");
+        }
+        assert_eq!(
+            error.failure,
+            Some(ApiFailure::with_status(FailureKind::Http4xx, 404))
+        );
+        let detail = error.details.unwrap();
+        assert_eq!(detail.code, CloudErrorCode::ResourceNotFound);
+        assert!(detail.message.contains("cloud use --clear clickhouse"));
+        for (kind, id) in [
+            (ResourceKind::Service, OTHER),
+            (ResourceKind::PostgresService, NIL_UUID),
+            (ResourceKind::Backup, NIL_UUID),
+        ] {
+            let error = missing(&client, kind, id);
+            assert!(!error.message.contains("cloud use"), "{kind:?}: {error}");
+        }
+        client.pinned(PinSlot::Postgres).unwrap();
+        let error = missing(&client, ResourceKind::PostgresService, NIL_UUID);
+        assert!(
+            error.message.contains("cloud use --clear postgres"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn resource_404_is_missing_but_400_is_not() {
         let lookup = || ResourceLookup::in_org(ResourceKind::Member, NIL_UUID, ORG_UUID);
         let client = test_client();
@@ -2142,7 +2252,7 @@ mod tests {
         assert_eq!(detail.code, CloudErrorCode::ResourceNotFound);
         assert_eq!(
             detail.command.as_deref(),
-            Some(format!("clickhousectl cloud member list --org-id {ORG_UUID}").as_str())
+            Some(format!("clickhousectl cloud member list --org {ORG_UUID}").as_str())
         );
         assert_eq!(
             missing.failure,
@@ -2252,16 +2362,16 @@ mod tests {
             (
                 404,
                 Some(format!(
-                    "clickhousectl cloud clickhouse list --org-id {ORG_UUID}"
+                    "clickhousectl cloud clickhouse list --org {ORG_UUID}"
                 )),
                 Some(format!(
-                    "clickhousectl cloud clickhouse list --org-id {ORG_UUID}"
+                    "clickhousectl cloud clickhouse list --org {ORG_UUID}"
                 )),
             ),
             (
                 200,
                 Some(format!(
-                    "clickhousectl cloud clickpipe list {NIL_UUID} --org-id {ORG_UUID}"
+                    "clickhousectl cloud clickpipe list --clickhouse {NIL_UUID} --org {ORG_UUID}"
                 )),
                 None,
             ),

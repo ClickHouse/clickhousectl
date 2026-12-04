@@ -43,7 +43,8 @@ fn kafka_args_minimal() -> Vec<&'static str> {
         "clickpipe",
         "create",
         "kafka",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "t",
         "--brokers",
@@ -60,8 +61,8 @@ fn kafka_args_minimal() -> Vec<&'static str> {
         "id:Int64",
         "--kafka-type",
         "kafka",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--auth",
         "PLAIN",
         "--username",
@@ -134,7 +135,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "object-storage",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "object-pipe",
         "--source-url",
@@ -147,8 +149,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "events",
         "--column",
         "id:Int64",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -184,7 +186,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "kinesis",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "kinesis-pipe",
         "--stream-name",
@@ -201,8 +204,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "events",
         "--column",
         "id:Int64",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -218,7 +221,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "mongodb",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "mongo-pipe",
         "--uri",
@@ -231,8 +235,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "source.events:events",
         "--destination-database",
         "default",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -242,7 +246,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "bigquery",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "bigquery-pipe",
         "--service-account-file",
@@ -253,8 +258,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "source.events:events",
         "--destination-database",
         "default",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -375,7 +380,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "object-storage",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "object-pipe",
                 "--source-url",
@@ -388,8 +394,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "events",
                 "--column",
                 "id:Int64",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "object-pipe",
@@ -424,7 +430,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "kinesis",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "kinesis-pipe",
                 "--stream-name",
@@ -439,8 +446,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "events",
                 "--column",
                 "id:Int64",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "kinesis-pipe",
@@ -514,7 +521,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "mongodb",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "mongo-pipe",
                 "--uri",
@@ -525,8 +533,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "p",
                 "--table-mapping",
                 "source.events:events",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "mongo-pipe",
@@ -549,7 +557,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "bigquery",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "bigquery-pipe",
                 "--service-account-file",
@@ -558,8 +567,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "gs://bucket/staging",
                 "--table-mapping",
                 "dataset.events:events",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "bigquery-pipe",
@@ -646,9 +655,10 @@ fn kinesis_auth_args<'a>(operation: &'a str, flags: &[&'a str]) -> Vec<&'a str> 
         "clickpipe",
         operation,
         "kinesis",
-        "svc-id",
-        "--org-id",
-        "org",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--stream-name",
         "stream",
         "--region",
@@ -777,7 +787,8 @@ async fn kinesis_destination_table_definition_can_be_read_from_stdin() {
         "clickpipe",
         "create",
         "kinesis",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "kinesis-pipe",
         "--stream-name",
@@ -794,8 +805,8 @@ async fn kinesis_destination_table_definition_can_be_read_from_stdin() {
         "event_id:Int64",
         "--table-definition-file",
         "-",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ];
     let definition = serde_json::json!({
         "engine": {
@@ -833,7 +844,8 @@ async fn object_storage_create_reads_columns_from_schema_discovery_on_stdin() {
         "clickpipe",
         "create",
         "object-storage",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "s3-pipe",
         "--source-url",
@@ -848,8 +860,8 @@ async fn object_storage_create_reads_columns_from_schema_discovery_on_stdin() {
         "-",
         "--column",
         "ingested_at:DateTime",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ];
     // The shape `clickpipe schema-discover object-storage --json` prints.
     let discovery = serde_json::json!({
@@ -882,7 +894,8 @@ fn mysql_args_minimal() -> Vec<String> {
         "clickpipe",
         "create",
         "mysql",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "t",
         "--host",
@@ -893,8 +906,8 @@ fn mysql_args_minimal() -> Vec<String> {
         "mydb.t:t",
         "--replication-mode",
         "cdc",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--username",
         "u",
         "--password",
@@ -910,24 +923,24 @@ async fn clickpipe_lifecycle_human_output_acknowledges_the_immediate_state() {
     for (command, clickpipe_id, name, state, expected) in [
         (
             "start",
-            "pipe-start",
+            "e0000000-0000-4000-8000-000000000001",
             Some("batch-pipe"),
             Some("Stopped"),
             "ClickPipe batch-pipe start request accepted (returned state: Stopped)\n",
         ),
         (
             "stop",
-            "pipe-stop",
+            "e0000000-0000-4000-8000-000000000002",
             Some("cdc-pipe"),
             Some("Pausing"),
             "ClickPipe cdc-pipe stop request accepted (returned state: Pausing)\n",
         ),
         (
             "resync",
-            "pipe-resync",
+            "e0000000-0000-4000-8000-000000000003",
             None,
             None,
-            "ClickPipe pipe-resync resync request accepted (returned state: -)\n",
+            "ClickPipe e0000000-0000-4000-8000-000000000003 resync request accepted (returned state: -)\n",
         ),
     ] {
         let mock = MockServer::start().await;
@@ -940,7 +953,7 @@ async fn clickpipe_lifecycle_human_output_acknowledges_the_immediate_state() {
         }
         Mock::given(method("PATCH"))
             .and(path(format!(
-                "/v1/organizations/org/services/svc-id/clickpipes/{clickpipe_id}/state"
+                "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/{clickpipe_id}/state"
             )))
             .and(body_json(serde_json::json!({"command": command})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -957,10 +970,12 @@ async fn clickpipe_lifecycle_human_output_acknowledges_the_immediate_state() {
             &[
                 "clickpipe",
                 command,
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
                 clickpipe_id,
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
 
@@ -980,7 +995,7 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
     });
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-start/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000001/state",
         ))
         .and(body_json(serde_json::json!({"command": "start"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -997,10 +1012,12 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
         &[
             "clickpipe",
             "start",
-            "svc-id",
-            "pipe-start",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000001",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1011,7 +1028,7 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
     let next = next.expect("an accepted state change names its poll");
     assert_eq!(
         next["command"],
-        "clickhousectl cloud clickpipe get svc-id pipe-start --org-id org --json"
+        "clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000001 --org c0000000-0000-4000-8000-00000000000c --json"
     );
     assert_eq!(next["field"], "state");
     assert_eq!(next["until"], serde_json::json!(["Running", "Completed"]));
@@ -1027,7 +1044,7 @@ async fn clickpipe_start_on_a_pausing_pipe_fails_with_the_poll_command() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-cdc/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000004/state",
         ))
         .and(body_json(serde_json::json!({"command": "start"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1044,10 +1061,12 @@ async fn clickpipe_start_on_a_pausing_pipe_fails_with_the_poll_command() {
         &[
             "clickpipe",
             "start",
-            "svc-id",
-            "pipe-cdc",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000004",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1057,14 +1076,14 @@ async fn clickpipe_start_on_a_pausing_pipe_fails_with_the_poll_command() {
     assert_eq!(error["error"]["code"], "clickpipe_still_pausing");
     assert_eq!(
         error["error"]["command"],
-        "clickhousectl cloud clickpipe get svc-id pipe-cdc --org-id org"
+        "clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000004 --org c0000000-0000-4000-8000-00000000000c"
     );
 }
 
 async fn mount_clickpipe_state_returning_paused(mock: &MockServer, command: &str) {
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-cdc/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000004/state",
         ))
         .and(body_json(serde_json::json!({"command": command})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1088,10 +1107,12 @@ async fn clickpipe_start_answered_with_paused_fails_with_the_start_to_rerun() {
         &[
             "clickpipe",
             "start",
-            "svc-id",
-            "pipe-cdc",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000004",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1101,7 +1122,7 @@ async fn clickpipe_start_answered_with_paused_fails_with_the_start_to_rerun() {
     assert_eq!(error["error"]["code"], "clickpipe_start_not_applied");
     assert_eq!(
         error["error"]["command"],
-        "clickhousectl cloud clickpipe start svc-id pipe-cdc --org-id org"
+        "clickhousectl cloud clickpipe start --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000004 --org c0000000-0000-4000-8000-00000000000c"
     );
 }
 
@@ -1110,7 +1131,7 @@ async fn clickpipe_start_answered_with_completed_fails_with_nothing_to_retry() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-s3/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000005/state",
         ))
         .and(body_json(serde_json::json!({"command": "start"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1124,7 +1145,16 @@ async fn clickpipe_start_answered_with_completed_fails_with_nothing_to_retry() {
 
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["clickpipe", "start", "svc-id", "pipe-s3", "--org-id", "org"],
+        &[
+            "clickpipe",
+            "start",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000005",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ],
     );
 
     assert_eq!(output.status.code(), Some(1));
@@ -1144,10 +1174,12 @@ async fn clickpipe_resync_answered_with_paused_still_succeeds() {
         &[
             "clickpipe",
             "resync",
-            "svc-id",
-            "pipe-cdc",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000004",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1162,9 +1194,8 @@ async fn clickpipe_resync_answered_with_paused_still_succeeds() {
 // The API rejects `kafka_read_committed` on non-Kafka pipes, so `settings update` GETs the
 // pipe first and only reads back / re-sends Kafka-only settings when the source is Kafka.
 
-const CLICKPIPE_PATH: &str = "/v1/organizations/org/services/svc-id/clickpipes/pipe-id";
-const CLICKPIPE_SETTINGS_PATH: &str =
-    "/v1/organizations/org/services/svc-id/clickpipes/pipe-id/settings";
+const CLICKPIPE_PATH: &str = "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000006";
+const CLICKPIPE_SETTINGS_PATH: &str = "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000006/settings";
 
 async fn mount_clickpipe_get(mock: &MockServer, source: Value) {
     let stub_pipe = serde_json::json!({
@@ -1232,7 +1263,16 @@ async fn clickpipe_get_renders_schema_registries_and_keeps_json_verbatim() {
         });
         let mock = MockServer::start().await;
         mount_clickpipe_get(&mock, source.clone()).await;
-        let args = ["clickpipe", "get", "svc-id", "pipe-id", "--org-id", "org"];
+        let args = [
+            "clickpipe",
+            "get",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ];
 
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_success(&output);
@@ -1306,12 +1346,14 @@ async fn clickpipe_settings_update_omits_kafka_only_settings_for_non_kafka_pipes
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
                 "--object-storage-max-file-count",
                 "200",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
         assert_success(&output);
@@ -1373,12 +1415,14 @@ async fn clickpipe_settings_update_preserves_kafka_read_committed() {
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
                 "--streaming-max-insert-wait-ms",
                 "1000",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
         assert_success(&output);
@@ -1414,10 +1458,12 @@ async fn clickpipe_settings_update_can_explicitly_set_kafka_read_committed() {
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--kafka-read-committed",
                 &requested.to_string(),
             ],
@@ -1450,10 +1496,12 @@ async fn clickpipe_settings_update_refuses_kafka_setting_for_other_or_unknown_so
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--kafka-read-committed",
                 "false",
             ],
@@ -1491,10 +1539,12 @@ async fn clickpipe_settings_update_never_guesses_an_absent_kafka_setting() {
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--streaming-max-insert-wait-ms",
                 "1000",
             ],
@@ -1531,10 +1581,12 @@ async fn clickpipe_settings_update_stops_when_the_preservation_read_fails() {
             "clickpipe",
             "settings",
             "update",
-            "svc-id",
-            "pipe-id",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
             "--streaming-max-insert-wait-ms",
             "1000",
         ],
@@ -1583,10 +1635,12 @@ async fn clickpipe_settings_get_refuses_database_pipes_before_calling_the_endpoi
             "clickpipe",
             "settings",
             "get",
-            "svc-id",
-            "pipe-id",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1595,9 +1649,9 @@ async fn clickpipe_settings_get_refuses_database_pipes_before_calling_the_endpoi
     assert_eq!(error["code"], "other");
     let message = error["message"].as_str().unwrap();
     for identifier in [
-        "pipe-id",
+        "e0000000-0000-4000-8000-000000000006",
         "Postgres",
-        "`clickhousectl cloud clickpipe get svc-id pipe-id`",
+        "`clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000006`",
     ] {
         assert!(message.contains(identifier), "{identifier}: {message}");
     }
@@ -1625,18 +1679,20 @@ async fn clickpipe_settings_update_refuses_database_pipes_before_calling_the_end
             "clickpipe",
             "settings",
             "update",
-            "svc-id",
-            "pipe-id",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
             "--streaming-max-insert-wait-ms",
             "1000",
-            "--org-id",
-            "org",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("pipe-id"),
+        String::from_utf8_lossy(&output.stderr).contains("e0000000-0000-4000-8000-000000000006"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1665,10 +1721,12 @@ async fn clickpipe_settings_get_reads_settings_for_pipes_that_have_them() {
                 "clickpipe",
                 "settings",
                 "get",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
         assert_success(&output);
@@ -1703,7 +1761,7 @@ async fn start_mock_schema_discovery_api() -> MockServer {
     });
     Mock::given(method("POST"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/schemaDiscovery",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/schemaDiscovery",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(stub_response))
         .expect(1)
@@ -1720,10 +1778,11 @@ async fn schema_discover_kinesis_posts_source_body() {
         &[
             "clickpipe",
             "schema-discover",
-            "--org-id",
-            "org",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
             "kinesis",
-            "svc-id",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
             "--stream-name",
             "mystream",
             "--region",
@@ -1752,10 +1811,11 @@ async fn schema_discover_kafka_posts_the_source_without_create_only_fields() {
         &[
             "clickpipe",
             "schema-discover",
-            "--org-id",
-            "org",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
             "kafka",
-            "svc-id",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
             "--brokers",
             "broker:9092",
             "--topics",
@@ -1807,7 +1867,8 @@ fn pubsub_create_args(service_account_file: &str) -> Vec<String> {
         "clickpipe",
         "create",
         "pubsub",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "pubsub-pipe",
         "--topic",
@@ -1826,8 +1887,8 @@ fn pubsub_create_args(service_account_file: &str) -> Vec<String> {
         "events",
         "--column",
         "event_id:Int64",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .iter()
     .map(|arg| arg.to_string())
@@ -1955,7 +2016,7 @@ async fn pubsub_service_account_key_never_reaches_output_on_an_api_error() {
 async fn mount_clickpipe_context(mock: &MockServer, result: Value) {
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/context",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/context",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": result,
@@ -1983,7 +2044,15 @@ async fn clickpipe_context_get_renders_json_and_human_output() {
     .await;
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["clickpipe", "context", "get", "svc-id", "--org-id", "org"],
+        &[
+            "clickpipe",
+            "context",
+            "get",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ],
     );
     assert_success(&output);
     let output_json: Value = serde_json::from_slice(&output.stdout).expect("JSON output");
@@ -2006,7 +2075,15 @@ async fn clickpipe_context_get_renders_json_and_human_output() {
     .await;
     let output = invoke_cli_human(
         &human,
-        &["clickpipe", "context", "get", "svc-id", "--org-id", "org"],
+        &[
+            "clickpipe",
+            "context",
+            "get",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ],
     );
     assert_success(&output);
     assert_eq!(
@@ -2049,7 +2126,7 @@ async fn clickpipe_scale_sends_exactly_the_requested_targets() {
         let mock = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path(
-                "/v1/organizations/org-1/services/svc-1/clickpipes/pipe-1/scaling",
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes/e0000000-0000-4000-8000-000000000007/scaling",
             ))
             .and(body_json(&body))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -2060,7 +2137,16 @@ async fn clickpipe_scale_sends_exactly_the_requested_targets() {
             .expect(1)
             .mount(&mock)
             .await;
-        let mut args = vec!["clickpipe", "scale", "svc-1", "pipe-1", "--org-id", "org-1"];
+        let mut args = vec![
+            "clickpipe",
+            "scale",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000007",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ];
         args.extend(flags);
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_success(&output);
@@ -2099,9 +2185,10 @@ async fn clickpipe_cdc_scaling_get_supports_oauth_and_preserves_sparse_json() {
             "clickpipe",
             "cdc-scaling",
             "get",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .expect("failed to run CDC scaling get with OAuth");
@@ -2131,13 +2218,14 @@ async fn clickpipe_cdc_scaling_update_patches_the_built_body() {
             "clickpipe",
             "cdc-scaling",
             "update",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--cpu-millicores",
             "1000",
             "--memory-gb",
             "4",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2147,14 +2235,13 @@ async fn clickpipe_cdc_scaling_update_patches_the_built_body() {
     let next = next.expect("a scaling change names its poll");
     assert_eq!(
         next["command"],
-        "clickhousectl cloud clickpipe cdc-scaling get svc-1 --org-id org-1 --json"
+        "clickhousectl cloud clickpipe cdc-scaling get --clickhouse b0000000-0000-4000-8000-00000000000b --org a0000000-0000-4000-8000-000000000001 --json"
     );
     assert_eq!(next["field"], "replicaCpuMillicores");
     assert_eq!(next["until"], serde_json::json!([1000]));
 }
 
-const RPE_COLLECTION_PATH: &str =
-    "/v1/organizations/org-1/services/svc-1/clickpipesReversePrivateEndpoints";
+const RPE_COLLECTION_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipesReversePrivateEndpoints";
 const RPE_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
 fn reverse_private_endpoint_path() -> String {
@@ -2200,9 +2287,10 @@ async fn reverse_private_endpoint_list_returns_the_resource_array() {
             "clickpipe",
             "reverse-private-endpoint",
             "list",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2234,9 +2322,10 @@ async fn reverse_private_endpoint_list_table_renders_absent_fields() {
             "clickpipe",
             "reverse-private-endpoint",
             "list",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2267,10 +2356,12 @@ async fn reverse_private_endpoint_get_reads_the_single_endpoint() {
             "clickpipe",
             "reverse-private-endpoint",
             "get",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--endpoint-id",
             RPE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2303,15 +2394,16 @@ async fn reverse_private_endpoint_create_posts_the_built_body() {
             "clickpipe",
             "reverse-private-endpoint",
             "create",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--description",
             "warehouse",
             "--type",
             "VPC_ENDPOINT_SERVICE",
             "--vpc-endpoint-service-name",
             "com.amazonaws.vpce.us-east-1.vpce-svc-1",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2325,8 +2417,8 @@ async fn reverse_private_endpoint_create_posts_the_built_body() {
     assert_eq!(
         next["command"],
         format!(
-            "clickhousectl cloud clickpipe reverse-private-endpoint get svc-1 {RPE_ID} --org-id \
-             org-1 --json"
+            "clickhousectl cloud clickpipe reverse-private-endpoint get --clickhouse b0000000-0000-4000-8000-00000000000b --endpoint-id {RPE_ID} --org \
+             a0000000-0000-4000-8000-000000000001 --json"
         )
     );
     assert_eq!(next["until"], serde_json::json!(["Ready"]));
@@ -2360,15 +2452,16 @@ async fn reverse_private_endpoint_create_prints_the_status_to_wait_for() {
             "clickpipe",
             "reverse-private-endpoint",
             "create",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--description",
             "warehouse",
             "--type",
             "VPC_ENDPOINT_SERVICE",
             "--vpc-endpoint-service-name",
             "com.amazonaws.vpce.us-east-1.vpce-svc-1",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2400,14 +2493,16 @@ async fn reverse_private_endpoint_update_patches_the_full_mapping_list() {
             "clickpipe",
             "reverse-private-endpoint",
             "update",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--endpoint-id",
             RPE_ID,
             "--custom-private-dns-mapping",
             "db.example.com",
             "--custom-private-dns-mapping",
             "*.example.com=rcfg-2",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2443,10 +2538,12 @@ async fn reverse_private_endpoint_delete_confirms_the_removal() {
         "clickpipe",
         "reverse-private-endpoint",
         "delete",
-        "svc-1",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--endpoint-id",
         RPE_ID,
-        "--org-id",
-        "org-1",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
     ];
 
     let human = invoke_cli_human(&mock, &args);
@@ -2470,7 +2567,7 @@ async fn reverse_private_endpoint_delete_confirms_the_removal() {
     );
 }
 
-const CLICKPIPE_UPDATE_PATH: &str = "/v1/organizations/org-1/services/svc-1/clickpipes/pipe-1";
+const CLICKPIPE_UPDATE_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes/e0000000-0000-4000-8000-000000000007";
 
 async fn mount_clickpipe_update(mock: &MockServer, patch: Value) {
     Mock::given(method("PATCH"))
@@ -2499,12 +2596,14 @@ async fn clickpipe_update_reads_stdin_and_preserves_explicit_empty_values() {
         &[
             "clickpipe",
             "update",
-            "svc-1",
-            "pipe-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000007",
             "--file",
             "-",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         &patch.to_string(),
     );
@@ -2552,7 +2651,9 @@ async fn clickpipe_list_renders_source_destination_table_and_preserves_json() {
     ]);
     let result = serde_json::json!(pipes);
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services/svc-1/clickpipes"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes",
+        ))
         .and(header(
             "authorization",
             "Basic ZmFrZS1rZXktZm9yLXRlc3RzOmZha2Utc2VjcmV0LWZvci10ZXN0cw==",
@@ -2563,7 +2664,14 @@ async fn clickpipe_list_renders_source_destination_table_and_preserves_json() {
         .expect(2)
         .mount(&mock)
         .await;
-    let args = ["clickpipe", "list", "svc-1", "--org-id", "org-1"];
+    let args = [
+        "clickpipe",
+        "list",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
     assert_success(&human);
     let stdout = String::from_utf8(human.stdout).unwrap();
@@ -2605,7 +2713,7 @@ async fn clickpipe_list_renders_source_destination_table_and_preserves_json() {
 
 #[tokio::test]
 async fn clickpipe_list_and_name_lookup_read_every_page() {
-    const CLICKPIPES_PATH: &str = "/v1/organizations/org-1/services/svc-1/clickpipes";
+    const CLICKPIPES_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes";
     const SECOND_ID: &str = "00000000-0000-0000-0000-0000000000c2";
     let mock = MockServer::start().await;
     let first = serde_json::json!({"id": "00000000-0000-0000-0000-0000000000c1", "name": "first"});
@@ -2635,7 +2743,14 @@ async fn clickpipe_list_and_name_lookup_read_every_page() {
         .mount(&mock)
         .await;
 
-    let args = ["clickpipe", "list", "svc-1", "--org-id", "org-1"];
+    let args = [
+        "clickpipe",
+        "list",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     let json = invoke_cli_with_cloud_credentials(&mock, &args);
     assert_success(&json);
     assert_eq!(
@@ -2654,11 +2769,12 @@ async fn clickpipe_list_and_name_lookup_read_every_page() {
         &[
             "clickpipe",
             "get",
-            "svc-1",
-            "--name",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--clickpipe",
             "target",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&lookup);
@@ -2683,10 +2799,12 @@ async fn invoke_clickpipe_delete(result: Value, json: bool) -> std::process::Out
     let args = [
         "clickpipe",
         "delete",
-        "svc-id",
-        "pipe-id",
-        "--org-id",
-        "org",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
+        "--clickpipe",
+        "e0000000-0000-4000-8000-000000000006",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ];
     let output = if json {
         invoke_cli_with_cloud_credentials(&mock, &args)
@@ -2709,16 +2827,20 @@ async fn clickpipe_delete_prints_the_returned_name_or_the_requested_id() {
             false,
             "ClickPipe events-pipe deleted\n",
         ),
-        (serde_json::json!({}), false, "ClickPipe pipe-id deleted\n"),
+        (
+            serde_json::json!({}),
+            false,
+            "ClickPipe e0000000-0000-4000-8000-000000000006 deleted\n",
+        ),
         (
             serde_json::json!({"name": ""}),
             false,
-            "ClickPipe pipe-id deleted\n",
+            "ClickPipe e0000000-0000-4000-8000-000000000006 deleted\n",
         ),
         (
             serde_json::json!({"name": "events-pipe"}),
             true,
-            "{\"deleted\":\"pipe-id\"}\n",
+            "{\"deleted\":\"e0000000-0000-4000-8000-000000000006\"}\n",
         ),
     ] {
         let output = invoke_clickpipe_delete(result.clone(), json).await;
@@ -2792,9 +2914,10 @@ async fn kinesis_protobuf_schema_can_be_read_from_stdin() {
         "clickpipe",
         "create",
         "kinesis",
-        "svc-id",
-        "--org-id",
-        "org",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--stream-name",
         "events",
         "--region",
@@ -2816,5 +2939,74 @@ async fn kinesis_protobuf_schema_can_be_read_from_stdin() {
     assert_eq!(
         body["source"]["kinesis"]["protobufSchema"],
         "c3ludGF4ID0gInByb3RvMyI7IG1lc3NhZ2UgRXZlbnQge30="
+    );
+}
+
+/// `--clickhouse` falls back to the `cloud use` pin and an explicit flag wins;
+/// a `--clickpipe` ID is used as is, so no ClickPipe list is read.
+#[tokio::test]
+async fn clickpipe_commands_use_the_service_pin_unless_clickhouse_is_passed() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const PINNED: &str = "b0000000-0000-4000-8000-00000000000b";
+    const FLAGGED: &str = "b0000000-0000-4000-8000-0000000000bb";
+    const PIPE: &str = "e0000000-0000-4000-8000-000000000001";
+    let mock = MockServer::start().await;
+    for service in [PINNED, FLAGGED] {
+        let pipes = format!("/v1/organizations/{ORG}/services/{service}/clickpipes");
+        Mock::given(method("GET"))
+            .and(path(format!("{pipes}/{PIPE}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"result": {"id": PIPE, "name": service}})),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(pipes))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&mock)
+            .await;
+    }
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".clickhouse")).unwrap();
+    std::fs::write(
+        project.path().join(".clickhouse/context.json"),
+        serde_json::json!({
+            "version": 1,
+            "api_url": format!("{}/v1", mock.uri()),
+            "org": {"id": ORG},
+            "clickhouse": {"id": PINNED},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        cloud_runtime_error_command(project.path(), &mock.uri(), "explicit")
+            .args(["clickpipe", "get", "--clickpipe", PIPE])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let pinned = run(&[]);
+    assert_success(&pinned);
+    let shown: Value = serde_json::from_slice(&pinned.stdout).unwrap();
+    assert_eq!(shown["name"], PINNED);
+    assert!(
+        String::from_utf8_lossy(&pinned.stderr).contains(PINNED),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+
+    let flagged = run(&["--clickhouse", FLAGGED]);
+    assert_success(&flagged);
+    let shown: Value = serde_json::from_slice(&flagged.stdout).unwrap();
+    assert_eq!(shown["name"], FLAGGED);
+    assert!(
+        !String::from_utf8_lossy(&flagged.stderr).contains(PINNED),
+        "{}",
+        String::from_utf8_lossy(&flagged.stderr)
     );
 }

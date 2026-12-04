@@ -1,11 +1,13 @@
 use super::cli::{
-    ByocAccessArgs, ByocAccessMode, ByocAccessModel, ByocInfrastructureArgs, ByocUpdateArgs,
+    ByocAccessArgs, ByocAccessMode, ByocAccessModel, ByocInfrastructureArgs, ByocTarget,
+    ByocUpdateArgs,
 };
-use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
 use crate::cloud::config::{
     config_source_label, deserialize_strict_config, read_flag_config_value,
 };
 use crate::cloud::output::{or_absent, print_human};
+use crate::cloud::selectors::{IdPattern, ResourceFlag};
 use crate::cloud::shared::{format_rfc3339, resolve_org_id};
 use clickhouse_cloud_api::models::{
     ByocAvailabilityZoneSuffix, ByocCustomerAuthorizedAccessPatchRequest,
@@ -246,6 +248,32 @@ pub(super) fn build_byoc_access_update_request(
     })
 }
 
+/// `--byoc <ID_OR_NAME>`: BYOC infrastructure IDs are UUIDs; names are display names.
+const BYOC: ResourceFlag = ResourceFlag::new("byoc", ResourceKind::Byoc, IdPattern::UUID);
+
+impl ByocTarget {
+    /// The BYOC infrastructure ID: the value itself, else the one display-name match in
+    /// `org get`'s `byocConfig` (BYOC infrastructure has no list endpoint).
+    pub(super) async fn resolve(&self, client: &CloudClient) -> CloudResult<String> {
+        if BYOC.is_id(&self.byoc) {
+            return Ok(self.byoc.clone());
+        }
+        let org_id = resolve_org_id(client).await?;
+        BYOC.resolve(Scope::Organization(&org_id), &self.byoc, || async {
+            let rows = client
+                .get_organization(&org_id)
+                .await?
+                .byoc_config
+                .ok_or_else(|| CloudError::new("organization response is missing byocConfig"))?;
+            Ok(rows
+                .into_iter()
+                .map(|row| (row.display_name, row.id))
+                .collect())
+        })
+        .await
+    }
+}
+
 pub(super) async fn byoc_access_get(
     client: &CloudClient,
     byoc_id: &str,
@@ -445,7 +473,7 @@ fn render_enrollment_token(
     let token = enrollment.token.as_deref().ok_or_else(|| {
         CloudError::new(format!(
             "the API response omitted the enrollment token for BYOC infrastructure {byoc_id}, \
-             so it cannot be shown; create another with `cloud org byoc enrollment-token {byoc_id}`"
+             so it cannot be shown; create another with `cloud org byoc enrollment-token --byoc {byoc_id}`"
         ))
     })?;
     let mut out = String::from("Enrollment token created!\n");

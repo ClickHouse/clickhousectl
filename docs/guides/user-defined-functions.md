@@ -27,27 +27,29 @@ clickhousectl local udf remove my_udf
 `cloud udf deploy` packages the same `clickhouse/udfs/<name>/` directory, creates the UDF or adds a new version, waits for the build, attaches that version, and waits until the attachment finishes:
 
 ```bash
-clickhousectl cloud udf deploy my_udf --service <service-id>
-clickhousectl cloud clickhouse query <service-id> -q "SELECT my_udf('hello')"
+clickhousectl cloud udf deploy --udf my_udf --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> -q "SELECT my_udf('hello')"
 ```
+
+- **Selecting:** `--udf` names the function (`create` takes `--name` for the new one). `--clickhouse` takes a service ID or exact name and, when omitted, falls back to the service pinned with `cloud use`.
 
 - **Packaging:** Deterministic ZIP excluding `udf.json`, hidden files, and `__pycache__`; symlinks are rejected. Runtime `python3.11` requires `main.py` at the root. Runtime `native` uploads only the `amd64/` and `arm64/` directories (each must contain a Linux `main` binary).
 - **Timeouts and service state:** Uploads time out after 5 minutes. `--timeout` bounds each build/attach wait (default `1800`s, range `1` to `86400`); attachments finish at `deployed` or `standby`. Service state is checked before uploading: stopped services fail immediately, and idle services are woken (up to 10-minute wait) unless `--no-wake` is passed (`service_idle`, `service_stopped`, `service_not_running`).
-- **Recovery and defaults:** Omitted fields use create defaults rather than inheriting the previous version. `sandboxVersion` is warned and stripped in Cloud. If the build wait times out or attach fails after build, resume with `cloud udf attach <name> <service-id> --version <n> --wake`. JSON output contains `action` (`created` or `version_created`), `udf`, and `attachment`.
+- **Recovery and defaults:** Omitted fields use create defaults rather than inheriting the previous version. `sandboxVersion` is warned and stripped in Cloud. If the build wait times out or attach fails after build, resume with `cloud udf attach --udf <NAME> --clickhouse <ID_OR_NAME> --version <n> --wake`. JSON output contains `action` (`created` or `version_created`), `udf`, and `attachment`.
 
 ## List, detach, and remove
 
 ```bash
 clickhousectl cloud udf list --limit 25
-clickhousectl cloud udf version list my_udf
-clickhousectl cloud udf attachment list my_udf
-clickhousectl cloud udf detach my_udf <service-id>
-clickhousectl cloud udf version delete my_udf 1
-clickhousectl cloud udf delete my_udf
+clickhousectl cloud udf version list --udf my_udf
+clickhousectl cloud udf attachment list --udf my_udf
+clickhousectl cloud udf detach --udf my_udf --clickhouse <ID_OR_NAME>
+clickhousectl cloud udf version delete --udf my_udf --version 1
+clickhousectl cloud udf delete --udf my_udf
 ```
 
 - **Pagination:** All three list commands accept `--limit` (`1` to `100`) and `--cursor`. JSON emits flat `{"result": [...], "limit": 25, "totalCount": 0, "nextCursor": "..."}` with absent/null metadata omitted; keep passing `nextCursor` until it is absent.
-- **Deletion rules:** Detach a version from every service before deleting it individually; the latest version and building versions cannot be deleted individually. **`cloud udf delete <name>` deletes every version and detaches from all services** (wait for building versions to finish first).
+- **Deletion rules:** Detach a version from every service before deleting it individually; the latest version and building versions cannot be deleted individually. **`cloud udf delete --udf <NAME>` deletes every version and detaches from all services** (wait for building versions to finish first).
 
 ## Manual steps and prebuilt ZIPs
 
@@ -67,17 +69,17 @@ clickhousectl cloud udf delete my_udf
 
 ```bash
 # From a directory (clickhouse/udfs/my_udf/)
-clickhousectl cloud udf create my_udf
-clickhousectl cloud udf version create my_udf
+clickhousectl cloud udf create --name my_udf
+clickhousectl cloud udf version create --udf my_udf
 
 # Or from explicit definition + ZIP archive
 clickhousectl cloud udf create --file udf.json --artifact source.zip
-clickhousectl cloud udf version create my_udf --file udf.json --artifact source-v2.zip
+clickhousectl cloud udf version create --udf my_udf --file udf.json --artifact source-v2.zip
 
 # Poll until ready, then attach and poll attachment
-clickhousectl cloud udf get my_udf
-clickhousectl cloud udf attach my_udf <service-id> --version 2 --wake
-clickhousectl cloud udf attachment get my_udf <service-id>
+clickhousectl cloud udf get --udf my_udf
+clickhousectl cloud udf attach --udf my_udf --clickhouse <ID_OR_NAME> --version 2 --wake
+clickhousectl cloud udf attachment get --udf my_udf --clickhouse <ID_OR_NAME>
 ```
 
 Required fields are `type`, `runtime` (`python3.11` or `native`), `arguments`, and `returnType` (plus `functionName` on `create`; `version create` accepts and strips a matching `functionName`). Read/write timeouts are milliseconds; `maxCommandExecutionTime` is seconds. Do not resubmit raw `get --json` output as a request. If a failure happens after submission, inspect `udf get` / `version list` before retrying so you do not create a duplicate version.

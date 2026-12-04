@@ -34,7 +34,7 @@ async fn postgres_metrics_sends_exact_query_supports_oauth_and_preserves_json() 
     });
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{postgres_id}/metrics"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{postgres_id}/metrics"
         )))
         .and(query_param("from_date", "2026-04-16T11:00:00.000Z"))
         .and(query_param("to_date", "2026-04-16T12:00:00.000Z"))
@@ -66,6 +66,7 @@ async fn postgres_metrics_sends_exact_query_supports_oauth_and_preserves_json() 
             "--json",
             "postgres",
             "metrics",
+            "--postgres",
             postgres_id,
             "--from-date",
             "2026-04-16T12:00:00+01:00",
@@ -73,8 +74,8 @@ async fn postgres_metrics_sends_exact_query_supports_oauth_and_preserves_json() 
             "2026-04-16T13:00:00+01:00",
             "--bucket-size-seconds",
             "60",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .unwrap();
@@ -115,13 +116,14 @@ async fn postgres_metrics_handler_rejects_a_reverse_range_before_any_request() {
         &[
             "postgres",
             "metrics",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--from-date",
             "2026-04-16T13:00:00Z",
             "--to-date",
             "2026-04-16T12:00:00Z",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_eq!(output.status.code(), Some(2));
@@ -132,7 +134,9 @@ async fn postgres_metrics_handler_rejects_a_reverse_range_before_any_request() {
 async fn postgres_metrics_omits_bucket_and_renders_every_sparse_series_and_point() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres/pg-1/metrics"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/metrics",
+        ))
         .and(query_param("from_date", "2026-04-16T12:00:00.000Z"))
         .and(query_param("to_date", "2026-04-16T13:00:00.000Z"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -170,13 +174,14 @@ async fn postgres_metrics_omits_bucket_and_renders_every_sparse_series_and_point
         &[
             "postgres",
             "metrics",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--from-date",
             "2026-04-16T12:00:00Z",
             "--to-date",
             "2026-04-16T13:00:00Z",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -226,7 +231,14 @@ fn invoke_postgres_logs(
     if json {
         command.arg("--json");
     }
-    command.args(["postgres", "logs", "pg-1"]).args(args);
+    command
+        .args([
+            "postgres",
+            "logs",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
+        ])
+        .args(args);
     command.output().expect("failed to spawn clickhousectl")
 }
 
@@ -242,7 +254,9 @@ async fn postgres_logs_routes_all_query_parameters_and_preserves_json_with_oauth
         { "severity": "WARNING" }
     ]);
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres/pg-1/logs"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/logs",
+        ))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": result,
@@ -277,8 +291,8 @@ async fn postgres_logs_routes_all_query_parameters_and_preserves_json_with_oauth
             "2000",
             "--offset",
             "0",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -322,7 +336,7 @@ async fn postgres_logs_routes_all_query_parameters_and_preserves_json_with_oauth
 async fn postgres_logs_minimal_query_and_sparse_human_output() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres/pg-1/logs"))
+        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/logs"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": [
                 {
@@ -349,8 +363,8 @@ async fn postgres_logs_minimal_query_and_sparse_human_output() {
             "2026-08-01T00:00:00Z",
             "--to-date",
             "2026-08-02T00:00:00Z",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--api-key",
             "logs-key",
             "--api-secret",
@@ -410,7 +424,7 @@ async fn postgres_slow_query_list_sends_exact_query_supports_oauth_and_preserves
     }]);
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org-1/postgres/pg-1/slowQueryPatterns",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/slowQueryPatterns",
         ))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -440,7 +454,8 @@ async fn postgres_slow_query_list_sends_exact_query_supports_oauth_and_preserves
             "postgres",
             "slow-queries",
             "list",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--from-date",
             "2026-04-16T12:00:00+01:00",
             "--to-date",
@@ -461,8 +476,8 @@ async fn postgres_slow_query_list_sends_exact_query_supports_oauth_and_preserves
             "500",
             "--offset",
             "0",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .unwrap();
@@ -507,7 +522,7 @@ async fn postgres_slow_query_list_omits_filters_and_renders_sparse_human_output(
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org-1/postgres/pg-1/slowQueryPatterns",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/slowQueryPatterns",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": [
@@ -535,13 +550,14 @@ async fn postgres_slow_query_list_omits_filters_and_renders_sparse_human_output(
             "postgres",
             "slow-queries",
             "list",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--from-date",
             "2026-04-16T12:00:00Z",
             "--to-date",
             "2026-04-16T13:00:00Z",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -591,7 +607,7 @@ async fn postgres_blocking_query_list_sends_exact_query_supports_oauth_and_prese
     }]);
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org-1/postgres/pg-1/blockingQueries",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/blockingQueries",
         ))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -621,7 +637,8 @@ async fn postgres_blocking_query_list_sends_exact_query_supports_oauth_and_prese
             "postgres",
             "blocking-queries",
             "list",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--from-date",
             "2026-04-16T12:00:00+01:00",
             "--to-date",
@@ -636,8 +653,8 @@ async fn postgres_blocking_query_list_sends_exact_query_supports_oauth_and_prese
             "2000",
             "--offset",
             "0",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .unwrap();
@@ -679,7 +696,9 @@ async fn postgres_blocking_query_list_sends_exact_query_supports_oauth_and_prese
 async fn postgres_blocking_query_list_resolves_name_omits_filters_and_renders_human_output() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({"result": [{"id": POSTGRES_ID, "name": "analytics"}]}),
         ))
@@ -688,7 +707,7 @@ async fn postgres_blocking_query_list_resolves_name_omits_filters_and_renders_hu
         .await;
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{POSTGRES_ID}/blockingQueries"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}/blockingQueries"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": [
@@ -713,14 +732,14 @@ async fn postgres_blocking_query_list_resolves_name_omits_filters_and_renders_hu
             "postgres",
             "blocking-queries",
             "list",
-            "--name",
+            "--postgres",
             "analytics",
             "--from-date",
             "2026-04-16T12:00:00Z",
             "--to-date",
             "2026-04-16T13:00:00Z",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -767,7 +786,7 @@ async fn postgres_slow_query_get_has_distinct_query_and_preserves_recent_executi
     });
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org-1/postgres/pg-1/slowQueryPatterns/query-1",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/slowQueryPatterns/query-1",
         ))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -797,7 +816,9 @@ async fn postgres_slow_query_get_has_distinct_query_and_preserves_recent_executi
             "postgres",
             "slow-queries",
             "get",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
+            "--query-id",
             "query-1",
             "--db-name",
             "app db",
@@ -809,8 +830,8 @@ async fn postgres_slow_query_get_has_distinct_query_and_preserves_recent_executi
             "reporting/api",
             "--timestamp",
             "2026-04-16T12:30:00+01:00",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .unwrap();
@@ -844,7 +865,9 @@ async fn postgres_slow_query_get_has_distinct_query_and_preserves_recent_executi
 async fn postgres_slow_query_get_resolves_name_omits_optional_query_and_renders_sparse_detail() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({"result": [{"id": POSTGRES_ID, "name": "analytics"}]}),
         ))
@@ -853,7 +876,7 @@ async fn postgres_slow_query_get_resolves_name_omits_optional_query_and_renders_
         .await;
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{POSTGRES_ID}/slowQueryPatterns/query-1"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}/slowQueryPatterns/query-1"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": {
@@ -871,8 +894,9 @@ async fn postgres_slow_query_get_resolves_name_omits_optional_query_and_renders_
             "postgres",
             "slow-queries",
             "get",
-            "--name",
+            "--postgres",
             "analytics",
+            "--query-id",
             "query-1",
             "--db-name",
             "app",
@@ -880,8 +904,8 @@ async fn postgres_slow_query_get_resolves_name_omits_optional_query_and_renders_
             "reader",
             "--db-operation",
             "SELECT",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -918,7 +942,9 @@ async fn postgres_prometheus_service_uses_oauth_and_returns_a_json_string() {
     let mock = MockServer::start().await;
     let metrics = "# HELP pg_up Whether Postgres is available.\n# TYPE pg_up gauge\npg_up 1\n";
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres/pg-1/prometheus"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/prometheus",
+        ))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(
             ResponseTemplate::new(200)
@@ -947,9 +973,10 @@ async fn postgres_prometheus_service_uses_oauth_and_returns_a_json_string() {
             "postgres",
             "prometheus",
             "service",
-            "pg-1",
-            "--org-id",
-            "org-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .unwrap();
@@ -967,9 +994,11 @@ async fn postgres_prometheus_service_uses_oauth_and_returns_a_json_string() {
 #[tokio::test]
 async fn postgres_prometheus_org_preserves_raw_text_and_agent_mode_is_json() {
     let mock = MockServer::start().await;
-    let metrics = "# TYPE pg_connections gauge\npg_connections{service=\"pg-1\"} 4\n";
+    let metrics = "# TYPE pg_connections gauge\npg_connections{service=\"b0000000-0000-4000-8000-00000000a001\"} 4\n";
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres/prometheus"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/prometheus",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/plain; charset=UTF-8")
@@ -979,7 +1008,13 @@ async fn postgres_prometheus_org_preserves_raw_text_and_agent_mode_is_json() {
         .mount(&mock)
         .await;
 
-    let args = ["postgres", "prometheus", "org", "--org-id", "org-1"];
+    let args = [
+        "postgres",
+        "prometheus",
+        "org",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
     assert_success(&human);
     assert_eq!(human.stdout, metrics.as_bytes());
@@ -1016,7 +1051,7 @@ async fn postgres_delete_json_emits_the_resource_object_not_the_envelope() {
     let postgres_id = "11111111-2222-3333-4444-555555555555";
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{postgres_id}"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{postgres_id}"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": {
@@ -1032,7 +1067,7 @@ async fn postgres_delete_json_emits_the_resource_object_not_the_envelope() {
         .await;
     Mock::given(method("DELETE"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{postgres_id}"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{postgres_id}"
         )))
         .respond_with(successful_delete_response("stub-postgres-delete"))
         .expect(1)
@@ -1041,7 +1076,14 @@ async fn postgres_delete_json_emits_the_resource_object_not_the_envelope() {
 
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["postgres", "delete", postgres_id, "--org-id", "org-1"],
+        &[
+            "postgres",
+            "delete",
+            "--postgres",
+            postgres_id,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
     );
 
     assert_success(&output);
@@ -1061,7 +1103,8 @@ async fn postgres_delete_json_emits_the_resource_object_not_the_envelope() {
 async fn postgres_update_preserves_tags_when_changing_other_fields() {
     let mock = MockServer::start().await;
     let postgres_id = "11111111-2222-3333-4444-555555555555";
-    let postgres_path = format!("/v1/organizations/org-1/postgres/{postgres_id}");
+    let postgres_path =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{postgres_id}");
     let tags = serde_json::json!([
         {"key": "env", "value": "prod"},
         {"key": "owner", "value": "me"},
@@ -1093,9 +1136,10 @@ async fn postgres_update_preserves_tags_when_changing_other_fields() {
         &[
             "postgres",
             "update",
+            "--postgres",
             postgres_id,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--new-name",
             "renamed-pg",
             "--size",
@@ -1128,7 +1172,9 @@ async fn postgres_update_without_tag_flags_refuses_incomplete_or_failed_reads() 
     ] {
         let mock = MockServer::start().await;
         let postgres_id = "11111111-2222-3333-4444-555555555555";
-        let postgres_path = format!("/v1/organizations/org-1/postgres/{postgres_id}");
+        let postgres_path = format!(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{postgres_id}"
+        );
         Mock::given(method("GET"))
             .and(path(&postgres_path))
             .respond_with(response)
@@ -1140,9 +1186,10 @@ async fn postgres_update_without_tag_flags_refuses_incomplete_or_failed_reads() 
             &[
                 "postgres",
                 "update",
+                "--postgres",
                 postgres_id,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
                 "--new-name",
                 "renamed",
             ],
@@ -1198,7 +1245,9 @@ async fn postgres_create_sends_access_rules_only_when_asked() {
     ] {
         let mock = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/v1/organizations/org-1/postgres"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
+            ))
             .and(body_json(expected.clone()))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": {
@@ -1212,8 +1261,8 @@ async fn postgres_create_sends_access_rules_only_when_asked() {
         let mut args = vec![
             "postgres",
             "create",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--name",
             "pg1",
             "--region",
@@ -1228,14 +1277,17 @@ async fn postgres_create_sends_access_rules_only_when_asked() {
         assert_eq!(output["ipAccessList"], postgres_access_rules_response());
         assert_eq!(
             output["next"]["command"],
-            format!("clickhousectl cloud postgres get {POSTGRES_ID} --org-id org-1 --json")
+            format!(
+                "clickhousectl cloud postgres get --postgres {POSTGRES_ID} --org a0000000-0000-4000-8000-000000000001 --json"
+            )
         );
     }
 }
 
 #[tokio::test]
 async fn postgres_update_sends_access_rule_patch() {
-    let postgres_path = format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}");
+    let postgres_path =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}");
     let tags = serde_json::json!([{"key": "env", "value": "prod"}]);
     for (flags, patch) in [(
         vec![
@@ -1280,7 +1332,14 @@ async fn postgres_update_sends_access_rule_patch() {
             .expect(1)
             .mount(&mock)
             .await;
-        let mut args = vec!["postgres", "update", POSTGRES_ID, "--org-id", "org-1"];
+        let mut args = vec![
+            "postgres",
+            "update",
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ];
         args.extend(flags);
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_success(&output);
@@ -1295,7 +1354,7 @@ async fn postgres_get_human_output_shows_access_rules_and_restore_point() {
     mount_postgres_service_response(
         &mock,
         "GET",
-        &format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}"),
+        &format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}"),
         serde_json::json!({
             "id": POSTGRES_ID,
             "earliestRestoreTime": "2026-10-01T12:00:00Z",
@@ -1305,7 +1364,14 @@ async fn postgres_get_human_output_shows_access_rules_and_restore_point() {
     .await;
     let output = invoke_cli_with_cloud_credentials_human(
         &mock,
-        &["postgres", "get", POSTGRES_ID, "--org-id", "org-1"],
+        &[
+            "postgres",
+            "get",
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
     );
     assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1337,13 +1403,14 @@ fn postgres_restore_args(extra: &[&'static str]) -> Vec<&'static str> {
     let mut args = vec![
         "postgres",
         "restore",
+        "--postgres",
         RESTORE_SOURCE_ID,
         "--name",
         "restored",
         "--restore-target",
         "2026-09-01T12:00:00Z",
-        "--org-id",
-        "org-1",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
     ];
     args.extend(extra);
     args
@@ -1352,7 +1419,7 @@ fn postgres_restore_args(extra: &[&'static str]) -> Vec<&'static str> {
 async fn mount_postgres_restore(mock: &MockServer, rules: Value) {
     Mock::given(method("POST"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{RESTORE_SOURCE_ID}/restoredService"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{RESTORE_SOURCE_ID}/restoredService"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": {
@@ -1370,7 +1437,7 @@ async fn mount_postgres_restore(mock: &MockServer, rules: Value) {
 async fn mount_postgres_source(mock: &MockServer, service: Value, expected: u64) {
     Mock::given(method("GET"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{RESTORE_SOURCE_ID}"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{RESTORE_SOURCE_ID}"
         )))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": service,
@@ -1384,7 +1451,7 @@ async fn mount_postgres_source(mock: &MockServer, service: Value, expected: u64)
 async fn mount_postgres_restored_patch(mock: &MockServer, patch: Value, applied: Value) {
     Mock::given(method("PATCH"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{POSTGRES_ID}"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}"
         )))
         .and(body_json(serde_json::json!({
             "tags": [{"key": "env", "value": "prod"}],
@@ -1431,10 +1498,15 @@ async fn postgres_restore_copies_the_source_access_rules() {
     assert_eq!(output["ipAccessList"], applied);
     assert_eq!(
         output["next"]["command"],
-        format!("clickhousectl cloud postgres get {POSTGRES_ID} --org-id org-1 --json")
+        format!(
+            "clickhousectl cloud postgres get --postgres {POSTGRES_ID} --org a0000000-0000-4000-8000-000000000001 --json"
+        )
     );
-    let source = format!("/v1/organizations/org-1/postgres/{RESTORE_SOURCE_ID}");
-    let restored = format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}");
+    let source = format!(
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{RESTORE_SOURCE_ID}"
+    );
+    let restored =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}");
     assert_eq!(
         received_request_shape(&mock).await,
         vec![
@@ -1518,7 +1590,7 @@ async fn postgres_restore_rule_failure_names_the_restored_service() {
     mount_postgres_restore(&mock, postgres_restore_default_rules()).await;
     Mock::given(method("PATCH"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{POSTGRES_ID}"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}"
         )))
         .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
             "status": 500,
@@ -1543,14 +1615,14 @@ async fn postgres_restore_reads_rules_omitted_from_a_sparse_response() {
     mount_postgres_service_response(
         &mock,
         "POST",
-        &format!("/v1/organizations/org-1/postgres/{RESTORE_SOURCE_ID}/restoredService"),
+        &format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{RESTORE_SOURCE_ID}/restoredService"),
         serde_json::json!({"id": POSTGRES_ID}),
     )
     .await;
     mount_postgres_service_response(
         &mock,
         "GET",
-        &format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}"),
+        &format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}"),
         serde_json::json!({
             "id": POSTGRES_ID,
             "tags": [{"key": "env", "value": "prod"}],
@@ -1615,7 +1687,9 @@ fn postgres_list_response() -> ResponseTemplate {
 async fn postgres_list_applies_supported_filters_client_side() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
+        ))
         .respond_with(postgres_list_response())
         .mount(&mock)
         .await;
@@ -1623,7 +1697,14 @@ async fn postgres_list_applies_supported_filters_client_side() {
     let names = |filter: &str| -> Vec<String> {
         let output = invoke_cli_with_cloud_credentials(
             &mock,
-            &["postgres", "list", "--org-id", "org-1", "--filter", filter],
+            &[
+                "postgres",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+                "--filter",
+                filter,
+            ],
         );
         assert_success(&output);
         let stdout: Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())
@@ -1647,14 +1728,23 @@ async fn postgres_list_applies_supported_filters_client_side() {
 async fn postgres_list_shows_provider_and_standbys_in_human_output_and_preserves_json() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
+        ))
         .respond_with(postgres_list_response())
         .expect(2)
         .mount(&mock)
         .await;
 
-    let human =
-        invoke_cli_with_cloud_credentials_human(&mock, &["postgres", "list", "--org-id", "org-1"]);
+    let human = invoke_cli_with_cloud_credentials_human(
+        &mock,
+        &[
+            "postgres",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
     assert_success(&human);
     let human = String::from_utf8(human.stdout).expect("human output should be UTF-8");
     let row_cells = |name: &str| -> Vec<&str> {
@@ -1691,7 +1781,15 @@ async fn postgres_list_shows_provider_and_standbys_in_human_output_and_preserves
     assert_eq!(row_cells("replica-pg")[10], "no");
     assert_eq!(row_cells("unknown-pg")[10], "-");
 
-    let json = invoke_cli_with_cloud_credentials(&mock, &["postgres", "list", "--org-id", "org-1"]);
+    let json = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "postgres",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
     assert_success(&json);
     assert_eq!(
         serde_json::from_slice::<Value>(&json.stdout).expect("JSON output should be valid"),
@@ -1748,14 +1846,21 @@ async fn issue_836_postgres_get_human_guidance_handles_sparse_endpoint_fields() 
     mount_postgres_service_response(
         &mock,
         "GET",
-        &format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}"),
+        &format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}"),
         serde_json::json!({"id": POSTGRES_ID}),
     )
     .await;
 
     let output = invoke_cli_with_cloud_credentials_human(
         &mock,
-        &["postgres", "get", POSTGRES_ID, "--org-id", "org-1"],
+        &[
+            "postgres",
+            "get",
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
     );
     assert_success(&output);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1777,14 +1882,21 @@ async fn issue_836_postgres_get_json_keeps_the_api_shape_without_connection_defa
     mount_postgres_service_response(
         &mock,
         "GET",
-        &format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}"),
+        &format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}"),
         service.clone(),
     )
     .await;
 
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["postgres", "get", POSTGRES_ID, "--org-id", "org-1"],
+        &[
+            "postgres",
+            "get",
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
     );
     assert_success(&output);
     let stdout: Value = serde_json::from_slice(&output.stdout).expect("valid JSON response");
@@ -1800,7 +1912,8 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
                 "postgres",
                 "read-replica",
                 "create",
-                "source-id",
+                "--postgres",
+                "b0000000-0000-4000-8000-00000000a002",
                 "--name",
                 "replica",
             ],
@@ -1810,7 +1923,8 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
             vec![
                 "postgres",
                 "restore",
-                "source-id",
+                "--postgres",
+                "b0000000-0000-4000-8000-00000000a002",
                 "--name",
                 "restored",
                 "--restore-target",
@@ -1823,12 +1937,12 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
         mount_postgres_service_response(
             &mock,
             "POST",
-            &format!("/v1/organizations/org-1/postgres/source-id/{endpoint}"),
+            &format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a002/{endpoint}"),
             serde_json::json!({"id": POSTGRES_ID}),
         )
         .await;
         mount_sparse_restored_get(&mock, endpoint).await;
-        args.extend(["--org-id", "org-1"]);
+        args.extend(["--org", "a0000000-0000-4000-8000-000000000001"]);
 
         let output = invoke_cli_with_cloud_credentials_human(&mock, &args);
         assert_success(&output);
@@ -1836,7 +1950,7 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
         assert!(stdout.contains("host=<host-from-get>"), "{stdout}");
         assert!(stdout.contains("user=<username-from-get>"), "{stdout}");
         assert!(
-            stdout.contains(&format!("postgres get {POSTGRES_ID}")),
+            stdout.contains(&format!("postgres get --postgres {POSTGRES_ID}")),
             "{stdout}"
         );
         assert!(!stdout.contains("reset-password"), "{stdout}");
@@ -1847,7 +1961,7 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
             mount_postgres_service_response(
                 &json_mock,
                 "POST",
-                &format!("/v1/organizations/org-1/postgres/source-id/{endpoint}"),
+                &format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a002/{endpoint}"),
                 service.clone(),
             )
             .await;
@@ -1858,7 +1972,9 @@ async fn issue_836_replica_and_restore_human_outputs_point_sparse_results_to_get
             let next = next.expect("a new replica names its poll");
             assert_eq!(
                 next["command"],
-                format!("clickhousectl cloud postgres get {POSTGRES_ID} --org-id org-1 --json")
+                format!(
+                    "clickhousectl cloud postgres get --postgres {POSTGRES_ID} --org a0000000-0000-4000-8000-000000000001 --json"
+                )
             );
             assert_eq!(next["field"], "state");
             assert_eq!(next["until"], serde_json::json!(["running"]));
@@ -1872,7 +1988,9 @@ async fn mount_sparse_restored_get(mock: &MockServer, endpoint: &str) {
         mount_postgres_service_response(
             mock,
             "GET",
-            &format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}"),
+            &format!(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}"
+            ),
             serde_json::json!({"id": POSTGRES_ID, "tags": [], "ipAccessList": []}),
         )
         .await;
@@ -1891,7 +2009,7 @@ fn postgres_role_service(ha_type: &str) -> serde_json::Value {
 async fn mount_postgres_state(mock: &MockServer, command: &str, service: serde_json::Value) {
     Mock::given(method("PATCH"))
         .and(path(format!(
-            "/v1/organizations/org-1/postgres/{POSTGRES_ID}/state"
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}/state"
         )))
         .and(header("authorization", BASIC_TEST_AUTH))
         .and(body_json(serde_json::json!({"command": command})))
@@ -1914,7 +2032,14 @@ async fn postgres_role_changes_issue_only_the_expected_state_patch() {
 
         let output = invoke_cli_with_cloud_credentials(
             &mock,
-            &["postgres", command, POSTGRES_ID, "--org-id", "org-1"],
+            &[
+                "postgres",
+                command,
+                "--postgres",
+                POSTGRES_ID,
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ],
         );
 
         assert_success(&output);
@@ -1922,7 +2047,9 @@ async fn postgres_role_changes_issue_only_the_expected_state_patch() {
             received_request_shape(&mock).await,
             vec![(
                 "PATCH".to_string(),
-                format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}/state")
+                format!(
+                    "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}/state"
+                )
             )],
             "{command} must issue only the state change"
         );
@@ -1958,9 +2085,10 @@ fn spawn_postgres_switchover_human(mock: &MockServer, project_dir: &Path) -> std
             &mock.uri(),
             "postgres",
             "switchover",
+            "--postgres",
             POSTGRES_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1989,7 +2117,7 @@ async fn postgres_switchover_human_output_survives_a_closed_stdout() {
     assert!(
         shape.contains(&(
             "PATCH".to_string(),
-            format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}/state")
+            format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}/state")
         )),
         "the switchover must still reach the API: {shape:?}"
     );
@@ -1999,7 +2127,8 @@ async fn postgres_switchover_human_output_survives_a_closed_stdout() {
 async fn postgres_certs_reset_password_and_restart_reach_their_routes() {
     use std::os::unix::fs::PermissionsExt;
     let mock = MockServer::start().await;
-    let service = format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}");
+    let service =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}");
     let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
     Mock::given(method("GET"))
         .and(path(format!("{service}/caCertificates")))
@@ -2027,7 +2156,15 @@ async fn postgres_certs_reset_password_and_restart_reach_their_routes() {
     let certs = invoke_cli_with_cloud_credentials(
         &mock,
         &[
-            "postgres", "certs", "get", id, "--output", ca, "--org-id", "org-1",
+            "postgres",
+            "certs",
+            "get",
+            "--postgres",
+            id,
+            "--output",
+            ca,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&certs);
@@ -2046,11 +2183,12 @@ async fn postgres_certs_reset_password_and_restart_reach_their_routes() {
         &[
             "postgres",
             "reset-password",
+            "--postgres",
             id,
             "--password",
             "Chosen-Pass-123",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&reset);
@@ -2060,8 +2198,17 @@ async fn postgres_certs_reset_password_and_restart_reach_their_routes() {
         serde_json::json!({"password": "Chosen-Pass-123"})
     );
 
-    let restart =
-        invoke_cli_with_cloud_credentials(&mock, &["postgres", "restart", id, "--org-id", "org-1"]);
+    let restart = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "postgres",
+            "restart",
+            "--postgres",
+            id,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
     assert_success(&restart);
     assert_eq!(
         serde_json::from_slice::<Value>(&restart.stdout).unwrap(),
@@ -2122,7 +2269,14 @@ async fn postgres_get_unknown_well_formed_id_reads_as_not_found() {
 
     let output = invoke_cli_human(
         &mock,
-        &["postgres", "get", UNKNOWN_UUID, "--org-id", LOOKUP_ORG_ID],
+        &[
+            "postgres",
+            "get",
+            "--postgres",
+            UNKNOWN_UUID,
+            "--org",
+            LOOKUP_ORG_ID,
+        ],
     );
 
     assert_postgres_not_found_human(
@@ -2138,7 +2292,7 @@ fn assert_postgres_not_found_json(output: &std::process::Output, server_message:
     assert_eq!(error["code"], "resource_not_found");
     assert_eq!(
         error["command"],
-        format!("clickhousectl cloud postgres list --org-id {LOOKUP_ORG_ID}")
+        format!("clickhousectl cloud postgres list --org {LOOKUP_ORG_ID}")
     );
     assert_postgres_not_found_message(error["message"].as_str().unwrap(), server_message);
 }
@@ -2150,8 +2304,9 @@ async fn postgres_update_of_a_missing_service_reads_as_not_found() {
     let args = [
         "postgres",
         "update",
+        "--postgres",
         UNKNOWN_UUID,
-        "--org-id",
+        "--org",
         LOOKUP_ORG_ID,
         "--new-name",
         "renamed",
@@ -2199,8 +2354,9 @@ async fn postgres_update_clear_tags_of_a_missing_service_reads_as_not_found() {
         &[
             "postgres",
             "update",
+            "--postgres",
             UNKNOWN_UUID,
-            "--org-id",
+            "--org",
             LOOKUP_ORG_ID,
             "--clear-tags",
         ],
@@ -2216,13 +2372,14 @@ async fn postgres_update_clear_tags_of_a_missing_service_reads_as_not_found() {
     );
 }
 
-fn postgres_config_patch_args(setting: &'static str) -> [&'static str; 8] {
+fn postgres_config_patch_args(setting: &'static str) -> [&'static str; 9] {
     [
         "postgres",
         "config",
         "patch",
+        "--postgres",
         UNKNOWN_UUID,
-        "--org-id",
+        "--org",
         LOOKUP_ORG_ID,
         "--set",
         setting,
@@ -2406,25 +2563,27 @@ fn postgres_config_write_commands<'a>(
                 "c6gd.large",
             ]),
             "POST",
-            "/v1/organizations/org-1/postgres",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
         ),
         (
             with_files(&[
                 "postgres",
                 "read-replica",
                 "create",
-                "pg-1",
+                "--postgres",
+                "b0000000-0000-4000-8000-00000000a001",
                 "--name",
                 "replica-test",
             ]),
             "POST",
-            "/v1/organizations/org-1/postgres/pg-1/readReplica",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/readReplica",
         ),
         (
             with_files(&[
                 "postgres",
                 "restore",
-                "pg-1",
+                "--postgres",
+                "b0000000-0000-4000-8000-00000000a001",
                 "--name",
                 "restored-test",
                 "--restore-target",
@@ -2432,24 +2591,33 @@ fn postgres_config_write_commands<'a>(
                 "--block-public-access",
             ]),
             "POST",
-            "/v1/organizations/org-1/postgres/pg-1/restoredService",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/restoredService",
         ),
         (
-            vec!["postgres", "config", "patch", "pg-1", "--file", config_file],
+            vec![
+                "postgres",
+                "config",
+                "patch",
+                "--postgres",
+                "b0000000-0000-4000-8000-00000000a001",
+                "--file",
+                config_file,
+            ],
             "PATCH",
-            "/v1/organizations/org-1/postgres/pg-1/config",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/config",
         ),
         (
             vec![
                 "postgres",
                 "config",
                 "replace",
-                "pg-1",
+                "--postgres",
+                "b0000000-0000-4000-8000-00000000a001",
                 "--file",
                 config_file,
             ],
             "POST",
-            "/v1/organizations/org-1/postgres/pg-1/config",
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/config",
         ),
     ]
 }
@@ -2516,7 +2684,7 @@ async fn postgres_config_files_reach_every_write_path() {
             .expect(1)
             .mount(&mock)
             .await;
-        args.extend(["--org-id", "org-1"]);
+        args.extend(["--org", "a0000000-0000-4000-8000-000000000001"]);
         let output = invoke_pgbouncer_cli(&mock, &args);
         assert_success(&output);
         let requests = mock.received_requests().await.unwrap();
@@ -2550,7 +2718,9 @@ async fn postgres_config_file_can_be_read_from_stdin() {
     for (command, verb) in [("patch", "PATCH"), ("replace", "POST")] {
         let mock = MockServer::start().await;
         Mock::given(method(verb))
-            .and(path("/v1/organizations/org-1/postgres/pg-1/config"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/config",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": configuration, "status": 200,
             })))
@@ -2558,7 +2728,15 @@ async fn postgres_config_file_can_be_read_from_stdin() {
             .mount(&mock)
             .await;
         let args = [
-            "postgres", "config", command, "pg-1", "--file", "-", "--org-id", "org-1",
+            "postgres",
+            "config",
+            command,
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
+            "--file",
+            "-",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ];
         let output =
             invoke_cli_with_cloud_credentials_and_stdin(&mock, &args, &configuration.to_string());
@@ -2578,7 +2756,9 @@ async fn postgres_config_get_honors_human_explicit_json_and_agent_output() {
         "pgBouncerConfig": {"default_pool_size": "16", "future_parameter": "on"}
     });
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres/pg-1/config"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/config",
+        ))
         .and(header(
             "authorization",
             "Basic ZmFrZS1rZXktZm9yLXRlc3RzOmZha2Utc2VjcmV0LWZvci10ZXN0cw==",
@@ -2590,7 +2770,15 @@ async fn postgres_config_get_honors_human_explicit_json_and_agent_output() {
         .mount(&mock)
         .await;
 
-    let args = ["postgres", "config", "get", "pg-1", "--org-id", "org-1"];
+    let args = [
+        "postgres",
+        "config",
+        "get",
+        "--postgres",
+        "b0000000-0000-4000-8000-00000000a001",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
     assert_success(&human);
     assert!(serde_json::from_slice::<Value>(&human.stdout).is_err());
@@ -2643,7 +2831,9 @@ async fn postgres_config_get_honors_human_explicit_json_and_agent_output() {
 async fn pg_config_set_preserves_false_zero_and_valid_enums() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
-        .and(path("/v1/organizations/org-1/postgres/pg-1/config"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/config",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": {"pgConfig": {}, "pgBouncerConfig": {}},
             "status": 200
@@ -2657,15 +2847,16 @@ async fn pg_config_set_preserves_false_zero_and_valid_enums() {
             "postgres",
             "config",
             "patch",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--set",
             "max_connections=0",
             "--set",
             "autovacuum_analyze_scale_factor=false",
             "--set",
             "wal_compression=zstd",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -2687,7 +2878,8 @@ async fn pg_config_set_preserves_false_zero_and_valid_enums() {
 #[tokio::test]
 async fn postgres_update_clear_tags_sends_an_empty_array_without_a_get() {
     let mock = MockServer::start().await;
-    let postgres_path = format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}");
+    let postgres_path =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}");
     Mock::given(method("PATCH"))
         .and(path(postgres_path.clone()))
         .and(body_json(serde_json::json!({"tags": []})))
@@ -2704,9 +2896,10 @@ async fn postgres_update_clear_tags_sends_an_empty_array_without_a_get() {
         &[
             "postgres",
             "update",
+            "--postgres",
             POSTGRES_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--clear-tags",
         ],
     );
@@ -2722,7 +2915,8 @@ async fn postgres_update_clear_tags_sends_an_empty_array_without_a_get() {
 #[tokio::test]
 async fn postgres_update_tag_diff_refuses_a_sparse_get_without_writing() {
     let mock = MockServer::start().await;
-    let postgres_path = format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}");
+    let postgres_path =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}");
     Mock::given(method("GET"))
         .and(path(postgres_path.clone()))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -2744,9 +2938,10 @@ async fn postgres_update_tag_diff_refuses_a_sparse_get_without_writing() {
         &[
             "postgres",
             "update",
+            "--postgres",
             POSTGRES_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--add-tag",
             "env=prod",
         ],
@@ -2762,7 +2957,8 @@ async fn postgres_update_tag_diff_refuses_a_sparse_get_without_writing() {
 #[tokio::test]
 async fn postgres_update_clear_tags_propagates_api_errors_without_retrying() {
     let mock = MockServer::start().await;
-    let postgres_path = format!("/v1/organizations/org-1/postgres/{POSTGRES_ID}");
+    let postgres_path =
+        format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}");
     Mock::given(method("PATCH"))
         .and(path(postgres_path.clone()))
         .and(body_json(serde_json::json!({"tags": []})))
@@ -2779,9 +2975,10 @@ async fn postgres_update_clear_tags_propagates_api_errors_without_retrying() {
         &[
             "postgres",
             "update",
+            "--postgres",
             POSTGRES_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--clear-tags",
         ],
     );
@@ -2816,7 +3013,7 @@ fn postgres_query_command(root: &Path, control: &MockServer, query_host: &str) -
 async fn mount_postgres_query(query: &MockServer, response: ResponseTemplate) {
     Mock::given(method("POST"))
         .and(path(format!("/service/{POSTGRES_ID}/runPostgres")))
-        .and(query_param("orgId", "org-1"))
+        .and(query_param("orgId", "a0000000-0000-4000-8000-000000000001"))
         .and(query_param("format", "JSONCompactEachRowWithNamesAndTypes"))
         .and(header("authorization", "Bearer test-bearer-token"))
         .and(header("x-service-type", "postgres"))
@@ -2839,7 +3036,14 @@ async fn postgres_query_streams_compact_json_in_explicit_and_agent_modes() {
         .await;
         let root = tempfile::tempdir().unwrap();
         let mut command = postgres_query_command(root.path(), &control, &query.uri());
-        command.args([POSTGRES_ID, "--org-id", "org-1", "--query", "SELECT 42"]);
+        command.args([
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+            "--query",
+            "SELECT 42",
+        ]);
         if mode == "json" {
             command.arg("--json");
         } else {
@@ -2875,7 +3079,14 @@ async fn postgres_query_human_output_preserves_duplicate_columns_and_escapes_cel
     .await;
     let root = tempfile::tempdir().unwrap();
     let output = postgres_query_command(root.path(), &control, &query.uri())
-        .args([POSTGRES_ID, "--org-id", "org-1", "--query", "SELECT 42"])
+        .args([
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+            "--query",
+            "SELECT 42",
+        ])
         .output()
         .unwrap();
     assert_success(&output);
@@ -2896,7 +3107,9 @@ async fn postgres_query_resolves_name_and_sends_database_and_script_unchanged() 
     let control = MockServer::start().await;
     let query = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/postgres"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres",
+        ))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({"result": [{"id": POSTGRES_ID, "name": "reporting"}]}),
@@ -2914,10 +3127,10 @@ async fn postgres_query_resolves_name_and_sends_database_and_script_unchanged() 
     std::fs::write(root.path().join("queries.sql"), sql).unwrap();
     let output = postgres_query_command(root.path(), &control, &query.uri())
         .args([
-            "--name",
+            "--postgres",
             "reporting",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--database",
             "analytics",
             "--queries-file",
@@ -2947,7 +3160,13 @@ async fn postgres_query_accepts_default_and_explicit_stdin_and_ignores_it_with_i
         .await;
         let root = tempfile::tempdir().unwrap();
         let mut command = postgres_query_command(root.path(), &control, &query.uri());
-        command.args([POSTGRES_ID, "--org-id", "org-1", "--json"]);
+        command.args([
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+            "--json",
+        ]);
         match source {
             "file-dash" => {
                 command.args(["--queries-file", "-"]);
@@ -3001,10 +3220,10 @@ async fn postgres_query_rejects_api_keys_even_with_saved_oauth_before_input_or_h
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret")
         .args([
-            "--name",
+            "--postgres",
             "reporting",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--queries-file",
             "does-not-exist.sql",
             "--json",
@@ -3041,9 +3260,10 @@ async fn postgres_query_preserves_structured_failures_without_retries_or_provisi
         let root = tempfile::tempdir().unwrap();
         let output = postgres_query_command(root.path(), &control, &query.uri())
             .args([
+                "--postgres",
                 POSTGRES_ID,
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
                 "--query",
                 "SELECT 1",
                 "--json",
@@ -3082,9 +3302,10 @@ async fn postgres_query_decodes_gzip_with_the_cli_http_client() {
     let root = tempfile::tempdir().unwrap();
     let output = postgres_query_command(root.path(), &control, &query.uri())
         .args([
+            "--postgres",
             POSTGRES_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 42",
             "--json",
@@ -3125,9 +3346,10 @@ async fn postgres_query_reports_truncated_stream_as_failure() {
     let root = tempfile::tempdir().unwrap();
     let output = postgres_query_command(root.path(), &control, &url)
         .args([
+            "--postgres",
             POSTGRES_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 42",
             "--json",
@@ -3161,9 +3383,10 @@ async fn postgres_query_closed_stdout_keeps_successful_query_successful() {
     let root = tempfile::tempdir().unwrap();
     let mut child = postgres_query_command(root.path(), &control, &query.uri())
         .args([
+            "--postgres",
             POSTGRES_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--query",
             "SELECT 42",
             "--json",
@@ -3177,7 +3400,7 @@ async fn postgres_query_closed_stdout_keeps_successful_query_successful() {
     assert_success(&output);
 }
 
-const POSTGRES_BACKUPS_PATH: &str = "/v1/organizations/org-1/postgres/pg-1/backups";
+const POSTGRES_BACKUPS_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/backups";
 
 fn postgres_backup_page(result: Value, next_cursor: Option<&str>) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -3212,8 +3435,17 @@ async fn postgres_backup_list_sends_pagination_and_renders_json_and_table() {
         .await;
     let project = tempfile::tempdir().unwrap();
     let args = [
-        "postgres", "backup", "list", "pg-1", "--cursor", "page /+?", "--limit", "2", "--org-id",
-        "org-1",
+        "postgres",
+        "backup",
+        "list",
+        "--postgres",
+        "b0000000-0000-4000-8000-00000000a001",
+        "--cursor",
+        "page /+?",
+        "--limit",
+        "2",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
     ];
 
     let json = invoke_cloud_as(&server, project.path(), false, true, &args);
@@ -3242,7 +3474,7 @@ async fn postgres_backup_list_sends_pagination_and_renders_json_and_table() {
     }
 }
 
-const PG_PRIVATE_ENDPOINT_PATH: &str = "/v1/organizations/org-1/postgres/pg-1/privateEndpoint";
+const PG_PRIVATE_ENDPOINT_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/privateEndpoint";
 
 fn private_endpoint_envelope(result: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -3282,11 +3514,12 @@ async fn postgres_private_endpoint_create_sends_regions() {
             "postgres",
             "private-endpoint",
             "create",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--supported-region",
             "us-west-2",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -3324,13 +3557,14 @@ async fn postgres_private_endpoint_update_merges_into_the_current_approvals() {
             "postgres",
             "private-endpoint",
             "update",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
             "--add-vpc-endpoint",
             "vpce-0123456789abcdef1=staging",
             "--remove-vpc-endpoint",
             "vpce-00000000000000000",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -3369,9 +3603,10 @@ async fn postgres_private_endpoint_delete_prints_the_deleted_endpoint() {
             "postgres",
             "private-endpoint",
             "delete",
-            "pg-1",
-            "--org-id",
-            "org-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&output);
@@ -3386,5 +3621,77 @@ async fn postgres_private_endpoint_delete_prints_the_deleted_endpoint() {
             ("GET".to_string(), PG_PRIVATE_ENDPOINT_PATH.to_string()),
             ("DELETE".to_string(), PG_PRIVATE_ENDPOINT_PATH.to_string()),
         ]
+    );
+}
+
+// --- `cloud use --postgres` pins (#1510) ---
+
+#[tokio::test]
+async fn a_pinned_postgres_service_feeds_reads_but_never_a_delete() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const PINNED: &str = "b0000000-0000-4000-8000-00000000b001";
+    const FLAGGED: &str = "b0000000-0000-4000-8000-00000000b002";
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": ORG, "name": "acme"}]
+        })))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/organizations/{ORG}/postgres")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": PINNED, "name": "app-db"}]
+        })))
+        .mount(&mock)
+        .await;
+    for id in [PINNED, FLAGGED] {
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/organizations/{ORG}/postgres/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"id": id, "name": "app-db"}
+            })))
+            .expect(1)
+            .mount(&mock)
+            .await;
+    }
+    let project = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        cloud_runtime_error_command(project.path(), &mock.uri(), "explicit")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    assert_success(&run(&["use", "--org", "acme", "--postgres", "app-db"]));
+
+    // A read without --postgres uses the pinned ID and says so on stderr.
+    let pinned = run(&["postgres", "get"]);
+    assert_success(&pinned);
+    let shown: Value = serde_json::from_slice(&pinned.stdout).unwrap();
+    assert_eq!(shown["id"], PINNED);
+    let stderr = String::from_utf8_lossy(&pinned.stderr);
+    assert!(stderr.contains(PINNED), "{stderr}");
+    assert!(stderr.contains("context.json"), "{stderr}");
+
+    // An explicit flag wins over the pin.
+    let flagged = run(&["postgres", "get", "--postgres", FLAGGED]);
+    assert_success(&flagged);
+    let shown: Value = serde_json::from_slice(&flagged.stdout).unwrap();
+    assert_eq!(shown["id"], FLAGGED);
+
+    // A destructive command ignores the pin and requires the flag.
+    let deleted = run(&["postgres", "delete"]);
+    assert_eq!(deleted.status.code(), Some(2));
+    assert!(deleted.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&deleted.stderr);
+    assert!(stderr.contains("--postgres"), "{stderr}");
+    let requests = mock.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.method == wiremock::http::Method::GET),
+        "{requests:?}"
     );
 }

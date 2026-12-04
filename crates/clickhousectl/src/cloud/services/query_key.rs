@@ -187,15 +187,16 @@ pub(crate) fn bound_caller_key_rejected_error(
     caller_uuid: &str,
     waited: Duration,
 ) -> CloudError {
-    let inspect =
-        format!("clickhousectl cloud clickhouse query-endpoint get {service_id} --org-id {org_id}");
+    let inspect = format!(
+        "clickhousectl cloud clickhouse query-endpoint get --clickhouse {service_id} --org {org_id}"
+    );
     let message = format!(
         "the authenticated API key {caller_uuid} is already bound to the Query API endpoint of \
          service {service_id}, yet the Query API still rejected it after waiting {}s. Nothing \
          was changed. Likely causes: the endpoint's roles or allowed origins, the key's IP \
          access list not covering this machine, or the key's role. Inspect the endpoint \
-         with\n  {inspect}\nand the key with\n  clickhousectl cloud key get {caller_uuid} \
-         --org-id {org_id}",
+         with\n  {inspect}\nand the key with\n  clickhousectl cloud key get --key {caller_uuid} \
+         --org {org_id}",
         waited.as_secs()
     );
     CloudError::new(message.clone())
@@ -219,14 +220,15 @@ fn bind_forbidden_or(
     if error.failure.and_then(|failure| failure.http_status) != Some(403) {
         return error;
     }
-    let inspect =
-        format!("clickhousectl cloud clickhouse query-endpoint get {service_id} --org-id {org_id}");
+    let inspect = format!(
+        "clickhousectl cloud clickhouse query-endpoint get --clickhouse {service_id} --org {org_id}"
+    );
     let message = format!(
         "the authenticated API key {caller_uuid} must be bound to the Query API endpoint of \
          service {service_id} before it can query it, and the Cloud API refused the binding \
          ({}). Nothing was changed. Binding needs write access, so bind this key with an API \
-         key that has it:\n  clickhousectl cloud clickhouse query-endpoint create {service_id} \
-         --role <role> --open-api-key {caller_uuid} --org-id {org_id}\n(add \
+         key that has it:\n  clickhousectl cloud clickhouse query-endpoint create --clickhouse {service_id} \
+         --role <ROLE> --open-api-key {caller_uuid} --org {org_id}\n(add \
          --allowed-origins '*' when the service has no endpoint yet). --role replaces the \
          endpoint's roles for every bound key; read them first with\n  {inspect}",
         error.message
@@ -391,13 +393,13 @@ fn legacy_query_key_notice(record: &serde_json::Value, service_id: &str, org_id:
             .map(|name| format!(" (named clickhousectl-query-{name})"))
             .unwrap_or_default();
         return format!(
-            "{prefix} find it{name} with\n  clickhousectl cloud key list --org-id {org_id}\nand \
-             delete it with `clickhousectl cloud key delete <id> --org-id {org_id}`."
+            "{prefix} find it{name} with\n  clickhousectl cloud key list --org {org_id}\nand \
+             delete it with `clickhousectl cloud key delete --key <ID_OR_NAME> --org {org_id}`."
         );
     }
     let commands: String = api_key_ids
         .iter()
-        .map(|id| format!("\n  clickhousectl cloud key delete {id} --org-id {org_id}"))
+        .map(|id| format!("\n  clickhousectl cloud key delete --key {id} --org {org_id}"))
         .collect();
     format!("{prefix} delete it with{commands}")
 }
@@ -740,8 +742,8 @@ mod tests {
         for needle in [
             "key-uuid-1",
             "after waiting 120s",
-            "cloud clickhouse query-endpoint get svc-1 --org-id org-1",
-            "cloud key get key-uuid-1 --org-id org-1",
+            "cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1",
+            "cloud key get --key key-uuid-1 --org org-1",
         ] {
             assert!(
                 error.message.contains(needle),
@@ -754,7 +756,9 @@ mod tests {
         assert_eq!(details.api_key_id.as_deref(), Some("key-uuid-1"));
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse query-endpoint get svc-1 --org-id org-1")
+            Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1"
+            )
         );
         assert_eq!(error.failure.unwrap().kind, FailureKind::Timeout);
     }
@@ -778,8 +782,8 @@ mod tests {
         for needle in [
             "key-uuid-1",
             "API error (403): FORBIDDEN",
-            "cloud clickhouse query-endpoint create svc-1",
-            "--open-api-key key-uuid-1 --org-id org-1",
+            "cloud clickhouse query-endpoint create --clickhouse svc-1",
+            "--open-api-key key-uuid-1 --org org-1",
         ] {
             assert!(
                 error.message.contains(needle),
@@ -793,7 +797,9 @@ mod tests {
         assert_eq!(details.api_key_id.as_deref(), Some("key-uuid-1"));
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse query-endpoint get svc-1 --org-id org-1")
+            Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1"
+            )
         );
     }
 
@@ -825,7 +831,7 @@ mod tests {
         let notice = legacy_query_key_notice(&record, "svc-1", "org-now");
         assert!(notice.contains("svc-1"), "{notice}");
         for id in ["key-active", "key-retired"] {
-            let command = format!("clickhousectl cloud key delete {id} --org-id org-stored");
+            let command = format!("clickhousectl cloud key delete --key {id} --org org-stored");
             assert_eq!(notice.matches(&command).count(), 1, "{id}: {notice}");
         }
         assert!(!notice.contains("query-key-secret"), "{notice}");
@@ -839,16 +845,13 @@ mod tests {
             serde_json::json!({"key_id": "kid", "key_secret": "sec", "service_name": "demo"});
         let notice = legacy_query_key_notice(&record, "svc-1", "org-now");
         for needle in [
-            "clickhousectl cloud key list --org-id org-now",
+            "clickhousectl cloud key list --org org-now",
             "clickhousectl-query-demo",
         ] {
             assert!(notice.contains(needle), "{needle}: {notice}");
         }
 
         let notice = legacy_query_key_notice(&serde_json::json!("garbage"), "svc-1", "org-now");
-        assert!(
-            notice.contains("cloud key list --org-id org-now"),
-            "{notice}"
-        );
+        assert!(notice.contains("cloud key list --org org-now"), "{notice}");
     }
 }

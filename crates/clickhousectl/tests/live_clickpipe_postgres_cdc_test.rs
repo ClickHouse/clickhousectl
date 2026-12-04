@@ -532,6 +532,7 @@ impl PostgresCliCreate<'_> {
             "clickpipe".into(),
             "create".into(),
             "postgres".into(),
+            "--clickhouse".into(),
             self.service_id.into(),
             "--name".into(),
             name.into(),
@@ -552,7 +553,7 @@ impl PostgresCliCreate<'_> {
             PUBLICATION.into(),
             "--table-mapping".into(),
             format!("{SOURCE_SCHEMA}.{SOURCE_TABLE}:{TARGET_TABLE}").into(),
-            "--org-id".into(),
+            "--org".into(),
             self.org_id.into(),
         ];
         if let Some(path) = ca_certificate {
@@ -616,6 +617,7 @@ fn postgres_cli_args_only_pass_the_ca_path_when_requested() {
             "clickpipe",
             "create",
             "postgres",
+            "--clickhouse",
             "service-id",
             "--name",
             "without-ca",
@@ -636,7 +638,7 @@ fn postgres_cli_args_only_pass_the_ca_path_when_requested() {
             PUBLICATION,
             "--table-mapping",
             "public.cdc_users:cdc_users",
-            "--org-id",
+            "--org",
             "org-id",
         ]
         .into_iter()

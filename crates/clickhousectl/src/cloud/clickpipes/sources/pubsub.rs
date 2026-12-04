@@ -7,9 +7,10 @@ use crate::cloud::clickpipes::sources::{
 };
 use crate::cloud::clickpipes::{ClickPipeSourceKind, parse_enum};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{parse_datetime, resolve_org_id};
 use clap::Args;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 
 pub(in crate::cloud::clickpipes) const PUBSUB_FORMATS: &[&str] =
     &["JSONEachRow", "Avro", "Protobuf"];
@@ -49,9 +50,8 @@ pub(in crate::cloud::clickpipes) fn parse_supported_pubsub_auth(
 
 #[derive(Args)]
 pub struct PubSubSchemaDiscoverArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     #[command(flatten)]
     pub source: PubSubSourceFields,
@@ -125,9 +125,8 @@ pub struct PubSubSourceFields {
 
 #[derive(Args, Debug)]
 pub struct PubSubCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -301,9 +300,10 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_pubsub(
     };
     apply_create_request_args(&mut request, request_args);
 
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
     print_created(&clickpipe, json)?;
     Ok(())
@@ -347,11 +347,11 @@ mod tests {
             "name:String",
             "--role",
             "analytics_reader",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
 
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.source.topic, "events");
         assert_eq!(args.source.project_id, "my-gcp-project");
@@ -403,6 +403,7 @@ mod tests {
             let mut args = vec![
                 "create",
                 "pubsub",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -439,6 +440,7 @@ mod tests {
         let mut args = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -484,6 +486,7 @@ mod tests {
         let mut args = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -517,6 +520,7 @@ mod tests {
             let mut args = vec![
                 "create",
                 "pubsub",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -545,6 +549,7 @@ mod tests {
         let mut args = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -573,8 +578,9 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "pubsub",
-            "--org-id",
+            "--org",
             "org-pubsub",
+            "--clickhouse",
             "svc-pubsub",
             "--topic",
             "events",
@@ -595,7 +601,7 @@ mod tests {
         else {
             panic!("expected pubsub schema discovery");
         };
-        assert_eq!(args.service_id, "svc-pubsub");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-pubsub"));
         let args = args.source;
 
         assert_eq!(args.topic, "events");
