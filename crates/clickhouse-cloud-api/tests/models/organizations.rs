@@ -34,7 +34,6 @@ fn deserialize_organization_ai_settings() {
     assert_eq!(org.ai_data_use_for_product_improvement_enabled, Some(false));
     assert_eq!(org.knowledge_based_ai_support_enabled, Some(true));
 
-    // Both settings are read-only and absent from an older response.
     let older: Organization = serde_json::from_value(serde_json::json!({"name": "Org"})).unwrap();
     assert_eq!(older.ai_data_use_for_product_improvement_enabled, None);
     assert_eq!(older.knowledge_based_ai_support_enabled, None);
@@ -50,7 +49,6 @@ fn serialize_organization() {
     let json = serde_json::to_value(&org).unwrap();
     assert_eq!(json["name"], "Test Org");
     assert_eq!(json["id"], "a1b2c3d4-e5f6-7890-abcd-ef1234567890");
-    // Absent response fields are omitted, not emitted as `null`.
     assert!(json.get("createdAt").is_none());
     assert!(json.get("enableCoreDumps").is_none());
 }
@@ -92,8 +90,6 @@ fn absent_response_fields_are_omitted_when_serialized() {
         ..Default::default()
     };
     let json = serde_json::to_value(&org).unwrap();
-    // Absent means absent: a field the API did not return is omitted from
-    // `--json` output rather than emitted as `null`.
     assert_eq!(json, serde_json::json!({ "name": "Test" }));
 }
 
@@ -109,7 +105,6 @@ fn serialize_invitation_post_request() {
     assert_eq!(json["email"], "alice@example.com");
     #[cfg(feature = "deprecated-fields")]
     assert_eq!(json["role"], "developer");
-    // By default the deprecated `role` field is gated out and never serialized.
     #[cfg(not(feature = "deprecated-fields"))]
     assert!(json.get("role").is_none());
 }
@@ -226,9 +221,6 @@ fn organization_quota_usage_optional_omitted() {
 
 #[test]
 fn organization_quota_tolerates_explicit_null_fields() {
-    // `OrganizationQuota` is response-only, so every field is `Option<T>` and an
-    // explicit `null` lands as `None` exactly like a dropped key — the case the
-    // superseded `#[serde(default)]` policy never covered.
     let quota: OrganizationQuota = serde_json::from_str(
         r#"{"quotaCode":null,"name":null,"description":null,"scope":null,
             "value":null,"usage":null,"adjustable":null}"#,
@@ -236,7 +228,6 @@ fn organization_quota_tolerates_explicit_null_fields() {
     .unwrap();
     assert_eq!(quota, OrganizationQuota::default());
 
-    // Absence is omitted on the way out, never re-emitted as `null`.
     assert_eq!(
         serde_json::to_value(&quota).unwrap(),
         serde_json::json!({}),
@@ -350,7 +341,6 @@ fn prometheus_discovery_labels_keep_named_meta_and_additional_labels() {
         "clickhouse_discovery_service_name": "analytics",
         "clickhouse_custom_label": "blue"
     });
-    // An unknown non-string key is ignored rather than failing the response.
     let mut with_unknown = json.clone();
     with_unknown["future_flag"] = serde_json::json!(true);
     let tolerant: PrometheusDiscoveryLabels = serde_json::from_value(with_unknown).unwrap();
@@ -367,8 +357,6 @@ fn prometheus_discovery_labels_keep_named_meta_and_additional_labels() {
             "blue".to_string()
         )]))
     );
-    // Named labels are not duplicated into the additional map, and the
-    // round trip is lossless.
     assert_eq!(serde_json::to_value(&labels).unwrap(), json);
 }
 
@@ -505,8 +493,6 @@ fn notification_setting_rule_is_strict_on_required_fields() {
     );
 }
 
-/// `new` leaves the deprecated `role` unset, so the body is the same with or
-/// without `deprecated-fields`.
 #[test]
 fn invitation_post_request_new_sends_only_required_fields() {
     let req = InvitationPostRequest::new("alice@example.com".to_string());
@@ -516,8 +502,6 @@ fn invitation_post_request_new_sends_only_required_fields() {
     );
 }
 
-/// `new` leaves the deprecated `add` unset, so the body is the same with or
-/// without `deprecated-fields`.
 #[test]
 fn organization_private_endpoints_patch_new_sends_only_required_fields() {
     let patch = OrganizationPrivateEndpointsPatch::new(vec![OrganizationPatchPrivateEndpoint {
@@ -618,4 +602,28 @@ fn assignable_role_preserves_unknown_enum_values_without_legacy_catalog_fields()
         Some(RBACPolicyTagsRolev2::Unknown("future-role".into()))
     );
     assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
+}
+
+#[test]
+fn organization_compliance_fields_and_pci_patch() {
+    let org: Organization = serde_json::from_value(serde_json::json!({
+        "hipaaContractStatus": "signed",
+        "isPciEnabled": true
+    }))
+    .unwrap();
+    assert_eq!(org.hipaa_contract_status.as_deref(), Some("signed"));
+    assert_eq!(org.is_pci_enabled, Some(true));
+
+    let patch = OrganizationPatchRequest {
+        is_pci_enabled: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&patch).unwrap(),
+        serde_json::json!({"isPciEnabled": true})
+    );
+    assert_eq!(
+        serde_json::to_value(OrganizationPatchRequest::default()).unwrap(),
+        serde_json::json!({})
+    );
 }

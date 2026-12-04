@@ -1,5 +1,4 @@
-//! `cloud access`, the experimental access-negotiation flow (src/cloud/access.rs). Compiled only
-//! with `--features experimental-access-negotiation`.
+//! `cloud access`, the access-negotiation flow (src/cloud/access.rs).
 #![allow(clippy::too_many_lines)]
 
 use std::path::{Path, PathBuf};
@@ -10,7 +9,6 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
-// ── Access negotiation's OAuth-only identity lane ──────────────────────────
 
 fn access_roles_command(dir: &Path, json: bool) -> Command {
     let mut command = Command::new(clickhousectl_binary());
@@ -43,7 +41,7 @@ fn assignable_roles_fixture() -> Value {
 #[tokio::test]
 async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
     const ORG: &str = "11111111-2222-3333-4444-555555555555";
-    for selector in ["explicit", "auto", "name"] {
+    for selector in ["explicit", "pinned", "name"] {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
@@ -52,7 +50,7 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
                 .respond_with(ResponseTemplate::new(200).set_body_json(
                     serde_json::json!({"result": [{"id": ORG, "name": "Selected org"}]}),
                 ))
-                .expect(if selector == "explicit" { 0 } else { 1 })
+                .expect(u64::from(selector == "name"))
                 .mount(&server)
                 .await;
             let roles = assignable_roles_fixture();
@@ -72,7 +70,10 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
                 command.args(["--org", ORG]);
             }
             if selector == "name" {
-                command.args(["--org-name", "Selected org"]);
+                command.args(["--org", "Selected org"]);
+            }
+            if selector == "pinned" {
+                pin_org(dir.path(), &server.uri(), ORG);
             }
             let output = command.output().unwrap();
             assert_eq!(
@@ -109,19 +110,19 @@ async fn access_roles_outputs_complete_oauth_menu_with_selected_organization() {
             }
             assert_eq!(
                 server.received_requests().await.unwrap().len(),
-                if selector == "explicit" { 1 } else { 2 }
+                if selector == "name" { 2 } else { 1 }
             );
         }
     }
 }
 
-/// Without `--policies`, JSON is the compact summary: one role per line,
-/// fewest writes first.
 #[tokio::test]
 async fn access_roles_defaults_to_the_compact_summary() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org/roles"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!({"result": assignable_roles_fixture()})),
@@ -136,7 +137,14 @@ async fn access_roles_defaults_to_the_compact_summary() {
         .env("DO_NOT_TRACK", "1")
         .isolated_home(dir.path().join("home"))
         .current_dir(dir.path())
-        .args(["cloud", "access", "roles", "--json", "--org", "org"])
+        .args([
+            "cloud",
+            "access",
+            "roles",
+            "--json",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -179,7 +187,9 @@ async fn access_roles_empty_and_optional_tags_are_valid() {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/org/roles"))
+                .and(path(
+                    "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+                ))
                 .respond_with(
                     ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": roles})),
                 )
@@ -189,7 +199,7 @@ async fn access_roles_empty_and_optional_tags_are_valid() {
             let dir = tempfile::tempdir().unwrap();
             write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
             let output = access_roles_command(dir.path(), json)
-                .args(["--org", "org"])
+                .args(["--org", "c0000000-0000-4000-8000-00000000000c"])
                 .output()
                 .unwrap();
             assert_eq!(
@@ -254,7 +264,9 @@ async fn access_roles_rejects_incomplete_menus_before_any_success_output() {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/org/roles"))
+                .and(path(
+                    "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+                ))
                 .and(header("authorization", "Bearer test-bearer-token"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(response.clone()))
                 .expect(1)
@@ -263,7 +275,7 @@ async fn access_roles_rejects_incomplete_menus_before_any_success_output() {
             let dir = tempfile::tempdir().unwrap();
             write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
             let output = access_roles_command(dir.path(), json)
-                .args(["--org", "org"])
+                .args(["--org", "c0000000-0000-4000-8000-00000000000c"])
                 .output()
                 .unwrap();
             assert_eq!(
@@ -288,7 +300,6 @@ async fn access_roles_rejects_incomplete_menus_before_any_success_output() {
 async fn access_roles_preserves_server_denials_without_fallback() {
     for (status, message, exit) in [
         (401, "non-CLI identity", 4),
-        // A 403 is not an auth failure (#1225).
         (403, "cross-org denial", 1),
         (400, "RBAC prerequisite", 1),
         (500, "upstream error", 1),
@@ -296,7 +307,9 @@ async fn access_roles_preserves_server_denials_without_fallback() {
         for json in [false, true] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/other-org/roles"))
+                .and(path(
+                    "/v1/organizations/d0000000-0000-4000-8000-00000000000d/roles",
+                ))
                 .and(header("authorization", "Bearer test-bearer-token"))
                 .respond_with(
                     ResponseTemplate::new(status)
@@ -308,7 +321,7 @@ async fn access_roles_preserves_server_denials_without_fallback() {
             let dir = tempfile::tempdir().unwrap();
             write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
             let output = access_roles_command(dir.path(), json)
-                .args(["--org", "other-org"])
+                .args(["--org", "d0000000-0000-4000-8000-00000000000d"])
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(exit));
@@ -339,7 +352,9 @@ async fn access_roles_requires_and_refreshes_oauth_despite_basic_credentials() {
                 .expect(1).mount(&issuer).await;
         }
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org/roles"))
+            .and(path(
+                "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+            ))
             .and(header("authorization", "Bearer refreshed-bearer-token"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": []})),
@@ -350,7 +365,7 @@ async fn access_roles_requires_and_refreshes_oauth_despite_basic_credentials() {
         let output = access_roles_command(dir.path(), true)
             .args([
                 "--org",
-                "org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--url",
                 &target.uri(),
                 "--api-key",
@@ -383,35 +398,6 @@ async fn access_roles_requires_and_refreshes_oauth_despite_basic_credentials() {
     }
 }
 
-#[test]
-fn access_roles_selector_conflicts_exit_usage_before_oauth() {
-    for args in [
-        vec!["cloud", "--org-id=one", "access", "roles", "--org=two"],
-        vec![
-            "cloud",
-            "--org-name=one",
-            "access",
-            "roles",
-            "--org-name=two",
-        ],
-        vec!["cloud", "access", "--org=one", "roles", "--org-id=two"],
-        vec!["cloud", "--org-name=one", "access", "roles", "--org=one"],
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        access_credentials(dir.path());
-        let output = Command::new(clickhousectl_binary())
-            .isolated_env()
-            .env("DO_NOT_TRACK", "1")
-            .isolated_home(dir.path().join("home"))
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-    }
-}
-
 #[tokio::test]
 async fn access_request_authorization_code_handoff_keeps_stdout_final_and_credentials_safe() {
     use base64::Engine as _;
@@ -419,9 +405,11 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
     const A: &str = "21111111-1111-1111-9999-000000000007";
     const B: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     const C: &str = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
-    const FILE_PATH: &str = "/v1/organizations/org/accessRequests/authorizationCode";
-    const TOKEN_PATH: &str = "/v1/organizations/org/accessRequests/authorizationCode/token";
-    const STATUS_PATH: &str = "/v1/organizations/org/accessRequests/request-1";
+    const FILE_PATH: &str =
+        "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/authorizationCode";
+    const TOKEN_PATH: &str = "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/authorizationCode/token";
+    const STATUS_PATH: &str =
+        "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/request-1";
     let mut tasks = Vec::new();
     for json in [false, true] {
         for scenario in [
@@ -508,7 +496,6 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     .and(header("authorization", "Bearer test-bearer-token"))
                     .respond_with(filing).expect(1).mount(&server).await;
 
-                // Scenarios that complete the browser redirect, and those that then exchange.
                 let redirects = scenario.starts_with("success") || scenario.starts_with("exchange-") || scenario.starts_with("grants-")
                     || matches!(scenario, "tampered-state" | "callback-no-code" | "callback-bad-code" | "callback-denied");
                 let exchanges = redirects && !scenario.starts_with("callback-");
@@ -530,7 +517,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                             "exchange-401" => return error(401, "UNAUTHORIZED: PKCE verification failed"),
                             "exchange-403" => return error(403, "FORBIDDEN: access requests require permission to create API keys"),
                             "exchange-echo" | "exchange-malformed" => {
-                                // Deliberately echo the submitted code and verifier.
+                                // Echo the submitted code and verifier to verify they are scrubbed from error output.
                                 let echoed = String::from_utf8_lossy(&request.body).to_string();
                                 return ResponseTemplate::new(if scenario == "exchange-echo" {401} else {200})
                                     .set_body_json(serde_json::json!({"error":echoed,"result":echoed}));
@@ -557,7 +544,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 // The granted roles' names come from the OAuth role listing;
                 // `grants-many` leaves it unmocked, so the lookup fails and ids stay.
                 if scenario != "grants-many" {
-                    Mock::given(method("GET")).and(path("/v1/organizations/org/roles"))
+                    Mock::given(method("GET")).and(path("/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles"))
                         .and(header("authorization", "Bearer test-bearer-token"))
                         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": [
                             {"id": B, "name": "Service Admin", "type": "system", "policies": [
@@ -571,7 +558,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 let mut command = Command::new(clickhousectl_binary());
                 command.isolated_env().env("DO_NOT_TRACK", "1").isolated_home(dir.path().join("home"))
                     .env("PATH", dir.path().join("empty-path")).current_dir(dir.path())
-                    .args(["cloud", "access", "request", "--org", "org", "--debug", "--purpose", "test purpose"])
+                    .args(["cloud", "access", "request", "--org", "c0000000-0000-4000-8000-00000000000c", "--debug", "--purpose", "test purpose"])
                     .stdout(Stdio::piped()).stderr(Stdio::piped());
                 if json { command.arg("--json"); }
                 match scenario {
@@ -611,14 +598,12 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     let state = filed["state"].as_str().unwrap();
                     let http = reqwest::Client::new();
                     if scenario == "tampered-state" {
-                        // A forged redirect is refused and the wait goes on.
                         let forged = http.get(redirect_uri).query(&[("code", "forged-code"), ("state", "wrong-state")]).send().await.unwrap();
                         assert_eq!(forged.status().as_u16(), 400);
                     }
                     let query: Vec<(&str, &str)> = match scenario {
                         "callback-no-code" => vec![("state", state)],
                         "callback-bad-code" => vec![("code", "bad\u{1}code"), ("state", state)],
-                        // The approval page's denial redirect (RFC 6749 §4.1.2.1).
                         "callback-denied" => vec![("error", "access_denied"), ("state", state)],
                         _ => vec![("code", "auth-code-secret"), ("state", state)],
                     };
@@ -630,7 +615,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 if scenario.starts_with("timeout-") {
                     assert!(started.elapsed() >= std::time::Duration::from_secs(1));
                 }
-                // A 403 is a missing permission, not missing authentication (#1225).
+                // Only an unauthenticated filing (401) exits 4; 403 and token-exchange failures exit 1.
                 let expected_exit = if successful {0} else if scenario == "create-401" {4} else {1};
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!(output.status.code(), Some(expected_exit), "{scenario}: {stderr}");
@@ -662,7 +647,6 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 assert!(!combined.contains("secret-invalid-role"));
                 let requests = server.received_requests().await.unwrap();
                 assert!(requests.iter().all(|r| r.url.path() != "/stolen"), "{scenario}: followed a redirect");
-                // Only this machine's redirect and the deadline end the wait.
                 assert!(requests.iter().all(|r| r.url.path() != STATUS_PATH), "{scenario}: read the request status");
                 let filed: Value = serde_json::from_slice(&requests[0].body).unwrap();
                 assert_eq!(requests[0].url.path(), FILE_PATH);
@@ -680,7 +664,6 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     let body: Value = serde_json::from_slice(&token.body).unwrap();
                     assert_eq!(body.as_object().unwrap().len(), 3);
                     assert_eq!(body["code"], "auth-code-secret");
-                    // Byte for byte the value filed.
                     assert_eq!(body["redirectUri"], filed["redirectUri"]);
                     let verifier = body["codeVerifier"].as_str().unwrap();
                     assert!((43..=128).contains(&verifier.len()));
@@ -700,7 +683,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                             assert_eq!(result["grantedRoles"], serde_json::json!([{"id": B, "name": "Service Admin"}, {"id": C, "name": null}]));
                         }
                         assert_eq!(result["requestId"], "request-1");
-                        assert_eq!(result["organizationId"], "org");
+                        assert_eq!(result["organizationId"], "c0000000-0000-4000-8000-00000000000c");
                         assert_eq!(result["credentialsPath"], credentials_path.canonicalize().unwrap().display().to_string());
                         assert_eq!(result["requestedRoleIds"], if proposed {serde_json::json!([A, B])} else {serde_json::json!([])});
                         if scenario == "grants-many" {
@@ -717,10 +700,8 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         if scenario != "grants-many" {
                             assert!(stdout.contains(&format!("  Granted: Service Admin ({B}), {C}\n")), "{stdout}");
                         }
-                        // The approver granted other roles than proposed.
                         if proposed { assert!(stdout.contains("  Requested: Member, Service Admin; the approver changed the roles."), "{stdout}"); }
                         else { assert!(stdout.contains("  Requested: none; the approver changed the roles."), "{stdout}"); }
-                        // The fixture expiry is in the past, so 0 minutes remain.
                         assert_eq!(stdout.contains("  Expires: 2026-11-09T13:37:36Z ("), expiry, "{stdout}");
                         assert!(stdout.contains(&format!("  Active in {} and below.", dir.path().canonicalize().unwrap().display())), "{stdout}");
                     }
@@ -730,7 +711,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     let grant = &stored["access_grant"];
                     assert_eq!(grant["api_key"], "issued-key");
                     assert_eq!(grant["key_id"], "issued-id");
-                    assert_eq!(grant["organization_id"], "org");
+                    assert_eq!(grant["organization_id"], "c0000000-0000-4000-8000-00000000000c");
                     assert_eq!(grant["request_id"], "request-1");
                     assert_eq!(grant["expires_at"], if expiry {serde_json::json!("2026-11-09T13:37:36Z")} else {Value::Null});
                     assert!(!grant.to_string().contains("issued-secret"));
@@ -776,7 +757,6 @@ fn access_request_invalid_timeout_environment_fails_before_authentication() {
     }
 }
 
-/// `cloud access request` with the required `--purpose`.
 fn access_command(dir: &Path) -> Command {
     let mut command = access_command_without_purpose(dir);
     command.args(["--purpose", "test purpose"]);
@@ -792,6 +772,16 @@ fn access_command_without_purpose(dir: &Path) -> Command {
         .current_dir(dir)
         .args(["cloud", "access", "request", "--json", "--debug"]);
     command
+}
+
+/// Pin `org` for `api_url` in the project `access_credentials` created under `dir`.
+fn pin_org(dir: &Path, api_url: &str, org: &str) {
+    let pin = serde_json::json!({
+        "version": 1,
+        "api_url": format!("{api_url}/v1"),
+        "org": {"id": org}
+    });
+    std::fs::write(dir.join(".clickhouse/context.json"), pin.to_string()).unwrap();
 }
 
 fn access_credentials(dir: &Path) -> PathBuf {
@@ -841,8 +831,6 @@ fn assert_access_output_has_no_credentials(output: &std::process::Output) {
         "test-bearer-token",
         "refreshed-bearer-token",
         "refresh-secret",
-        // Access handshake fixtures: the authorization code and the issued
-        // secret. Per-run values (verifier, state) are checked by their callers.
         "auth-code-secret",
         "issued-secret",
     ] {
@@ -861,7 +849,7 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path(
-                "/v1/organizations/selected/accessRequests/authorizationCode",
+                "/v1/organizations/e0000000-0000-4000-8000-00000000000e/accessRequests/authorizationCode",
             ))
             .and(header("authorization", "Bearer test-bearer-token"))
             .respond_with(
@@ -889,7 +877,7 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
                 "request",
                 "--debug",
                 "--org",
-                "selected",
+                "e0000000-0000-4000-8000-00000000000e",
                 "--perms",
                 &format!("role:{first},role:{system}"),
                 "--perms",
@@ -901,8 +889,6 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
             ]);
         let traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
         if json {
-            // Under a detected agent (which also forces JSON), the handshake
-            // carries the agent session/trace headers like other Cloud calls.
             command
                 .arg("--json")
                 .env("AGENT", "claude-code")
@@ -910,7 +896,6 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
                 .env("TRACEPARENT", traceparent);
         }
         let output = command.output().unwrap();
-        // A 403 is a refusal, not missing authentication.
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1015,7 +1000,7 @@ async fn access_request_perms_usage_validation_precedes_oauth_and_network() {
         .current_dir(dir.path())
         .args([
             "cloud",
-            "--org-id=one",
+            "--org=one",
             "access",
             "request",
             "--org=two",
@@ -1028,8 +1013,6 @@ async fn access_request_perms_usage_validation_precedes_oauth_and_network() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// Empty or over-long `--purpose` or `--key-name` fail as usage errors
-/// before OAuth and the network.
 #[tokio::test]
 async fn access_request_length_limits_fail_before_oauth_and_network() {
     let server = MockServer::start().await;
@@ -1085,18 +1068,16 @@ async fn access_request_length_limits_fail_before_oauth_and_network() {
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
-/// Discovery runs on the typed client directly, outside the handshake's
-/// `operation` wrapper, so `for_access` must hand the client the 30-second
-/// access-operation bound itself: a server holding the response open
-/// fails the command near the bound instead of stalling until the mock's
-/// delay elapses. The mock delays longer than the bound; without the
-/// client timeout the command would only finish after it.
+/// Discovery uses `CloudClient::for_access` directly (outside the handshake's `operation`
+/// wrapper), so the client itself must enforce the 30s `OPERATION_TIMEOUT` (mock sleeps 90s).
 #[tokio::test]
 async fn access_roles_discovery_gives_up_within_the_operation_bound() {
     let started = std::time::Instant::now();
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org/roles"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+        ))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(serde_json::json!([]))
@@ -1108,7 +1089,7 @@ async fn access_roles_discovery_gives_up_within_the_operation_bound() {
     let tokens = access_credentials(dir.path());
     write_oauth_tokens(&tokens, &server.uri());
     let output = access_roles_command(dir.path(), true)
-        .args(["--org", "org"])
+        .args(["--org", "c0000000-0000-4000-8000-00000000000c"])
         .output()
         .unwrap();
     assert_eq!(
@@ -1124,6 +1105,61 @@ async fn access_roles_discovery_gives_up_within_the_operation_bound() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains("test-bearer-token"));
     assert_access_output_has_no_credentials(&output);
+}
+
+#[tokio::test]
+async fn a_refusal_under_a_stale_org_pin_names_the_pin_for_roles_and_request() {
+    const PINNED: &str = "11111111-2222-3333-4444-555555555555";
+    const MEMBER: &str = "22222222-2222-3333-4444-555555555555";
+    for (subcommand, stale) in [
+        ("roles", true),
+        ("roles", false),
+        ("request", true),
+        ("request", false),
+    ] {
+        let server = MockServer::start().await;
+        // The refused call, then the membership list that shows whether the pin is stale.
+        let refused = ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "status": 403, "error": "FORBIDDEN"
+        }));
+        let call = if subcommand == "roles" {
+            Mock::given(method("GET")).and(path(format!("/v1/organizations/{PINNED}/roles")))
+        } else {
+            Mock::given(method("POST")).and(path(format!(
+                "/v1/organizations/{PINNED}/accessRequests/authorizationCode"
+            )))
+        };
+        call.respond_with(refused).expect(1).mount(&server).await;
+        let member = if stale { MEMBER } else { PINNED };
+        Mock::given(method("GET"))
+            .and(path("/v1/organizations"))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"result": [{"id": member, "name": "Member org"}]}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = access_credentials(dir.path());
+        write_oauth_tokens(&tokens, &server.uri());
+        pin_org(dir.path(), &server.uri(), PINNED);
+        let mut command = if subcommand == "roles" {
+            access_roles_command(dir.path(), true)
+        } else {
+            access_command(dir.path())
+        };
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{subcommand}: {stderr}");
+        assert_access_output_has_no_credentials(&output);
+        assert_eq!(
+            stderr.contains("cloud use --clear"),
+            stale,
+            "{subcommand}: {stderr}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
 }
 
 #[tokio::test]
@@ -1163,8 +1199,10 @@ async fn access_request_uses_oauth_for_discovery_and_filing_with_saved_or_explic
             },
         );
         let mut command = access_command(dir.path());
-        // Even explicit/environment Basic credentials cannot change the user lane.
+        // Even explicit/environment Basic credentials cannot change the user lane;
+        // the name makes the organization lookup part of it.
         command
+            .args(["--org", "Only org"])
             .args(["--api-key", "flag-key", "--api-secret", "flag-basic-secret"])
             .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
             .env("CLICKHOUSE_CLOUD_API_SECRET", "env-basic-secret");
@@ -1195,7 +1233,6 @@ async fn access_request_uses_oauth_for_discovery_and_filing_with_saved_or_explic
         );
         assert!(body.get("codeVerifier").is_none());
         assert!(body.get("flow").is_none());
-        // The required --purpose is the fifth field.
         assert_eq!(body.as_object().unwrap().len(), 5);
         assert_eq!(body["purpose"], "test purpose");
         let credentials =
@@ -1212,10 +1249,7 @@ async fn access_request_missing_or_unrefreshable_identity_never_falls_back_to_ba
         let dir = tempfile::tempdir().unwrap();
         let token_dir = access_credentials(dir.path());
         if token_state != "missing" {
-            // `auth_config` is required for the record to load at all. The
-            // saved config only drives refresh for the states that must
-            // reach it; `unknown-host` keeps a legacy record without one,
-            // which no environment can repair.
+            // `unknown-host` omits `auth_config` to simulate a legacy token record that cannot refresh.
             let mut record = serde_json::json!({
                 "access_token": "test-bearer-token",
                 "refresh_token": if token_state == "no-refresh" { "" } else { "refresh-secret" },
@@ -1236,7 +1270,7 @@ async fn access_request_missing_or_unrefreshable_identity_never_falls_back_to_ba
         command.args([
             "--url",
             &server.uri(),
-            "--org-id",
+            "--org",
             "11111111-2222-3333-4444-555555555555",
         ]);
         if token_state == "rejected" {
@@ -1264,7 +1298,6 @@ async fn access_request_missing_or_unrefreshable_identity_never_falls_back_to_ba
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), usize::from(token_state == "rejected"));
         assert!(dir.path().join(".clickhouse/credentials.json").exists());
-        // A failed refresh never removes the saved login (#1224).
         assert_eq!(
             token_dir.join("tokens.json").exists(),
             token_state != "missing",
@@ -1311,7 +1344,7 @@ async fn access_request_refreshes_oauth_despite_stored_basic_and_preserves_login
         .args([
             "--url",
             &target.uri(),
-            "--org-id",
+            "--org",
             "11111111-2222-3333-4444-555555555555",
         ])
         .env("CLICKHOUSECTL_AUTH_URL", format!("{}/", issuer.uri()))
@@ -1342,15 +1375,11 @@ async fn access_request_refreshes_oauth_despite_stored_basic_and_preserves_login
 }
 
 #[tokio::test]
-async fn access_organization_resolution_reads_complete_user_memberships() {
+async fn access_organization_is_selected_explicitly_and_a_name_reads_every_membership_page() {
     const ONE: &str = "11111111-2222-3333-4444-555555555555";
     const TWO: &str = "22222222-2222-3333-4444-555555555555";
-    for scenario in [
-        "zero",
-        "one",
-        "multi",
-        "paged-single",
-        "paged-multi",
+    // Every name lookup pages; the scenario names what the second page holds.
+    let paged_scenarios = [
         "named",
         "case-mismatch",
         "ambiguous-name",
@@ -1360,31 +1389,16 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
         "page-error",
         "missing-result",
         "missing-id",
-        "explicit",
-    ] {
+    ];
+    // The pin as a selection: `a_refusal_under_a_stale_org_pin_names_the_pin_for_roles_and_request`.
+    for scenario in ["unselected", "explicit"]
+        .into_iter()
+        .chain(paged_scenarios)
+    {
         let server = MockServer::start().await;
-        let first_rows = match scenario {
-            "zero" | "explicit" => serde_json::json!([]),
-            "multi" => {
-                serde_json::json!([{"id": ONE, "name": "First"}, {"id": TWO, "name": "Second"}])
-            }
-            _ => serde_json::json!([{"id": ONE, "name": "First"}]),
-        };
-        let paged = [
-            "paged-single",
-            "paged-multi",
-            "named",
-            "case-mismatch",
-            "ambiguous-name",
-            "repeat",
-            "no-progress",
-            "empty-progress",
-            "page-error",
-            "missing-result",
-            "missing-id",
-        ]
-        .contains(&scenario);
-        let mut first = serde_json::json!({"result": first_rows});
+        let paged = paged_scenarios.contains(&scenario);
+        // A single membership is never a selection: only a name lists them.
+        let mut first = serde_json::json!({"result": [{"id": ONE, "name": "First"}]});
         if paged {
             first["nextCursor"] = "opaque+/= &?".into();
         }
@@ -1393,12 +1407,11 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
             .and(header("authorization", "Bearer test-bearer-token"))
             .and(|request: &wiremock::Request| request.url.query().is_none())
             .respond_with(ResponseTemplate::new(200).set_body_json(first))
-            .expect(if scenario == "explicit" { 0 } else { 1 })
+            .expect(u64::from(paged))
             .mount(&server)
             .await;
         if paged {
             let second = match scenario {
-                "paged-single" => serde_json::json!({"result": [], "nextCursor": null}),
                 "repeat" => serde_json::json!({"result": [], "nextCursor": "opaque+/= &?"}),
                 "no-progress" => {
                     serde_json::json!({"result": [{"id": ONE}], "nextCursor": "different"})
@@ -1423,19 +1436,14 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
                 .mount(&server)
                 .await;
         }
-        let files = ["one", "paged-single", "named", "explicit"].contains(&scenario);
-        let selected = if ["named", "explicit"].contains(&scenario) {
-            TWO
-        } else {
-            ONE
-        };
+        let files = ["named", "explicit"].contains(&scenario);
         Mock::given(method("POST"))
             .and(path(format!(
-                "/v1/organizations/{selected}/accessRequests/authorizationCode"
+                "/v1/organizations/{TWO}/accessRequests/authorizationCode"
             )))
             .and(header("authorization", "Bearer test-bearer-token"))
             .respond_with(ResponseTemplate::new(403))
-            .expect(if files { 1 } else { 0 })
+            .expect(u64::from(files))
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
@@ -1443,35 +1451,37 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
         write_oauth_tokens(&token_dir, &server.uri());
         let mut command = access_command(dir.path());
         match scenario {
-            "named" => {
-                command.args(["--org-name", "Second"]);
-            }
-            "case-mismatch" => {
-                command.args(["--org-name", "second"]);
-            }
-            "ambiguous-name" => {
-                command.args(["--org-name", "First"]);
-            }
+            "unselected" => {}
             "explicit" => {
                 command.args(["--org", TWO]);
             }
-            _ => {}
+            "case-mismatch" => {
+                command.args(["--org", "second"]);
+            }
+            "ambiguous-name" => {
+                command.args(["--org", "First"]);
+            }
+            _ => {
+                command.args(["--org", "Second"]);
+            }
         }
         let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(
             output.status.code(),
-            Some(1),
-            "{scenario}: {}",
-            String::from_utf8_lossy(&output.stderr)
+            Some(if scenario == "unselected" { 2 } else { 1 }),
+            "{scenario}: {stderr}"
         );
         assert_access_output_has_no_credentials(&output);
-        if ["zero", "multi", "paged-multi"].contains(&scenario) {
-            assert!(String::from_utf8_lossy(&output.stderr).contains("cloud org list --json"));
+        if scenario == "unselected" {
+            for identifier in ["--org", "cloud use --org", "cloud org list"] {
+                assert!(stderr.contains(identifier), "{stderr}");
+            }
         }
         let requests = server.received_requests().await.unwrap();
         assert_eq!(
             requests.len(),
-            usize::from(scenario != "explicit") + usize::from(paged) + usize::from(files),
+            2 * usize::from(paged) + usize::from(files),
             "{scenario}"
         );
     }
@@ -1481,41 +1491,11 @@ async fn access_organization_resolution_reads_complete_user_memberships() {
 fn access_organization_conflicts_fail_usage_before_authentication() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
-        vec![
-            "cloud",
-            "--org-id=first",
-            "access",
-            "request",
-            "--org-id=second",
-        ],
-        vec![
-            "cloud",
-            "--org-id=first",
-            "access",
-            "request",
-            "--org=second",
-        ],
-        vec![
-            "cloud",
-            "access",
-            "--org=first",
-            "request",
-            "--org-id=second",
-        ],
-        vec![
-            "cloud",
-            "--org-name=first",
-            "access",
-            "request",
-            "--org-name=second",
-        ],
-        vec![
-            "cloud",
-            "--org-name=same",
-            "access",
-            "request",
-            "--org=same",
-        ],
+        vec!["cloud", "--org=first", "access", "request", "--org=second"],
+        vec!["cloud", "--org=first", "access", "request", "--org=second"],
+        vec!["cloud", "access", "--org=first", "request", "--org=second"],
+        vec!["cloud", "--org=first", "access", "request", "--org=second"],
+        vec!["cloud", "--org=same", "access", "request", "--org=same"],
     ] {
         let output = Command::new(clickhousectl_binary())
             .isolated_env()
@@ -1535,15 +1515,13 @@ fn access_organization_conflicts_fail_usage_before_authentication() {
     }
 }
 
-/// A bare `FORBIDDEN` under the saved key from `cloud access request` names
-/// the running command's declared need and what the granted role lacks; the
-/// classification and exit code stay those of a 403. An empty `clickhouse list`
-/// under a role without `service:view` gets a stderr note.
 #[tokio::test]
 async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     let server = MockServer::start().await;
     Mock::given(method("PATCH"))
-        .and(path("/v1/organizations/org/services/svc-1"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/b0000000-0000-4000-8000-00000000000b",
+        ))
         .respond_with(
             ResponseTemplate::new(403)
                 .set_body_json(serde_json::json!({"error": "FORBIDDEN", "status": 403})),
@@ -1551,7 +1529,9 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org/services"))
+        .and(path(
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": []})))
         .mount(&server)
         .await;
@@ -1581,13 +1561,20 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
             .env("DO_NOT_TRACK", "1")
             .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
-            .args(["cloud", "--org-id", "org"])
+            .args(["cloud", "--org", "c0000000-0000-4000-8000-00000000000c"])
             .args(args)
             .output()
             .unwrap()
     };
     for json in [false, true] {
-        let mut args = vec!["clickhouse", "update", "svc-1", "--new-name", "renamed"];
+        let mut args = vec![
+            "clickhouse",
+            "update",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--new-name",
+            "renamed",
+        ];
         if json {
             args.push("--json");
         }
@@ -1627,10 +1614,6 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     ));
 }
 
-/// A saved `cloud access request` key past its expiry outranks the OAuth
-/// login, so a read refuses it before any request (exit 4, `auth_required`),
-/// names the file and says how to replace or clear it; `cloud access roles`
-/// keeps working on the OAuth login.
 #[tokio::test]
 async fn an_expired_saved_grant_is_refused_before_any_request() {
     let server = MockServer::start().await;
@@ -1711,7 +1694,9 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
 
         if oauth {
             Mock::given(method("GET"))
-                .and(path("/v1/organizations/org/roles"))
+                .and(path(
+                    "/v1/organizations/c0000000-0000-4000-8000-00000000000c/roles",
+                ))
                 .and(header("authorization", "Bearer test-bearer-token"))
                 .respond_with(
                     ResponseTemplate::new(200)
@@ -1725,7 +1710,14 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
                 .env("DO_NOT_TRACK", "1")
                 .isolated_home(dir.path().join("home"))
                 .current_dir(dir.path())
-                .args(["cloud", "access", "roles", "--json", "--org", "org"])
+                .args([
+                    "cloud",
+                    "access",
+                    "roles",
+                    "--json",
+                    "--org",
+                    "c0000000-0000-4000-8000-00000000000c",
+                ])
                 .output()
                 .unwrap();
             assert_success(&output);
@@ -1733,10 +1725,6 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
     }
 }
 
-/// An expired saved grant beside an OAuth login that only needs a refresh:
-/// the refusal refreshes it first and reports it valid, offering a new key or
-/// clearing the old one. When the issuer refuses the refresh, the refusal is
-/// unchanged (no valid login, log in first) and the saved login is kept.
 #[tokio::test]
 async fn an_expired_saved_grant_refreshes_a_lapsed_oauth_login_before_refusing() {
     let server = MockServer::start().await;

@@ -220,7 +220,7 @@ fn clickhouse_client_preserves_repeated_query_order_empty_values_and_passthrough
 fn clickhouse_client_preserves_multi_value_and_repeated_query_file_order() {
     let project = tempfile::tempdir().expect("create project tempdir");
     let home = tempfile::tempdir().expect("create home tempdir");
-    // Repeated --queries-file already existed before repeated --query landed.
+    // Repeated --queries-file is supported even on versions older than repeated --query.
     install_fake_clickhouse(home.path(), VERSION_BEFORE_REPEATED_QUERY);
 
     assert_clickhouse_child(
@@ -475,7 +475,6 @@ fn clickhouse_direct_explicit_version_propagates_version_list_io_errors() {
     let source = std::io::Error::from_raw_os_error(libc::ENOTDIR);
     assert!(stderr.contains(&source.to_string()), "stderr: {stderr}");
 
-    // The filesystem error is not masked as a missing version.
     let json = run(
         project.path(),
         home.path(),

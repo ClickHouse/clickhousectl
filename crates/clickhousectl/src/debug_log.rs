@@ -1,11 +1,7 @@
-//! Internal invocation log for agent-experience experiments.
+//! Internal JSONL invocation log (compiled only with the non-default `debug-log` feature).
 //!
-//! Compiled only with the non-default `debug-log` feature, so no released
-//! binary contains it. When [`LOG_PATH_ENV`] names a file, every invocation
-//! appends one JSON line recording exactly what the CLI saw: raw argv, working
-//! directory, relevant environment, `.env` values, the detected agent, the
-//! output mode, and how it ended. Nothing is redacted; credentials passed as
-//! flags or environment variables are written as-is.
+//! When [`LOG_PATH_ENV`] is set, appends one unredacted JSON line per invocation
+//! (raw argv, cwd, relevant env, `.env` values, detected agent, output mode, outcome).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -19,9 +15,7 @@ use serde_json::{Value, json};
 /// File to append to. Unset or empty: nothing is recorded.
 pub const LOG_PATH_ENV: &str = "CLICKHOUSECTL_DEBUG_LOG";
 
-/// Environment captured in full: every variable with one of these prefixes.
 const ENV_PREFIXES: &[&str] = &["CLICKHOUSE_", "CLICKHOUSECTL_", "CHCTL_"];
-/// Other variables that change CLI behaviour.
 const ENV_EXACT: &[&str] = &["CI", "DO_NOT_TRACK"];
 
 struct Session {
@@ -33,8 +27,7 @@ struct Session {
 static SESSION: OnceLock<Mutex<Session>> = OnceLock::new();
 static WRITTEN: AtomicBool = AtomicBool::new(false);
 
-/// Snapshot the invocation. Call once, before parsing; a no-op unless
-/// [`LOG_PATH_ENV`] is set.
+/// Snapshot the invocation once before parsing; no-op unless [`LOG_PATH_ENV`] is set.
 pub fn start(argv: &[std::ffi::OsString]) {
     let Some(path) = std::env::var_os(LOG_PATH_ENV).filter(|p| !p.is_empty()) else {
         return;
@@ -60,8 +53,6 @@ pub fn start(argv: &[std::ffi::OsString]) {
     }));
 }
 
-/// Record the effective output mode once the command is parsed. `None` for
-/// commands without a JSON mode.
 pub fn set_json_output(json: Option<bool>) {
     with_session(|session| {
         session
@@ -70,14 +61,12 @@ pub fn set_json_output(json: Option<bool>) {
     });
 }
 
-/// Append the entry with the exit code the process is about to exit with.
 pub fn finish(exit_code: i32) {
     write_once("exit", Some(exit_code));
 }
 
-/// Append the entry before an `exec()` handoff replaces the process image,
-/// which makes `main`'s exit unreachable. The exit code is the handed-over
-/// program's, so it is not known here.
+/// Flush the log entry before `exec()` replaces the process image (`main`'s
+/// exit is unreachable, so `exit_code` is recorded as `null`).
 #[cfg(unix)]
 pub fn finish_before_exec() {
     write_once("exec", None);
@@ -171,8 +160,7 @@ fn append_line(path: &Path, value: &Value) -> std::io::Result<()> {
     line.push(b'\n');
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
-    // The log is unredacted (argv, environment, `.env` values), so a newly
-    // created file is readable by its owner only, not the umask default.
+    // Unredacted log: restrict newly created files to owner-only permissions.
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

@@ -5,13 +5,11 @@ use crate::cloud::clickpipes::create::{
 use crate::cloud::clickpipes::sources::{AuthenticationValueParser, read_gcp_service_account_file};
 use crate::cloud::clickpipes::{ClickPipeSourceKind, parse_enum};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
 use clap::Args;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 
-// Valid wire values for each ClickPipe enum the CLI accepts as a string argument.
-// Kept in sync with the clickhouse-cloud-api library enums; extra variants are
-// rejected by clap at parse time with a `[possible values: …]` hint.
 pub(in crate::cloud::clickpipes) const OBJECT_STORAGE_FORMATS: &[&str] = &[
     "JSONEachRow",
     "JSONAsObject",
@@ -44,7 +42,8 @@ fn parse_object_storage_authentication(
         | Auth::IAM_USER
         | Auth::CONNECTION_STRING
         | Auth::SERVICE_ACCOUNT
-        | Auth::ServiceAccountWorkloadIdentity) => Ok(authentication),
+        | Auth::ServiceAccountWorkloadIdentity
+        | Auth::PUBLIC) => Ok(authentication),
         Auth::Unknown(value) => Err(CloudError::usage(format!(
             "unknown object-storage authentication method '{value}'"
         ))),
@@ -61,9 +60,8 @@ pub(in crate::cloud::clickpipes) fn parse_supported_object_storage_auth(
 
 #[derive(Args)]
 pub struct ObjectStorageSchemaDiscoverArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     #[command(flatten)]
     pub source: ObjectStorageSourceFields,
@@ -103,7 +101,7 @@ pub struct ObjectStorageSourceFields {
     ///
     /// Inferred from credential flags when omitted; with no credentials, no
     /// authentication is sent. Workload identity is only valid for GCS.
-    #[arg(long, value_parser = AuthenticationValueParser { parse: parse_supported_object_storage_auth, values: &["IAM_ROLE", "IAM_USER", "CONNECTION_STRING", "SERVICE_ACCOUNT", "SERVICE_ACCOUNT_WORKLOAD_IDENTITY"] })]
+    #[arg(long, value_parser = AuthenticationValueParser { parse: parse_supported_object_storage_auth, values: &["IAM_ROLE", "IAM_USER", "CONNECTION_STRING", "SERVICE_ACCOUNT", "SERVICE_ACCOUNT_WORKLOAD_IDENTITY", "PUBLIC"] })]
     pub auth: Option<String>,
 
     /// Enable continuous ingestion
@@ -165,9 +163,8 @@ pub struct ObjectStorageSourceFields {
 
 #[derive(Args, Debug)]
 pub struct ObjectStorageCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -183,9 +180,6 @@ pub struct ObjectStorageCreateArgs {
     pub destination: StreamingDestinationArgs,
 }
 
-/// Check the object-storage storage-type, authentication and credential-flag
-/// rules clap cannot express. No I/O, so it runs before credentials or network
-/// access, and again in the builder.
 pub(in crate::cloud::clickpipes) fn validate_object_storage_source_args(
     args: &ObjectStorageSourceFields,
 ) -> CloudResult<(
@@ -323,6 +317,29 @@ pub(in crate::cloud::clickpipes) fn validate_object_storage_source_args(
                 ));
             }
         }
+        Some(
+            clickhouse_cloud_api::models::ClickPipePostObjectStorageSourceAuthentication::PUBLIC,
+        ) => {
+            if matches!(
+                source_type,
+                ClickPipePostObjectStorageSourceType::Dospaces
+                    | ClickPipePostObjectStorageSourceType::Azureblobstorage
+            ) {
+                return Err(CloudError::usage(
+                    "PUBLIC authentication is not supported for --storage-type dospaces or azureblobstorage",
+                ));
+            }
+            if credential_groups != 0 {
+                return Err(CloudError::usage(
+                    "--auth PUBLIC cannot be combined with credential flags",
+                ));
+            }
+            if args.queue_url.is_some() {
+                return Err(CloudError::usage(
+                    "--queue-url cannot be used with --auth PUBLIC",
+                ));
+            }
+        }
         Some(ClickPipePostObjectStorageSourceAuthentication::Unknown(value)) => {
             return Err(CloudError::usage(format!(
                 "unknown object-storage authentication method '{value}'"
@@ -334,11 +351,6 @@ pub(in crate::cloud::clickpipes) fn validate_object_storage_source_args(
     Ok((source_type, authentication))
 }
 
-/// Build a `ClickPipePostObjectStorageSource` from the CLI args, inferring the
-/// authentication mechanism from the credential flags and reading any GCP
-/// service-account file up front so bad invocations fail fast before any
-/// network call. Shared by the `clickpipe create object-storage` and
-/// `clickpipe schema-discover object-storage <SERVICE_ID>` handlers.
 fn build_object_storage_source(
     args: &ObjectStorageSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostObjectStorageSource> {
@@ -399,13 +411,12 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_object_storage(
 ) -> CloudResult<()> {
     use clickhouse_cloud_api::models::{ClickPipePostRequest, ClickPipePostSource};
 
-    // Validate args and build the source before any network call so bad
-    // invocations fail fast.
     let request_args =
         build_create_request_args(&args.request, ClickPipeSourceKind::ObjectStorage)?;
     let parsed_columns = args.destination.parsed_columns()?;
     let source = build_object_storage_source(&args.source)?;
     let destination = args.destination.build(parsed_columns)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
 
     let mut request = ClickPipePostRequest {
@@ -430,16 +441,19 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_object_storage(
     apply_create_request_args(&mut request, request_args);
 
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.request.validation.wait,
+        json,
+    )
+    .await
 }
 
-/// Build the schema-discovery request body for an object-storage source. The
-/// source connection is built by the same helper `clickpipe create
-/// object-storage` uses, so discovery and creation send an identical
-/// `objectStorage` source; every other source key is left absent.
 pub(in crate::cloud::clickpipes) fn build_object_storage_schema_discovery_request(
     args: &ObjectStorageSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipeSchemaDiscoveryRequest> {
@@ -474,6 +488,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "object-storage",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -516,13 +531,13 @@ mod tests {
             "path/*.csv",
             "--service-account-file",
             "/tmp/account.json",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected object-storage create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.source.source_url, "https://bucket.example/data/*.csv");
         assert_eq!(args.source.format, "CSV");
@@ -562,6 +577,7 @@ mod tests {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -605,6 +621,7 @@ mod tests {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -630,6 +647,7 @@ mod tests {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -657,9 +675,6 @@ mod tests {
         assert_rejected(&conflict);
     }
 
-    /// `schema-discover object-storage` takes the same source flags as
-    /// `create object-storage`, minus the destination options, and keeps the
-    /// same `--storage-type`/`--compression` defaults (issue #588).
     #[test]
     fn parses_object_storage_schema_discovery_flags() {
         let ClickPipeCommands::SchemaDiscover {
@@ -667,8 +682,9 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "object-storage",
-            "--org-id",
+            "--org",
             "org-object-storage",
+            "--clickhouse",
             "svc-object-storage",
             "--source-url",
             "https://bucket.example/data/*.csv",
@@ -703,7 +719,10 @@ mod tests {
         else {
             panic!("expected object-storage schema discovery");
         };
-        assert_eq!(args.service_id, "svc-object-storage");
+        assert_eq!(
+            args.service.clickhouse.as_deref(),
+            Some("svc-object-storage")
+        );
         let args = args.source;
 
         assert_eq!(args.source_url, "https://bucket.example/data/*.csv");
@@ -726,13 +745,13 @@ mod tests {
             Some("/tmp/account.json")
         );
 
-        // Only the source connection is required: no --name/--database/--table.
         let ClickPipeCommands::SchemaDiscover {
             command: ClickPipeSchemaDiscoverCommands::ObjectStorage(args),
             ..
         } = parse_clickpipe(&[
             "schema-discover",
             "object-storage",
+            "--clickhouse",
             "svc-object-storage",
             "--source-url",
             "https://bucket.example/data/*.json",
@@ -758,11 +777,10 @@ mod tests {
         assert_eq!(args.path, None);
         assert_eq!(args.service_account_file, None);
 
-        // --skip-initial-load still requires --queue-url and still conflicts
-        // with --start-after, exactly as on `create object-storage`.
         let base = [
             "schema-discover",
             "object-storage",
+            "--clickhouse",
             "svc-object-storage",
             "--source-url",
             "https://bucket.example/data/*.json",
@@ -799,7 +817,6 @@ mod tests {
         let request = build_object_storage_schema_discovery_request(&args)
             .expect("minimal object-storage discovery request builds");
 
-        // Only the objectStorage source is populated.
         assert!(request.source.kafka.is_none());
         assert!(request.source.kinesis.is_none());
         assert!(request.source.pubsub.is_none());
@@ -899,7 +916,6 @@ mod tests {
         assert_eq!(source.connection_string, None);
         assert_eq!(source.azure_container_name.as_deref(), Some("container"));
         assert_eq!(source.path.as_deref(), Some("path/*.csv"));
-        // The GCP key file is read and base64-encoded, not passed by path.
         assert_eq!(
             source.service_account_key.as_deref(),
             Some("eyJ0eXBlIjoic2VydmljZV9hY2NvdW50In0=")
@@ -911,8 +927,6 @@ mod tests {
         assert_eq!(source.start_after.as_deref(), Some("key-1"));
         assert_eq!(source.skip_first_lines, Some(2));
 
-        // Without --iam-role the access key pair infers IAM_USER, and
-        // --skip-initial-load is carried through.
         let args = parse_object_storage_discovery(&[
             "--source-url",
             "https://bucket.example/data/*.json",
@@ -1000,10 +1014,56 @@ mod tests {
             "--service-account-file",
             "/missing/must-not-be-read.json",
         ]);
-        // Rejected before the key file is read, so the error is not an I/O one.
         assert_names(
             &build_object_storage_source(&with_key).unwrap_err().message,
             &["--auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY"],
         );
+    }
+
+    #[test]
+    fn object_storage_public_auth_rules() {
+        let mut args = ObjectStorageSourceFields {
+            source_url: "https://example-bucket.s3.amazonaws.com/data/*.parquet".into(),
+            storage_type: "s3".into(),
+            format: "Parquet".into(),
+            compression: "auto".into(),
+            delimiter: None,
+            skip_first_lines: None,
+            auth: Some("PUBLIC".into()),
+            iam_role: None,
+            access_key_id: None,
+            secret_key: None,
+            connection_string: None,
+            service_account_file: None,
+            continuous: false,
+            queue_url: None,
+            skip_initial_load: false,
+            start_after: None,
+            azure_container_name: None,
+            path: None,
+        };
+        let source = build_object_storage_source(&args).unwrap();
+        assert_eq!(
+            source.authentication,
+            Some(clickhouse_cloud_api::models::ClickPipePostObjectStorageSourceAuthentication::PUBLIC)
+        );
+
+        for unsupported in ["dospaces", "azureblobstorage"] {
+            args.storage_type = unsupported.into();
+            let err = build_object_storage_source(&args).unwrap_err();
+            assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+        }
+
+        args.storage_type = "s3".into();
+        args.iam_role = Some("arn:aws:iam::123456789012:role/test".into());
+        let err = build_object_storage_source(&args).unwrap_err();
+        assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+
+        args.iam_role = None;
+        args.continuous = true;
+        args.queue_url = Some("https://sqs.us-east-1.amazonaws.com/123456789012/MyQueue".into());
+        let err = build_object_storage_source(&args).unwrap_err();
+        assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+        assert_names(&err.message, &["--queue-url", "--auth PUBLIC"]);
     }
 }

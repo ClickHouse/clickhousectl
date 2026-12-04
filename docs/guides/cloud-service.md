@@ -2,191 +2,153 @@
 
 [All documentation](../README.md)
 
+Read commands support browser OAuth; creating or modifying resources requires an API key (request a short-lived scoped key with `clickhousectl cloud access request --purpose "..."` or configure an API key; see [authentication and access](../reference/authentication.md)). Every command needs an organization: pass `--org <ID_OR_NAME>` (from `clickhousectl cloud org list`), or pin one (and optionally a service) for the project with `clickhousectl cloud use --org <ID_OR_NAME> [--clickhouse <ID_OR_NAME>]` so later commands need no `--org` (or `--clickhouse` where a command takes it); see [select an organization and services](../reference/authentication.md#select-an-organization-and-services).
+
+Aliases: `cloud ch` (`cloud clickhouse`), `cloud pg` (`cloud postgres`), and legacy `cloud service` (`cloud clickhouse`).
+
 ## Create and connect
 
-Use [API key authentication](../reference/authentication.md) with the permissions listed by each command's help. Choose the organization explicitly when you have access to more than one. Replace the example CIDR with a trusted client network.
-
 ```bash
-clickhousectl cloud clickhouse create --org-id <org-id> --name analytics \
+clickhousectl cloud clickhouse list
+clickhousectl cloud clickhouse create --name analytics \
   --provider aws --region us-east-1 --ip-allow 203.0.113.10/32
-clickhousectl cloud clickhouse get <service-id> --org-id <org-id>
+clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
 ```
 
-Save the initial password from creation; it is shown once. Omitting `--provider` selects AWS, omitting `--region` selects `us-east-1`, and **omitting `--ip-allow` allows all IPs (`0.0.0.0/0`)**. Set these deliberately. Entries accept `IP_OR_CIDR=DESCRIPTION`; quote descriptions containing spaces.
+- **Defaults:** Omitting `--provider` selects `aws`, omitting `--region` selects `us-east-1`, and **omitting `--ip-allow` allows all IPs (`0.0.0.0/0`)**. Entries accept `IP_OR_CIDR=DESCRIPTION` (quote descriptions with spaces).
+- **Regions:** `--region` accepts any region ID (including private regions) and Cloud validates it; typos close to a known region suggest the match.
+- **Initial password:** Returned only once at creation. If you lose it, rotate with `clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>` (omit `--new-password-hash` to generate a new password, also printed once).
+- **Filtering and read replicas:** Filter `list` with `--filter tag:KEY=VALUE`. Create a read-only replica in an existing warehouse with `create --data-warehouse-id <DATA_WAREHOUSE_ID> --readonly`.
 
-`--region` accepts any region ID and Cloud validates it, so a private region that isn't publicly listed, such as `sa-east-1`, works the same way as a public one. If Cloud rejects a region the CLI doesn't know and a known region is a close match, such as `us-east-1` for `us-esat-1`, the error names it. `--custom-region` is a deprecated alias of `--region`, can't be combined with it, and will be removed in 1.0.0.
-
-`cloud ch` is short for `cloud clickhouse`, and `cloud pg` for `cloud postgres`. The earlier name `cloud service` still works as an alias for `cloud clickhouse`.
-
-Creation acknowledges the request before provisioning finishes. Repeat `get` until the service is `running`, then query it:
+Creation returns before provisioning finishes. Pass `--wait` to block until `state=running` (the password is printed, or written by `--dotenv`, before the wait begins), or poll `get` yourself, then query:
 
 ```bash
-clickhousectl cloud clickhouse query <service-id> --org-id <org-id> \
-  --query "SELECT version()"
+clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME> --query "SELECT version()"
 ```
 
-The HTTP Query API needs no local ClickHouse binary or service password. OAuth gives read-only SQL. API-key queries may automatically bind the caller's key to a Query API endpoint; new endpoints use `sql_console_admin`. Pass `--no-auto-enable` to require an existing binding. See [SQL and Query API behavior](../reference/query-api.md) before automating writes, using bulk input, or retrying a timed-out query.
+OAuth gives read-only SQL; API-key queries can bind the caller's key to the service's Query API endpoint on first use (`--no-auto-enable` requires an existing binding). See [SQL and Query API behavior](../reference/query-api.md) before automating writes or retrying timeouts.
 
 ### Open an interactive client
 
-`cloud clickhouse client` opens `clickhouse client` on the service over the native TLS protocol. The client signs you in through a browser as your Cloud user, so no service password is needed. It needs a person at the browser, so use `cloud clickhouse query` in CI and agents.
+`cloud clickhouse client` launches `clickhouse client` over native TLS and signs in through a browser as your Cloud user (no service password needed, so not for CI/agents):
 
 ```bash
 clickhousectl local install latest
-clickhousectl cloud clickhouse client <service-id> --org-id <org-id>
-clickhousectl cloud clickhouse client --name analytics -q "SELECT version()" -- --format CSV
+clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse client --clickhouse analytics -q "SELECT version()" -- --format CSV
 ```
 
-The CLI's Cloud credentials (OAuth or API key) only look up the service's host and port. The session runs as your Cloud user rather than as the `default` user. The client is an installed ClickHouse 25.12 or newer: `--version`, or else the default version, or else the only installed one. Arguments after `--` go to `clickhouse client` unchanged. Direct connections must satisfy the service's IP allowlist.
+Requires an installed ClickHouse `25.12` or newer (`--version`, default, or sole installed version). CLI credentials only look up the service host and port; arguments after `--` go to `clickhouse client` unchanged. Direct connections must satisfy the service IP allowlist.
 
 ### Write connection settings to `.env`
 
-The password is returned only once, so write it to your application's `.env` at creation with `--dotenv`. The password then goes only to the file, not to the terminal or JSON output. Without a file name it writes `.env` in the current directory.
+Write the initial password straight to a dotenv file at creation (the password is not printed to stdout or JSON):
 
 ```bash
-clickhousectl cloud clickhouse create --org-id <org-id> --name analytics \
+clickhousectl cloud clickhouse create --name analytics \
   --ip-allow 203.0.113.10/32 --dotenv .env.local
+clickhousectl cloud clickhouse dotenv --clickhouse <ID_OR_NAME> --local
 ```
 
-For an existing service, `clickhouse dotenv` writes the same settings without a password (`.env`, or `.env.local` with `--local`):
+Both write `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT` (native TLS), `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_USER` (`default`), and `CLICKHOUSE_SECURE=true`; `create --dotenv` adds `CLICKHOUSE_PASSWORD`. Existing files are edited in place so a saved password survives a later `clickhouse dotenv`. Keep `.env` files out of version control.
+
+## Update, scale, and configure
+
+Update IP allowlists, name, tags, or endpoints on an existing service:
 
 ```bash
-clickhousectl cloud clickhouse dotenv <service-id> --org-id <org-id> --local
+clickhousectl cloud clickhouse update --clickhouse <ID_OR_NAME> \
+  --add-ip-allow '198.51.100.7/32=CI' --remove-ip-allow '203.0.113.10/32'
+clickhousectl cloud clickhouse update --clickhouse <ID_OR_NAME> --add-tag env=prod
 ```
 
-Both write `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT` (the native TLS port, as in `local clickhouse dotenv`), `CLICKHOUSE_HTTP_PORT`, `CLICKHOUSE_USER` (`default`) and `CLICKHOUSE_SECURE=true`; `create --dotenv` adds `CLICKHOUSE_PASSWORD`. An existing file is edited in place: only those keys are replaced, so a password written at creation survives a later `clickhouse dotenv`. If the file can't be written, `create` refuses before creating the service; if a write fails after creation, it prints the password as usual and exits 1. The file holds a credential: keep it out of version control.
+Add and remove tags in separate calls; unmatched removals exit 0 with a warning, so inspect `get` afterward.
 
-## Change capacity and settings
-
-Inspect the service and its available profiles before choosing memory and replica counts:
+### Scaling, profiles, and schedules
 
 ```bash
 clickhousectl cloud clickhouse profile list --region us-east-1
-clickhousectl cloud clickhouse get <service-id>
-clickhousectl cloud clickhouse scale <service-id> \
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> \
   --min-replica-memory-gb 8 --max-replica-memory-gb 32 --num-replicas 2
-clickhousectl cloud clickhouse get <service-id>
+clickhousectl cloud clickhouse scale --clickhouse <ID_OR_NAME> --profile v1-highmem-s
 ```
 
-Cloud validates counts against the organization and warehouse limits. Horizontal autoscaling requires its organization feature; use `scale --help` for the separate minimum/maximum replica controls. BYOC services use `profile list --byoc-id` and the returned profile's exact memory size; see `cloud org byoc --help` for preflight and provisioning.
+- Horizontal autoscaling requires its organization feature (see `scale --help`).
+- BYOC services use `profile list --byoc-id <BYOC_ID>` and require `--min-replica-memory-gb` and `--max-replica-memory-gb` matching the profile memory size. Standard profiles on Enterprise organizations are passed without memory flags. While a scaling-schedule window is active, a new profile applies once the window ends.
+- `scaling-schedule set --file` replaces the entire entry list. Copy writable fields from `scaling-schedule get --json`, removing response-only `id`, `isActiveNow`, `activeEntryId`, and `baseConfig` (`{"entries":[]}` clears it). Hours are UTC (start-inclusive, end-exclusive; `24` is midnight); weekdays are `0` (Sunday) through `6` (Saturday).
 
-Enterprise and BYOC organizations can change the instance profile with `scale --profile`. Send a standard profile on its own, without memory flags; a BYOC profile needs `--min-replica-memory-gb` and `--max-replica-memory-gb` both equal to its memory size. While a scaling-schedule window is active, the new profile applies once the window ends.
+### Settings, upgrade windows, routing, and endpoints
 
 ```bash
-clickhousectl cloud clickhouse scale <service-id> --profile v1-highmem-s
+clickhousectl cloud clickhouse settings schema --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse settings set --clickhouse <ID_OR_NAME> --setting 'enable_analyzer=1'
+clickhousectl cloud clickhouse settings get --clickhouse <ID_OR_NAME> --setting enable_analyzer
+clickhousectl cloud clickhouse upgrade-window set --clickhouse <ID_OR_NAME> --weekday 0 --start-hour 6
+clickhousectl cloud clickhouse replica-aware-routing update --clickhouse <ID_OR_NAME> --native-enabled true
+clickhousectl cloud clickhouse private-endpoint get-config --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse private-endpoint create --clickhouse <ID_OR_NAME> --endpoint-id <ENDPOINT_ID>
+clickhousectl cloud clickhouse prometheus --clickhouse <ID_OR_NAME>
 ```
 
-Discover service setting names and types before changing them:
+- **Settings:** `--setting NAME=JSON_VALUE` requires JSON quotes for strings and integers for numeric literals; `--file` (`-` for stdin) accepts the settings map directly without a `settings` wrapper. Pass repeatable `--reset NAME` on `settings set` (alone or alongside updates) or use `settings unset` to restore platform defaults.
+- **Upgrade windows:** Six-hour windows starting at UTC hour `0`, `6`, `12`, or `18` (`--weekday` `0` through `6`). Primary services only; secondaries inherit the window.
+- **Replica-aware routing:** Requires the organization feature. Omitted protocol flags stay unchanged. Once HTTP routing is enabled, every HTTP client must send `X-ClickHouse-Replica-Tag`, so update clients first.
+- **Private endpoints:** Use the cloud provider endpoint ID (AWS VPC endpoint ID, GCP PSC connection ID, or Azure resource ID/GUID), not an endpoint-service name or ARN. Registration also affects organization-level allowlists; see [organization and BYOC](../reference/organization.md#bring-your-own-cloud-byoc).
+
+### JWT providers (Beta)
+
+Enterprise tier only; up to five providers per service. Token holders sign in as `default` with the roles in their roles claim. Cloud validates the public `https://` JWKS URL (RS256, or ES256/ES384/ES512 on ClickHouse 26.8+) on create and update:
 
 ```bash
-clickhousectl cloud clickhouse settings schema <service-id>
-clickhousectl cloud clickhouse settings set <service-id> --setting 'enable_analyzer=1'
-clickhousectl cloud clickhouse settings get <service-id> enable_analyzer
-```
-
-Settings changes affect only supplied names. `--file` accepts the settings map itself, without a `settings` wrapper; `-` reads stdin. String values in `--setting NAME=JSON_VALUE` need JSON quotes. Numeric literals must be integers; use a JSON string for decimal/exponent values only if that setting accepts one. `settings unset` resets a name to its platform default.
-
-For recurring capacity changes, `scaling-schedule set --file` replaces the complete entry list. Read `get --json`, retain all desired entries, and copy only writable fields into the request. Remove response-only `id`, `isActiveNow`, `activeEntryId`, and `baseConfig`. `{"entries":[]}` clears the list. The base configuration is managed by `clickhouse scale` and applies outside scheduled windows; deleting a schedule restores it if a window is active.
-
-Schedule hours are UTC, start-inclusive and end-exclusive; `24` means midnight, and an end before the start creates an overnight window. Weekdays use Sunday `0` through Saturday `6`. Upgrade windows use the same weekday numbering, last six hours, and start at UTC hour `0`, `6`, `12`, or `18`. Set both day and hour when replacing a window. Only primary services can change it; secondaries inherit it.
-
-Replica aware (sticky) routing is set per protocol; an omitted flag leaves that protocol unchanged. Updating it requires the organization feature. Once HTTP routing is on, every HTTP client must send the `X-ClickHouse-Replica-Tag` header, so update clients before enabling it:
-
-```bash
-clickhousectl cloud clickhouse replica-aware-routing get <service-id>
-clickhousectl cloud clickhouse replica-aware-routing update <service-id> --native-enabled true
-```
-
-Service tag and IP updates have explicit add/remove flags. Add and remove tags in separate calls. Unmatched removals exit 0 with a warning; verify the resulting service rather than relying on exit 0 to prove a match.
-
-## Let users sign in with a JWT
-
-JWT authentication providers are beta and need the Enterprise tier. A service accepts tokens from up to five providers. A token holder signs in as the `default` user and receives the ClickHouse roles listed in the token's roles claim. Cloud fetches the JWKS URL when you create or update a provider, so it must be a public `https://` URL that serves at least one RS256 (RSA) key, or on ClickHouse 26.8 and later an ES256, ES384 or ES512 (EC) key.
-
-```bash
-clickhousectl cloud clickhouse jwt-provider create <service-id> corp-sso \
+clickhousectl cloud clickhouse jwt-provider create --clickhouse <ID_OR_NAME> --name corp-sso \
   --issuer https://auth.example.com --audience analytics \
-  --jwks-url https://auth.example.com/.well-known/jwks.json \
-  --roles-claim clickhouse:roles
-clickhousectl cloud clickhouse jwt-provider list <service-id>
+  --jwks-url https://auth.example.com/.well-known/jwks.json --roles-claim clickhouse:roles
 ```
 
-Provider names use lowercase letters, digits and hyphens. Repeating `create` with the same name and configuration succeeds without a change; the same name with a different configuration fails, so change an existing provider with `update`.
-
-**`update` replaces the whole configuration.** Pass `--issuer`, `--audience` and `--jwks-url` every time, and pass `--roles-claim` again to keep it: omitting it removes the stored roles claim. Read the current values first:
-
-```bash
-clickhousectl cloud clickhouse jwt-provider get <service-id> corp-sso
-clickhousectl cloud clickhouse jwt-provider update <service-id> corp-sso \
-  --issuer https://auth.example.com --audience analytics \
-  --jwks-url https://auth.example.com/.well-known/jwks-v2.json \
-  --roles-claim clickhouse:roles
-```
-
-`jwt-provider delete <service-id> <name>` removes a provider, and the service stops accepting its tokens. With `--name <service-name>` in place of the service ID, the provider name is the only positional argument.
+**`jwt-provider update` replaces the complete provider configuration**, including `--roles-claim` (omitting it removes the stored claim). Read `jwt-provider get` first; run `jwt-provider create --help` for full constraints.
 
 ## Back up and restore
 
 ```bash
-clickhousectl cloud backup list <service-id>
-clickhousectl cloud backup get <service-id> <backup-id>
+clickhousectl cloud backup list --clickhouse <ID_OR_NAME>
+clickhousectl cloud backup get --clickhouse <ID_OR_NAME> --backup-id <ID>
 clickhousectl cloud clickhouse create --name restored-analytics \
-  --provider aws --region us-east-1 --ip-allow 203.0.113.10/32 \
-  --backup-id <backup-id>
+  --provider aws --region us-east-1 --ip-allow 203.0.113.10/32 --backup-id <ID>
 ```
 
-`backup list` also takes `--name <service-name>` in place of the service ID. Restoration creates a new service. Save any returned credentials and wait for `running` before querying it. Service snapshots (`clickhouse snapshot`) are a separate beta feature from backups.
-
-Use `clickhouse backup-config` to inspect or update retention and scheduling. Retention is in whole days, expressed as 24–1080 hours. A start time requires a 24- or 48-hour backup period, either already stored or set in the same update. `--clear-backup-start-time` removes that restriction and can be combined with a new period.
-
-For a bring-your-own backup bucket, `cloud backup bucket create/update --file` takes provider-specific JSON. Keep credentials in a restricted file or stdin. Provider names are exactly `AWS`, `GCP`, or `AZURE`:
+- `backup`, `backup bucket`, `clickhouse snapshot` and `clickhouse backup-config` commands select the service with `--clickhouse <ID_OR_NAME>`, else the `cloud use` pin; `backup bucket delete` requires `--clickhouse` and ignores the pin. Restoration creates a new service.
+- Service snapshots (`cloud clickhouse snapshot list|get` and `snapshot config get|update`) are a separate Beta feature.
+- `cloud clickhouse backup-config` manages retention (`24` to `1080` hours in whole days) and start time (requires a 24- or 48-hour period; `--clear-backup-start-time` clears it).
+- For bring-your-own backup buckets (`cloud backup bucket get|create|update|delete`), pass `--file` (`-` for stdin) with `bucketProvider` set to `AWS`, `GCP`, or `AZURE` and all required fields for that provider (including credentials on update):
 
 | Provider | Required fields alongside `bucketProvider` |
 | --- | --- |
-| AWS | `bucketPath` (`https://<bucket>.s3.<region>.amazonaws.com/<prefix>`), `iamRoleArn`, `iamRoleSessionName` (optional on update); `iamRoleExternalId` is optional |
-| GCP | `bucketPath`, `accessKeyId`, `secretAccessKey` |
-| Azure | `containerName`, `connectionString` |
+| `AWS` | `bucketPath`, `iamRoleArn`, `iamRoleSessionName` (optional on update); optional `iamRoleExternalId` |
+| `GCP` | `bucketPath`, `accessKeyId`, `secretAccessKey` |
+| `AZURE` | `containerName`, `connectionString` |
 
-Updates still require the provider's complete required fields, including GCP/Azure credentials. There is one backup-bucket resource per service, so no bucket ID is needed. For private-preview TDE restoration from your own bucket, pass the backup's `encryption_config.json` unchanged with `--backup-encryption-config` (or `-` for stdin).
+Only send `iamRoleExternalId` if your organization has the external-ID feature enabled (on update: omit to preserve, string to replace, `null` to clear). For private-preview TDE restoration, pass `--backup-encryption-config` (`-` for stdin).
 
-`iamRoleExternalId` is the external ID required by the AWS role's trust policy. Send it only if your organization has the external-ID feature; otherwise omit it, because the server rejects the field (even an empty string). On create, omitting it or setting it to `null` sends no external ID. On update, omit it to preserve the stored ID, set a string to replace it, or set it to `null` to clear it. For example, clear it through stdin while supplying the other required update fields:
-
-```bash
-printf '%s' '{"bucketProvider":"AWS","bucketPath":"https://backups.s3.us-east-1.amazonaws.com/prefix","iamRoleArn":"arn:aws:iam::123456789012:role/backups","iamRoleExternalId":null}' \
-  | clickhousectl cloud backup bucket update <service-id> --file -
-```
-
-## Stop and delete
+## Stop, wake, and delete
 
 ```bash
-clickhousectl cloud clickhouse stop <service-id>
-clickhousectl cloud clickhouse get <service-id>
+clickhousectl cloud clickhouse stop --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse delete --clickhouse <ID_OR_NAME>
 ```
 
-Start and stop return when accepted. Confirm current state with `get`; `clickhouse wake` handles an idle service, while a stopped service needs `clickhouse start`.
+- `start`, `wake` (for idle services), `stop` and `delete` return when accepted; poll `get` for the target state, or pass `--wait` to block until it is reached (`running`, or `idle` when `start` is run on an idle service; `stopped` or `idle`; gone, `terminated` or `softdeleted`). `--wait-timeout <SECONDS>` bounds the wait (600 s by default). If the wait times out or the service reaches a failure state, the command prints what it would have printed without `--wait` (including `next`) and exits 1 with error code `timeout` or `operation_failed`. See [waiting for asynchronous operations](../reference/automation.md#asynchronous-operations).
+- **Deletion permanently removes the service and its data.** Services must be stopped first unless `--force` is passed.
+- `delete`, `stop` and `reset-password` require `--clickhouse` and ignore the `cloud use` pin ([full list](../reference/authentication.md#select-an-organization-and-services)).
+- `delete --force` stops a running service and waits for the stop before deleting, for up to `--wait-timeout` (600 s by default; with `--wait`, the same deadline also covers the deletion); if the wait times out or the service enters `failed`/`softdeleted`, nothing is deleted (check `get` and rerun). A rate-limited (429) status check, or a brief run of network or 5xx failures, backs off and keeps waiting; five such failures in a row end the wait.
+- If an earlier CLI version stored a legacy per-service Query API key locally, deletion removes the local record and prints the `cloud key delete` command to remove the key from the organization. See [Query API keys from earlier versions](../reference/query-api.md#keys-stored-by-earlier-versions).
 
-**Deletion permanently removes the service and its data.** Once stopped, delete only the intended service:
-
-```bash
-clickhousectl cloud clickhouse delete <service-id>
-```
-
-`delete --force` stops a running service and polls until the stop completes before deleting it, which can take minutes. It waits up to 10 minutes; if the stop times out or the service enters a state such as `failed` or `softdeleted`, nothing is deleted, so check `clickhouse get` and rerun. It is not a general conflict override; inspect other conflicts before retrying. Deletion also cleans up stored per-service Query API keys when exact ownership metadata is available. A cleanup failure can occur after the service is gone; retain the local credentials file and inspect the reported key IDs instead of assuming nothing happened.
-
-### Protect a service from deletion
-
-Deletion protection refuses every delete of the service until it is turned off. Turn it on when you create the service or later:
+### Deletion protection
 
 ```bash
 clickhousectl cloud clickhouse create --name prod --deletion-protection
-clickhousectl cloud clickhouse update <service-id> --deletion-protection true
+clickhousectl cloud clickhouse update --clickhouse <ID_OR_NAME> --deletion-protection false
+clickhousectl cloud clickhouse delete --clickhouse <ID_OR_NAME>
 ```
 
-Turning it on at create needs `control-plane:service:delete` granted on every service in the organization, not service by service, in addition to `control-plane:organization:create-service`. Changing it on an existing service, in either direction, needs `control-plane:service:delete` on that service. `clickhouse get` and `clickhouse list` show the setting. ClickStack services can't be updated through the API; change theirs in the console.
-
-`clickhouse delete` refuses a protected service with error code `deletion_protected`, and `--force` refuses it before stopping anything. Turn protection off first:
-
-```bash
-clickhousectl cloud clickhouse update <service-id> --deletion-protection false
-clickhousectl cloud clickhouse delete <service-id>
-```
+Turning deletion protection on at create requires `control-plane:service:delete` across all services in the organization in addition to the service-create permissions; changing it on an existing service requires `control-plane:service:delete` on that service. Protected services reject `delete` (including `--force`, before stopping) with error code `deletion_protected`. ClickStack services must change deletion protection in the Cloud console.

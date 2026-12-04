@@ -1,7 +1,4 @@
-//! Subprocess coverage for `local init`: the `--json` payload must report the
-//! full set of paths the command created (issue #609), and the runtime ignore
-//! file is created, preserved or reported as an error on disk. The human
-//! wording is unit-tested beside `InitOutput` and `init_output`.
+//! Subprocess coverage for `local init` JSON output, ignore file handling, and nested projects.
 
 #![cfg(unix)]
 
@@ -82,8 +79,6 @@ fn init_json_reports_runtime_gitignore_repair() {
     );
 }
 
-/// Without `--json` the dispatcher renders the same result as text on stdout,
-/// one line per created path.
 #[test]
 fn init_human_output_is_text_on_stdout_naming_each_created_path() {
     let project = tempfile::tempdir().expect("create project");
@@ -122,9 +117,7 @@ fn init_after_server_list_creates_runtime_gitignore() {
         "stderr: {}",
         String::from_utf8_lossy(&list.stderr)
     );
-    // Listing no longer creates project state (#1077), but releases before it
-    // left the metadata lock behind without an ignore file. Init must repair
-    // that partially initialized directory.
+    // Seed a partially initialized `.clickhouse/servers/` without an ignore file to verify `init` repairs it.
     assert!(!project.path().join(".clickhouse").exists());
     let servers = project.path().join(".clickhouse/servers");
     std::fs::create_dir_all(&servers).expect("create legacy servers directory");
@@ -200,10 +193,6 @@ fn init_rejects_a_runtime_gitignore_directory() {
     assert_eq!(output.status.code(), Some(1));
 }
 
-/// Like `git init`, `local init` initializes the exact current directory: in a
-/// subdirectory of a project it creates a nested project and names the one it
-/// is nested in. Re-running there, or initializing a top-level project, names
-/// none.
 #[test]
 fn init_in_a_project_subdirectory_creates_a_nested_project_and_names_the_enclosing_one() {
     let project = tempfile::tempdir().expect("create project");

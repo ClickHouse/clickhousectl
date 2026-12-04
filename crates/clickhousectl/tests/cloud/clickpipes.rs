@@ -10,14 +10,9 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-/// Start a wiremock server that accepts a clickpipe-create POST, returns a
-/// stub ClickPipe JSON, and records the request body for later assertion.
 async fn start_mock_clickpipes_api() -> MockServer {
     let mock = MockServer::start().await;
 
-    // Stub response: minimum fields the CLI's `--json` output needs to
-    // deserialize into a `ClickPipe`. The CLI prints whatever comes back;
-    // we only care about the request body, which wiremock records.
     let stub_pipe = serde_json::json!({
         "result": {
             "id": "00000000-0000-0000-0000-000000000000",
@@ -43,18 +38,13 @@ async fn start_mock_clickpipes_api() -> MockServer {
     mock
 }
 
-// ── ClickPipe create ───────────────────────────────────────────────────────
-//
-// Field-by-field request shape belongs to the `build_*_request` unit tests in
-// `src/cloud/clickpipes.rs`. These tests cover what only the real handler
-// reaches: the assembled body on the wire, stdin reads, and error output.
-
 fn kafka_args_minimal() -> Vec<&'static str> {
     vec![
         "clickpipe",
         "create",
         "kafka",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "t",
         "--brokers",
@@ -71,8 +61,8 @@ fn kafka_args_minimal() -> Vec<&'static str> {
         "id:Int64",
         "--kafka-type",
         "kafka",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--auth",
         "PLAIN",
         "--username",
@@ -98,9 +88,6 @@ fn append_sample_validation(args: &mut Vec<String>) {
     args.extend(["--validate-samples".into(), "true".into()]);
 }
 
-/// The controls every streaming create shares. The destination flags go
-/// through each streaming handler, which assembles its own request rather than
-/// calling a `build_*_request` builder, so only this test sees them on the wire.
 fn append_streaming_create_controls(args: &mut Vec<String>, table_definition_file: &str) {
     append_initial_scaling_and_validation(args);
     args.extend([
@@ -148,7 +135,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "object-storage",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "object-pipe",
         "--source-url",
@@ -161,8 +149,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "events",
         "--column",
         "id:Int64",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -198,7 +186,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "kinesis",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "kinesis-pipe",
         "--stream-name",
@@ -215,8 +204,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "events",
         "--column",
         "id:Int64",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -232,7 +221,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "mongodb",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "mongo-pipe",
         "--uri",
@@ -245,8 +235,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "source.events:events",
         "--destination-database",
         "default",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -256,7 +246,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "clickpipe",
         "create",
         "bigquery",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "bigquery-pipe",
         "--service-account-file",
@@ -267,8 +258,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "source.events:events",
         "--destination-database",
         "default",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .map(str::to_string)
     .to_vec();
@@ -365,14 +356,8 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
     }
 }
 
-/// The exact body each create subcommand sends for a minimal invocation.
-///
-/// The builder unit tests assert the library request structs; this is the one
-/// wire-level check that an omitted flag stays off the body after the handler
-/// assembles and serializes the request. A key that appears here without a
-/// flag is a default the CLI chose, so a stray `""`, `[]` or zero (the
-/// `4f6c2ba` bug class: `unwrap_or_default()` on an optional field) shows up
-/// as a diff against this table.
+/// Asserts exact wire JSON for each minimal create so omitted flags stay absent
+/// rather than serializing stray defaults (`""`, `[]`, `0`).
 #[tokio::test]
 async fn create_minimal_invocations_send_exact_request_bodies() {
     let directory = tempfile::tempdir().unwrap();
@@ -395,7 +380,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "object-storage",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "object-pipe",
                 "--source-url",
@@ -408,8 +394,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "events",
                 "--column",
                 "id:Int64",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "object-pipe",
@@ -444,7 +430,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "kinesis",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "kinesis-pipe",
                 "--stream-name",
@@ -459,8 +446,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "events",
                 "--column",
                 "id:Int64",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "kinesis-pipe",
@@ -478,7 +465,6 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
             postgres_args_minimal(),
             serde_json::json!({
                 "name": "t",
-                // Database pipes carry only the destination database.
                 "destination": {"database": "default"},
                 "source": {"postgres": {
                     "authentication": "basic",
@@ -487,8 +473,7 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                     "disableTls": false,
                     "host": "pg",
                     "port": 5432,
-                    // `cdc` creates the publication and slot server-side, so
-                    // neither name is sent.
+                    // `cdc` creates publication and slot server-side, so neither name is sent.
                     "settings": {
                         "allowNullableColumns": false,
                         "deleteOnMerge": false,
@@ -536,7 +521,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "mongodb",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "mongo-pipe",
                 "--uri",
@@ -547,8 +533,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "p",
                 "--table-mapping",
                 "source.events:events",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "mongo-pipe",
@@ -571,7 +557,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "clickpipe",
                 "create",
                 "bigquery",
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
                 "--name",
                 "bigquery-pipe",
                 "--service-account-file",
@@ -580,8 +567,8 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
                 "gs://bucket/staging",
                 "--table-mapping",
                 "dataset.events:events",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ]),
             serde_json::json!({
                 "name": "bigquery-pipe",
@@ -623,8 +610,6 @@ async fn create_minimal_invocations_send_exact_request_bodies() {
     }
 }
 
-/// OAuth registry credentials reach the wire as the client-credentials arm,
-/// with the token endpoint, scope and audience beside them.
 #[tokio::test]
 async fn create_kafka_sends_oauth_schema_registry_credentials() {
     let mut args = kafka_args_minimal();
@@ -670,9 +655,10 @@ fn kinesis_auth_args<'a>(operation: &'a str, flags: &[&'a str]) -> Vec<&'a str> 
         "clickpipe",
         operation,
         "kinesis",
-        "svc-id",
-        "--org-id",
-        "org",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--stream-name",
         "stream",
         "--region",
@@ -698,9 +684,6 @@ fn kinesis_auth_args<'a>(operation: &'a str, flags: &[&'a str]) -> Vec<&'a str> 
 
 #[tokio::test]
 async fn kinesis_auth_conflicts_are_secret_free_usage_errors_before_credentials_or_http() {
-    // The conflict matrix is unit-tested in `main.rs`; this run checks the
-    // process: the usage error wins over missing credentials (exit 2, not 4),
-    // nothing reaches HTTP, and neither stream echoes a credential.
     let mock = MockServer::start().await;
     let home = tempfile::tempdir().unwrap();
     let flags = [
@@ -736,10 +719,6 @@ async fn kinesis_auth_conflicts_are_secret_free_usage_errors_before_credentials_
 
 #[tokio::test]
 async fn columns_from_file_errors_win_over_missing_credentials() {
-    // No credentials are configured, so reaching credential resolution would
-    // exit 4. A malformed file, or one sharing a name with --column, is a
-    // usage error (exit 2, clap text even in JSON mode); an unreadable file
-    // keeps the I/O contract (exit 1, JSON code `io`).
     let mock = MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let malformed = dir.path().join("malformed.json");
@@ -808,7 +787,8 @@ async fn kinesis_destination_table_definition_can_be_read_from_stdin() {
         "clickpipe",
         "create",
         "kinesis",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "kinesis-pipe",
         "--stream-name",
@@ -825,8 +805,8 @@ async fn kinesis_destination_table_definition_can_be_read_from_stdin() {
         "event_id:Int64",
         "--table-definition-file",
         "-",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ];
     let definition = serde_json::json!({
         "engine": {
@@ -864,7 +844,8 @@ async fn object_storage_create_reads_columns_from_schema_discovery_on_stdin() {
         "clickpipe",
         "create",
         "object-storage",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "s3-pipe",
         "--source-url",
@@ -879,8 +860,8 @@ async fn object_storage_create_reads_columns_from_schema_discovery_on_stdin() {
         "-",
         "--column",
         "ingested_at:DateTime",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ];
     // The shape `clickpipe schema-discover object-storage --json` prints.
     let discovery = serde_json::json!({
@@ -908,13 +889,13 @@ async fn object_storage_create_reads_columns_from_schema_discovery_on_stdin() {
     );
 }
 
-/// The minimal `clickpipe create mysql` argument set for basic auth.
 fn mysql_args_minimal() -> Vec<String> {
     [
         "clickpipe",
         "create",
         "mysql",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "t",
         "--host",
@@ -925,8 +906,8 @@ fn mysql_args_minimal() -> Vec<String> {
         "mydb.t:t",
         "--replication-mode",
         "cdc",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--username",
         "u",
         "--password",
@@ -937,31 +918,29 @@ fn mysql_args_minimal() -> Vec<String> {
     .collect()
 }
 
-// ── ClickPipe lifecycle acknowledgments (#842) ──────────────────────────────
-
 #[tokio::test]
 async fn clickpipe_lifecycle_human_output_acknowledges_the_immediate_state() {
     for (command, clickpipe_id, name, state, expected) in [
         (
             "start",
-            "pipe-start",
+            "e0000000-0000-4000-8000-000000000001",
             Some("batch-pipe"),
             Some("Stopped"),
             "ClickPipe batch-pipe start request accepted (returned state: Stopped)\n",
         ),
         (
             "stop",
-            "pipe-stop",
+            "e0000000-0000-4000-8000-000000000002",
             Some("cdc-pipe"),
             Some("Pausing"),
             "ClickPipe cdc-pipe stop request accepted (returned state: Pausing)\n",
         ),
         (
             "resync",
-            "pipe-resync",
+            "e0000000-0000-4000-8000-000000000003",
             None,
             None,
-            "ClickPipe pipe-resync resync request accepted (returned state: -)\n",
+            "ClickPipe e0000000-0000-4000-8000-000000000003 resync request accepted (returned state: -)\n",
         ),
     ] {
         let mock = MockServer::start().await;
@@ -974,7 +953,7 @@ async fn clickpipe_lifecycle_human_output_acknowledges_the_immediate_state() {
         }
         Mock::given(method("PATCH"))
             .and(path(format!(
-                "/v1/organizations/org/services/svc-id/clickpipes/{clickpipe_id}/state"
+                "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/{clickpipe_id}/state"
             )))
             .and(body_json(serde_json::json!({"command": command})))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -991,10 +970,12 @@ async fn clickpipe_lifecycle_human_output_acknowledges_the_immediate_state() {
             &[
                 "clickpipe",
                 command,
-                "svc-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
                 clickpipe_id,
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
 
@@ -1014,7 +995,7 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
     });
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-start/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000001/state",
         ))
         .and(body_json(serde_json::json!({"command": "start"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1031,10 +1012,12 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
         &[
             "clickpipe",
             "start",
-            "svc-id",
-            "pipe-start",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000001",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1045,24 +1028,26 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
     let next = next.expect("an accepted state change names its poll");
     assert_eq!(
         next["command"],
-        "clickhousectl cloud clickpipe get svc-id pipe-start --org-id org --json"
+        "clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000001 --org c0000000-0000-4000-8000-00000000000c --json"
     );
     assert_eq!(next["field"], "state");
-    assert_eq!(next["until"], serde_json::json!(["Running", "Completed"]));
+    assert_eq!(
+        next["until"],
+        serde_json::json!(["Running", "Snapshot", "Completed"])
+    );
     assert_eq!(
         next["fail_on"],
         serde_json::json!(["Failed", "InternalError"])
     );
 }
 
-/// A start answered with `Pausing` is dropped by the API (#1228), so it fails
-/// with a code and the read to repeat, not an exit-0 acknowledgment.
+/// The API silently drops `start` while `Pausing`, so the CLI fails with a poll command instead of exiting 0.
 #[tokio::test]
 async fn clickpipe_start_on_a_pausing_pipe_fails_with_the_poll_command() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-cdc/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000004/state",
         ))
         .and(body_json(serde_json::json!({"command": "start"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1079,10 +1064,12 @@ async fn clickpipe_start_on_a_pausing_pipe_fails_with_the_poll_command() {
         &[
             "clickpipe",
             "start",
-            "svc-id",
-            "pipe-cdc",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000004",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1092,15 +1079,14 @@ async fn clickpipe_start_on_a_pausing_pipe_fails_with_the_poll_command() {
     assert_eq!(error["error"]["code"], "clickpipe_still_pausing");
     assert_eq!(
         error["error"]["command"],
-        "clickhousectl cloud clickpipe get svc-id pipe-cdc --org-id org"
+        "clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000004 --org c0000000-0000-4000-8000-00000000000c"
     );
 }
 
-/// A state change answered with `Paused`, for `pipe-cdc`.
 async fn mount_clickpipe_state_returning_paused(mock: &MockServer, command: &str) {
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-cdc/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000004/state",
         ))
         .and(body_json(serde_json::json!({"command": command})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1113,8 +1099,7 @@ async fn mount_clickpipe_state_returning_paused(mock: &MockServer, command: &str
         .await;
 }
 
-/// A start answered with `Paused`, just after a stop, is dropped too (#1228),
-/// so it fails with a code and the start to rerun; no `next` poll on stdout.
+/// The API also drops `start` when it returns `Paused` right after a stop, so the CLI fails with a rerun command.
 #[tokio::test]
 async fn clickpipe_start_answered_with_paused_fails_with_the_start_to_rerun() {
     let mock = MockServer::start().await;
@@ -1125,10 +1110,12 @@ async fn clickpipe_start_answered_with_paused_fails_with_the_start_to_rerun() {
         &[
             "clickpipe",
             "start",
-            "svc-id",
-            "pipe-cdc",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000004",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1138,18 +1125,16 @@ async fn clickpipe_start_answered_with_paused_fails_with_the_start_to_rerun() {
     assert_eq!(error["error"]["code"], "clickpipe_start_not_applied");
     assert_eq!(
         error["error"]["command"],
-        "clickhousectl cloud clickpipe start svc-id pipe-cdc --org-id org"
+        "clickhousectl cloud clickpipe start --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000004 --org c0000000-0000-4000-8000-00000000000c"
     );
 }
 
-/// A start answered with `Completed` has no effect (#926): it fails with its
-/// own code, no command to retry, and no `next` poll on stdout.
 #[tokio::test]
 async fn clickpipe_start_answered_with_completed_fails_with_nothing_to_retry() {
     let mock = MockServer::start().await;
     Mock::given(method("PATCH"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/pipe-s3/state",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000005/state",
         ))
         .and(body_json(serde_json::json!({"command": "start"})))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1163,7 +1148,16 @@ async fn clickpipe_start_answered_with_completed_fails_with_nothing_to_retry() {
 
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["clickpipe", "start", "svc-id", "pipe-s3", "--org-id", "org"],
+        &[
+            "clickpipe",
+            "start",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000005",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ],
     );
 
     assert_eq!(output.status.code(), Some(1));
@@ -1173,8 +1167,6 @@ async fn clickpipe_start_answered_with_completed_fails_with_nothing_to_retry() {
     assert!(error["error"].get("command").is_none());
 }
 
-/// A resync answered with `Paused` is applied, so it still succeeds and
-/// names the poll; the not-applied check is specific to start.
 #[tokio::test]
 async fn clickpipe_resync_answered_with_paused_still_succeeds() {
     let mock = MockServer::start().await;
@@ -1185,10 +1177,12 @@ async fn clickpipe_resync_answered_with_paused_still_succeeds() {
         &[
             "clickpipe",
             "resync",
-            "svc-id",
-            "pipe-cdc",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000004",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
@@ -1197,23 +1191,18 @@ async fn clickpipe_resync_answered_with_paused_still_succeeds() {
     let (response, next) = take_next(&output.stdout);
     assert_eq!(response["state"], "Paused");
     let next = next.expect("an applied resync names its poll");
-    assert_eq!(next["until"], serde_json::json!(["Running", "Completed"]));
+    assert_eq!(
+        next["until"],
+        serde_json::json!(["Running", "Snapshot", "Completed"])
+    );
 }
 
-// ── ClickPipe settings updates are source-aware (#602) ─────────────────────
-//
-// `kafka_read_committed` is only supported for Kafka pipes: the API fails the
-// whole PUT with "Setting 'kafka_read_committed' is only supported for Kafka
-// ClickPipes" for any other source. The handler therefore fetches the pipe to
-// classify its source, and only reads back and re-sends the Kafka-only setting
-// when the source is Kafka.
+// The API rejects `kafka_read_committed` on non-Kafka pipes, so `settings update` GETs the
+// pipe first and only reads back / re-sends Kafka-only settings when the source is Kafka.
 
-const CLICKPIPE_PATH: &str = "/v1/organizations/org/services/svc-id/clickpipes/pipe-id";
-const CLICKPIPE_SETTINGS_PATH: &str =
-    "/v1/organizations/org/services/svc-id/clickpipes/pipe-id/settings";
+const CLICKPIPE_PATH: &str = "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000006";
+const CLICKPIPE_SETTINGS_PATH: &str = "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/e0000000-0000-4000-8000-000000000006/settings";
 
-/// Stub the pipe GET with a source of the given shape, e.g.
-/// `json!({ "objectStorage": { "type": "s3" } })`.
 async fn mount_clickpipe_get(mock: &MockServer, source: Value) {
     let stub_pipe = serde_json::json!({
         "result": {
@@ -1280,7 +1269,16 @@ async fn clickpipe_get_renders_schema_registries_and_keeps_json_verbatim() {
         });
         let mock = MockServer::start().await;
         mount_clickpipe_get(&mock, source.clone()).await;
-        let args = ["clickpipe", "get", "svc-id", "pipe-id", "--org-id", "org"];
+        let args = [
+            "clickpipe",
+            "get",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ];
 
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_success(&output);
@@ -1309,7 +1307,6 @@ async fn mount_clickpipe_settings_put(mock: &MockServer, result: Value) {
         .await;
 }
 
-/// The (method, path) pairs the mock saw, in order.
 async fn recorded_request_shape(mock: &MockServer) -> Vec<(String, String)> {
     mock.received_requests()
         .await
@@ -1355,12 +1352,14 @@ async fn clickpipe_settings_update_omits_kafka_only_settings_for_non_kafka_pipes
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
                 "--object-storage-max-file-count",
                 "200",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
         assert_success(&output);
@@ -1369,8 +1368,6 @@ async fn clickpipe_settings_update_omits_kafka_only_settings_for_non_kafka_pipes
             serde_json::json!({ "object_storage_max_file_count": 200 })
         );
 
-        // No settings GET: nothing needs reading back when no Kafka-only
-        // setting is being re-sent.
         assert_eq!(
             recorded_request_shape(&mock).await,
             vec![
@@ -1424,12 +1421,14 @@ async fn clickpipe_settings_update_preserves_kafka_read_committed() {
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
                 "--streaming-max-insert-wait-ms",
                 "1000",
-                "--org-id",
-                "org",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
         assert_success(&output);
@@ -1465,10 +1464,12 @@ async fn clickpipe_settings_update_can_explicitly_set_kafka_read_committed() {
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--kafka-read-committed",
                 &requested.to_string(),
             ],
@@ -1501,10 +1502,12 @@ async fn clickpipe_settings_update_refuses_kafka_setting_for_other_or_unknown_so
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--kafka-read-committed",
                 "false",
             ],
@@ -1542,15 +1545,16 @@ async fn clickpipe_settings_update_never_guesses_an_absent_kafka_setting() {
                 "clickpipe",
                 "settings",
                 "update",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
                 "--streaming-max-insert-wait-ms",
                 "1000",
             ],
         );
-        // The omitted settings field, and the flag that supplies it.
         assert_eq!(output.status.code(), Some(1));
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("kafka_read_committed"), "{stderr}");
@@ -1583,10 +1587,12 @@ async fn clickpipe_settings_update_stops_when_the_preservation_read_fails() {
             "clickpipe",
             "settings",
             "update",
-            "svc-id",
-            "pipe-id",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
             "--streaming-max-insert-wait-ms",
             "1000",
         ],
@@ -1602,16 +1608,10 @@ async fn clickpipe_settings_update_stops_when_the_preservation_read_fails() {
     );
 }
 
-// ── ClickPipe ingestion settings apply to some pipe types only (#643) ──────
-//
-// The ingestion settings endpoints exist for streaming and object-storage pipes
-// only. For a database CDC pipe the API answers `NOT_FOUND: ingestion for pipe
-// "<id>" not found`, which reads as "the pipe is gone". Both settings commands
-// therefore classify the pipe's source first and refuse before touching the
-// settings endpoint.
+// Ingestion settings endpoints exist only for streaming and object-storage pipes; for CDC
+// pipes the CLI classifies the source first to avoid a misleading API `NOT_FOUND`.
 
-/// The settings GET the CLI must not reach for a database CDC pipe. Mounted so
-/// the assertion is "the CLI never called it", not "the mock had no route".
+/// Stubs the settings GET (also mounted in CDC refusal tests so regressions aren't masked by 404).
 async fn mount_clickpipe_settings_get(mock: &MockServer) {
     let settings = serde_json::json!({
         "result": { "streaming_max_insert_wait_ms": 1000 },
@@ -1627,7 +1627,6 @@ async fn mount_clickpipe_settings_get(mock: &MockServer) {
 
 #[tokio::test]
 async fn clickpipe_settings_get_refuses_database_pipes_before_calling_the_endpoint() {
-    // The label for each database source is unit-tested; one source is enough.
     let mock = MockServer::start().await;
     mount_clickpipe_get(
         &mock,
@@ -1642,28 +1641,27 @@ async fn clickpipe_settings_get_refuses_database_pipes_before_calling_the_endpoi
             "clickpipe",
             "settings",
             "get",
-            "svc-id",
-            "pipe-id",
-            "--org-id",
-            "org",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
     assert_eq!(output.status.code(), Some(1));
     let error = cloud_runtime_error(&output);
     assert_eq!(error["code"], "other");
-    // Names the pipe and its source, and points at the command that shows
-    // a CDC pipe's settings.
     let message = error["message"].as_str().unwrap();
     for identifier in [
-        "pipe-id",
+        "e0000000-0000-4000-8000-000000000006",
         "Postgres",
-        "`clickhousectl cloud clickpipe get svc-id pipe-id`",
+        "`clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000006`",
     ] {
         assert!(message.contains(identifier), "{identifier}: {message}");
     }
     assert!(output.stdout.is_empty(), "a refusal must print no settings");
-    // Only the pipe read: the settings endpoint is never called.
     assert_eq!(
         recorded_request_shape(&mock).await,
         vec![("GET".to_string(), CLICKPIPE_PATH.to_string())],
@@ -1687,18 +1685,20 @@ async fn clickpipe_settings_update_refuses_database_pipes_before_calling_the_end
             "clickpipe",
             "settings",
             "update",
-            "svc-id",
-            "pipe-id",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000006",
             "--streaming-max-insert-wait-ms",
             "1000",
-            "--org-id",
-            "org",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
         ],
     );
 
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("pipe-id"),
+        String::from_utf8_lossy(&output.stderr).contains("e0000000-0000-4000-8000-000000000006"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -1727,10 +1727,12 @@ async fn clickpipe_settings_get_reads_settings_for_pipes_that_have_them() {
                 "clickpipe",
                 "settings",
                 "get",
-                "svc-id",
-                "pipe-id",
-                "--org-id",
-                "org",
+                "--clickhouse",
+                "d0000000-0000-4000-8000-00000000000d",
+                "--clickpipe",
+                "e0000000-0000-4000-8000-000000000006",
+                "--org",
+                "c0000000-0000-4000-8000-00000000000c",
             ],
         );
         assert_success(&output);
@@ -1751,14 +1753,6 @@ async fn clickpipe_settings_get_reads_settings_for_pipes_that_have_them() {
     }
 }
 
-// ── ClickPipe schema discovery (#289, beta) ────────────────────────────────
-//
-// `clickpipe schema-discover` POSTs to .../clickpipes/schemaDiscovery with a
-// `source` built by the same source builders as `clickpipe create`, which the
-// unit tests cover; this wiring test asserts the organization/service path.
-
-/// Start a wiremock server that accepts a schema-discovery POST and records
-/// the request body. Returns inferred fields the CLI renders.
 async fn start_mock_schema_discovery_api() -> MockServer {
     let mock = MockServer::start().await;
     let stub_response = serde_json::json!({
@@ -1773,7 +1767,7 @@ async fn start_mock_schema_discovery_api() -> MockServer {
     });
     Mock::given(method("POST"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/schemaDiscovery",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/schemaDiscovery",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(stub_response))
         .expect(1)
@@ -1790,10 +1784,11 @@ async fn schema_discover_kinesis_posts_source_body() {
         &[
             "clickpipe",
             "schema-discover",
-            "--org-id",
-            "org",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
             "kinesis",
-            "svc-id",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
             "--stream-name",
             "mystream",
             "--region",
@@ -1807,7 +1802,6 @@ async fn schema_discover_kinesis_posts_source_body() {
     assert_eq!(kinesis["streamName"], "mystream");
     assert_eq!(kinesis["region"], "us-east-1");
     assert_eq!(kinesis["format"], "JSONEachRow");
-    // Kafka is absent for a Kinesis discovery request.
     assert!(
         body["source"].get("kafka").is_none(),
         "kafka leaked into kinesis schema-discovery body: {}",
@@ -1815,9 +1809,6 @@ async fn schema_discover_kinesis_posts_source_body() {
     );
 }
 
-/// The Kafka arm assembles its discovery request in the handler, so this is
-/// the only check that it sends the shared source without create's
-/// `exactlyOnce`.
 #[tokio::test]
 async fn schema_discover_kafka_posts_the_source_without_create_only_fields() {
     let mock = start_mock_schema_discovery_api().await;
@@ -1826,10 +1817,11 @@ async fn schema_discover_kafka_posts_the_source_without_create_only_fields() {
         &[
             "clickpipe",
             "schema-discover",
-            "--org-id",
-            "org",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
             "kafka",
-            "svc-id",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
             "--brokers",
             "broker:9092",
             "--topics",
@@ -1857,14 +1849,6 @@ async fn schema_discover_kafka_posts_the_source_without_create_only_fields() {
     );
 }
 
-// ── Google Cloud Pub/Sub source (issue #587) ───────────────────────────────
-//
-// `clickpipe create pubsub` and `clickpipe schema-discover pubsub <SERVICE_ID>`
-// build the same `source.pubsub` object. The service account key is read from a
-// file (or from stdin for `-`) and sent base64-encoded under
-// `serviceAccountKey.serviceAccountFile`, so the path never goes on the wire —
-// and neither the key nor its encoding may reach output or an error message.
-
 const PUBSUB_SERVICE_ACCOUNT_KEY: &str =
     r#"{"type":"service_account","private_key":"FAKE_PRIVATE_KEY"}"#;
 
@@ -1884,14 +1868,13 @@ fn write_service_account_key(dir: &Path) -> PathBuf {
     path
 }
 
-/// Minimal `clickpipe create pubsub` invocation reading the key from
-/// `service_account_file`.
 fn pubsub_create_args(service_account_file: &str) -> Vec<String> {
     [
         "clickpipe",
         "create",
         "pubsub",
-        "svc-id",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
         "--name",
         "pubsub-pipe",
         "--topic",
@@ -1910,8 +1893,8 @@ fn pubsub_create_args(service_account_file: &str) -> Vec<String> {
         "events",
         "--column",
         "event_id:Int64",
-        "--org-id",
-        "org",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ]
     .iter()
     .map(|arg| arg.to_string())
@@ -1922,8 +1905,6 @@ fn as_str_args(args: &[String]) -> Vec<&str> {
     args.iter().map(|arg| arg.as_str()).collect()
 }
 
-/// Spawn the binary with a piped stdin, write `stdin_data`, and return the
-/// finished output. Used for `--service-account-file -`.
 fn invoke_cli_with_piped_stdin(
     mock: &MockServer,
     cli_args: &[String],
@@ -1963,7 +1944,6 @@ fn invoke_cli_with_piped_stdin(
         .expect("failed to wait for clickhousectl")
 }
 
-/// The JSON body of the first POST the mock recorded.
 async fn recorded_post_body(mock: &MockServer) -> Value {
     let requests = mock
         .received_requests()
@@ -1994,8 +1974,6 @@ async fn pubsub_service_account_key_can_be_read_from_stdin() {
 #[tokio::test]
 async fn pubsub_service_account_key_never_reaches_output_on_an_api_error() {
     let mock = MockServer::start().await;
-    // A rejected create: the API error body is surfaced to the user, so this is
-    // where an echoed credential would show up.
     Mock::given(method("POST"))
         .and(path_regex(
             r"^/v1/organizations/[^/]+/services/[^/]+/clickpipes$",
@@ -2041,12 +2019,10 @@ async fn pubsub_service_account_key_never_reaches_output_on_an_api_error() {
     }
 }
 
-// ── ClickPipes GCP workload identity (issue #690) ──────────────────────────
-
 async fn mount_clickpipe_context(mock: &MockServer, result: Value) {
     Mock::given(method("GET"))
         .and(path(
-            "/v1/organizations/org/services/svc-id/clickpipes/context",
+            "/v1/organizations/c0000000-0000-4000-8000-00000000000c/services/d0000000-0000-4000-8000-00000000000d/clickpipes/context",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": result,
@@ -2074,7 +2050,15 @@ async fn clickpipe_context_get_renders_json_and_human_output() {
     .await;
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["clickpipe", "context", "get", "svc-id", "--org-id", "org"],
+        &[
+            "clickpipe",
+            "context",
+            "get",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ],
     );
     assert_success(&output);
     let output_json: Value = serde_json::from_slice(&output.stdout).expect("JSON output");
@@ -2097,7 +2081,15 @@ async fn clickpipe_context_get_renders_json_and_human_output() {
     .await;
     let output = invoke_cli_human(
         &human,
-        &["clickpipe", "context", "get", "svc-id", "--org-id", "org"],
+        &[
+            "clickpipe",
+            "context",
+            "get",
+            "--clickhouse",
+            "d0000000-0000-4000-8000-00000000000d",
+            "--org",
+            "c0000000-0000-4000-8000-00000000000c",
+        ],
     );
     assert_success(&output);
     assert_eq!(
@@ -2106,16 +2098,9 @@ async fn clickpipe_context_get_renders_json_and_human_output() {
     );
 }
 
-// ── `clickpipe scale` (issue #605) ─────────────────────────────────────────
-//
-// The at-least-one-target rule and the value ranges are clap rules with their
-// own unit tests. The handler builds the PATCH body itself, so these tests pin
-// that body on the wire.
-
 #[tokio::test]
 async fn clickpipe_scale_sends_exactly_the_requested_targets() {
     for (flags, body) in [
-        // An omitted target stays off the wire.
         (vec!["--replicas", "4"], serde_json::json!({"replicas": 4})),
         (
             vec![
@@ -2147,7 +2132,7 @@ async fn clickpipe_scale_sends_exactly_the_requested_targets() {
         let mock = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path(
-                "/v1/organizations/org-1/services/svc-1/clickpipes/pipe-1/scaling",
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes/e0000000-0000-4000-8000-000000000007/scaling",
             ))
             .and(body_json(&body))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -2158,14 +2143,21 @@ async fn clickpipe_scale_sends_exactly_the_requested_targets() {
             .expect(1)
             .mount(&mock)
             .await;
-        let mut args = vec!["clickpipe", "scale", "svc-1", "pipe-1", "--org-id", "org-1"];
+        let mut args = vec![
+            "clickpipe",
+            "scale",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000007",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ];
         args.extend(flags);
         let output = invoke_cli_with_cloud_credentials(&mock, &args);
         assert_success(&output);
     }
 }
-
-// ── service-wide ClickPipes CDC scaling (issue #586) ───────────────────────
 
 #[tokio::test]
 async fn clickpipe_cdc_scaling_get_supports_oauth_and_preserves_sparse_json() {
@@ -2199,9 +2191,10 @@ async fn clickpipe_cdc_scaling_get_supports_oauth_and_preserves_sparse_json() {
             "clickpipe",
             "cdc-scaling",
             "get",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .expect("failed to run CDC scaling get with OAuth");
@@ -2231,13 +2224,14 @@ async fn clickpipe_cdc_scaling_update_patches_the_built_body() {
             "clickpipe",
             "cdc-scaling",
             "update",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--cpu-millicores",
             "1000",
             "--memory-gb",
             "4",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2247,30 +2241,19 @@ async fn clickpipe_cdc_scaling_update_patches_the_built_body() {
     let next = next.expect("a scaling change names its poll");
     assert_eq!(
         next["command"],
-        "clickhousectl cloud clickpipe cdc-scaling get svc-1 --org-id org-1 --json"
+        "clickhousectl cloud clickpipe cdc-scaling get --clickhouse b0000000-0000-4000-8000-00000000000b --org a0000000-0000-4000-8000-000000000001 --json"
     );
     assert_eq!(next["field"], "replicaCpuMillicores");
     assert_eq!(next["until"], serde_json::json!([1000]));
 }
 
-// ── `clickpipe reverse-private-endpoint` CRUD (issue #567) ─────────────────
-//
-// PrivateLink connectivity for ClickPipes is a reverse private endpoint the
-// user creates on the service and then references from a pipe: by ID for
-// Kafka, or by DNS name as `--host` for Postgres/MySQL CDC. These tests pin
-// the five requests and what each handler prints; the per-type bodies and
-// the type/flag validation are unit tests in `src/cloud/clickpipe_endpoints.rs`
-// and `main.rs`.
-
-const RPE_COLLECTION_PATH: &str =
-    "/v1/organizations/org-1/services/svc-1/clickpipesReversePrivateEndpoints";
+const RPE_COLLECTION_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipesReversePrivateEndpoints";
 const RPE_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
 fn reverse_private_endpoint_path() -> String {
     format!("{RPE_COLLECTION_PATH}/{RPE_ID}")
 }
 
-/// One endpoint as the API returns it, with the fields the CLI renders.
 fn reverse_private_endpoint_json() -> serde_json::Value {
     serde_json::json!({
         "id": RPE_ID,
@@ -2310,16 +2293,16 @@ async fn reverse_private_endpoint_list_returns_the_resource_array() {
             "clickpipe",
             "reverse-private-endpoint",
             "list",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
     assert_success(&output);
     let stdout: Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())
         .expect("stdout should be the resource array as JSON");
-    // The resource array itself, not the API envelope around it.
     assert_eq!(stdout, serde_json::json!([reverse_private_endpoint_json()]));
     assert_eq!(
         received_request_shape(&mock).await,
@@ -2327,8 +2310,6 @@ async fn reverse_private_endpoint_list_returns_the_resource_array() {
     );
 }
 
-/// Every response field is `Option`, so a row with nothing but an ID must
-/// render placeholders rather than fabricate values.
 #[tokio::test]
 async fn reverse_private_endpoint_list_table_renders_absent_fields() {
     let mock = MockServer::start().await;
@@ -2347,9 +2328,10 @@ async fn reverse_private_endpoint_list_table_renders_absent_fields() {
             "clickpipe",
             "reverse-private-endpoint",
             "list",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2380,10 +2362,12 @@ async fn reverse_private_endpoint_get_reads_the_single_endpoint() {
             "clickpipe",
             "reverse-private-endpoint",
             "get",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--endpoint-id",
             RPE_ID,
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2398,9 +2382,6 @@ async fn reverse_private_endpoint_get_reads_the_single_endpoint() {
     );
 }
 
-/// The create handler posts the builder's body to the service's collection.
-/// Each type's field mapping is a `build_create_reverse_private_endpoint_request`
-/// unit test.
 #[tokio::test]
 async fn reverse_private_endpoint_create_posts_the_built_body() {
     let mock = MockServer::start().await;
@@ -2419,15 +2400,16 @@ async fn reverse_private_endpoint_create_posts_the_built_body() {
             "clickpipe",
             "reverse-private-endpoint",
             "create",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--description",
             "warehouse",
             "--type",
             "VPC_ENDPOINT_SERVICE",
             "--vpc-endpoint-service-name",
             "com.amazonaws.vpce.us-east-1.vpce-svc-1",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2441,8 +2423,8 @@ async fn reverse_private_endpoint_create_posts_the_built_body() {
     assert_eq!(
         next["command"],
         format!(
-            "clickhousectl cloud clickpipe reverse-private-endpoint get svc-1 {RPE_ID} --org-id \
-             org-1 --json"
+            "clickhousectl cloud clickpipe reverse-private-endpoint get --clickhouse b0000000-0000-4000-8000-00000000000b --endpoint-id {RPE_ID} --org \
+             a0000000-0000-4000-8000-000000000001 --json"
         )
     );
     assert_eq!(next["until"], serde_json::json!(["Ready"]));
@@ -2476,15 +2458,16 @@ async fn reverse_private_endpoint_create_prints_the_status_to_wait_for() {
             "clickpipe",
             "reverse-private-endpoint",
             "create",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
             "--description",
             "warehouse",
             "--type",
             "VPC_ENDPOINT_SERVICE",
             "--vpc-endpoint-service-name",
             "com.amazonaws.vpce.us-east-1.vpce-svc-1",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2516,14 +2499,16 @@ async fn reverse_private_endpoint_update_patches_the_full_mapping_list() {
             "clickpipe",
             "reverse-private-endpoint",
             "update",
-            "svc-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--endpoint-id",
             RPE_ID,
             "--custom-private-dns-mapping",
             "db.example.com",
             "--custom-private-dns-mapping",
             "*.example.com=rcfg-2",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
 
@@ -2534,7 +2519,6 @@ async fn reverse_private_endpoint_update_patches_the_full_mapping_list() {
     );
     let requests = mock.received_requests().await.unwrap();
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
-    // A mapping without `=TARGET_ID` leaves `targetId` off the wire.
     assert_eq!(
         body,
         serde_json::json!({
@@ -2560,10 +2544,12 @@ async fn reverse_private_endpoint_delete_confirms_the_removal() {
         "clickpipe",
         "reverse-private-endpoint",
         "delete",
-        "svc-1",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--endpoint-id",
         RPE_ID,
-        "--org-id",
-        "org-1",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
     ];
 
     let human = invoke_cli_human(&mock, &args);
@@ -2587,9 +2573,7 @@ async fn reverse_private_endpoint_delete_confirms_the_removal() {
     );
 }
 
-// ── Complete ClickPipe PATCH input (#569) ──────────────────────────────────
-
-const CLICKPIPE_UPDATE_PATH: &str = "/v1/organizations/org-1/services/svc-1/clickpipes/pipe-1";
+const CLICKPIPE_UPDATE_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes/e0000000-0000-4000-8000-000000000007";
 
 async fn mount_clickpipe_update(mock: &MockServer, patch: Value) {
     Mock::given(method("PATCH"))
@@ -2618,12 +2602,14 @@ async fn clickpipe_update_reads_stdin_and_preserves_explicit_empty_values() {
         &[
             "clickpipe",
             "update",
-            "svc-1",
-            "pipe-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--clickpipe",
+            "e0000000-0000-4000-8000-000000000007",
             "--file",
             "-",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
         &patch.to_string(),
     );
@@ -2671,7 +2657,9 @@ async fn clickpipe_list_renders_source_destination_table_and_preserves_json() {
     ]);
     let result = serde_json::json!(pipes);
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services/svc-1/clickpipes"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes",
+        ))
         .and(header(
             "authorization",
             "Basic ZmFrZS1rZXktZm9yLXRlc3RzOmZha2Utc2VjcmV0LWZvci10ZXN0cw==",
@@ -2682,7 +2670,14 @@ async fn clickpipe_list_renders_source_destination_table_and_preserves_json() {
         .expect(2)
         .mount(&mock)
         .await;
-    let args = ["clickpipe", "list", "svc-1", "--org-id", "org-1"];
+    let args = [
+        "clickpipe",
+        "list",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
     assert_success(&human);
     let stdout = String::from_utf8(human.stdout).unwrap();
@@ -2724,9 +2719,7 @@ async fn clickpipe_list_renders_source_destination_table_and_preserves_json() {
 
 #[tokio::test]
 async fn clickpipe_list_and_name_lookup_read_every_page() {
-    // The first request carries no `limit` or `cursor`; a `nextCursor` in any
-    // response is followed until absent. Used by `list` and by `--name`.
-    const CLICKPIPES_PATH: &str = "/v1/organizations/org-1/services/svc-1/clickpipes";
+    const CLICKPIPES_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/clickpipes";
     const SECOND_ID: &str = "00000000-0000-0000-0000-0000000000c2";
     let mock = MockServer::start().await;
     let first = serde_json::json!({"id": "00000000-0000-0000-0000-0000000000c1", "name": "first"});
@@ -2756,7 +2749,14 @@ async fn clickpipe_list_and_name_lookup_read_every_page() {
         .mount(&mock)
         .await;
 
-    let args = ["clickpipe", "list", "svc-1", "--org-id", "org-1"];
+    let args = [
+        "clickpipe",
+        "list",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     let json = invoke_cli_with_cloud_credentials(&mock, &args);
     assert_success(&json);
     assert_eq!(
@@ -2775,11 +2775,12 @@ async fn clickpipe_list_and_name_lookup_read_every_page() {
         &[
             "clickpipe",
             "get",
-            "svc-1",
-            "--name",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--clickpipe",
             "target",
-            "--org-id",
-            "org-1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ],
     );
     assert_success(&lookup);
@@ -2804,10 +2805,12 @@ async fn invoke_clickpipe_delete(result: Value, json: bool) -> std::process::Out
     let args = [
         "clickpipe",
         "delete",
-        "svc-id",
-        "pipe-id",
-        "--org-id",
-        "org",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
+        "--clickpipe",
+        "e0000000-0000-4000-8000-000000000006",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
     ];
     let output = if json {
         invoke_cli_with_cloud_credentials(&mock, &args)
@@ -2830,16 +2833,20 @@ async fn clickpipe_delete_prints_the_returned_name_or_the_requested_id() {
             false,
             "ClickPipe events-pipe deleted\n",
         ),
-        (serde_json::json!({}), false, "ClickPipe pipe-id deleted\n"),
+        (
+            serde_json::json!({}),
+            false,
+            "ClickPipe e0000000-0000-4000-8000-000000000006 deleted\n",
+        ),
         (
             serde_json::json!({"name": ""}),
             false,
-            "ClickPipe pipe-id deleted\n",
+            "ClickPipe e0000000-0000-4000-8000-000000000006 deleted\n",
         ),
         (
             serde_json::json!({"name": "events-pipe"}),
             true,
-            "{\"deleted\":\"pipe-id\"}\n",
+            "{\"deleted\":\"e0000000-0000-4000-8000-000000000006\"}\n",
         ),
     ] {
         let output = invoke_clickpipe_delete(result.clone(), json).await;
@@ -2867,9 +2874,6 @@ fn kinesis_protobuf_args<'a>(
 
 #[tokio::test]
 async fn kinesis_protobuf_empty_stdin_is_a_usage_error_and_missing_file_stays_io() {
-    // Create and schema discovery share the source builder, so one operation
-    // covers both. Empty stdin is a usage error that keeps clap's text even in
-    // JSON mode; a missing file is an I/O failure with the JSON `io` code.
     let mock = MockServer::start().await;
     let args = kinesis_protobuf_args("create", "Protobuf", Some("-"));
     for json in [false, true] {
@@ -2916,9 +2920,10 @@ async fn kinesis_protobuf_schema_can_be_read_from_stdin() {
         "clickpipe",
         "create",
         "kinesis",
-        "svc-id",
-        "--org-id",
-        "org",
+        "--clickhouse",
+        "d0000000-0000-4000-8000-00000000000d",
+        "--org",
+        "c0000000-0000-4000-8000-00000000000c",
         "--stream-name",
         "events",
         "--region",
@@ -2941,4 +2946,372 @@ async fn kinesis_protobuf_schema_can_be_read_from_stdin() {
         body["source"]["kinesis"]["protobufSchema"],
         "c3ludGF4ID0gInByb3RvMyI7IG1lc3NhZ2UgRXZlbnQge30="
     );
+}
+
+/// `--clickhouse` falls back to the `cloud use` pin and an explicit flag wins;
+/// a `--clickpipe` ID is used as is, so no ClickPipe list is read.
+#[tokio::test]
+async fn clickpipe_commands_use_the_service_pin_unless_clickhouse_is_passed() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const PINNED: &str = "b0000000-0000-4000-8000-00000000000b";
+    const FLAGGED: &str = "b0000000-0000-4000-8000-0000000000bb";
+    const PIPE: &str = "e0000000-0000-4000-8000-000000000001";
+    let mock = MockServer::start().await;
+    for service in [PINNED, FLAGGED] {
+        let pipes = format!("/v1/organizations/{ORG}/services/{service}/clickpipes");
+        Mock::given(method("GET"))
+            .and(path(format!("{pipes}/{PIPE}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"result": {"id": PIPE, "name": service}})),
+            )
+            .expect(1)
+            .mount(&mock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(pipes))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&mock)
+            .await;
+    }
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".clickhouse")).unwrap();
+    std::fs::write(
+        project.path().join(".clickhouse/context.json"),
+        serde_json::json!({
+            "version": 1,
+            "api_url": format!("{}/v1", mock.uri()),
+            "org": {"id": ORG},
+            "clickhouse": {"id": PINNED},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        cloud_runtime_error_command(project.path(), &mock.uri(), "explicit")
+            .args(["clickpipe", "get", "--clickpipe", PIPE])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+
+    let pinned = run(&[]);
+    assert_success(&pinned);
+    let shown: Value = serde_json::from_slice(&pinned.stdout).unwrap();
+    assert_eq!(shown["name"], PINNED);
+    assert!(
+        String::from_utf8_lossy(&pinned.stderr).contains(PINNED),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+
+    let flagged = run(&["--clickhouse", FLAGGED]);
+    assert_success(&flagged);
+    let shown: Value = serde_json::from_slice(&flagged.stdout).unwrap();
+    assert_eq!(shown["name"], FLAGGED);
+    assert!(
+        !String::from_utf8_lossy(&flagged.stderr).contains(PINNED),
+        "{}",
+        String::from_utf8_lossy(&flagged.stderr)
+    );
+}
+
+// `--wait`. The classifier, deadline, timeout and `operation_failed` paths are
+// covered once in `src/cloud/wait.rs` and `tests/cloud/services.rs`; these cover
+// the ClickPipes wiring and what is specific to ClickPipes.
+
+const WAIT_ORG: &str = "a0000000-0000-4000-8000-000000000001";
+const WAIT_SERVICE: &str = "b0000000-0000-4000-8000-00000000000b";
+const WAIT_PIPE: &str = "e0000000-0000-4000-8000-000000000009";
+
+fn wait_pipe_path() -> String {
+    format!("/v1/organizations/{WAIT_ORG}/services/{WAIT_SERVICE}/clickpipes/{WAIT_PIPE}")
+}
+
+fn pipe_in(state: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "result": {"id": WAIT_PIPE, "name": "events", "state": state},
+        "status": 200,
+        "requestId": "stub-clickpipe",
+    }))
+}
+
+/// Answers GET `read_path` with `responses` in order, repeating the last.
+async fn mount_reads(mock: &MockServer, read_path: String, responses: Vec<ResponseTemplate>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let index = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path(read_path))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = index.fetch_add(1, Ordering::SeqCst);
+            responses[at.min(responses.len() - 1)].clone()
+        })
+        .mount(mock)
+        .await;
+}
+
+async fn reads_of(mock: &MockServer, read_path: &str) -> usize {
+    mock.received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.method.as_str() == "GET" && request.url.path() == read_path)
+        .count()
+}
+
+/// `cloud --json <args> --org <WAIT_ORG>` with 20 ms polls.
+fn invoke_wait(mock: &MockServer, args: &[&str]) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    let url = mock.uri();
+    let mut argv = vec!["cloud", "--url", &url, "--json"];
+    argv.extend(args);
+    argv.extend(["--org", WAIT_ORG]);
+    Command::new(clickhousectl_binary())
+        .isolated_env()
+        .env("DO_NOT_TRACK", "1")
+        .isolated_home(dir.path())
+        .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
+        .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
+        .env("CHCTL_WAIT_POLL_INTERVAL_MS", "20")
+        .current_dir(dir.path())
+        .args(argv)
+        .output()
+        .expect("failed to run clickhousectl")
+}
+
+fn wait_create_kafka<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "clickpipe",
+        "create",
+        "kafka",
+        "--clickhouse",
+        WAIT_SERVICE,
+        "--name",
+        "events",
+        "--brokers",
+        "broker:9092",
+        "--topics",
+        "topic",
+        "--format",
+        "JSONEachRow",
+        "--database",
+        "default",
+        "--table",
+        "events",
+        "--column",
+        "id:Int64",
+        "--kafka-type",
+        "kafka",
+        "--auth",
+        "PLAIN",
+        "--username",
+        "u",
+        "--password",
+        "p",
+    ];
+    args.extend(extra);
+    args
+}
+
+#[tokio::test]
+async fn clickpipe_create_names_its_poll_and_wait_follows_it_to_running() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1/organizations/{WAIT_ORG}/services/{WAIT_SERVICE}/clickpipes"
+        )))
+        .respond_with(pipe_in("Provisioning"))
+        .expect(2)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        wait_pipe_path(),
+        vec![pipe_in("Provisioning"), pipe_in("Running")],
+    )
+    .await;
+
+    // Without --wait: the created pipe, and `next` naming the poll.
+    let output = invoke_wait(&mock, &wait_create_kafka(&[]));
+    assert_success(&output);
+    let (pipe, next) = take_next(&output.stdout);
+    assert_eq!(pipe["state"], "Provisioning");
+    let next = next.expect("a created pipe names its poll");
+    assert_eq!(
+        next["command"],
+        format!(
+            "clickhousectl cloud clickpipe get --clickhouse {WAIT_SERVICE} --clickpipe {WAIT_PIPE} --org {WAIT_ORG} --json"
+        )
+    );
+    assert_eq!(reads_of(&mock, &wait_pipe_path()).await, 0);
+
+    // With --wait: the pipe as the last probe read it, and no `next`.
+    let output = invoke_wait(&mock, &wait_create_kafka(&["--wait"]));
+    assert_success(&output);
+    let (pipe, next) = take_next(&output.stdout);
+    assert_eq!(pipe["state"], "Running");
+    assert!(next.is_none(), "a finished wait has nothing to poll");
+    let (events, error) = wait_events_and_error(&output.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["event"], "wait_start");
+    assert_eq!(events[0]["resource"], "clickpipe");
+    assert_eq!(events[0]["operation"], "create");
+    assert_eq!(events[0]["id"], WAIT_PIPE);
+    assert_eq!(events.last().unwrap()["state"], "Running");
+    assert_eq!(reads_of(&mock, &wait_pipe_path()).await, 2);
+}
+
+/// A resync is accepted while the pipe still reads `Running`, so the wait
+/// must see it leave `Running` before a `Running` counts.
+#[tokio::test]
+async fn clickpipe_resync_wait_does_not_finish_on_the_first_running_probe() {
+    let mock = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("{}/state", wait_pipe_path())))
+        .and(body_json(serde_json::json!({"command": "resync"})))
+        .respond_with(pipe_in("Running"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        wait_pipe_path(),
+        vec![pipe_in("Running"), pipe_in("Resync"), pipe_in("Running")],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickpipe",
+            "resync",
+            "--clickhouse",
+            WAIT_SERVICE,
+            "--clickpipe",
+            WAIT_PIPE,
+            "--wait",
+        ],
+    );
+    assert_success(&output);
+    let (pipe, next) = take_next(&output.stdout);
+    assert_eq!(pipe["state"], "Running");
+    assert!(next.is_none());
+    assert_eq!(
+        reads_of(&mock, &wait_pipe_path()).await,
+        3,
+        "the first Running probe is not the resync's"
+    );
+    let (events, _) = wait_events_and_error(&output.stderr);
+    let states: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["event"] == "wait_state")
+        .map(|event| &event["state"])
+        .collect();
+    assert_eq!(states, ["Running", "Resync", "Running"], "{events:?}");
+}
+
+/// `PendingAcceptance` waits on the owner of the source account: the wait
+/// keeps going and its progress says so.
+#[tokio::test]
+async fn reverse_private_endpoint_create_wait_notes_pending_acceptance() {
+    let endpoint = |status: &str| {
+        let mut endpoint = reverse_private_endpoint_json();
+        endpoint["status"] = serde_json::json!(status);
+        reverse_private_endpoint_envelope(endpoint)
+    };
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(RPE_COLLECTION_PATH))
+        .respond_with(endpoint("Provisioning"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        reverse_private_endpoint_path(),
+        vec![endpoint("PendingAcceptance"), endpoint("Ready")],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickpipe",
+            "reverse-private-endpoint",
+            "create",
+            "--clickhouse",
+            WAIT_SERVICE,
+            "--description",
+            "warehouse",
+            "--type",
+            "VPC_ENDPOINT_SERVICE",
+            "--vpc-endpoint-service-name",
+            "com.amazonaws.vpce.us-east-1.vpce-svc-1",
+            "--wait",
+        ],
+    );
+    assert_success(&output);
+    let (endpoint, next) = take_next(&output.stdout);
+    assert_eq!(endpoint["status"], "Ready");
+    assert!(next.is_none());
+    let (events, _) = wait_events_and_error(&output.stderr);
+    let pending = events
+        .iter()
+        .find(|event| event["state"] == "PendingAcceptance")
+        .expect("a PendingAcceptance event");
+    assert!(
+        pending["note"]
+            .as_str()
+            .is_some_and(|note| !note.is_empty()),
+        "{pending}"
+    );
+    let ready = events
+        .iter()
+        .find(|event| event["state"] == "Ready")
+        .unwrap();
+    assert!(ready.get("note").is_none(), "{ready}");
+}
+
+/// The PATCH answers with the old allocation, so the wait polls `get` until
+/// the requested CPU shows.
+#[tokio::test]
+async fn clickpipe_cdc_scaling_update_wait_polls_until_the_requested_cpu_shows() {
+    let mock = MockServer::start().await;
+    let old = serde_json::json!({ "replicaCpuMillicores": 1000, "replicaMemoryGb": 4.0 });
+    let new = serde_json::json!({ "replicaCpuMillicores": 2000, "replicaMemoryGb": 8.0 });
+    Mock::given(method("PATCH"))
+        .and(path(CDC_SCALING_PATH))
+        .and(body_json(new.clone()))
+        .respond_with(cdc_scaling_envelope(old.clone()))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        CDC_SCALING_PATH.to_string(),
+        vec![cdc_scaling_envelope(old), cdc_scaling_envelope(new.clone())],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickpipe",
+            "cdc-scaling",
+            "update",
+            "--clickhouse",
+            WAIT_SERVICE,
+            "--cpu-millicores",
+            "2000",
+            "--memory-gb",
+            "8",
+            "--wait",
+        ],
+    );
+    assert_success(&output);
+    let (scaling, next) = take_next(&output.stdout);
+    assert_eq!(scaling, new);
+    assert!(next.is_none());
+    assert_eq!(reads_of(&mock, CDC_SCALING_PATH).await, 2);
 }

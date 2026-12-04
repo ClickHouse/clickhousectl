@@ -1,10 +1,4 @@
-//! Read-only and lookup local commands leave no project state behind (#1077).
-//!
-//! Each command runs in an empty directory, or one with only `local init`
-//! state, and must report its usual empty or not-found result without creating
-//! `.clickhouse/` or `.clickhouse/servers/`. Deleting that state does not stop
-//! a running instance, though, so one this project still owns is recovered
-//! exactly as when the state is present.
+//! Read-only and lookup local commands must not create `.clickhouse/` state, while still recovering running instances.
 
 #![cfg(unix)]
 
@@ -67,7 +61,6 @@ fn stderr_json(output: &Output) -> Value {
     })
 }
 
-/// Run `args` in a fresh empty directory and assert it stays empty.
 fn run_in_empty_project(args: &[&str]) -> Output {
     let project = tempfile::tempdir().expect("create project");
     let home = tempfile::tempdir().expect("create home");
@@ -104,7 +97,6 @@ fn server_list_is_empty_without_creating_project_state() {
     let args = ["local", "server", "list"];
     let output = run_in_empty_project(&args);
     assert_exit(&output, 0, &args);
-    // The empty human list points at the global listing instead of a table.
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("`clickhousectl local clickhouse list --global`"),
@@ -166,7 +158,6 @@ fn stop_all_reports_no_servers_without_creating_project_state() {
     let args = ["local", "postgres", "stop-all"];
     let output = run_in_empty_project(&args);
     assert_exit(&output, 0, &args);
-    // One nothing-to-stop line per engine, each its own.
     let postgres_stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(postgres_stdout.lines().count(), 1, "{postgres_stdout}");
     assert_ne!(postgres_stdout, clickhouse_stdout);
@@ -205,7 +196,6 @@ fn udf_commands_report_server_not_found_without_creating_project_state() {
         assert_exit(&output, 1, args);
         let error = &stderr_json(&output)["error"];
         assert_eq!(error["code"], "server_not_found", "{args:?}");
-        // A project without state points across projects, not at `start`.
         assert_eq!(
             error["command"], "clickhousectl local clickhouse list --global",
             "{args:?}"
@@ -284,8 +274,7 @@ fn initialized_project_without_servers_gains_no_servers_directory() {
         assert!(!servers.exists(), "{args:?} created {}", servers.display());
     }
 
-    // `local init` state is not server state, so omitted remove keeps asking
-    // for a selection rather than reporting missing `.clickhouse/` state.
+    // `local init` state is not server state, so omitted remove still requires a selection.
     let args = ["local", "--json", "server", "remove"];
     let output = run(project.path(), home.path(), &args);
     assert_exit(&output, 1, &args);
@@ -296,8 +285,6 @@ fn initialized_project_without_servers_gains_no_servers_directory() {
     assert!(!servers.exists());
 }
 
-/// A Docker daemon that still runs this project's labelled Postgres container,
-/// although the project's `.clickhouse/` state is gone.
 async fn docker_with_orphan_postgres(project: &Path) -> MockServer {
     let project = project.canonicalize().expect("canonicalize project");
     let docker = MockServer::start().await;
@@ -306,8 +293,7 @@ async fn docker_with_orphan_postgres(project: &Path) -> MockServer {
         .respond_with(ResponseTemplate::new(200).set_body_string("OK"))
         .mount(&docker)
         .await;
-    // Docker filters on the project label, so only that project's list
-    // carries the container; every other project lists nothing.
+    // Filter by project label so only this project sees the container.
     let project_label = format!("clickhousectl.project={}", project.display());
     Mock::given(method("GET"))
         .and(path_regex(r"/containers/json$"))
@@ -383,7 +369,6 @@ async fn running_postgres_container_is_recovered_when_project_state_is_missing()
 
         assert_exit(&output, 0, args);
         assert_eq!(stop_requests(&docker).await, 1, "{args:?}");
-        // Recovery records the instance, as it does when the state is present.
         assert!(
             project
                 .path()

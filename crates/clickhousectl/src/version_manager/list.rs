@@ -23,7 +23,6 @@ impl fmt::Display for Channel {
 }
 
 impl Channel {
-    /// Parse a channel from a release tag suffix (e.g. "stable", "lts")
     pub fn from_tag_suffix(s: &str) -> Option<Self> {
         match s {
             "stable" => Some(Channel::Stable),
@@ -33,7 +32,6 @@ impl Channel {
     }
 }
 
-/// Lists all installed ClickHouse versions
 pub fn list_installed_versions() -> Result<Vec<String>> {
     let versions_dir = paths::versions_dir()?;
 
@@ -47,7 +45,6 @@ pub fn list_installed_versions() -> Result<Vec<String>> {
         if entry.path().is_dir()
             && let Some(name) = entry.file_name().to_str()
         {
-            // Only include if it has a clickhouse binary
             let binary = entry.path().join("clickhouse");
             if binary.exists() {
                 versions.push(name.to_string());
@@ -55,7 +52,6 @@ pub fn list_installed_versions() -> Result<Vec<String>> {
         }
     }
 
-    // Sort versions in descending order (newest first)
     versions.sort_by(|a, b| compare_versions(b, a));
     Ok(versions)
 }
@@ -65,14 +61,12 @@ struct GitHubRelease {
     tag_name: String,
 }
 
-/// A version with its release channel
 #[derive(Clone)]
 pub struct VersionEntry {
     pub version: String,
     pub channel: Channel,
 }
 
-/// Fetches available versions from GitHub releases
 pub async fn list_available_versions() -> Result<Vec<VersionEntry>> {
     let url = "https://api.github.com/repos/ClickHouse/ClickHouse/releases?per_page=100";
     let client = network::client(network::METADATA_POLICY, NetworkStage::VersionList, url)?;
@@ -83,7 +77,6 @@ pub async fn list_available_versions() -> Result<Vec<VersionEntry>> {
 
     let mut versions = Vec::new();
     for release in releases {
-        // Tag format: v25.12.5.44-stable or v24.8.10.6-lts
         let tag = &release.tag_name;
         if let Some(version) = tag.strip_prefix('v')
             && let Some(dash_pos) = version.rfind('-')
@@ -99,14 +92,12 @@ pub async fn list_available_versions() -> Result<Vec<VersionEntry>> {
         }
     }
 
-    // Sort versions in descending order (newest first)
     versions.sort_by(|a, b| compare_versions(&b.version, &a.version));
     Ok(versions)
 }
 
-/// Lists available minor versions by probing builds.clickhouse.com with HEAD requests.
-/// Scans from current year back to 2020, checking each YY.{1..12} pattern.
-/// Returns minor version strings sorted newest-first (e.g., ["26.3", "26.2", ...]).
+/// Probes `builds.clickhouse.com` for `YY.{1..12}` builds from the current year
+/// back to 2020, returning available minors newest-first.
 pub async fn list_available_versions_from_builds() -> Result<Vec<String>> {
     use crate::version_manager::platform::{Platform, builds_probe_url};
 
@@ -114,8 +105,6 @@ pub async fn list_available_versions_from_builds() -> Result<Vec<String>> {
     let current_year = jiff::Timestamp::now()
         .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .year() as u32;
-    // ClickHouse uses YY.MM versioning — scan from current year down to 20 (2020)
-    // Use two-digit year format
     let start_yy = current_year % 100;
 
     let mut candidates = Vec::new();
@@ -178,28 +167,19 @@ async fn scan_build_candidates(
     Ok(available)
 }
 
-/// Trims the `~/.clickhouse/default` marker's contents, treating a blank marker
-/// as no default at all.
 fn parse_default_marker(contents: &str) -> Option<String> {
     let version = contents.trim();
     (!version.is_empty()).then(|| version.to_string())
 }
 
-/// Reads the version named by the `~/.clickhouse/default` marker *without*
-/// checking that it is still installed. `None` when the marker is missing,
-/// unreadable, or blank.
-///
-/// Destructive guards need the raw marker rather than [`get_default_version`]:
-/// a marker naming a version whose binary is already gone is exactly the state
-/// [`get_default_version`] rejects, and clearing it is still part of removing
-/// that version.
+/// Raw `~/.clickhouse/default` marker without checking that the binary exists.
+/// Used by destructive guards (`local remove`) that still need to clear a stale marker.
 pub fn default_version_marker() -> Option<String> {
     let default_file = paths::default_file().ok()?;
     let contents = std::fs::read_to_string(default_file).ok()?;
     parse_default_marker(&contents)
 }
 
-/// Gets the current default version
 pub fn get_default_version() -> Result<String> {
     let default_file = paths::default_file()?;
 
@@ -210,7 +190,6 @@ pub fn get_default_version() -> Result<String> {
     let contents = std::fs::read_to_string(&default_file)?;
     let version = parse_default_marker(&contents).ok_or(Error::NoDefaultVersion)?;
 
-    // Verify the version is actually installed
     let binary = paths::binary_path(&version)?;
     if !binary.exists() {
         return Err(Error::VersionNotFound(version));
@@ -219,15 +198,9 @@ pub fn get_default_version() -> Result<String> {
     Ok(version)
 }
 
-/// Sets the default version.
-///
-/// The marker is written under the install commit lock so that `local remove`,
-/// which decides under that same lock whether the version it is deleting is the
-/// default, can never have the marker change underneath it. Callers must not
-/// already hold the commit lock (the install paths release it before
-/// returning), or this would block on itself.
+/// Updates `~/.clickhouse/default` under [`CommitLock`] so `local remove` sees
+/// a consistent default check. Callers must not already hold [`CommitLock`].
 pub fn set_default_version(version: &str) -> Result<()> {
-    // Verify the version is installed
     let binary = paths::binary_path(version)?;
     if !binary.exists() {
         return Err(Error::VersionNotFound(version.to_string()));
@@ -238,16 +211,13 @@ pub fn set_default_version(version: &str) -> Result<()> {
     write_default_marker(&paths::default_file()?, version)
 }
 
-/// Replace the default-version marker atomically: a reader that races the
-/// write sees the old version or the new one, never an empty file, which
-/// would read as "no default" and make `start` bootstrap `latest`.
+/// Write atomically so concurrent readers never see a truncated empty marker
+/// and mistake it for "no default".
 fn write_default_marker(path: &std::path::Path, version: &str) -> Result<()> {
     paths::atomic_write(path, version.as_bytes(), 0o644)?;
     Ok(())
 }
 
-/// Compare a single version component. Numeric parts are compared numerically;
-/// non-numeric parts fall back to lexicographic comparison.
 fn compare_part(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u64>(), b.parse::<u64>()) {
         (Ok(a_num), Ok(b_num)) => a_num.cmp(&b_num),
@@ -255,8 +225,7 @@ fn compare_part(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-/// Compares two version strings for sorting.
-/// Missing parts are treated as 0, so "20.3" < "20.3.1" and "20.3.0" == "20.3".
+/// Missing components default to 0 (`"20.3" < "20.3.1"` and `"20.3.0" == "20.3"`).
 pub(crate) fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     let a_parts: Vec<&str> = a.split('.').collect();
     let b_parts: Vec<&str> = b.split('.').collect();
@@ -375,9 +344,7 @@ mod tests {
         ));
     }
 
-    // A paused clock makes the bound below exact rather than a race with a
-    // loaded machine: time only moves when every task waits, so it reaches
-    // the operation deadline long before the delayed responses arrive.
+    // Paused clock keeps the deadline deterministic under load.
     #[tokio::test(start_paused = true)]
     async fn build_list_scan_has_a_total_operation_deadline() {
         let server = MockServer::start().await;
@@ -414,14 +381,12 @@ mod tests {
             ("25.12.5.43", "25.12.5.44", Ordering::Less),
             ("25.12.5.44", "24.12.5.44", Ordering::Greater),
             ("25.11.5.44", "25.12.5.44", Ordering::Less),
-            // A missing part counts as 0.
             ("20.3", "20.3.1", Ordering::Less),
             ("20.3.1", "20.3", Ordering::Greater),
             ("20.3.0", "20.3", Ordering::Equal),
             ("20.3", "20.3.0", Ordering::Equal),
             ("8", "8.0.1", Ordering::Less),
             ("8.0.1", "8", Ordering::Greater),
-            // A non-numeric part compares lexicographically: "2-alpha1" > "1".
             ("20.3.2-alpha1", "20.3.1", Ordering::Greater),
         ] {
             assert_eq!(compare_versions(a, b), expected, "{a} vs {b}");

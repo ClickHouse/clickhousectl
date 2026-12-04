@@ -3,8 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// `ClickStackCASLPermission` - one of multiple variants.
 ///
-/// Dispatched on the `integration` field, which each variant requires with its
-/// own single wire value; see the `discriminated_union!` invocation below.
+/// Dispatched on the `integration` field (`"mongodb"`, `"clickhouse"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackCASLPermission {

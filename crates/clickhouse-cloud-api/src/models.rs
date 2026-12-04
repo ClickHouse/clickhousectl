@@ -9,83 +9,17 @@
 //! `{Name}Response`. `#[serde(default)]` is banned. See the crate-level docs for
 //! the policy and the reasoning behind it.
 
-/// Generates the `Deserialize` impl for an externally-discriminated
-/// `#[serde(untagged)]` enum.
-///
-/// Every ClickHouse Cloud "one of multiple variants" model whose JSON carries a
-/// string discriminator field (e.g. `bucketProvider`, `type`, `kind`,
-/// `displayType`, `service`, `operator`) shares the same deserialization shape:
-/// buffer the payload as a [`serde_json::Value`], read the discriminator key,
-/// and route each known wire value to the matching variant via
-/// [`serde_json::from_value`]. This explicit dispatch avoids the greedy
-/// first-match misrouting that `#[serde(untagged)]` derives suffer when variants
-/// share a discriminator.
-///
-/// Once the payload buffers into a `Value`, deserialization cannot fail. Two
-/// routes reach the enum's `Unknown(serde_json::Value)` catch-all, which holds
-/// the payload verbatim so it round-trips losslessly:
-///
-/// * an unrecognized discriminator value, through the final catch-all arm;
-/// * a recognized discriminator whose payload does not fit the selected variant
-///   — e.g. the API changes a field from an array to a string — through
-///   [`crate::serde_helpers::deserialize_or_raw`]. Field-level tolerance covers
-///   a field the API stops sending; this covers a field whose shape it changes.
-///
-/// The macro emits **only** the `Deserialize` impl. The enum declaration, its
-/// derives/serde attributes, and its `Display` impl must remain literal source
-/// so the syn-based OpenAPI drift analyzer can inventory them structurally (it
-/// cannot expand macros).
-///
-/// Each arm lists one or more discriminator wire values mapping to a single
-/// variant, so several values can share a variant:
-///
-/// ```ignore
-/// discriminated_union! {
-///     ClickStackNumberTileColorCondition, "operator" {
-///         "gt" | "gte" | "lt" | "lte" => ClickStackNumericColorCondition,
-///         "between" => ClickStackBetweenColorCondition,
-///         "eq" | "neq" => ClickStackEqualityColorCondition,
-///     }
-/// }
-/// ```
-///
-/// Some unions discriminate one variant by the *absence* of the key rather than
-/// by a wire value of it (e.g. a ClickStack chart config carries
-/// `configType: "sql"` or `configType: "promql"` when it is a raw-SQL or PromQL
-/// config and carries no `configType` at all when it is a builder config). Such
-/// a union adds a trailing `none` arm naming the variant the key's absence
-/// selects, plus the keys whose presence disqualifies that variant:
-///
-/// ```ignore
-/// discriminated_union! {
-///     ClickStackLineChartConfig, "configType" {
-///         "sql" => ClickStackLineRawSqlChartConfig,
-///         "promql" => ClickStackLinePromqlChartConfig,
-///         none unless "connectionId" | "sqlTemplate" | "expressions" => ClickStackLineBuilderChartConfig,
-///     }
-/// }
-/// ```
-///
-/// The `none` arm pins two semantics:
-///
-/// * It deliberately conflates "key absent" and "key present but not a string":
-///   both produce a `None` scrutinee, so both take the arm.
-/// * The `unless` keys guard against a *dropped* discriminator. A total absence
-///   variant — one that cannot fail to deserialize, because none of its fields
-///   is required — would otherwise absorb any keyless payload, silently
-///   retyping a raw-SQL config as an empty builder config and discarding its
-///   `connectionId`/`sqlTemplate` (or a PromQL config's `expressions`). Listing keys that only the other variants
-///   carry routes such a payload to `Unknown` instead, where it survives
-///   intact. Unknown *added* keys are not listed and stay ignored. If the spec
-///   ever gives the absence variant one of the guard keys, drop that key from
-///   the list.
-///
-/// Without a `none` arm, an absent or non-string discriminator falls to
-/// `Unknown` through the final catch-all.
-///
-/// New discriminated unions in the model tree should use this macro rather than
-/// hand-writing the impl. Enums whose variants need multi-level or nested
-/// dispatch do not fit this single-key shape and must stay hand-written.
+// Explicit discriminator dispatch for `#[serde(untagged)]` unions, avoiding
+// greedy first-match misrouting on derived untagged enums.
+//
+// Emits only `Deserialize`: the enum declaration, derives/attributes, and
+// `Display` impl must remain literal source because the syn-based OpenAPI drift
+// analyzer cannot expand macros.
+//
+// `none unless ...` selects an absence-discriminated variant when the key is
+// absent or non-string, unless any listed key (exclusive to other variants) is
+// present — preventing an all-`Option` absence variant from silently absorbing
+// a payload whose discriminator was dropped.
 macro_rules! discriminated_union {
     (
         $enum:ident, $key:literal {
@@ -181,7 +115,8 @@ pub use byoc::{
     ByocInfrastructureProgressStatus, ByocInfrastructureTags, ByocInfrastructureTagsResponse,
     ByocInfrastructureValidatePostRequest, ByocInfrastructureValidatePostRequestRegionid,
     ByocInfrastructureValidation, ByocInfrastructureValidationCheck,
-    ByocInfrastructureValidationCloudprovider, ByocRestrictedFacts, ByocRestrictedFactsResponse,
+    ByocInfrastructureValidationCloudprovider, ByocReportedRestrictedFacts, ByocRestrictedFacts,
+    ByocRestrictedFactsResponse,
 };
 pub use clickpipes::*;
 pub use clickstack::*;
@@ -259,7 +194,8 @@ pub use services::{
     CurrentScalingEffectiveautoscalingmode, InferenceUsageCost, InferenceUsageCostMetric,
     InferenceUsageCostRecord, InstancePrivateEndpoint, InstancePrivateEndpointCloudprovider,
     InstancePrivateEndpointRegion, InstancePrivateEndpointsPatch,
-    InstanceServiceQueryApiEndpointsPostRequest, InstanceTagsPatch, PrivateEndpointConfig,
+    InstanceServiceQueryApiEndpointsPostRequest, InstanceTagsPatch, ObservabilityUsageCost,
+    ObservabilityUsageCostMetric, ObservabilityUsageCostRecord, PrivateEndpointConfig,
     QueryEndpointRole, ReplicaAwareRouting, ReplicaAwareRoutingPatchRequest, ScalingSchedule,
     ScalingScheduleBaseConfig, ScalingScheduleEntry, ScalingScheduleEntryRequest,
     ScalingSchedulePostRequest, ServicPrivateEndpointePostRequest, Service,

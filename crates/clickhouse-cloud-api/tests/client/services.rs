@@ -4,10 +4,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_empty, ok_json, setup};
 
-// ===========================================================================
-// Services (instances)
-// ===========================================================================
-
 #[tokio::test]
 async fn list_services() {
     let mock_server = MockServer::start().await;
@@ -253,7 +249,6 @@ async fn update_service_toggles_deletion_protection() {
     assert_eq!(resp.result.unwrap().deletion_protection, Some(false));
 }
 
-/// The spec documents a 409 from delete while deletion protection is on.
 #[tokio::test]
 async fn delete_protected_service_surfaces_409() {
     let (s, c) = setup().await;
@@ -376,10 +371,6 @@ async fn update_service_password() {
     let result = resp.result.unwrap();
     assert_eq!(result.password.as_deref(), Some("new-password-abc"));
 }
-
-// ===========================================================================
-// Service sub-resources: scaling, private endpoints, query endpoints, prometheus
-// ===========================================================================
 
 #[tokio::test]
 async fn update_replica_scaling() {
@@ -612,10 +603,6 @@ async fn delete_query_endpoint() {
     assert_eq!(resp.status, Some(200));
 }
 
-// ===========================================================================
-// Empty collection responses
-// ===========================================================================
-
 #[tokio::test]
 async fn list_services_returns_empty_vec() {
     let (s, c) = setup().await;
@@ -630,10 +617,6 @@ async fn list_services_returns_empty_vec() {
     let services = resp.result.unwrap();
     assert!(services.is_empty());
 }
-
-// ===========================================================================
-// Query parameter coverage
-// ===========================================================================
 
 #[tokio::test]
 async fn list_services_with_filters() {
@@ -696,10 +679,6 @@ async fn scaling_schedule_delete_succeeds() {
     let resp = c.scaling_schedule_delete("org-1", "svc-1").await.unwrap();
     assert_eq!(resp.status, Some(200));
 }
-
-// ===========================================================================
-// Service: Upgrade Window
-// ===========================================================================
 
 #[tokio::test]
 async fn upgrade_window_get_returns_window() {
@@ -849,6 +828,7 @@ async fn service_clickhouse_settings_update_sends_and_receives_objects() {
         settings
     );
     let legacy = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(settings.to_string()),
     };
     client
@@ -856,6 +836,7 @@ async fn service_clickhouse_settings_update_sends_and_receives_objects() {
         .await
         .unwrap();
     let typed = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(serde_json::from_value::<ServiceClickhouseSettingsMap>(settings).unwrap()),
     };
     client
@@ -869,6 +850,7 @@ async fn service_clickhouse_settings_update_rejects_invalid_legacy_input_before_
     let (server, client) = setup().await;
     for invalid in ["{broken", "{}", "[]", "null", "42", r#""string""#] {
         let body = ServiceClickhouseSettingsPatchRequest {
+            reset_settings: None,
             settings: Some(invalid.to_string()),
         };
         assert!(
@@ -967,10 +949,6 @@ async fn service_clickhouse_setting_delete_accepts_an_envelope_without_result() 
     assert_eq!(response.status, Some(200));
     assert!(response.result.is_none());
 }
-
-// ---------------------------------------------------------------------------
-// Replica aware routing
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn get_replica_aware_routing() {

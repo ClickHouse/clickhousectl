@@ -6,7 +6,9 @@ use super::observability::{
     parse_postgres_window_datetime,
 };
 use super::private_endpoint::parse_vpc_endpoint;
-use crate::cloud::shared::{NameSelector, SourceSelector, parse_datetime};
+use crate::cloud::selectors::{ExplicitPostgresSelector, PostgresSelector};
+use crate::cloud::shared::parse_datetime;
+use crate::cloud::wait::WaitArgs;
 use clap::builder::NonEmptyStringValueParser;
 use clap::builder::TypedValueParser;
 use clap::{ArgGroup, Subcommand};
@@ -33,9 +35,8 @@ pub enum PostgresCommands {
 
     /// Get Postgres service details
     Get {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
     },
 
     /// Run a read-only SQL query on a Postgres service
@@ -48,7 +49,7 @@ CONTEXT FOR AGENTS:
   Queries are read-only; use psql for writes or interactive sessions.")]
     Query {
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// SQL to run; conflicts with --queries-file
         #[arg(long, short = 'q', conflicts_with = "queries_file")]
         query: Option<String>,
@@ -62,9 +63,8 @@ CONTEXT FOR AGENTS:
 
     /// List Postgres server logs
     Logs {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Inclusive start of the time window (RFC 3339)
         #[arg(long, value_parser = parse_datetime)]
         from_date: String,
@@ -106,11 +106,12 @@ CONTEXT FOR AGENTS:
     /// Create a Postgres service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  The password and connection string are returned once, here — save them.
+  The password and connection string are returned once, before any --wait — save them.
   Treat `get` as never returning credentials; `reset-password` is the only way back.
-  Not usable until `cloud postgres get <id>` reports state=running.
+  Returns before the service is usable: pass --wait, or poll `next` until `running`.
   Omitting --ip-allow allows all addresses on 5432 (Postgres) and 6432 (PgBouncer); with --ip-allow
     only the listed rules apply, so add one for each port you need.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is running (progress on stderr)")))]
     Create {
         /// Service name
         #[arg(long)]
@@ -165,21 +166,26 @@ CONTEXT FOR AGENTS:
         /// Create with no access rules, blocking public access
         #[arg(long, conflicts_with = "ip_allow")]
         block_public_access: bool,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Update a Postgres service's settings, tags or access rules
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  --size/--ha-type/--standby-count: exit 0 means accepted; each takes minutes. Poll `cloud postgres
-    get <id> --json` until `size` changes; HA fields flip at once, so check the primary's `pg_stat_replication`.
+  --size/--ha-type/--standby-count: exit 0 means accepted; each takes minutes. For --size, pass --wait or poll
+    `next` until `size` is the new one. HA fields flip at once (so no --wait): check `pg_stat_replication`.
   --new-name changes the service hostname; re-read `cloud postgres get` and update connection strings.
   --remove-ip-allow takes rule IDs from `cloud postgres get`; removals apply before additions.
   Access rule changes can partially succeed: after a failure, read the rules with
     `cloud postgres get` before retrying.")]
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the service shows the new --size (progress on stderr)")
+    }))]
     Update {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// New service name
         #[arg(long = "new-name", id = "new_name")]
         name: Option<String>,
@@ -189,14 +195,18 @@ CONTEXT FOR AGENTS:
         /// valid sizes when it rejects one.
         #[arg(long)]
         size: Option<String>,
-        /// New high-availability type
-        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(PgHaType::VALUES))]
+        /// New high-availability type; not with --wait
+        #[arg(
+            long,
+            conflicts_with = "wait",
+            value_parser = clap::builder::PossibleValuesParser::new(PgHaType::VALUES)
+        )]
         ha_type: Option<String>,
-        /// New number of hot standbys
+        /// New number of hot standbys; not with --wait
         ///
         /// HA type none takes 0, async takes 1, and sync takes 1 or 2. A new
         /// --ha-type without this flag gets that type's default count.
-        #[arg(long, value_parser = clap::value_parser!(i64).range(0..=2))]
+        #[arg(long, conflicts_with = "wait", value_parser = clap::value_parser!(i64).range(0..=2))]
         standby_count: Option<i64>,
         /// Turn deletion protection on or off
         ///
@@ -226,6 +236,9 @@ CONTEXT FOR AGENTS:
             value_parser = clap::builder::NonEmptyStringValueParser::new()
         )]
         remove_ip_allow: Vec<String>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Delete a Postgres service
@@ -233,11 +246,15 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Irreversible: the service and its data cannot be recovered.
   Deletes from any state, including running — no stop first, unlike `cloud clickhouse delete`.
-  Rejected while deletion protection is on (`cloud postgres update --deletion-protection false`).")]
+  Rejected while deletion protection is on: `cloud postgres update --postgres <ID_OR_NAME> --deletion-protection false`.
+  Returns once the deletion is accepted: pass --wait, or poll `next` until `resource_not_found`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is deleted (progress on stderr)")))]
     Delete {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: ExplicitPostgresSelector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Manage Postgres CA certificates
@@ -252,7 +269,7 @@ CONTEXT FOR AGENTS:
   `replace` sends the whole object — start from `config get --json` output, not a fragment.
   `patch --set` only touches pgConfig; use --file to patch pgBouncerConfig.
   Exit 0 from `patch` or `replace` means accepted; confirm stored values with `config get`.
-  If the response requires a restart, run `cloud postgres restart <id>` (or --name <name>),
+  If the response requires a restart, run `cloud postgres restart --postgres <ID_OR_NAME>`,
   then reconnect and use `SHOW <setting>` to confirm a Postgres setting is active."
     )]
     Config(ConfigCommands),
@@ -262,14 +279,13 @@ CONTEXT FOR AGENTS:
         group(ArgGroup::new("password_source").required(true).args(["password", "generate"])),
         after_help = "\
 CONTEXT FOR AGENTS:
-  The response contains no endpoint; use `cloud postgres get <id>` for host and username.
+  The response contains no endpoint; use `cloud postgres get --postgres <ID_OR_NAME>` for host and username.
   Prefer a psql password prompt; if a URI embeds the password, percent-encode it first.
   Run it on the primary: read replicas reject it (400) and receive the primary's new password."
     )]
     ResetPassword {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: ExplicitPostgresSelector,
         /// New password (min 12, must include upper, lower, digit)
         #[arg(long, conflicts_with = "generate")]
         password: Option<String>,
@@ -284,9 +300,8 @@ CONTEXT FOR AGENTS:
 
     /// Get Postgres service metrics
     Metrics {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Start time (RFC 3339, at most millisecond precision)
         #[arg(long, value_parser = parse_postgres_window_datetime)]
         from_date: String,
@@ -327,8 +342,8 @@ CONTEXT FOR AGENTS:
         after_help = "\
 CONTEXT FOR AGENTS:
   AWS Postgres services only, in organizations with private endpoints enabled.
-  Typical flow: `create`, poll `get` until state=available (5 to 10 minutes), create an AWS
-    VPC endpoint for endpointServiceName, then `update --add-vpc-endpoint <vpce-id>`.
+  Typical flow: `create --wait` (state=available takes 5 to 10 minutes), create an AWS
+    VPC endpoint for endpointServiceName, then `update --add-vpc-endpoint <VPCE_ID>`.
   Connect through privateHostname from an approved VPC endpoint."
     )]
     PrivateEndpoint(PrivateEndpointCommands),
@@ -336,15 +351,17 @@ CONTEXT FOR AGENTS:
     /// Restore a Postgres service to a point in time
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Creates a NEW service from the source's backups; the source is untouched.
+  Creates a NEW service (--name) from the --postgres source's backups; the source is untouched.
   --restore-target must fall inside the source's backup retention window.
   Copies the source's current IPv4 access rules unless --ip-allow or --block-public-access is given.
-  The response has no password; the restored service starts with the source's password
-  as it was when the restore was requested.")]
+  No password in the response: the restored service has the source's password as of the request.
+  Returns before the new service is usable: pass --wait, or poll `next` until `running`.")]
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the restored service is running (progress on stderr)")
+    }))]
     Restore {
-        /// Source Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: SourceSelector,
+        postgres: PostgresSelector,
         /// Name for the restored service
         #[arg(long)]
         name: String,
@@ -373,6 +390,9 @@ CONTEXT FOR AGENTS:
         /// Restore with no access rules, blocking public access
         #[arg(long, conflicts_with = "ip_allow")]
         block_public_access: bool,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Restart a Postgres service
@@ -382,9 +402,8 @@ CONTEXT FOR AGENTS:
   Exit 0 means accepted, not completed; state=running or readiness alone does not prove a restart.
   After connections recover, run it again; a later timestamp confirms a restart after the baseline.")]
     Restart {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: ExplicitPostgresSelector,
     },
 
     /// Promote a read replica to primary
@@ -392,11 +411,16 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Exit 0 means accepted, not completed; promotion is asynchronous.
   The replica becomes an independent primary service; its source remains primary.
-  Poll `cloud postgres get <replica-id> --json` until isPrimary=true.")]
+  Pass --wait, or poll `next` (`cloud postgres get --postgres <ID_OR_NAME> --json`) until isPrimary=true.")]
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the service is a primary (progress on stderr)")
+    }))]
     Promote {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: ExplicitPostgresSelector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Switch a primary over to a standby or a new server
@@ -407,9 +431,8 @@ CONTEXT FOR AGENTS:
   The target catches up, a planned failover switches to it, then the old server is removed.
   Clients reconnect at failover. Service state, isPrimary and readiness do not confirm completion.")]
     Switchover {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: ExplicitPostgresSelector,
     },
 }
 
@@ -421,9 +444,8 @@ CONTEXT FOR AGENTS:
   Prints raw PEM to stdout; --json wraps it as {\"certificate\": ...}, and coding agents
   get --json automatically — use --output to write a usable file.")]
     Get {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Write PEM to the given file (mode 0600 on unix) instead of stdout
         #[arg(long)]
         output: Option<PathBuf>,
@@ -434,15 +456,13 @@ CONTEXT FOR AGENTS:
 pub enum ConfigCommands {
     /// Get the runtime configuration (pgConfig + pgBouncerConfig)
     Get {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
     },
     /// Replace the whole runtime configuration from a file
     Replace {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Complete PostgresInstanceConfig JSON file, or - for stdin
         ///
         /// Not a fragment: use a document obtained from `config get --json`.
@@ -454,9 +474,8 @@ pub enum ConfigCommands {
         group(ArgGroup::new("patch_source").required(true).args(["sets", "file"]))
     )]
     Patch {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Set a pgConfig field (repeatable), e.g. --set max_connections=500
         ///
         /// Values parse as JSON first, falling back to a string
@@ -474,14 +493,15 @@ pub enum ReadReplicaCommands {
     /// Create a read replica of an existing Postgres service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  The replica inherits the source's provider, region, size and version.
+  The replica inherits the --postgres source's provider, region, size and version.
   The response has no password; use its ID with `get` for the replica endpoint.
   The replica uses the source's password and follows later resets made on the source.
-  Next: `cloud postgres promote <replica-id>` to make it primary.")]
+  Returns before the replica is usable: pass --wait, or poll `next` until `running`.
+  Next: `cloud postgres promote --postgres <ID_OR_NAME>` to make it primary.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the replica is running (progress on stderr)")))]
     Create {
-        /// Source Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: SourceSelector,
+        postgres: PostgresSelector,
         /// Name for the new replica
         #[arg(long)]
         name: String,
@@ -494,6 +514,9 @@ CONTEXT FOR AGENTS:
         /// JSON file of PgBouncer parameters with string values
         #[arg(long)]
         pg_bouncer_config_file: Option<PathBuf>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 }
 
@@ -504,9 +527,8 @@ pub enum PostgresBackupCommands {
 CONTEXT FOR AGENTS:
   Restore targets a point in time, not a backup key: `cloud postgres restore --restore-target`.")]
     List {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Cursor from nextCursor
         #[arg(long, allow_hyphen_values = true)]
         cursor: Option<String>,
@@ -520,15 +542,16 @@ CONTEXT FOR AGENTS:
 pub enum PrivateEndpointCommands {
     /// Get the private endpoint of a Postgres service (Beta)
     Get {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
     },
     /// Create the private endpoint of a Postgres service (Beta)
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the endpoint is available (progress on stderr)")
+    }))]
     Create {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// AWS region, other than the service's, that may connect (repeatable)
         ///
         /// Requires cross-region private endpoints for the organization.
@@ -538,6 +561,9 @@ pub enum PrivateEndpointCommands {
             value_parser = NonEmptyStringValueParser::new()
         )]
         supported_region: Vec<String>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
     /// Approve VPC endpoints or change supported regions (Beta)
     #[command(
@@ -550,9 +576,8 @@ CONTEXT FOR AGENTS:
     warning on stderr. Removed VPC endpoints can no longer connect."
     )]
     Update {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// VPC endpoint to approve (repeatable)
         #[arg(
             long = "add-vpc-endpoint",
@@ -588,9 +613,8 @@ CONTEXT FOR AGENTS:
   Connections through approved VPC endpoints stop working; `create` makes a new endpoint
     service with a new endpointServiceName, so VPC endpoints must be recreated.")]
     Delete {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: ExplicitPostgresSelector,
     },
 }
 
@@ -607,9 +631,8 @@ impl PrivateEndpointCommands {
 pub enum PrometheusCommands {
     /// Get metrics for one Postgres service
     Service {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
     },
     /// Get metrics for all Postgres services in an organization
     Org,
@@ -619,9 +642,8 @@ pub enum PrometheusCommands {
 pub enum SlowQueryCommands {
     /// List slow query patterns
     List {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Inclusive start time (RFC 3339, at most millisecond precision)
         #[arg(long, value_parser = parse_postgres_window_datetime)]
         from_date: String,
@@ -670,7 +692,14 @@ pub enum SlowQueryCommands {
     /// Get a slow query pattern with recent executions
     Get {
         #[command(flatten)]
-        target: SlowQueryTarget,
+        postgres: PostgresSelector,
+        /// Stable query pattern ID (from `slow-queries list`)
+        #[arg(
+            long = "query-id",
+            value_name = "ID",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        query_id: String,
         /// Database name from the list result
         #[arg(long)]
         db_name: String,
@@ -701,9 +730,8 @@ CONTEXT FOR AGENTS:
   --to-date must be after --from-date and at most 31 days later.
   Empty unless blocking query collection is on for the service (Cloud console).")]
     List {
-        /// Postgres service ID (from `cloud postgres list`)
         #[command(flatten)]
-        postgres_id: NameSelector,
+        postgres: PostgresSelector,
         /// Inclusive start time (RFC 3339, at most millisecond precision)
         #[arg(long, value_parser = parse_postgres_window_datetime)]
         from_date: String,
@@ -730,54 +758,6 @@ CONTEXT FOR AGENTS:
         )]
         offset: Option<i64>,
     },
-}
-
-/// The Postgres service selector plus the required query pattern ID, with the
-/// same grammar as `ServiceSettingTarget`: `<POSTGRES_ID> <QUERY_ID>` or
-/// `--name <NAME> <QUERY_ID>`. Clap's allow_missing_positional would shift the
-/// ID into the query slot when an option follows it; --name decides grammar.
-#[derive(clap::Args)]
-pub struct SlowQueryTarget {
-    /// Postgres service ID, or query pattern ID with --name
-    #[arg(
-        value_name = "POSTGRES_ID_OR_QUERY_ID",
-        value_parser = NonEmptyStringValueParser::new()
-    )]
-    id_or_query_id: String,
-    /// Stable query pattern ID (from `slow-queries list`)
-    #[arg(
-        value_name = "QUERY_ID",
-        required_unless_present = "name",
-        conflicts_with = "name",
-        value_parser = NonEmptyStringValueParser::new(),
-    )]
-    query_id: Option<String>,
-    /// Exact Postgres service name within the selected organization
-    #[arg(long)]
-    name: Option<String>,
-}
-
-impl SlowQueryTarget {
-    pub(super) fn parts(&self) -> (NameSelector, &str) {
-        match &self.name {
-            Some(name) => (
-                NameSelector {
-                    id: None,
-                    name: Some(name.clone()),
-                },
-                &self.id_or_query_id,
-            ),
-            None => (
-                NameSelector {
-                    id: Some(self.id_or_query_id.clone()),
-                    name: None,
-                },
-                self.query_id
-                    .as_deref()
-                    .expect("clap requires the query ID with a positional service ID"),
-            ),
-        }
-    }
 }
 
 impl PrometheusCommands {
@@ -846,12 +826,19 @@ mod tests {
     #[test]
     fn primary_json_file_argument_contract() {
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "postgres", "config", "replace", "pg-1"],
+            &[
+                "cloud",
+                "postgres",
+                "config",
+                "replace",
+                "--postgres",
+                "pg-1",
+            ],
             "file",
             &[],
         );
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "postgres", "config", "patch", "pg-1"],
+            &["cloud", "postgres", "config", "patch", "--postgres", "pg-1"],
             "file",
             &[],
         );
@@ -875,49 +862,130 @@ mod tests {
         command
     }
 
-    #[test]
-    fn backup_and_slow_query_lists_select_the_service_by_id_or_name_but_not_both() {
-        let window = [
-            "--from-date",
-            "2026-04-16T11:00:00Z",
-            "--to-date",
+    /// Every command that selects an existing service, with its other required
+    /// arguments, and whether `--postgres` is required (the pin is ignored).
+    fn service_commands() -> Vec<(Vec<&'static str>, bool)> {
+        let slow_query = [
+            "--query-id",
+            "q-1",
+            "--db-name",
+            "app",
+            "--db-user",
+            "reader",
+            "--db-operation",
+            "SELECT",
+        ];
+        let restore = [
+            "--name",
+            "restored",
+            "--restore-target",
             "2026-04-16T12:00:00Z",
         ];
-        for (prefix, rest) in [
-            (
-                ["clickhousectl", "cloud", "postgres", "backup", "list"],
-                &[][..],
+        let command = |path: &[&'static str], rest: &[&'static str], explicit: bool| {
+            ([path, rest].concat(), explicit)
+        };
+        vec![
+            command(&["get"], &[], false),
+            command(&["query"], &["--query", "SELECT 1"], false),
+            command(&["logs"], &WINDOW, false),
+            command(&["update"], &["--size", "c6gd.large"], false),
+            command(&["certs", "get"], &[], false),
+            command(&["config", "get"], &[], false),
+            command(&["config", "replace"], &["--file", "c.json"], false),
+            command(
+                &["config", "patch"],
+                &["--set", "max_connections=500"],
+                false,
             ),
-            (
-                ["clickhousectl", "cloud", "postgres", "slow-queries", "list"],
-                &window[..],
+            command(&["metrics"], &WINDOW, false),
+            command(&["slow-queries", "list"], &WINDOW, false),
+            command(&["slow-queries", "get"], &slow_query, false),
+            command(&["blocking-queries", "list"], &WINDOW, false),
+            command(&["prometheus", "service"], &[], false),
+            command(&["backup", "list"], &[], false),
+            command(&["private-endpoint", "get"], &[], false),
+            command(&["private-endpoint", "create"], &[], false),
+            command(
+                &["private-endpoint", "update"],
+                &["--add-region", "us-west-2"],
+                false,
             ),
-        ] {
-            let parse = |selector: &[&'static str]| {
-                let args = [&prefix[..], selector, rest].concat();
-                match parse_postgres(&args) {
-                    PostgresCommands::Backup(PostgresBackupCommands::List {
-                        postgres_id, ..
-                    })
-                    | PostgresCommands::SlowQueries(SlowQueryCommands::List {
-                        postgres_id, ..
-                    }) => postgres_id,
-                    _ => panic!("expected a list command"),
-                }
+            command(&["restore"], &restore, false),
+            command(&["read-replica", "create"], &["--name", "replica"], false),
+            command(&["delete"], &[], true),
+            command(&["reset-password"], &["--generate"], true),
+            command(&["restart"], &[], true),
+            command(&["switchover"], &[], true),
+            command(&["promote"], &[], true),
+            command(&["private-endpoint", "delete"], &[], true),
+        ]
+    }
+
+    #[test]
+    fn existing_services_are_selected_by_flag_and_only_destructive_commands_require_it() {
+        for (command, explicit) in service_commands() {
+            let args = |selector: &[&'static str]| {
+                [
+                    &["clickhousectl", "cloud", "postgres"][..],
+                    &command,
+                    selector,
+                ]
+                .concat()
             };
-            let by_id = parse(&["pg-1"]);
-            assert_eq!(by_id.id.as_deref(), Some("pg-1"));
-            assert!(by_id.name.is_none());
-            let by_name = parse(&["--name", "analytics"]);
-            assert_eq!(by_name.name.as_deref(), Some("analytics"));
-            assert!(by_name.id.is_none());
-            for selector in [&[][..], &["pg-1", "--name", "analytics"][..]] {
-                let args = [&prefix[..], selector, rest].concat();
-                assert!(
-                    Cli::try_parse_from(args).is_err(),
-                    "{prefix:?} {selector:?}"
-                );
+            for selector in [&["--postgres", "pg-1"][..], &["--postgres", "analytics"]] {
+                parse_postgres(&args(selector));
             }
+            let unflagged = Cli::try_parse_from(args(&[]));
+            if explicit {
+                assert_eq!(
+                    unflagged.err().unwrap().kind(),
+                    clap::error::ErrorKind::MissingRequiredArgument,
+                    "{command:?}"
+                );
+            } else {
+                assert!(unflagged.is_ok(), "{command:?}: {:?}", unflagged.err());
+            }
+        }
+    }
+
+    #[test]
+    fn restore_and_read_replica_take_the_source_by_flag_and_the_new_name_by_name() {
+        for (command, rest) in [
+            (
+                &["restore"][..],
+                &["--restore-target", "2026-04-16T12:00:00Z"][..],
+            ),
+            (&["read-replica", "create"], &[]),
+        ] {
+            let args = |extra: &[&'static str]| {
+                [
+                    &["clickhousectl", "cloud", "postgres"][..],
+                    command,
+                    extra,
+                    rest,
+                ]
+                .concat()
+            };
+            let (source, name) =
+                match parse_postgres(&args(&["--postgres", "src", "--name", "new"])) {
+                    PostgresCommands::Restore { postgres, name, .. }
+                    | PostgresCommands::ReadReplica(ReadReplicaCommands::Create {
+                        postgres,
+                        name,
+                        ..
+                    }) => (postgres.postgres, name),
+                    _ => panic!("expected restore or read-replica create"),
+                };
+            assert_eq!(source.as_deref(), Some("src"), "{command:?}");
+            assert_eq!(name, "new", "{command:?}");
+            assert_eq!(
+                Cli::try_parse_from(args(&["--postgres", "src"]))
+                    .err()
+                    .unwrap()
+                    .kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{command:?}"
+            );
         }
     }
 
@@ -929,19 +997,19 @@ mod tests {
             "postgres",
             "backup",
             "list",
+            "--postgres",
             "pg-1",
         ]);
         assert!(!cmd.is_write());
         let PostgresCommands::Backup(PostgresBackupCommands::List {
-            postgres_id,
+            postgres,
             cursor,
             limit,
         }) = cmd
         else {
             panic!("expected backup list");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
-        assert!(postgres_id.name.is_none());
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert!(cursor.is_none());
         assert!(limit.is_none());
 
@@ -952,12 +1020,13 @@ mod tests {
                 "postgres",
                 "backup",
                 "list",
+                "--postgres",
                 "pg-1",
                 "--cursor",
                 "-next+/=",
                 "--limit",
                 limit_value,
-                "--org-id",
+                "--org",
                 "org-1",
             ]);
             assert!(!cmd.is_write());
@@ -971,22 +1040,17 @@ mod tests {
     }
 
     #[test]
-    fn backup_list_requires_an_id_and_bounds_limit() {
+    fn backup_list_bounds_limit() {
         let base = ["clickhousectl", "cloud", "postgres", "backup", "list"];
-        assert_eq!(
-            Cli::try_parse_from(base).err().unwrap().kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
         for value in ["-1", "0", "101", "many"] {
             let mut args = base.to_vec();
-            args.extend(["pg-1", "--limit", value]);
+            args.extend(["--postgres", "pg-1", "--limit", value]);
             assert_eq!(
                 Cli::try_parse_from(args).err().unwrap().kind(),
                 clap::error::ErrorKind::ValueValidation,
                 "{value}"
             );
         }
-        // The group itself is not executable without a leaf.
         assert!(Cli::try_parse_from(["clickhousectl", "cloud", "postgres", "backup"]).is_err());
     }
 
@@ -1023,7 +1087,6 @@ mod tests {
             .expect("expected parse error");
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
         assert_eq!(err.exit_code(), 2, "filter errors must be usage errors");
-        // Clap renders the parser's own diagnostic (unit-tested in lifecycle).
         let message = err.to_string();
         let diagnostic = parse_postgres_list_filter(filter).unwrap_err();
         assert!(message.contains(&diagnostic), "{message}");
@@ -1033,7 +1096,6 @@ mod tests {
     #[test]
     fn rejects_an_unknown_postgres_list_filter_key() {
         let message = list_filter_error("bogus=1");
-        // The valid keys are listed so the user can correct the invocation.
         for key in ["state", "region", "name", "provider", "isPrimary"] {
             assert!(message.contains(key), "{key} missing from: {message}");
         }
@@ -1042,7 +1104,6 @@ mod tests {
     #[test]
     fn rejects_a_postgres_list_filter_without_a_value() {
         list_filter_error("state=");
-        // Whitespace-only is empty too.
         list_filter_error("name=   ");
     }
 
@@ -1058,10 +1119,17 @@ mod tests {
 
     #[test]
     fn parses_postgres_query_sources_database_and_selectors() {
-        let minimal = parse_postgres(&["clickhousectl", "cloud", "postgres", "query", "pg-1"]);
+        let minimal = parse_postgres(&[
+            "clickhousectl",
+            "cloud",
+            "postgres",
+            "query",
+            "--postgres",
+            "pg-1",
+        ]);
         assert!(!minimal.is_write());
         let PostgresCommands::Query {
-            postgres_id,
+            postgres,
             query,
             queries_file,
             database,
@@ -1069,7 +1137,7 @@ mod tests {
         else {
             panic!("expected query");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert!(query.is_none() && queries_file.is_none() && database.is_none());
 
         for flag in ["--query", "-q"] {
@@ -1078,7 +1146,7 @@ mod tests {
                 "cloud",
                 "postgres",
                 "query",
-                "--name",
+                "--postgres",
                 "analytics",
                 flag,
                 "SELECT 1",
@@ -1087,7 +1155,7 @@ mod tests {
             ]);
             assert!(!command.is_write());
             let PostgresCommands::Query {
-                postgres_id,
+                postgres,
                 query,
                 queries_file,
                 database,
@@ -1095,7 +1163,7 @@ mod tests {
             else {
                 panic!("expected query");
             };
-            assert_eq!(postgres_id.name.as_deref(), Some("analytics"));
+            assert_eq!(postgres.postgres.as_deref(), Some("analytics"));
             assert_eq!(query.as_deref(), Some("SELECT 1"));
             assert_eq!(database.as_deref(), Some("reporting"));
             assert!(queries_file.is_none());
@@ -1106,6 +1174,7 @@ mod tests {
                 "cloud",
                 "postgres",
                 "query",
+                "--postgres",
                 "pg-1",
                 "--queries-file",
                 path,
@@ -1118,11 +1187,24 @@ mod tests {
     }
 
     #[test]
-    fn postgres_query_rejects_conflicting_sources_and_selectors() {
+    fn postgres_query_rejects_conflicting_sources() {
         for arguments in [
-            vec!["pg-1", "--query", "SELECT 1", "--queries-file", "-"],
-            vec!["pg-1", "--name", "analytics"],
-            vec!["pg-1", "--query", "SELECT 1", "--query", "SELECT 2"],
+            vec![
+                "--postgres",
+                "pg-1",
+                "--query",
+                "SELECT 1",
+                "--queries-file",
+                "-",
+            ],
+            vec![
+                "--postgres",
+                "pg-1",
+                "--query",
+                "SELECT 1",
+                "--query",
+                "SELECT 2",
+            ],
         ] {
             let error = Cli::try_parse_from(
                 ["clickhousectl", "cloud", "postgres", "query"]
@@ -1133,13 +1215,6 @@ mod tests {
             .expect("conflicting arguments must fail");
             assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
         }
-        let error = Cli::try_parse_from(["clickhousectl", "cloud", "postgres", "query"])
-            .err()
-            .expect("selector is required");
-        assert_eq!(
-            error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
     }
 
     #[test]
@@ -1149,6 +1224,7 @@ mod tests {
             "cloud",
             "postgres",
             "logs",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-08-01T00:00:00Z",
@@ -1156,7 +1232,7 @@ mod tests {
             "2026-08-02T00:00:00Z",
         ]);
         let PostgresCommands::Logs {
-            postgres_id,
+            postgres,
             from_date,
             to_date,
             body_contains,
@@ -1169,7 +1245,7 @@ mod tests {
         else {
             panic!("expected logs");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert_eq!(from_date, "2026-08-01T00:00:00Z");
         assert_eq!(to_date, "2026-08-02T00:00:00Z");
         assert_eq!(body_contains, &None);
@@ -1187,6 +1263,7 @@ mod tests {
             "cloud",
             "postgres",
             "logs",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-08-01T00:00:00+01:00",
@@ -1202,7 +1279,7 @@ mod tests {
             "2000",
             "--offset",
             "0",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         let PostgresCommands::Logs {
@@ -1249,6 +1326,7 @@ mod tests {
                 "cloud",
                 "postgres",
                 "logs",
+                "--postgres",
                 "pg-1",
                 "--from-date",
                 "2026-08-01T00:00:00Z",
@@ -1291,6 +1369,7 @@ mod tests {
                     "cloud",
                     "postgres",
                     "logs",
+                    "--postgres",
                     "pg-1",
                     "--from-date",
                     "2026-08-01T00:00:00Z",
@@ -1317,6 +1396,7 @@ mod tests {
         let invalid_datetime = PostgresCli::try_parse_from([
             "clickhousectl",
             "logs",
+            "--postgres",
             "pg-1",
             "--from-date",
             "yesterday",
@@ -1346,6 +1426,7 @@ mod tests {
             let mut args = vec![
                 "clickhousectl",
                 "logs",
+                "--postgres",
                 "pg-1",
                 "--from-date",
                 "2026-08-01T00:00:00Z",
@@ -1494,7 +1575,6 @@ mod tests {
             "pg1",
             "--region",
             "us-east-1",
-            // missing --size
         ])
         .err()
         .expect("expected parse error");
@@ -1552,6 +1632,7 @@ mod tests {
             "cloud",
             "postgres",
             "update",
+            "--postgres",
             "pg-1",
             "--size",
             "c6gd.large",
@@ -1565,7 +1646,7 @@ mod tests {
             "old",
         ]);
         let PostgresCommands::Update {
-            postgres_id,
+            postgres,
             size,
             deletion_protection,
             add_tag,
@@ -1576,7 +1657,7 @@ mod tests {
         else {
             panic!("expected update");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert_eq!(size.as_deref(), Some("c6gd.large"));
         assert_eq!(deletion_protection, Some(true));
         assert_eq!(add_tag, vec!["env=prod", "team=data"]);
@@ -1593,9 +1674,16 @@ mod tests {
             ["--clear-tags", "--remove-tag", "env"],
         ] {
             let result = Cli::try_parse_from(
-                ["clickhousectl", "cloud", "postgres", "update", "pg-1"]
-                    .into_iter()
-                    .chain(flags),
+                [
+                    "clickhousectl",
+                    "cloud",
+                    "postgres",
+                    "update",
+                    "--postgres",
+                    "pg-1",
+                ]
+                .into_iter()
+                .chain(flags),
             );
             let Err(error) = result else {
                 panic!("tag diff and clear flags must conflict");
@@ -1619,7 +1707,14 @@ mod tests {
 
     #[test]
     fn parses_postgres_standby_count_from_zero_to_two() {
-        const UPDATE_ARGS: [&str; 5] = ["clickhousectl", "cloud", "postgres", "update", "pg-1"];
+        const UPDATE_ARGS: [&str; 6] = [
+            "clickhousectl",
+            "cloud",
+            "postgres",
+            "update",
+            "--postgres",
+            "pg-1",
+        ];
         let PostgresCommands::Create { standby_count, .. } = parse_postgres(&CREATE_ARGS) else {
             panic!("expected create");
         };
@@ -1745,7 +1840,14 @@ mod tests {
             add_ip_allow,
             remove_ip_allow,
             ..
-        } = parse_postgres(&["clickhousectl", "cloud", "postgres", "update", "pg-1"])
+        } = parse_postgres(&[
+            "clickhousectl",
+            "cloud",
+            "postgres",
+            "update",
+            "--postgres",
+            "pg-1",
+        ])
         else {
             panic!("expected update");
         };
@@ -1762,6 +1864,7 @@ mod tests {
             "cloud",
             "postgres",
             "update",
+            "--postgres",
             "pg-1",
             "--add-ip-allow",
             "203.0.113.0/24:5432",
@@ -1788,9 +1891,16 @@ mod tests {
 
         for flags in [["--add-ip-allow", "203.0.113.7"], ["--remove-ip-allow", ""]] {
             let error = Cli::try_parse_from(
-                ["clickhousectl", "cloud", "postgres", "update", "pg-1"]
-                    .into_iter()
-                    .chain(flags),
+                [
+                    "clickhousectl",
+                    "cloud",
+                    "postgres",
+                    "update",
+                    "--postgres",
+                    "pg-1",
+                ]
+                .into_iter()
+                .chain(flags),
             )
             .err()
             .expect("malformed access rule flag must be rejected by clap");
@@ -1806,6 +1916,7 @@ mod tests {
             "postgres",
             "config",
             "replace",
+            "--postgres",
             "pg-1",
             "--file",
             "/tmp/cfg.json",
@@ -1821,6 +1932,7 @@ mod tests {
             "postgres",
             "config",
             "replace",
+            "--postgres",
             "pg-1",
         ])
         .err()
@@ -1836,6 +1948,7 @@ mod tests {
             "postgres",
             "config",
             "patch",
+            "--postgres",
             "pg-1",
             "--set",
             "max_connections=500",
@@ -1857,6 +1970,7 @@ mod tests {
             "postgres",
             "config",
             "patch",
+            "--postgres",
             "pg-1",
             "--set",
             "max_connections=500",
@@ -1881,6 +1995,7 @@ mod tests {
             "postgres",
             "config",
             "patch",
+            "--postgres",
             "pg-1",
         ])
         .err()
@@ -1895,6 +2010,7 @@ mod tests {
             "cloud",
             "postgres",
             "reset-password",
+            "--postgres",
             "pg-1",
         ])
         .err()
@@ -1912,6 +2028,7 @@ mod tests {
             "cloud",
             "postgres",
             "reset-password",
+            "--postgres",
             "pg-1",
             "--password",
             "abc",
@@ -1934,6 +2051,7 @@ mod tests {
             "cloud",
             "postgres",
             "restore",
+            "--postgres",
             "pg-1",
             "--name",
             "restored",
@@ -1987,6 +2105,7 @@ mod tests {
             "cloud",
             "postgres",
             "restore",
+            "--postgres",
             "pg-1",
             "--name",
             "restored",
@@ -2006,6 +2125,7 @@ mod tests {
             "cloud",
             "postgres",
             "metrics",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-04-16T12:00:00+01:00",
@@ -2013,12 +2133,12 @@ mod tests {
             "2026-04-16T13:00:00+01:00",
             "--bucket-size-seconds",
             "60",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
         let PostgresCommands::Metrics {
-            postgres_id,
+            postgres,
             from_date,
             to_date,
             bucket_size_seconds,
@@ -2026,7 +2146,7 @@ mod tests {
         else {
             panic!("expected metrics");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert_eq!(from_date, "2026-04-16T11:00:00.000Z");
         assert_eq!(to_date, "2026-04-16T12:00:00.000Z");
         assert_eq!(bucket_size_seconds, Some(60));
@@ -2039,6 +2159,7 @@ mod tests {
             "cloud",
             "postgres",
             "metrics",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-04-16T12:00:00Z",
@@ -2059,6 +2180,7 @@ mod tests {
             "cloud",
             "postgres",
             "metrics",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-04-16T12:00:00Z",
@@ -2086,6 +2208,7 @@ mod tests {
                 "cloud",
                 "postgres",
                 "metrics",
+                "--postgres",
                 "pg-1",
                 "--from-date",
                 "2026-04-16T12:00:00Z",
@@ -2113,6 +2236,7 @@ mod tests {
             "postgres",
             "slow-queries",
             "list",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-04-16T12:00:00+01:00",
@@ -2134,12 +2258,12 @@ mod tests {
             "500",
             "--offset",
             "0",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
         let PostgresCommands::SlowQueries(SlowQueryCommands::List {
-            postgres_id,
+            postgres,
             from_date,
             to_date,
             db_name,
@@ -2154,8 +2278,7 @@ mod tests {
         else {
             panic!("expected slow-query list");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
-        assert!(postgres_id.name.is_none());
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert_eq!(from_date, "2026-04-16T11:00:00.000Z");
         assert_eq!(to_date, "2026-04-16T12:00:00.000Z");
         assert_eq!(db_name.as_deref(), Some("app db"));
@@ -2177,6 +2300,7 @@ mod tests {
                 "postgres",
                 "slow-queries",
                 "list",
+                "--postgres",
                 "pg-1",
                 "--from-date",
                 "2026-04-16T12:00:00Z",
@@ -2200,6 +2324,7 @@ mod tests {
             "postgres",
             "slow-queries",
             "list",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-04-16T12:00:00Z",
@@ -2253,6 +2378,7 @@ mod tests {
                 "postgres",
                 "slow-queries",
                 "list",
+                "--postgres",
                 "pg-1",
                 "--from-date",
                 "2026-04-16T12:00:00Z",
@@ -2277,6 +2403,7 @@ mod tests {
             "postgres",
             "slow-queries",
             "list",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-04-16T12:00:00Z",
@@ -2300,6 +2427,7 @@ mod tests {
                 let mut args = vec!["clickhousectl", "cloud", "postgres"];
                 args.extend(command.iter().copied());
                 args.extend([
+                    "--postgres",
                     "pg-1",
                     "--from-date",
                     "2026-04-16T12:00:00Z",
@@ -2328,12 +2456,14 @@ mod tests {
         "2026-04-16T13:00:00Z",
     ];
 
-    fn parse_blocking_list(args: &[&str]) -> (NameSelector, [Option<String>; 3], [Option<i64>; 2]) {
+    fn parse_blocking_list(
+        args: &[&str],
+    ) -> (PostgresSelector, [Option<String>; 3], [Option<i64>; 2]) {
         let args = [&BLOCKING_LIST[..], args].concat();
         let cmd = parse_postgres(&args);
         assert!(!cmd.is_write());
         let PostgresCommands::BlockingQueries(BlockingQueryCommands::List {
-            postgres_id,
+            postgres,
             db_name,
             db_user,
             app,
@@ -2344,7 +2474,7 @@ mod tests {
         else {
             panic!("expected blocking-query list");
         };
-        (postgres_id, [db_name, db_user, app], [limit, offset])
+        (postgres, [db_name, db_user, app], [limit, offset])
     }
 
     #[test]
@@ -2355,6 +2485,7 @@ mod tests {
             "postgres",
             "blocking-queries",
             "list",
+            "--postgres",
             "pg-1",
             "--from-date",
             "2026-04-16T12:00:00+01:00",
@@ -2370,12 +2501,12 @@ mod tests {
             "2000",
             "--offset",
             "0",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
         let PostgresCommands::BlockingQueries(BlockingQueryCommands::List {
-            postgres_id,
+            postgres,
             from_date,
             to_date,
             db_name,
@@ -2387,8 +2518,7 @@ mod tests {
         else {
             panic!("expected blocking-query list");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
-        assert!(postgres_id.name.is_none());
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert_eq!(from_date, "2026-04-16T11:00:00.000Z");
         assert_eq!(to_date, "2026-04-16T12:00:00.000Z");
         assert_eq!(db_name.as_deref(), Some("app db"));
@@ -2397,7 +2527,8 @@ mod tests {
         assert_eq!(limit, Some(2000));
         assert_eq!(offset, Some(0));
 
-        let (_, filters, page) = parse_blocking_list(&[&["pg-1"][..], &WINDOW].concat());
+        let (_, filters, page) =
+            parse_blocking_list(&[&["--postgres", "pg-1"][..], &WINDOW].concat());
         assert_eq!(filters, [None, None, None]);
         assert_eq!(page, [None, None]);
     }
@@ -2406,30 +2537,15 @@ mod tests {
     fn blocking_query_list_accepts_an_empty_app_filter() {
         for app_args in [&["--app", ""][..], &["--app="][..]] {
             let (_, [_, _, app], _) =
-                parse_blocking_list(&[&["pg-1"][..], &WINDOW, app_args].concat());
+                parse_blocking_list(&[&["--postgres", "pg-1"][..], &WINDOW, app_args].concat());
             assert_eq!(app.as_deref(), Some(""), "{app_args:?}");
-        }
-    }
-
-    #[test]
-    fn blocking_query_list_selects_the_service_by_id_or_name_but_not_both() {
-        let (by_id, _, _) = parse_blocking_list(&[&["pg-1"][..], &WINDOW].concat());
-        assert_eq!(by_id.id.as_deref(), Some("pg-1"));
-        assert!(by_id.name.is_none());
-        let (by_name, _, _) =
-            parse_blocking_list(&[&["--name", "analytics"][..], &WINDOW].concat());
-        assert_eq!(by_name.name.as_deref(), Some("analytics"));
-        assert!(by_name.id.is_none());
-        for selector in [&[][..], &["pg-1", "--name", "analytics"][..]] {
-            let args = [&BLOCKING_LIST[..], selector, &WINDOW].concat();
-            assert!(Cli::try_parse_from(args).is_err(), "{selector:?}");
         }
     }
 
     #[test]
     fn blocking_query_list_requires_dates_and_validates_schema_bounds() {
         for missing in [&WINDOW[..2], &WINDOW[2..]] {
-            let args = [&BLOCKING_LIST[..], &["pg-1"], missing].concat();
+            let args = [&BLOCKING_LIST[..], &["--postgres", "pg-1"], missing].concat();
             let error = Cli::try_parse_from(args).err().expect("missing date");
             assert_eq!(
                 error.kind(),
@@ -2446,7 +2562,7 @@ mod tests {
             ("--limit", "-1"),
             ("--offset", "-1"),
         ] {
-            let mut args = [&BLOCKING_LIST[..], &["pg-1"], &WINDOW].concat();
+            let mut args = [&BLOCKING_LIST[..], &["--postgres", "pg-1"], &WINDOW].concat();
             match args.iter().position(|arg| *arg == flag) {
                 Some(position) => args[position + 1] = value,
                 None => args.extend([flag, value]),
@@ -2463,8 +2579,9 @@ mod tests {
         }
 
         for (limit, expected) in [("1", 1), ("2000", 2000)] {
-            let (_, _, [parsed, _]) =
-                parse_blocking_list(&[&["pg-1"][..], &WINDOW, &["--limit", limit]].concat());
+            let (_, _, [parsed, _]) = parse_blocking_list(
+                &[&["--postgres", "pg-1"][..], &WINDOW, &["--limit", limit]].concat(),
+            );
             assert_eq!(parsed, Some(expected));
         }
     }
@@ -2477,7 +2594,9 @@ mod tests {
             "postgres",
             "slow-queries",
             "get",
+            "--postgres",
             "pg-1",
+            "--query-id",
             "query-1",
             "--db-name",
             "app",
@@ -2489,12 +2608,13 @@ mod tests {
             "reporter",
             "--timestamp",
             "2026-04-16T12:30:00Z",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!cmd.is_write());
         let PostgresCommands::SlowQueries(SlowQueryCommands::Get {
-            target,
+            postgres,
+            query_id,
             db_name,
             db_user,
             db_operation,
@@ -2504,9 +2624,7 @@ mod tests {
         else {
             panic!("expected slow-query detail");
         };
-        let (selector, query_id) = target.parts();
-        assert_eq!(selector.id.as_deref(), Some("pg-1"));
-        assert!(selector.name.is_none());
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
         assert_eq!(query_id, "query-1");
         assert_eq!(db_name, "app");
         assert_eq!(db_user, "reader");
@@ -2535,75 +2653,39 @@ mod tests {
     fn parse_slow_query_get(
         selector: &[&str],
         extra: &[&str],
-    ) -> (SlowQueryTarget, Option<String>) {
+    ) -> (Option<String>, String, Option<String>) {
         match parse_postgres(&slow_query_get_args(selector, extra)) {
             PostgresCommands::SlowQueries(SlowQueryCommands::Get {
-                target, timestamp, ..
-            }) => (target, timestamp),
+                postgres,
+                query_id,
+                timestamp,
+                ..
+            }) => (postgres.postgres, query_id, timestamp),
             _ => panic!("expected slow-query detail"),
         }
     }
 
     #[test]
-    fn slow_query_detail_selects_the_service_by_id_or_name_with_a_positional_query_id() {
-        for (selector, id, name) in [
-            (&["pg-1", "query-1"][..], Some("pg-1"), None),
-            (
-                &["--name", "analytics", "query-1"][..],
-                None,
-                Some("analytics"),
-            ),
-            (
-                &["query-1", "--name", "analytics"][..],
-                None,
-                Some("analytics"),
-            ),
+    fn slow_query_detail_takes_the_query_id_by_flag_in_any_order() {
+        for selector in [
+            &["--postgres", "pg-1", "--query-id", "query-1"][..],
+            &["--query-id", "query-1", "--postgres", "pg-1"][..],
         ] {
-            let (target, _) = parse_slow_query_get(selector, &[]);
-            let (service, query_id) = target.parts();
-            assert_eq!(service.id.as_deref(), id, "{selector:?}");
-            assert_eq!(service.name.as_deref(), name, "{selector:?}");
+            let (service, query_id, _) = parse_slow_query_get(selector, &[]);
+            assert_eq!(service.as_deref(), Some("pg-1"), "{selector:?}");
             assert_eq!(query_id, "query-1", "{selector:?}");
         }
+        let (service, query_id, _) = parse_slow_query_get(&["--query-id", "query-1"], &[]);
+        assert!(service.is_none());
+        assert_eq!(query_id, "query-1");
 
-        // Options between the service ID and the query ID keep both in place.
-        let cli = Cli::try_parse_from([
-            "clickhousectl",
-            "cloud",
-            "postgres",
-            "slow-queries",
-            "get",
-            "pg-1",
-            "--db-name",
-            "app",
-            "query-1",
-            "--db-user",
-            "reader",
-            "--db-operation",
-            "SELECT",
-        ]);
-        assert!(cli.is_ok(), "{:?}", cli.err());
-
-        for (selector, kind) in [
-            (
-                &["pg-1", "query-1", "--name", "analytics"][..],
-                clap::error::ErrorKind::ArgumentConflict,
-            ),
-            (
-                &["query-1"][..],
-                clap::error::ErrorKind::MissingRequiredArgument,
-            ),
-            (
-                &["--name", "analytics"][..],
-                clap::error::ErrorKind::MissingRequiredArgument,
-            ),
-        ] {
-            let error = Cli::try_parse_from(slow_query_get_args(selector, &[]))
-                .err()
-                .unwrap_or_else(|| panic!("{selector:?} should not parse"));
-            assert_eq!(error.kind(), kind, "{selector:?}");
-            assert_eq!(error.exit_code(), 2, "{selector:?}");
-        }
+        let error = Cli::try_parse_from(slow_query_get_args(&["--postgres", "pg-1"], &[]))
+            .err()
+            .expect("--query-id is required");
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]
@@ -2613,12 +2695,12 @@ mod tests {
             ("2026-11-13T18:42:00+00:00", "2026-11-13T18:42:00.000Z"),
             ("2026-11-13T19:42:00.5+01:00", "2026-11-13T18:42:00.500Z"),
         ] {
-            let (_, timestamp) =
-                parse_slow_query_get(&["pg-1", "query-1"], &["--timestamp", input]);
+            let (_, _, timestamp) =
+                parse_slow_query_get(&["--query-id", "query-1"], &["--timestamp", input]);
             assert_eq!(timestamp.as_deref(), Some(expected), "{input}");
         }
         let error = Cli::try_parse_from(slow_query_get_args(
-            &["pg-1", "query-1"],
+            &["--query-id", "query-1"],
             &["--timestamp", "2026-11-13T18:42:00.1234Z"],
         ))
         .err()
@@ -2635,7 +2717,7 @@ mod tests {
             "postgres",
             "slow-queries",
             "get",
-            "pg-1",
+            "--query-id",
             "query-1",
             "--db-name",
             "app",
@@ -2654,7 +2736,7 @@ mod tests {
             "postgres",
             "slow-queries",
             "get",
-            "pg-1",
+            "--query-id",
             "query-1",
             "--db-name",
             "app",
@@ -2681,16 +2763,16 @@ mod tests {
             "postgres",
             "prometheus",
             "service",
+            "--postgres",
             "pg-1",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert!(!service.is_write());
-        let PostgresCommands::Prometheus(PrometheusCommands::Service { postgres_id }) = service
-        else {
+        let PostgresCommands::Prometheus(PrometheusCommands::Service { postgres }) = service else {
             panic!("expected service prometheus");
         };
-        assert_eq!(postgres_id.id.as_deref(), Some("pg-1"));
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
 
         let org = parse_postgres(&[
             "clickhousectl",
@@ -2698,7 +2780,7 @@ mod tests {
             "postgres",
             "prometheus",
             "org",
-            "--org-id",
+            "--org",
             "org-2",
         ]);
         assert!(!org.is_write());
@@ -2720,10 +2802,13 @@ mod tests {
     #[test]
     fn private_endpoint_reads_and_writes_are_classified() {
         for (rest, write) in [
-            (&["get", "pg-1"][..], false),
-            (&["create", "pg-1"][..], true),
-            (&["update", "pg-1", "--add-region", "us-west-2"][..], true),
-            (&["delete", "--name", "db"][..], true),
+            (&["get", "--postgres", "pg-1"][..], false),
+            (&["create", "--postgres", "pg-1"][..], true),
+            (
+                &["update", "--postgres", "pg-1", "--add-region", "us-west-2"][..],
+                true,
+            ),
+            (&["delete", "--postgres", "db"][..], true),
         ] {
             let command = parse_postgres(&private_endpoint_args(rest));
             assert_eq!(command.is_write(), write, "{rest:?}");
@@ -2734,6 +2819,7 @@ mod tests {
     fn private_endpoint_create_repeats_supported_regions() {
         let command = parse_postgres(&private_endpoint_args(&[
             "create",
+            "--postgres",
             "pg-1",
             "--supported-region",
             "us-west-2",
@@ -2752,7 +2838,7 @@ mod tests {
 
     #[test]
     fn private_endpoint_update_needs_a_change_and_parses_every_list_flag() {
-        let error = Cli::try_parse_from(private_endpoint_args(&["update", "pg-1"]))
+        let error = Cli::try_parse_from(private_endpoint_args(&["update", "--postgres", "pg-1"]))
             .err()
             .unwrap();
         assert_eq!(
@@ -2762,6 +2848,7 @@ mod tests {
 
         let command = parse_postgres(&private_endpoint_args(&[
             "update",
+            "--postgres",
             "pg-1",
             "--add-vpc-endpoint",
             "vpce-0123456789abcdef0=Production VPC",
@@ -2806,6 +2893,7 @@ mod tests {
     fn private_endpoint_update_checks_added_but_not_removed_vpc_endpoint_ids() {
         let error = Cli::try_parse_from(private_endpoint_args(&[
             "update",
+            "--postgres",
             "pg-1",
             "--add-vpc-endpoint",
             "vpce-NOTHEX",
@@ -2815,9 +2903,10 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
         assert!(error.to_string().contains("vpce-NOTHEX"));
 
-        // A stored ID must stay removable whatever its format (#611).
+        // Stored IDs must remain removable regardless of format.
         let command = parse_postgres(&private_endpoint_args(&[
             "update",
+            "--postgres",
             "pg-1",
             "--remove-vpc-endpoint",
             "vpce-NOTHEX",
@@ -2830,5 +2919,104 @@ mod tests {
             panic!("expected private-endpoint update");
         };
         assert_eq!(remove_vpc_endpoint, ["vpce-NOTHEX"]);
+    }
+
+    /// Each command that takes `--wait`, with its other required arguments.
+    const WAIT_COMMANDS: [&[&str]; 7] = [
+        &[
+            "create",
+            "--name",
+            "pg",
+            "--region",
+            "us-east-1",
+            "--size",
+            "c6gd.large",
+        ],
+        &["update", "--postgres", "pg-1", "--size", "c6gd.xlarge"],
+        &["delete", "--postgres", "pg-1"],
+        &["promote", "--postgres", "pg-1"],
+        &[
+            "restore",
+            "--postgres",
+            "pg-1",
+            "--name",
+            "restored",
+            "--restore-target",
+            "2026-04-16T12:00:00Z",
+        ],
+        &[
+            "read-replica",
+            "create",
+            "--postgres",
+            "pg-1",
+            "--name",
+            "r1",
+        ],
+        &["private-endpoint", "create", "--postgres", "pg-1"],
+    ];
+
+    fn try_parse_wait(command: &[&str], extra: &[&str]) -> Result<WaitArgs, clap::Error> {
+        let argv = [&["clickhousectl", "cloud", "postgres"], command, extra].concat();
+        let crate::cli::Commands::Cloud(cloud) = Cli::try_parse_from(argv)?.command else {
+            panic!("expected cloud command");
+        };
+        let crate::cloud::cli::CloudCommands::Postgres { command } = cloud.command else {
+            panic!("expected postgres command");
+        };
+        Ok(match command {
+            PostgresCommands::Create { wait, .. }
+            | PostgresCommands::Update { wait, .. }
+            | PostgresCommands::Delete { wait, .. }
+            | PostgresCommands::Promote { wait, .. }
+            | PostgresCommands::Restore { wait, .. }
+            | PostgresCommands::ReadReplica(ReadReplicaCommands::Create { wait, .. })
+            | PostgresCommands::PrivateEndpoint(PrivateEndpointCommands::Create { wait, .. }) => {
+                wait
+            }
+            _ => panic!("not a command with --wait"),
+        })
+    }
+
+    #[test]
+    fn async_commands_take_wait_and_a_wait_timeout_only_with_it() {
+        use clap::error::ErrorKind;
+        for command in WAIT_COMMANDS {
+            let parse = |extra: &[&str]| try_parse_wait(command, extra);
+            assert_eq!(parse(&[]).unwrap(), WaitArgs::default(), "{command:?}");
+            assert_eq!(
+                parse(&["--wait", "--wait-timeout", "30"]).unwrap(),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: Some(30)
+                },
+                "{command:?}"
+            );
+            let error = parse(&["--wait-timeout", "30"]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{command:?}"
+            );
+            assert!(error.to_string().contains("--wait"), "{error}");
+        }
+    }
+
+    #[test]
+    fn update_refuses_wait_with_ha_changes_before_any_request() {
+        let update = ["update", "--postgres", "pg-1", "--size", "c6gd.xlarge"];
+        for (flag, value) in [("--ha-type", "sync"), ("--standby-count", "1")] {
+            let error = try_parse_wait(&update, &["--wait", flag, value]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{flag}"
+            );
+            assert!(error.to_string().contains(flag), "{error}");
+            // Without --wait the HA change is accepted as before.
+            assert_eq!(
+                try_parse_wait(&update, &[flag, value]).unwrap(),
+                WaitArgs::default()
+            );
+        }
     }
 }

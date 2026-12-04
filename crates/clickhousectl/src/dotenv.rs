@@ -2,13 +2,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// In-memory snapshot of `.env` values that share the `CLICKHOUSE_` prefix.
+/// In-memory snapshot of `CLICKHOUSE_*` values from `.env`, used as a fallback
+/// after the real environment.
 ///
-/// We deliberately do NOT mutate `std::env` to avoid the `unsafe set_var`
-/// requirement in edition 2024 — `set_var` races with `getenv` across
-/// threads, and tokio has worker threads spun up before our code runs.
-/// Callers fold this into the credential resolver as a fallback after the
-/// real environment.
+/// Stored in a `OnceLock` instead of mutating `std::env` because `set_var` is
+/// unsafe across threads and tokio worker threads are already running.
 #[derive(Debug, Default, Clone)]
 pub struct DotenvVars {
     source_path: Option<PathBuf>,
@@ -24,7 +22,6 @@ impl DotenvVars {
         self.vars.get(key).map(String::as_str)
     }
 
-    /// Path of the `.env` file that was actually parsed, if any.
     pub fn source_path(&self) -> Option<&Path> {
         self.source_path.as_deref()
     }
@@ -34,8 +31,6 @@ impl DotenvVars {
         self.vars.iter().map(|(k, v)| (k.as_str(), v.as_str()))
     }
 
-    /// Construct directly from a map. Reserved for unit tests in other
-    /// modules that need to feed a synthetic snapshot into the resolver.
     #[cfg(test)]
     pub(crate) fn from_map_for_tests(
         vars: HashMap<String, String>,
@@ -45,12 +40,8 @@ impl DotenvVars {
     }
 }
 
-/// Parse `dir/.env` if it exists. Only keys starting with `CLICKHOUSE_`
-/// are retained.
-///
-/// Errors are swallowed — missing files, unreadable files, and malformed
-/// lines all yield an empty result rather than failing the command. `.env`
-/// is strictly opportunistic.
+/// Opportunistically parse `CLICKHOUSE_*` keys from `dir/.env`, swallowing
+/// missing/unreadable/malformed file errors.
 pub fn load_from(dir: &Path) -> DotenvVars {
     let path = dir.join(".env");
     if !path.is_file() {
@@ -76,14 +67,9 @@ pub fn load_from(dir: &Path) -> DotenvVars {
     }
 }
 
-/// The `.env` of `cwd` when it has one, else that of `project_root`. One file
-/// wins; the two are never merged.
-///
-/// Arbitrary ancestors are never searched: surprise credential pickup from a
-/// directory the user does not own, or from above their home, is worse than
-/// the convenience. The project root is the exception because discovery
-/// already vouches for it: the nearest `.clickhouse/` owned by this user, never
-/// `~/.clickhouse` and never above home (`init::discover_project_root`).
+/// Load `.env` from `cwd`, else `project_root` (never merged). Arbitrary
+/// ancestors are never walked so credentials are not picked up from untrusted
+/// parents; `project_root` is already vetted by `init::discover_project_root`.
 fn load_for(cwd: &Path, project_root: Option<&Path>) -> DotenvVars {
     if cwd.join(".env").is_file() {
         return load_from(cwd);
@@ -94,9 +80,8 @@ fn load_for(cwd: &Path, project_root: Option<&Path>) -> DotenvVars {
     }
 }
 
-/// Read `.env` for this invocation: the current directory's, else the project
-/// root's. Silent on every failure, since it runs before every command,
-/// `--help` included.
+/// Load `.env` for this invocation (cwd or project root), ignoring errors
+/// since it runs before every command.
 pub fn load() -> DotenvVars {
     let Ok(cwd) = std::env::current_dir() else {
         return DotenvVars::empty();
@@ -109,28 +94,18 @@ pub fn load() -> DotenvVars {
 
 static DOTENV: OnceLock<DotenvVars> = OnceLock::new();
 
-/// Initialize the process-level `.env` snapshot. Idempotent — safe to call
-/// more than once; the first call wins.
 pub fn init() {
     let _ = DOTENV.set(load());
 }
 
-/// Get the process-level `.env` snapshot, parsing on first access if
-/// `init()` was never called.
 pub fn get() -> &'static DotenvVars {
     DOTENV.get_or_init(load)
 }
 
-/// Format a dotenv line, quoting the value by the least powerful form that
-/// keeps it literal:
-///
-/// - A non-empty token of `[A-Za-z0-9_./:@%+-]` is written bare.
-/// - Anything else without `'`, `\`, `\n` or `\r` is single-quoted, which
-///   dotenvy, python-dotenv, Node dotenv, Docker `--env-file` and POSIX shells
-///   all read literally (no `$` substitution, no escapes).
-/// - Otherwise it is double-quoted, escaping `\`, `"`, `$` and `\n`. dotenvy
-///   has no `\r` escape (`\r` is a parse error), so a carriage return is
-///   written raw; inside quotes its line splitter keeps it.
+/// Format a dotenv line with minimal literal quoting: bare safe tokens,
+/// single-quoted when free of `'`, `\`, `\n`, `\r` (preventing `$` expansion
+/// across dotenv loaders and shells), otherwise double-quoted. `dotenvy`
+/// rejects `\r` escapes, so raw `\r` is written inside double quotes.
 fn format_dotenv_line(prefix: &str, key: &str, val: &str) -> String {
     let is_token = !val.is_empty()
         && val.bytes().all(|b| {
@@ -155,9 +130,6 @@ fn format_dotenv_line(prefix: &str, key: &str, val: &str) -> String {
     }
 }
 
-/// Extract a `<prefix>*` key from a dotenv line, handling optional `export`
-/// prefix and whitespace around `=`. Returns the bare key (e.g. "CLICKHOUSE_HOST"
-/// for prefix "CLICKHOUSE_") or None if the line isn't a matching assignment.
 fn extract_dotenv_key<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     let s = line.trim();
     let s = s
@@ -173,9 +145,8 @@ fn extract_dotenv_key<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-/// Update an existing .env file: replace `<prefix>*` vars in-place, append any
-/// missing ones. Lines for the same prefix that aren't in `vars` are preserved
-/// (e.g. a manually-set CLICKHOUSE_PASSWORD survives a host/port-only update).
+/// Replace managed `<prefix>*` keys in place and append missing ones, leaving
+/// unmanaged keys with the same prefix (e.g. manual `CLICKHOUSE_PASSWORD`) intact.
 fn update_dotenv(existing: &str, prefix: &str, vars: &[(&str, String)]) -> String {
     let mut result = String::new();
     let mut written: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -191,7 +162,6 @@ fn update_dotenv(existing: &str, prefix: &str, vars: &[(&str, String)]) -> Strin
                 result.push_str(&format_dotenv_line(line_prefix, key, val));
                 written.insert(key);
             } else {
-                // A matching-prefix var we don't manage — keep as-is
                 result.push_str(line);
             }
         } else {
@@ -210,8 +180,6 @@ fn update_dotenv(existing: &str, prefix: &str, vars: &[(&str, String)]) -> Strin
     result
 }
 
-/// Write `vars` to the dotenv file at `path`. An existing file is edited in
-/// place with [`update_dotenv`]; otherwise a new file holds just these vars.
 pub(crate) fn write_vars(
     path: &Path,
     prefix: &str,
@@ -235,8 +203,6 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// One case per load path: a file here, none, one only in a parent, a
-    /// foreign key, a malformed line, and comments with a quoted value.
     #[test]
     fn load_from_reads_only_clickhouse_keys_from_this_directory() {
         for (contents, in_parent, expected) in [
@@ -282,8 +248,6 @@ mod tests {
         }
     }
 
-    /// The current directory's file wins; without one the project root's is
-    /// read; with neither nothing is.
     #[test]
     fn load_for_prefers_the_current_directory_then_the_project_root() {
         let root = tempfile::tempdir().unwrap();
@@ -303,8 +267,6 @@ mod tests {
         );
         assert!(load_for(&cwd, None).source_path().is_none());
 
-        // No merging: the root's key is not read once the current directory
-        // has a file of its own.
         fs::write(cwd.join(".env"), "CLICKHOUSE_CLOUD_API_SECRET=here\n").unwrap();
         let here = load_for(&cwd, Some(root.path()));
         assert_eq!(key(&here), None);
@@ -350,7 +312,6 @@ mod tests {
         for (prefix, value, expected) in [
             ("", "value", "KEY=value"),
             ("export ", "value", "export KEY=value"),
-            // Plain ASCII tokens stay bare.
             (
                 "",
                 "abc.us-east-1.aws.clickhouse.cloud",
@@ -360,7 +321,6 @@ mod tests {
             ("", "https://h:8443/a_b", "KEY=https://h:8443/a_b"),
             ("", "user@example.com", "KEY=user@example.com"),
             ("", "a%2Bb+c-d", "KEY=a%2Bb+c-d"),
-            // Other values without ' \ \n \r are single-quoted.
             ("", "", "KEY=''"),
             ("", "my secret", "KEY='my secret'"),
             ("", "pass#123", "KEY='pass#123'"),
@@ -372,7 +332,6 @@ mod tests {
             ("", "(x)<y>", "KEY='(x)<y>'"),
             ("", "!~*?=", "KEY='!~*?='"),
             ("", "café", "KEY='café'"),
-            // Values with ' \ \n or \r are double-quoted with escapes.
             ("", "it's", r#"KEY="it's""#),
             ("", r#"a"b\c"#, r#"KEY="a\"b\\c""#),
             ("", "line1\nline2", r#"KEY="line1\nline2""#),
@@ -387,17 +346,12 @@ mod tests {
         }
     }
 
-    /// Every quoting tier survives a write and a re-read through dotenvy,
-    /// which substitutes `$NAME` in bare and double-quoted values, fails on a
-    /// bare tab, and has no `\r` escape.
     #[test]
     fn values_round_trip_through_dotenvy() {
         for value in [
-            // Bare tokens.
             "localhost",
             "https://user@h:8443/db_1.x",
             "a%2B+b-c",
-            // Single-quoted.
             "",
             " lead and trail ",
             "a\tb",
@@ -411,7 +365,6 @@ mod tests {
             "#hash",
             "&|()<>!~*?=",
             "café",
-            // Double-quoted.
             "it's",
             r"back\slash",
             "line1\nline2",
@@ -445,9 +398,6 @@ mod tests {
         }
     }
 
-    /// Managed keys are rewritten in place (keeping `export`, dropping spaces
-    /// around `=`, quoting values that need it), every other line survives
-    /// verbatim, and missing keys are appended in order.
     #[test]
     fn update_dotenv_rewrites_managed_keys_in_place_and_appends_the_rest() {
         let vars = vec![

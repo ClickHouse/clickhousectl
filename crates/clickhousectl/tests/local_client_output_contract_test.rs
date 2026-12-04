@@ -59,9 +59,6 @@ fn install(home: &Path, name: &str, binary: Option<&Path>) {
     }
 }
 
-/// Every query input and native format option reaches the child as native
-/// argv. Output mode is independent of input and format, so the JSON and
-/// agent modes run one maximal case per client rather than the whole matrix.
 #[test]
 fn json_and_agent_modes_leave_native_argv_unchanged() {
     let project = tempfile::tempdir().unwrap();
@@ -84,14 +81,13 @@ fn json_and_agent_modes_leave_native_argv_unchanged() {
         } else {
             vec!["client", "--host", "127.0.0.1", "--port", "9000"]
         };
-        // psql reads the null stdin, or the file, as a script that stops on error.
         let stop: &[&str] = if postgres {
             &["-v", "ON_ERROR_STOP=1"]
         } else {
             &[]
         };
         let inputs = [
-            (vec![], stop.to_vec()), // No query source injected.
+            (vec![], stop.to_vec()),
             (
                 vec!["--query", "SELECT 'x'"],
                 vec![if postgres { "-c" } else { "--query" }, "SELECT 'x'"],
@@ -185,9 +181,8 @@ fn output_with_stdin(mut cmd: Command, stdin: &str) -> Output {
     output
 }
 
-/// Run against an explicitly provided disposable server; no existing service is mutated.
-/// CHCTL_TEST_NATIVE_BINARY=/absolute/path/clickhouse CHCTL_TEST_NATIVE_PORT=19000
-/// cargo test -p clickhousectl --test local_client_output_contract_test -- --ignored
+/// Run against a disposable server:
+/// `CHCTL_TEST_NATIVE_BINARY=/path/to/clickhouse CHCTL_TEST_NATIVE_PORT=19000 cargo test -p clickhousectl --test local_client_output_contract_test -- --ignored`
 #[test]
 #[ignore = "requires CHCTL_TEST_NATIVE_BINARY and CHCTL_TEST_NATIVE_PORT for a disposable server"]
 fn real_clickhouse_output_stays_native_in_every_wrapper_mode() {

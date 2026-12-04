@@ -1,5 +1,6 @@
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file_bytes};
-use crate::cloud::shared::{NameSelector, NamedResource, resolve_org_id};
+use crate::cloud::selectors::PostgresSelector;
+use crate::cloud::shared::resolve_org_id;
 use crate::failure::{self, ApiFailure, FailureKind, FailureStage};
 use clickhouse_cloud_api::RunPostgresQueryRequest;
 use futures_util::StreamExt;
@@ -49,7 +50,7 @@ fn read_postgres_query_sql(
 
 pub(super) async fn postgres_query(
     client: &CloudClient,
-    selector: &NameSelector,
+    selector: &PostgresSelector,
     inline: Option<&str>,
     queries_file: Option<&Path>,
     database: Option<&str>,
@@ -72,7 +73,7 @@ pub(super) async fn postgres_query(
         .await
         .map_err(|error| error.at_stage(FailureStage::OrgResolution))?;
     let service_id = selector
-        .resolve(client, NamedResource::Postgres)
+        .resolve(client)
         .await
         .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let request = build_postgres_query_request(sql, database);

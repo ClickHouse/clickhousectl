@@ -1,8 +1,8 @@
+use std::time::Duration;
+
 use super::{Auth, Client};
 use crate::error::Error;
 
-/// Credentials for a single Query API request. Basic carries a per-service
-/// Query API key; Bearer carries the user's OAuth token.
 enum QueryAuth<'a> {
     Basic {
         key_id: &'a str,
@@ -13,28 +13,16 @@ enum QueryAuth<'a> {
     },
 }
 
-/// Derive the Query API host from a management API base URL by swapping the
-/// `api.` host prefix for `queries.`, so each environment talks to its own
-/// query host. Staging and dev serve the management API under an extra
-/// `control-plane.` label that the query host doesn't have, so it is
-/// dropped too:
-///
-/// - `https://api.clickhouse.cloud` → `https://queries.clickhouse.cloud`
-/// - `https://api.control-plane.clickhouse-staging.com` →
-///   `https://queries.clickhouse-staging.com`
-///
-/// Returns `None` when the base URL isn't of that shape (e.g. a localhost
-/// test server).
 fn derive_query_host(base_url: &str) -> Option<String> {
     let parsed = url::Url::parse(base_url).ok()?;
     let rest = parsed.host_str()?.strip_prefix("api.")?;
+    // Staging and dev serve the management API under `api.control-plane.<domain>`,
+    // whereas their query hosts are `queries.<domain>` without `control-plane.`.
     let rest = rest.strip_prefix("control-plane.").unwrap_or(rest);
     let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
     Some(format!("{}://queries.{}{}", parsed.scheme(), rest, port))
 }
 
-/// The SQL error code and details a Query API failure body carries, or
-/// `None` when the body is not a SQL-level error report.
 fn query_api_sql_error(body: &str) -> Option<(String, String)> {
     let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
     let error = value.get("error")?;
@@ -50,12 +38,31 @@ fn query_api_sql_error(body: &str) -> Option<(String, String)> {
     Some((code, details.to_string()))
 }
 
-/// Classify a Query API failure body: a SQL-level rejection becomes
-/// [`Error::Sql`], anything else stays an [`Error::Api`]. The rendered text is
-/// identical to what the single `Api` variant produced before, so callers that
-/// only print the error see no change; callers that need to know *what kind of
-/// failure this was* read the variant instead of the message.
-pub(super) fn query_api_error(status: reqwest::StatusCode, body: &str) -> Error {
+/// Reads the body of a failed Query API response, with the delay its
+/// `Retry-After` header asked for. A body that cannot be read becomes the
+/// error for the status alone.
+pub(super) async fn read_query_api_failure(
+    response: reqwest::Response,
+) -> Result<(String, Option<Duration>), Error> {
+    let status = response.status();
+    let retry_after = super::response_retry_after(&response);
+    let body_text = response.text().await.map_err(|error| {
+        Error::from_status(
+            status.as_u16(),
+            format!(
+                "Query API returned HTTP {status}, but its response body could not be read: {error}"
+            ),
+            retry_after,
+        )
+    })?;
+    Ok((body_text, retry_after))
+}
+
+pub(super) fn query_api_error(
+    status: reqwest::StatusCode,
+    body: &str,
+    retry_after: Option<Duration>,
+) -> Error {
     if query_api_reports_timeout(status, body) {
         return Error::QueryTimeout;
     }
@@ -66,24 +73,16 @@ pub(super) fn query_api_error(status: reqwest::StatusCode, body: &str) -> Error 
             details,
         };
     }
-    Error::Api {
-        status: status.as_u16(),
-        message: if body.is_empty() {
-            format!("Query API returned HTTP {status} with an empty response body")
-        } else {
-            format!("Query API returned HTTP {status}: {body}")
-        },
-    }
+    let message = if body.is_empty() {
+        format!("Query API returned HTTP {status} with an empty response body")
+    } else {
+        format!("Query API returned HTTP {status}: {body}")
+    };
+    Error::from_status(status.as_u16(), message, retry_after)
 }
 
-/// Whether a Query API failure is the gateway giving up on the statement:
-/// HTTP 500 whose body is exactly `{"error": "Timeout error."}`.
-///
-/// The body is parsed as JSON and the `error` field compared in full, the same
-/// shape as [`query_api_reports_stopped_service`]. A substring match on
-/// `Timeout` would also fire on a ClickHouse error *about* a timeout that the
-/// service itself reported, which is a different failure with a different
-/// remedy.
+// Match the exact gateway timeout payload rather than a `Timeout` substring so
+// ClickHouse-reported timeout errors stay distinct from a gateway timeout.
 fn query_api_reports_timeout(status: reqwest::StatusCode, body: &str) -> bool {
     const TIMEOUT_MESSAGE: &str = "Timeout error.";
 
@@ -137,8 +136,6 @@ impl Client {
         derive_query_host(&self.base_url)
     }
 
-    /// Resolve the Query API host: explicit override, then env var, then
-    /// derivation from the base URL, then the production default.
     pub(super) fn resolved_query_host(&self) -> String {
         self.configured_query_host()
             .unwrap_or_else(|| "https://queries.clickhouse.cloud".to_string())
@@ -255,9 +252,6 @@ impl Client {
             .query(&[("format", format)])
             .header("content-type", "text/plain;charset=UTF-8")
             .header("x-service-type", "clickhouse");
-        // `wake-service: true` is the wake confirmation the query host asks
-        // for via a 206 `Confirm wake service` response (the SQL console
-        // sends it after prompting the user).
         let request = if wake_service {
             request.header("wake-service", "true")
         } else {
@@ -276,17 +270,9 @@ impl Client {
         let response = request.json(&body).send().await?;
 
         let status = response.status();
-        // 206 means the service can't take the query in its current state:
-        // `Confirm wake service` for an idled service (resend with the
-        // wake confirmation to wake it and run the query), `Service is
-        // stopped` for one that must be started explicitly.
+        // The Query API overloads HTTP 206 to report idle/stopped service states.
         if status.as_u16() == 206 {
-            let body_text = response.text().await.map_err(|error| Error::Api {
-                status: status.as_u16(),
-                message: format!(
-                    "Query API returned HTTP {status}, but its response body could not be read: {error}"
-                ),
-            })?;
+            let (body_text, retry_after) = read_query_api_failure(response).await?;
             #[derive(serde::Deserialize)]
             struct StateBody {
                 data: Option<String>,
@@ -297,20 +283,15 @@ impl Client {
             return Err(match data.as_deref() {
                 Some("Confirm wake service") => Error::ServiceIdle,
                 Some("Service is stopped") => Error::ServiceStopped,
-                _ => query_api_error(status, &body_text),
+                _ => query_api_error(status, &body_text, retry_after),
             });
         }
         if !status.is_success() {
-            let body_text = response.text().await.map_err(|error| Error::Api {
-                status: status.as_u16(),
-                message: format!(
-                    "Query API returned HTTP {status}, but its response body could not be read: {error}"
-                ),
-            })?;
+            let (body_text, retry_after) = read_query_api_failure(response).await?;
             if query_api_reports_stopped_service(status, &body_text) {
                 return Err(Error::ServiceStopped);
             }
-            return Err(query_api_error(status, &body_text));
+            return Err(query_api_error(status, &body_text, retry_after));
         }
 
         Ok(response)
@@ -370,8 +351,6 @@ mod tests {
             derive_query_host("https://api.mycorp.example.com:8443").as_deref(),
             Some("https://queries.mycorp.example.com:8443")
         );
-        // Default ports are normalized away by the URL parser and stay off
-        // the derived host.
         assert_eq!(
             derive_query_host("https://api.clickhouse.cloud:443").as_deref(),
             Some("https://queries.clickhouse.cloud")
@@ -381,7 +360,7 @@ mod tests {
     #[test]
     fn query_api_error_extracts_documented_sql_error() {
         let body = r#"{"error":{"code":"62","details":"Syntax error","extra":"ignored"}}"#;
-        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, body);
+        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, body, None);
         assert!(
             matches!(
                 &error,
@@ -390,15 +369,13 @@ mod tests {
             ),
             "expected a typed SQL error, got {error:?}"
         );
-        // The rendered text is what it always was, so nothing user-facing
-        // changes with the variant split.
         assert_eq!(error.to_string(), "SQL error 62: Syntax error");
     }
 
     #[test]
     fn query_api_error_accepts_numeric_codes() {
         let body = r#"{"error":{"code":241,"details":"Memory limit exceeded"}}"#;
-        let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body);
+        let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body, None);
         assert!(
             matches!(
                 &error,
@@ -413,7 +390,7 @@ mod tests {
     #[test]
     fn query_api_error_preserves_status_and_unrecognized_body() {
         let malformed = r#"{"error":{"code":"62","details":"truncated"#;
-        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, malformed);
+        let error = query_api_error(reqwest::StatusCode::BAD_REQUEST, malformed, None);
         assert!(
             matches!(&error, Error::Api { status: 400, .. }),
             "a body that is not a SQL error report must stay an API error: {error:?}"
@@ -423,7 +400,7 @@ mod tests {
             format!("API error (status 400): Query API returned HTTP 400 Bad Request: {malformed}")
         );
 
-        let error = query_api_error(reqwest::StatusCode::BAD_GATEWAY, "upstream failed");
+        let error = query_api_error(reqwest::StatusCode::BAD_GATEWAY, "upstream failed", None);
         assert!(matches!(&error, Error::Api { status: 502, .. }));
         assert_eq!(
             error.to_string(),
@@ -432,17 +409,33 @@ mod tests {
     }
 
     #[test]
+    fn query_api_error_reports_a_429_as_rate_limited_unless_it_is_a_sql_error() {
+        let delay = Some(std::time::Duration::from_secs(5));
+        let error = query_api_error(reqwest::StatusCode::TOO_MANY_REQUESTS, "slow down", delay);
+        assert!(
+            matches!(&error, Error::RateLimited { retry_after, .. } if *retry_after == delay),
+            "{error:?}"
+        );
+
+        let body = r#"{"error":{"code":"202","details":"Too many simultaneous queries"}}"#;
+        let error = query_api_error(reqwest::StatusCode::TOO_MANY_REQUESTS, body, delay);
+        assert!(
+            matches!(&error, Error::Sql { status: 429, .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn query_api_error_recognizes_the_gateway_timeout() {
         let error = query_api_error(
             reqwest::StatusCode::INTERNAL_SERVER_ERROR,
             r#"{"error":"Timeout error."}"#,
+            None,
         );
         assert!(
             matches!(&error, Error::QueryTimeout),
             "the gateway timeout must be its own variant, got {error:?}"
         );
-        // The text is what a user sees, so it is pinned: it says the response
-        // was lost, not that the statement was.
         assert_eq!(
             error.to_string(),
             "the query timed out at the Query API gateway; the statement may still be running on \
@@ -453,18 +446,13 @@ mod tests {
     #[test]
     fn query_api_error_keeps_other_500s_generic() {
         for body in [
-            // A different gateway message.
             r#"{"error":"Internal error."}"#,
-            // A body that merely mentions a timeout: the service reported it,
-            // the gateway did not give up.
             r#"{"error":"Timeout exceeded while reading from socket"}"#,
-            // Right message, wrong shape.
             r#"{"error":{"message":"Timeout error."}}"#,
-            // Not JSON at all.
             "Timeout error.",
             "",
         ] {
-            let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body);
+            let error = query_api_error(reqwest::StatusCode::INTERNAL_SERVER_ERROR, body, None);
             assert!(
                 matches!(&error, Error::Api { status: 500, .. }),
                 "only the exact gateway timeout body may become QueryTimeout: {body} -> {error:?}"
@@ -474,14 +462,13 @@ mod tests {
 
     #[test]
     fn query_api_error_only_reads_the_timeout_out_of_a_500() {
-        // The same body under any other status is not the gateway timeout.
         for status in [
             reqwest::StatusCode::PARTIAL_CONTENT,
             reqwest::StatusCode::BAD_REQUEST,
             reqwest::StatusCode::BAD_GATEWAY,
             reqwest::StatusCode::GATEWAY_TIMEOUT,
         ] {
-            let error = query_api_error(status, r#"{"error":"Timeout error."}"#);
+            let error = query_api_error(status, r#"{"error":"Timeout error."}"#, None);
             assert!(
                 matches!(&error, Error::Api { .. }),
                 "status {status} must not produce QueryTimeout: {error:?}"
@@ -501,7 +488,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    query_api_error(reqwest::StatusCode::BAD_REQUEST, body),
+                    query_api_error(reqwest::StatusCode::BAD_REQUEST, body, None),
                     Error::Api { .. }
                 ),
                 "partial SQL error body must not become Error::Sql: {body}"

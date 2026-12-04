@@ -8,9 +8,8 @@ use clickhouse_cloud_api::models::{
 };
 use tabled::{Table, Tabled, settings::Style};
 
-/// Maps a `--severity` value onto the library enum. Clap has already matched it
-/// against `PostgresLogsGetListSeverity::VALUES` ignoring case, so this only
-/// restores the canonical upper-case wire value.
+/// Restores canonical upper-case wire values after clap's `ignore_case` match
+/// so serde deserialization succeeds.
 pub(super) fn parse_postgres_log_severity(
     value: String,
 ) -> Result<PostgresLogsGetListSeverity, String> {
@@ -150,11 +149,6 @@ fn postgres_log_row(log: &PostgresLogEntry) -> PostgresLogRow {
     }
 }
 
-/// Extract the useful message from the JSON document carried in `body`.
-///
-/// The API model deliberately keeps `body` as a string. Returning that string
-/// unchanged for every other shape avoids hiding data when the provider sends
-/// plain text, malformed JSON, a missing message, or a future message type.
 fn postgres_log_message(body: Option<&str>) -> String {
     let Some(body) = body else {
         return ABSENT.to_string();
@@ -207,21 +201,14 @@ fn postgres_metric_timestamp(timestamp: Option<i64>) -> String {
     timestamp
         .and_then(|timestamp| jiff::Timestamp::from_second(timestamp).ok())
         .map(|timestamp| format!("{timestamp:.0}"))
-        // The wire type permits epoch values outside the calendar range.
-        // Keep such a value visible rather than dropping its data point.
         .unwrap_or_else(|| match timestamp {
             Some(timestamp) => format!("{timestamp} (outside displayable date range)"),
             None => ABSENT.to_string(),
         })
 }
 
-/// Compact human view for the nested metrics response.
-///
-/// The view starts from the response's serde representation, retaining source
-/// field order and the same field-hiding behavior as JSON. Only data points are
-/// condensed: each becomes a numbered RFC 3339/value line. Numbering preserves
-/// duplicate points and API order. Missing collections become `-`, while empty
-/// arrays stay `[]`.
+/// Builds a compact human view from the serde representation, condensing each
+/// `dataPoints` array into a 1-indexed map so duplicate timestamps and API order stay intact.
 fn postgres_metrics_human_view(
     metrics: &PostgresMetrics,
 ) -> Result<serde_json::Value, serde_json::Error> {
@@ -451,7 +438,6 @@ pub(super) async fn postgres_slow_queries_list(
     Ok(())
 }
 
-/// One row per pattern, carrying the dimensions `slow-queries get` needs.
 fn render_slow_query_patterns(patterns: Vec<PostgresSlowQueryPattern>) -> String {
     #[derive(Tabled)]
     struct Row {
@@ -509,9 +495,7 @@ pub(super) async fn postgres_slow_query_get(
     Ok(())
 }
 
-/// The longest window `blocking-queries list` accepts, per the API.
 const BLOCKING_QUERY_MAX_WINDOW_DAYS: i64 = 31;
-/// Query text is truncated to this many characters in the human table.
 const QUERY_PREVIEW_CHARS: usize = 40;
 
 #[derive(Debug, Clone, Copy)]
@@ -606,8 +590,6 @@ pub(super) async fn postgres_blocking_queries_list(
     Ok(())
 }
 
-/// One row per waiting query and direct blocker, with the columns that show
-/// where lock contention comes from. `--json` carries every field.
 fn render_blocking_queries(groups: Vec<PostgresBlockingQuery>) -> String {
     #[derive(Tabled)]
     struct Row {
@@ -642,7 +624,6 @@ fn render_blocking_queries(groups: Vec<PostgresBlockingQuery>) -> String {
     Table::new(rows).with(Style::markdown()).to_string()
 }
 
-/// The blocker's query text, or what the blocker is when the API returns none.
 fn blocking_query_preview(group: &PostgresBlockingQuery) -> String {
     if group.blocking_prepared == Some(true) {
         return "(prepared transaction)".to_string();
@@ -656,7 +637,6 @@ fn blocking_query_preview(group: &PostgresBlockingQuery) -> String {
     query_preview(group.blocking_query.as_deref())
 }
 
-/// Query text on one line, truncated for the table. Empty text is absent.
 fn query_preview(text: Option<&str>) -> String {
     let collapsed = text
         .unwrap_or_default()
@@ -700,7 +680,6 @@ pub(super) async fn postgres_prometheus_org(client: &CloudClient, json: bool) ->
     print_prometheus(&metrics, json)
 }
 
-/// One backup list page, keeping the envelope's continuation metadata for `--json`.
 #[derive(serde::Serialize)]
 pub(super) struct PostgresBackupPage {
     pub(super) result: Vec<PostgresBackup>,
@@ -854,7 +833,6 @@ mod tests {
                 "2381.6838810641634",
             ]
         );
-        // Same query ID, told apart by its user; absent fields render as `-`.
         assert_eq!(
             cells("writer"),
             [
@@ -915,7 +893,6 @@ mod tests {
                 .collect()
         };
         let row = cells("ShareLock");
-        // Whitespace collapses onto one line and long text is truncated.
         assert_eq!(row[0].chars().count(), QUERY_PREVIEW_CHARS);
         assert!(row[0].starts_with("UPDATE accounts SET balance"), "{row:?}");
         assert!(row[0].ends_with('…'), "{row:?}");
@@ -994,7 +971,6 @@ mod tests {
             app: Some(""),
             limit: Some(2000),
             offset: Some(50),
-            // Exactly 31 days is the widest window the API accepts.
             ..blocking_input("2026-04-01T00:00:00Z", "2026-05-02T00:00:00Z")
         })
         .unwrap();
@@ -1125,7 +1101,6 @@ mod tests {
             }]),
         };
         let output = postgres_metrics_human_view(&metrics).unwrap();
-        // The raw epoch stays visible, marked as undisplayable, before its value.
         let point = output
             .pointer("/metrics/0/series/0/dataPoints/1")
             .and_then(serde_json::Value::as_str)
@@ -1220,7 +1195,6 @@ mod tests {
 
     #[test]
     fn rejects_invalid_postgres_logs_time_windows() {
-        // An unordered window names both bounds; a long one names the limit.
         for (from, to, named, not_named) in [
             (
                 "2026-08-02T00:00:00Z",
@@ -1293,8 +1267,6 @@ mod tests {
 
     #[test]
     fn postgres_window_datetimes_reject_malformed_and_submillisecond_values() {
-        // Each error quotes the input; only a malformed one names the format,
-        // since a sub-millisecond value is valid RFC 3339.
         for (input, malformed) in [
             ("yesterday", true),
             ("2026-04-16T12:00:00", true),
@@ -1319,7 +1291,6 @@ mod tests {
         assert_range_error(&error);
     }
 
-    /// An unordered range names both flags, unlike a malformed timestamp.
     fn assert_range_error(error: &CloudError) {
         let message = &error.message;
         assert!(

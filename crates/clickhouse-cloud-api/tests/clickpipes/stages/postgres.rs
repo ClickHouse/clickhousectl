@@ -1,13 +1,7 @@
 #![allow(dead_code)]
 
-//! Postgres-on-EC2 ClickPipe stage: per-test EC2 + Basic auth + CDC.
-//!
-//! Parallel to the MySQL and Mongo stages — launches a t3.medium with
-//! PostgreSQL 16 configured for logical replication, then creates a pipe
-//! directly through the API with `replicationMode=cdc` but without
-//! `publicationName` / `replicationSlotName`. Distinct from
-//! `crates/clickhousectl/tests/live_clickpipe_postgres_cdc_test.rs`, which
-//! exercises the required real CLI path against CHC-managed Postgres.
+//! Self-hosted PostgreSQL 16 (EC2) ClickPipe stage exercising CDC, snapshot,
+//! multi-mapping, and `tlsHost` variants directly through the API.
 
 use std::time::Duration;
 
@@ -25,9 +19,8 @@ const POSTGRES_SOURCE_TABLE: &str = "pg_users";
 const POSTGRES_SEED_ROW_COUNT: i64 = 3;
 const POSTGRES_USER_DATA: &str = include_str!("postgres_user_data.sh.template");
 
-/// DNS SAN baked into the Postgres server cert so the `cdc-tls-host` variant
-/// can validate against a hostname while connecting to the EIP. Picked to be
-/// obviously non-routable (`.test` TLD reserved by RFC 6761).
+/// Non-routable DNS SAN (RFC 6761 `.test`) baked into the server cert so the
+/// `cdc-tls-host` variant can verify TLS against a hostname while dialing the EIP.
 const POSTGRES_TLS_HOST_NAME: &str = "clickpipe-postgres-e2e.test";
 
 const POSTGRES_INSTANCE_TYPE: &str = "t3.medium";
@@ -35,36 +28,23 @@ const POSTGRES_BOOT_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_POSTGRES_CLICKPIPE_READY_TIMEOUT_SECS: u64 = 900;
 const DEFAULT_POSTGRES_INGEST_TIMEOUT_SECS: u64 = 600;
 
-/// One Postgres ClickPipe variant tested against the shared EC2.
 struct PostgresVariant {
     label: &'static str,
-    /// `(source_table, target_table, spot_id, spot_name)` quads. Each maps a
-    /// Postgres table to its CH destination and pins one row we expect to see
-    /// land. Most variants have one entry; the multi-mapping variant has two
-    /// (different source tables, different spot rows).
+    /// `(source_table, target_table, spot_id, spot_name)` mappings to verify.
     mappings: &'static [(&'static str, &'static str, i64, &'static str)],
     replication_mode: ClickPipePostgresPipeSettingsReplicationmode,
-    /// `Some(name)` sets `publicationName` on the pipe settings. `None`
-    /// omits it — for cdc this exercises Al's Bug 1 scenario where the
-    /// server auto-creates the publication.
+    /// When `None` in CDC mode, ClickPipes auto-creates the publication.
     publication_name: Option<&'static str>,
-    /// `Some(name)` sets `tlsHost` on the source. Requires the server cert
-    /// to have `name` as a DNS SAN (we add `POSTGRES_TLS_HOST_NAME` to every
-    /// cert; only the `cdc-tls-host` variant actually exercises it).
     tls_host: Option<&'static str>,
 }
 
-/// `cdc_only` is intentionally not tested: it skips the snapshot phase and
-/// only captures NEW WAL after the slot is created, so our user_data — which
-/// seeds rows BEFORE pipe creation — would deliver 0 rows. Would need a
-/// fundamentally different seed pattern (insert rows post-pipe-create) to
-/// exercise meaningfully.
+/// `cdc_only` is omitted because it skips the initial snapshot and only reads
+/// WAL after slot creation, whereas `user_data` seeds rows before pipe creation.
 const POSTGRES_VARIANTS: &[PostgresVariant] = &[
     PostgresVariant {
         label: "cdc-auto",
         mappings: &[("pg_users", "postgres_cdc_auto_users", 1, "Ada Lovelace")],
         replication_mode: ClickPipePostgresPipeSettingsReplicationmode::Cdc,
-        // Both flags omitted — Al's Bug 1 scenario.
         publication_name: None,
         tls_host: None,
     },
@@ -85,9 +65,7 @@ const POSTGRES_VARIANTS: &[PostgresVariant] = &[
     },
     PostgresVariant {
         label: "cdc-multi-mapping",
-        // Two source tables → two destination tables. Spot rows differ per
-        // source so the spot-check actually proves the right table got the
-        // right rows (rather than passing on aliased data).
+        // Distinct spot rows per source table verify each mapping routes to the right destination.
         mappings: &[
             ("pg_users", "postgres_multi_a_users", 1, "Ada Lovelace"),
             (
@@ -103,9 +81,7 @@ const POSTGRES_VARIANTS: &[PostgresVariant] = &[
     },
     PostgresVariant {
         label: "cdc-tls-host",
-        // Connect to the EIP but ask TLS to verify against the DNS SAN we
-        // baked into the cert. Catches handler regressions that drop or
-        // mis-route the `--tls-host` flag in the postgres source body.
+        // Dial the EIP while verifying TLS against the cert's DNS SAN via `tlsHost`.
         mappings: &[("pg_users", "postgres_tls_host_users", 1, "Ada Lovelace")],
         replication_mode: ClickPipePostgresPipeSettingsReplicationmode::Cdc,
         publication_name: None,
@@ -113,9 +89,6 @@ const POSTGRES_VARIANTS: &[PostgresVariant] = &[
     },
 ];
 
-/// Pre-allocate the EIP, generate the server cert with the EIP as SAN,
-/// launch the EC2 with `user_data`, associate the EIP, return
-/// `(public_ip, certs)`. Same shape as `launch_mysql` / `launch_mongo`.
 async fn launch_postgres(
     ec2: &aws_sdk_ec2::Client,
     ctx: &TestContext,
@@ -128,8 +101,6 @@ async fn launch_postgres(
     aws_cleanup.register_ec2_elastic_ip(allocation_id.clone());
     eprintln!("  allocated eip {eip_address}");
 
-    // The cert generator is generic — `client_cn` is unused for Basic auth,
-    // pass a placeholder.
     let certs = generate_redpanda_certs_with_dns_sans(
         &eip_address,
         "postgres-unused",
@@ -172,8 +143,6 @@ async fn launch_postgres(
     Ok((eip_address, certs))
 }
 
-/// Postgres-on-EC2 ClickPipe stage. Provisioning + CLI invocation +
-/// row verification.
 pub async fn run_postgres_stage(sctx: StageCtx<'_>) -> StageOutcome {
     let StageCtx {
         client,
@@ -212,7 +181,6 @@ async fn run_inner(
         DEFAULT_POSTGRES_INGEST_TIMEOUT_SECS,
     )?;
 
-    // Postgres allows `_` in identifiers, but be defensive (matches mysql).
     let db_name = format!("e2e_{}", ctx.run_id.replace('-', "_"));
     let clickpipe_user = format!("clickpipe_{}", ctx.run_id.replace('-', "_"));
     let clickpipe_pass = random_token(32);
@@ -236,24 +204,16 @@ async fn run_inner(
         Duration::from_secs(POSTGRES_BOOT_TIMEOUT_SECS),
     )
     .await?;
-    // user_data needs time after the port opens to bootstrap the DB, user,
-    // table, and seed rows. Postgres apt install is generally faster than
-    // MySQL but the SQL bootstrap takes a few seconds.
+    // Port 5432 opens before user_data finishes creating the DB, user, tables, and seed rows.
     tokio::time::sleep(Duration::from_secs(30)).await;
 
-    // Register ALL variant target tables for teardown up-front so partial
-    // failures (one variant fails) still leave every table queued for cleanup.
+    // Register all variant tables up-front so partial failures still drop them on teardown.
     for variant in POSTGRES_VARIANTS {
         for (_, target_table, _, _) in variant.mappings {
             cleanup.register_table(*target_table);
         }
     }
 
-    // Run all variants in parallel against the same EC2 / Postgres server.
-    // Each variant gets its own scratch CleanupRegistry which we merge back
-    // into the caller's after `tokio::join!` resolves — same pattern as the
-    // multi-stage driver. No Mutex needed because the registries are
-    // disjoint until merge time.
     log_phase("Postgres stage: run all variants in parallel");
 
     let (out_a, out_b, out_c, out_d, out_e) = tokio::join!(
@@ -324,8 +284,6 @@ async fn run_inner(
         ),
     );
 
-    // Merge each variant's sub-registry back into the caller's so pipes get
-    // torn down even when later variants fail.
     let mut variant_failures: Vec<(String, String)> = Vec::new();
     for (variant, (result, sub_cleanup)) in [
         (&POSTGRES_VARIANTS[0], out_a),
@@ -356,10 +314,6 @@ async fn run_inner(
     Ok(())
 }
 
-/// Run one Postgres variant against the shared EC2: build the create
-/// request, register the pipe + poll Running, then verify rows landed in
-/// the variant's target table. Returns the sub-registry so the caller can
-/// merge it for teardown (pipes still get cleaned up on failure).
 #[allow(clippy::too_many_arguments)]
 async fn run_variant(
     client: &Client,
@@ -378,9 +332,7 @@ async fn run_variant(
     let result = async {
         let pipe_request = ClickPipePostRequest {
             name: format!("postgres-{}-{}", variant.label, ctx.run_id),
-            // Postgres is a "database pipe" — only `database` is valid at
-            // the top level. The per-mapping `targetTable` carries the
-            // destination table.
+            // Database pipes only accept `database` at the top level; per-mapping `targetTable` sets the table.
             destination: ClickPipeMutateDestination {
                 database: "default".to_string(),
                 columns: None,
@@ -454,9 +406,6 @@ async fn run_variant(
         )
         .await?;
 
-        // Verify each mapping's destination table got the expected rows.
-        // Spot row varies per source table — the multi-mapping variant's
-        // second target (pg_users_more) has no id=1, so it pins id=101.
         for (_, target_table, spot_id, spot_name) in variant.mappings {
             verify_seed_rows(
                 ch,

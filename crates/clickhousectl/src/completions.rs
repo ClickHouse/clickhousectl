@@ -1,11 +1,9 @@
-//! Dynamic shell completion (#1155).
+//! Dynamic shell completion.
 //!
-//! `completions <shell>` prints a small hook. On each Tab press the hook runs
-//! the binary again with [`COMPLETE_ENV`] set, and [`complete_if_requested`],
-//! the first statement of `main`, answers from the clap tree and exits. That
-//! path runs before `.env` loading and telemetry, so a Tab press records no
-//! telemetry event, checks for no update and touches no network. The value
-//! completers below only read local state and never create it.
+//! `completions <shell>` prints a hook that re-invokes the binary with
+//! [`COMPLETE_ENV`] set on Tab. [`complete_if_requested`] runs first in `main`
+//! before `.env`, telemetry, or update checks, so Tab stays offline and
+//! side-effect-free. Value completers only read existing local state.
 
 use std::io::Write;
 
@@ -19,15 +17,11 @@ use crate::error::Result;
 #[cfg(unix)]
 use crate::local::server::Engine;
 
-/// Set by the hook on each Tab press to the shell asking for candidates.
 const COMPLETE_ENV: &str = "CHCTL_COMPLETE";
-
-/// Every name the CLI is installed under: the binary and its `chctl` alias.
 const BIN_NAMES: [&str; 2] = ["clickhousectl", "chctl"];
 
-/// Answer a completion request and exit when [`COMPLETE_ENV`] is set; return
-/// otherwise. Call before anything else in `main`, while the process is still
-/// single-threaded: clap_complete removes the variable from the environment.
+/// Handle a completion request and exit when [`COMPLETE_ENV`] is set.
+/// Must run first in `main` while single-threaded: `clap_complete` removes the env var.
 pub fn complete_if_requested() {
     clap_complete::CompleteEnv::with_factory(Cli::command)
         .var(COMPLETE_ENV)
@@ -41,9 +35,8 @@ pub fn run(args: CompletionsArgs) -> Result<()> {
     Ok(())
 }
 
-/// The hook for `shell`, registered once per installed name. Each name calls
-/// itself through `PATH`, so the hook keeps working after `update` and does
-/// not pin a path that a package manager may move.
+/// Register each installed name via `PATH` rather than `current_exe()` so
+/// self-updates or package manager moves do not break the hook.
 fn write_hook(shell: CompletionShell, out: &mut dyn Write) -> std::io::Result<()> {
     let shell: &dyn EnvCompleter = match shell {
         CompletionShell::Bash => &Bash,
@@ -56,7 +49,6 @@ fn write_hook(shell: CompletionShell, out: &mut dyn Write) -> std::io::Result<()
     Ok(())
 }
 
-/// Installed ClickHouse versions, for `local use` and `local remove`.
 #[cfg(unix)]
 pub fn installed_versions() -> Vec<CompletionCandidate> {
     crate::version_manager::list_installed_versions()
@@ -66,13 +58,11 @@ pub fn installed_versions() -> Vec<CompletionCandidate> {
         .collect()
 }
 
-/// This project's local ClickHouse servers.
 #[cfg(unix)]
 pub fn clickhouse_servers() -> Vec<CompletionCandidate> {
     server_candidates(Engine::Clickhouse)
 }
 
-/// This project's local Postgres instances.
 #[cfg(unix)]
 pub fn postgres_servers() -> Vec<CompletionCandidate> {
     server_candidates(Engine::Postgres)

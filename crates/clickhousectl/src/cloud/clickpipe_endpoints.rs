@@ -1,56 +1,56 @@
-//! `clickhousectl cloud clickpipe reverse-private-endpoint` — CRUD for the
-//! reverse private endpoints ClickPipes uses to reach a source privately.
-//!
-//! The commands are nested under `clickpipe` because an endpoint is only ever
-//! useful to a pipe: a Kafka pipe references it by ID
-//! (`clickpipe create kafka --reverse-private-endpoint-id`), and a Postgres or
-//! MySQL CDC pipe references it by passing one of its DNS names as `--host`.
-//! The surface lives in its own module rather than in `clickpipes.rs`, which is
-//! already several thousand lines of pipe-creation surface.
+//! `clickhousectl cloud clickpipe reverse-private-endpoint` — CRUD for ClickPipes reverse private endpoints.
 
-use super::permissions::Declaration as Permission;
+use super::permissions::{CLICKHOUSE_BY_NAME, Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api(
         "clickpipe reverse-private-endpoint list",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_GET_LIST],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickpipe reverse-private-endpoint get",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_GET],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickpipe reverse-private-endpoint create",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_CREATE],
-    ),
+    )
+    .when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_GET]),
+    ]),
     Permission::api(
         "clickpipe reverse-private-endpoint update",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_UPDATE],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickpipe reverse-private-endpoint delete",
         &[&op::CLICK_PIPE_REVERSE_PRIVATE_ENDPOINT_DELETE],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME]),
 ];
 
 use crate::cloud::client::{
     CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult,
 };
 use crate::cloud::output::{ABSENT, NextStep, json_with_next, or_absent, print_human};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{parse_serde_enum, resolve_org_id};
+use crate::cloud::wait::{Completion, Subject, WaitArgs};
 use clap::builder::NonEmptyStringValueParser;
 use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args, Subcommand};
 use clickhouse_cloud_api::models::{
     CreateReversePrivateEndpoint, CreateReversePrivateEndpointMskauthentication,
-    CreateReversePrivateEndpointType, CustomPrivateDnsMapping, UpdateReversePrivateEndpoint,
+    CreateReversePrivateEndpointType, CustomPrivateDnsMapping, ReversePrivateEndpoint,
+    ReversePrivateEndpointStatus, UpdateReversePrivateEndpoint,
 };
 use tabled::{Table, Tabled, settings::Style};
 
-/// Wire value of each reverse private endpoint type, so the per-type flag rules
-/// below read as the spec does rather than as string literals.
 const TYPE_VPC_ENDPOINT_SERVICE: &str = "VPC_ENDPOINT_SERVICE";
 const TYPE_VPC_RESOURCE: &str = "VPC_RESOURCE";
 const TYPE_MSK_MULTI_VPC: &str = "MSK_MULTI_VPC";
@@ -60,23 +60,31 @@ const TYPE_GCP_PSC_SERVICE_ATTACHMENT: &str = "GCP_PSC_SERVICE_ATTACHMENT";
 pub enum ReversePrivateEndpointCommands {
     /// List reverse private endpoints for a service
     List {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
 
     /// Get reverse private endpoint details
     Get {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Reverse private endpoint ID (from `cloud clickpipe reverse-private-endpoint list`)
+        #[arg(
+            long = "endpoint-id",
+            value_name = "ID",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         endpoint_id: String,
     },
 
     /// Create a reverse private endpoint
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Returns once the endpoint is created: pass --wait, or poll `next` until Ready.
+  An AWS PrivateLink endpoint stays PendingAcceptance until the source account accepts it;
+  --wait keeps waiting through that, up to --wait-timeout.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the endpoint is Ready (progress on stderr)")))]
     Create(Box<ReversePrivateEndpointCreateArgs>),
 
     /// Replace a reverse private endpoint's DNS mappings
@@ -86,12 +94,15 @@ pub enum ReversePrivateEndpointCommands {
             .args(["custom_private_dns_mappings", "clear_custom_private_dns_mappings"])
     ))]
     Update {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Reverse private endpoint ID (from `cloud clickpipe reverse-private-endpoint list`)
+        #[arg(
+            long = "endpoint-id",
+            value_name = "ID",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         endpoint_id: String,
 
         /// Custom private DNS name (repeatable; replaces the whole list)
@@ -112,21 +123,23 @@ pub enum ReversePrivateEndpointCommands {
 
     /// Delete a reverse private endpoint
     Delete {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
-        /// Reverse private endpoint ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Reverse private endpoint ID (from `cloud clickpipe reverse-private-endpoint list`)
+        #[arg(
+            long = "endpoint-id",
+            value_name = "ID",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
         endpoint_id: String,
     },
 }
 
 #[derive(Args, Debug)]
 pub struct ReversePrivateEndpointCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// Endpoint type
     ///
@@ -176,20 +189,18 @@ pub struct ReversePrivateEndpointCreateArgs {
         value_parser = parse_custom_private_dns_mapping
     )]
     pub custom_private_dns_mappings: Vec<CustomDnsMappingArg>,
+
+    #[command(flatten)]
+    pub wait: WaitArgs,
 }
 
-/// One `--custom-private-dns-mapping` value: a private DNS name and, for
-/// `VPC_RESOURCE`, the optional `dnsTargets` ID it routes to (the spec's
-/// `CustomPrivateDnsMapping.targetId`; omitted means the default target).
+/// Parsed `NAME[=TARGET_ID]` value for `--custom-private-dns-mapping`; omitted `target_id` uses the default target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomDnsMappingArg {
     pub name: String,
     pub target_id: Option<String>,
 }
 
-/// Parse `NAME` or `NAME=TARGET_ID`. A DNS name cannot contain `=`, so the
-/// first `=` always separates the two, and a bare `NAME` keeps the syntax the
-/// flag accepted before `targetId` existed.
 fn parse_custom_private_dns_mapping(value: &str) -> Result<CustomDnsMappingArg, String> {
     let (name, target_id) = match value.split_once('=') {
         Some((name, target_id)) => (name, Some(target_id)),
@@ -218,9 +229,6 @@ impl ReversePrivateEndpointCommands {
         }
     }
 
-    /// The client-side `create` validation message, for the post-parse usage
-    /// error in `main.rs`. `None` for every other subcommand and for a valid
-    /// `create`.
     pub(crate) fn create_validation_error(&self) -> Option<String> {
         let ReversePrivateEndpointCommands::Create(args) = self else {
             return None;
@@ -235,23 +243,23 @@ pub async fn run(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        ReversePrivateEndpointCommands::List { service_id } => {
-            endpoint_list(client, &service_id, json).await
+        ReversePrivateEndpointCommands::List { service } => {
+            endpoint_list(client, &service.resolve(client).await?, json).await
         }
         ReversePrivateEndpointCommands::Get {
-            service_id,
+            service,
             endpoint_id,
-        } => endpoint_get(client, &service_id, &endpoint_id, json).await,
+        } => endpoint_get(client, &service.resolve(client).await?, &endpoint_id, json).await,
         ReversePrivateEndpointCommands::Create(args) => endpoint_create(client, &args, json).await,
         ReversePrivateEndpointCommands::Update {
-            service_id,
+            service,
             endpoint_id,
             custom_private_dns_mappings,
             clear_custom_private_dns_mappings,
         } => {
             endpoint_update(
                 client,
-                &service_id,
+                &service.resolve(client).await?,
                 &endpoint_id,
                 &custom_private_dns_mappings,
                 clear_custom_private_dns_mappings,
@@ -260,14 +268,12 @@ pub async fn run(
             .await
         }
         ReversePrivateEndpointCommands::Delete {
-            service_id,
+            service,
             endpoint_id,
-        } => endpoint_delete(client, &service_id, &endpoint_id, json).await,
+        } => endpoint_delete(client, &service.resolve(client).await?, &endpoint_id, json).await,
     }
 }
 
-/// Render a list-valued response field, treating an empty list the same as an
-/// absent one: neither tells the caller a name to connect to.
 fn join_names(names: Option<&Vec<String>>) -> String {
     match names {
         Some(names) if !names.is_empty() => names.join(", "),
@@ -275,8 +281,6 @@ fn join_names(names: Option<&Vec<String>>) -> String {
     }
 }
 
-/// The number of entries in a list-valued response field, for a compact table
-/// cell; `get` shows the entries themselves. Absent and empty render alike.
 fn count_entries<T>(entries: Option<&[T]>) -> String {
     match entries {
         Some(entries) if !entries.is_empty() => entries.len().to_string(),
@@ -347,15 +351,15 @@ async fn endpoint_get(
     Ok(())
 }
 
-/// `next` for a created endpoint: poll it until it is `Ready` (#1162). One in
-/// `PendingAcceptance` waits for the source-side owner to accept it.
 fn endpoint_create_next(org_id: &str, service_id: &str, endpoint_id: &str) -> NextStep {
     use clickhouse_cloud_api::models::ReversePrivateEndpointStatus::*;
     let args = [
         "clickpipe",
         "reverse-private-endpoint",
         "get",
+        "--clickhouse",
         service_id,
+        "--endpoint-id",
         endpoint_id,
     ];
     NextStep::poll(&args, org_id, "status")
@@ -368,19 +372,54 @@ async fn endpoint_create(
     args: &ReversePrivateEndpointCreateArgs,
     json: bool,
 ) -> CloudResult<()> {
-    // Built before the org is resolved so an invalid flag combination costs no
-    // request at all, even when --org-id was omitted.
+    // Validate before resolving the org so invalid flag combinations make no network calls.
     let request = build_create_reverse_private_endpoint_request(args)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
+    let waiter = args.wait.waiter(json);
     let endpoint = client
-        .create_clickpipe_reverse_private_endpoint(&org_id, &args.service_id, &request)
+        .create_clickpipe_reverse_private_endpoint(&org_id, &service_id, &request)
         .await?;
 
+    let Some(endpoint_id) = endpoint.id.map(|id| id.to_string()) else {
+        print_created_endpoint(&endpoint, None, json)?;
+        if waiter.requested() {
+            return Err(CloudError::new(
+                "the reverse private endpoint was created, but the API response omitted its ID, \
+                 so --wait cannot follow it; find it with `clickhousectl cloud clickpipe \
+                 reverse-private-endpoint list`",
+            ));
+        }
+        return Ok(());
+    };
+    let completion = Completion::new(
+        Subject::new(
+            "clickpipe reverse-private-endpoint",
+            &endpoint_id,
+            "create",
+            format!("reverse private endpoint {endpoint_id} becoming Ready"),
+        ),
+        endpoint_create_next(&org_id, &service_id, &endpoint_id),
+        || client.get_clickpipe_reverse_private_endpoint(&org_id, &service_id, &endpoint_id),
+    )
+    // Only the owner of the source account can move it on.
+    .note(
+        &ReversePrivateEndpointStatus::PendingAcceptance,
+        "waiting for the source account to accept the endpoint",
+    );
+    waiter
+        .settle(endpoint, completion)
+        .await
+        .print(|endpoint, next| print_created_endpoint(&endpoint, next, json))
+}
+
+fn print_created_endpoint(
+    endpoint: &ReversePrivateEndpoint,
+    next: Option<NextStep>,
+    json: bool,
+) -> CloudResult<()> {
     if json {
-        let next = endpoint
-            .id
-            .map(|id| endpoint_create_next(&org_id, &args.service_id, &id.to_string()));
-        println!("{}", json_with_next(&endpoint, next)?);
+        println!("{}", json_with_next(endpoint, next)?);
     } else {
         println!("Reverse private endpoint created");
         println!("  ID: {}", or_absent(endpoint.id.as_ref()));
@@ -435,15 +474,8 @@ async fn endpoint_delete(
     Ok(())
 }
 
-/// The type-specific create flags, each paired with the endpoint type it
-/// belongs to and whether the invocation supplied it.
-///
-/// The pairing is the spec's own: `vpcResourceConfigurationId`,
-/// `vpcResourceShareArn`, `mskClusterArn`, `mskAuthentication` and
-/// `gcpServiceAttachment` are each documented as "Required for <TYPE> type".
-/// `vpcEndpointServiceName` carries no such marker, but it names its type
-/// exactly and no other type has any use for a VPC endpoint service name, so it
-/// is treated as belonging to `VPC_ENDPOINT_SERVICE` too.
+/// Pairs each type-specific create flag with its owning endpoint type (`vpcEndpointServiceName`
+/// isn't marked required in the spec, but only applies to `VPC_ENDPOINT_SERVICE`).
 fn type_specific_flags(
     args: &ReversePrivateEndpointCreateArgs,
 ) -> [(&'static str, &'static str, bool); 6] {
@@ -481,13 +513,6 @@ fn type_specific_flags(
     ]
 }
 
-/// Reject a `create` whose flags cannot describe the chosen type.
-///
-/// Only the rules the spec states are enforced: a missing flag the spec marks
-/// "Required for <TYPE> type", a flag that belongs to a different type, and
-/// `customPrivateDnsMappings` on `MSK_MULTI_VPC` ("Not supported for MSK
-/// multi-VPC"). An unrecognized `--type` is left to the API — clap's possible
-/// values already limit it to the four the library models.
 fn validate_create_args(args: &ReversePrivateEndpointCreateArgs) -> CloudResult<()> {
     let requested = args.endpoint_type.as_str();
     let flags = type_specific_flags(args);
@@ -518,9 +543,7 @@ fn validate_create_args(args: &ReversePrivateEndpointCreateArgs) -> CloudResult<
         ));
     }
 
-    // `CustomPrivateDnsMapping.targetId` is "Not supported for other endpoint types"
-    // than VPC_RESOURCE and VPC_ENDPOINT_SERVICE. Cross-region endpoint services
-    // also reject it, which only the server can tell.
+    // `targetId` is only supported on VPC_RESOURCE and VPC_ENDPOINT_SERVICE (cross-region rejection is server-side).
     if requested != TYPE_VPC_RESOURCE
         && requested != TYPE_VPC_ENDPOINT_SERVICE
         && args
@@ -537,9 +560,6 @@ fn validate_create_args(args: &ReversePrivateEndpointCreateArgs) -> CloudResult<
     Ok(())
 }
 
-/// Map repeated `--custom-private-dns-mapping` values onto the API's array of
-/// objects, omitting the field entirely when no mapping was given and omitting
-/// `targetId` from a mapping that named none.
 fn build_custom_private_dns_mappings(
     mappings: &[CustomDnsMappingArg],
 ) -> Option<Vec<CustomPrivateDnsMapping>> {
@@ -723,7 +743,6 @@ mod tests {
     use crate::cloud::cli::CloudCommands;
     use clap::Parser;
 
-    /// Wiring and `Ready` are the subprocess test; these are the end states.
     #[test]
     fn endpoint_create_next_stops_on_states_that_never_become_ready() {
         let next = endpoint_create_next("org-1", "svc-1", "rpe-1");
@@ -738,8 +757,6 @@ mod tests {
         );
     }
 
-    /// Asserts `message` names every identifier in `names` (a flag or a
-    /// `--type` value) without pinning the prose around them.
     #[track_caller]
     fn assert_names(message: &str, names: &[&str]) {
         for name in names {
@@ -790,7 +807,13 @@ mod tests {
     }
 
     fn create_args(extra: &[&str]) -> Box<ReversePrivateEndpointCreateArgs> {
-        let mut args = vec!["create", "svc-1", "--description", "endpoint"];
+        let mut args = vec![
+            "create",
+            "--clickhouse",
+            "svc-1",
+            "--description",
+            "endpoint",
+        ];
         args.extend_from_slice(extra);
         let ReversePrivateEndpointCommands::Create(args) = parse_endpoint_command(&args) else {
             panic!("expected create command");
@@ -805,7 +828,6 @@ mod tests {
         }
     }
 
-    /// A `VPC_ENDPOINT_SERVICE` create with only its own required flag.
     fn minimal_vpc_endpoint_service_args() -> Box<ReversePrivateEndpointCreateArgs> {
         create_args(&[
             "--type",
@@ -818,25 +840,27 @@ mod tests {
     #[test]
     fn parses_update_with_repeatable_mappings() {
         let ReversePrivateEndpointCommands::Update {
-            service_id,
+            service,
             endpoint_id,
             custom_private_dns_mappings,
             clear_custom_private_dns_mappings,
         } = parse_endpoint_command(&[
             "update",
+            "--clickhouse",
             "svc-1",
+            "--endpoint-id",
             "rpe-1",
             "--custom-private-dns-mapping",
             "db.example.com",
             "--custom-private-dns-mapping",
             "*.example.com",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected update command");
         };
-        assert_eq!(service_id, "svc-1");
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(endpoint_id, "rpe-1");
         assert_eq!(
             custom_private_dns_mappings,
@@ -849,10 +873,48 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_targets_take_flags_and_fall_back_to_the_service_pin() {
+        for command in ["get", "delete"] {
+            let (ReversePrivateEndpointCommands::Get {
+                service,
+                endpoint_id,
+            }
+            | ReversePrivateEndpointCommands::Delete {
+                service,
+                endpoint_id,
+            }) = parse_endpoint_command(&[command, "--endpoint-id", "rpe-1"])
+            else {
+                panic!("expected {command}");
+            };
+            assert!(service.clickhouse.is_none(), "{command}");
+            assert_eq!(endpoint_id, "rpe-1");
+            for (args, kind) in [
+                (
+                    vec![command],
+                    clap::error::ErrorKind::MissingRequiredArgument,
+                ),
+                (
+                    vec![command, "svc-1", "rpe-1"],
+                    clap::error::ErrorKind::UnknownArgument,
+                ),
+            ] {
+                assert_eq!(parse_error(&args).kind(), kind, "{args:?}");
+            }
+        }
+        let ReversePrivateEndpointCommands::List { service } = parse_endpoint_command(&["list"])
+        else {
+            panic!("expected list");
+        };
+        assert!(service.clickhouse.is_none());
+    }
+
+    #[test]
     fn update_rejects_set_and_clear_mappings_together() {
         let error = parse_error(&[
             "update",
+            "--clickhouse",
             "svc-1",
+            "--endpoint-id",
             "rpe-1",
             "--custom-private-dns-mapping",
             "db.example.com",
@@ -861,11 +923,9 @@ mod tests {
         assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
-    /// The PATCH body only carries mappings, so clap must reject an update
-    /// without either a replacement list or an explicit clear.
     #[test]
     fn update_requires_a_mapping_change() {
-        let error = parse_error(&["update", "svc-1", "rpe-1"]);
+        let error = parse_error(&["update", "--clickhouse", "svc-1", "--endpoint-id", "rpe-1"]);
         assert_eq!(
             error.kind(),
             clap::error::ErrorKind::MissingRequiredArgument
@@ -879,7 +939,7 @@ mod tests {
     #[test]
     fn parses_create_flags_for_every_type() {
         let args = minimal_vpc_endpoint_service_args();
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.endpoint_type, TYPE_VPC_ENDPOINT_SERVICE);
         assert_eq!(args.description, "endpoint");
         assert_eq!(
@@ -928,7 +988,7 @@ mod tests {
             "db.example.com",
             "--custom-private-dns-mapping",
             "*.example.com",
-            "--org-id",
+            "--org",
             "org-1",
         ]);
         assert_eq!(
@@ -949,6 +1009,7 @@ mod tests {
         for args in [
             vec![
                 "create",
+                "--clickhouse",
                 "svc-1",
                 "--description",
                 "d",
@@ -957,6 +1018,7 @@ mod tests {
             ],
             vec![
                 "create",
+                "--clickhouse",
                 "svc-1",
                 "--description",
                 "d",
@@ -980,8 +1042,14 @@ mod tests {
     #[test]
     fn create_requires_type_and_description() {
         for args in [
-            vec!["create", "svc-1", "--description", "d"],
-            vec!["create", "svc-1", "--type", TYPE_VPC_RESOURCE],
+            vec!["create", "--clickhouse", "svc-1", "--description", "d"],
+            vec![
+                "create",
+                "--clickhouse",
+                "svc-1",
+                "--type",
+                TYPE_VPC_RESOURCE,
+            ],
         ] {
             assert_eq!(
                 parse_error(&args).kind(),
@@ -1019,7 +1087,6 @@ mod tests {
             let error = validate_create_args(&args).expect_err("expected a validation error");
             assert_names(&error.message, &[&format!("--type {endpoint_type}")]);
             assert_names(&error.message, required);
-            // The same message reaches main.rs for the usage error.
             assert_eq!(
                 ReversePrivateEndpointCommands::Create(args).create_validation_error(),
                 Some(error.message)
@@ -1066,7 +1133,6 @@ mod tests {
         );
     }
 
-    /// "Not supported for MSK multi-VPC", per the spec's field description.
     #[test]
     fn validation_rejects_custom_dns_mappings_for_msk() {
         let args = create_args(&[
@@ -1120,11 +1186,10 @@ mod tests {
         }
     }
 
-    /// A non-create subcommand has nothing to validate.
     #[test]
     fn create_validation_error_is_none_for_other_subcommands() {
         assert_eq!(
-            parse_endpoint_command(&["list", "svc-1"]).create_validation_error(),
+            parse_endpoint_command(&["list", "--clickhouse", "svc-1"]).create_validation_error(),
             None
         );
     }
@@ -1211,8 +1276,6 @@ mod tests {
         );
     }
 
-    /// The builder validates too, so a handler reached by any other route
-    /// cannot send an invalid body.
     #[test]
     fn build_create_request_refuses_an_invalid_combination() {
         let error = build_create_reverse_private_endpoint_request(&create_args(&[
@@ -1222,7 +1285,6 @@ mod tests {
             "rcfg-1",
         ]))
         .expect_err("expected a validation error");
-        // Only the missing flag is named, not the one that was given.
         assert_names(
             &error.message,
             &["--type VPC_RESOURCE", "--vpc-resource-share-arn"],
@@ -1257,8 +1319,7 @@ mod tests {
             ])
         );
 
-        // The required clap group makes this omitted shape unreachable, while
-        // the builder still preserves omitted versus explicitly cleared.
+        // Unreachable via clap's required group, but the builder still distinguishes omitted vs. cleared.
         assert_eq!(
             build_update_reverse_private_endpoint_request(&[], false).custom_private_dns_mappings,
             None
@@ -1269,8 +1330,6 @@ mod tests {
         );
     }
 
-    /// Every field of the response model is `Option`, so a list row must render
-    /// absence rather than unwrap.
     #[test]
     fn join_names_renders_absence_and_an_empty_list_alike() {
         assert_eq!(join_names(None), ABSENT);
@@ -1281,8 +1340,6 @@ mod tests {
         );
     }
 
-    /// `NAME` keeps its pre-`targetId` meaning; `NAME=TARGET_ID` adds the
-    /// target, and the flag stays repeatable on both create and update.
     #[test]
     fn parses_custom_private_dns_mapping_with_and_without_target_id() {
         let args = create_args(&[
@@ -1310,7 +1367,9 @@ mod tests {
             ..
         } = parse_endpoint_command(&[
             "update",
+            "--clickhouse",
             "svc-1",
+            "--endpoint-id",
             "rpe-1",
             "--custom-private-dns-mapping",
             "db.example.com",
@@ -1334,7 +1393,9 @@ mod tests {
         for value in ["", "=rcfg-1", "db.example.com="] {
             let error = parse_error(&[
                 "update",
+                "--clickhouse",
                 "svc-1",
+                "--endpoint-id",
                 "rpe-1",
                 "--custom-private-dns-mapping",
                 value,
@@ -1347,7 +1408,6 @@ mod tests {
         }
     }
 
-    /// `targetId` is only for VPC_RESOURCE and VPC_ENDPOINT_SERVICE, per the spec.
     #[test]
     fn validation_rejects_a_target_id_outside_vpc_resource() {
         let args = create_args(&[
@@ -1458,21 +1518,29 @@ mod tests {
 
     #[test]
     fn read_and_write_classification() {
-        assert!(!parse_endpoint_command(&["list", "svc-1"]).is_write());
-        assert!(!parse_endpoint_command(&["get", "svc-1", "rpe-1"]).is_write());
+        assert!(!parse_endpoint_command(&["list", "--clickhouse", "svc-1"]).is_write());
+        assert!(
+            !parse_endpoint_command(&["get", "--clickhouse", "svc-1", "--endpoint-id", "rpe-1"])
+                .is_write()
+        );
         assert!(
             ReversePrivateEndpointCommands::Create(minimal_vpc_endpoint_service_args()).is_write()
         );
         assert!(
             parse_endpoint_command(&[
                 "update",
+                "--clickhouse",
                 "svc-1",
+                "--endpoint-id",
                 "rpe-1",
                 "--custom-private-dns-mapping",
                 "db.example.com",
             ])
             .is_write()
         );
-        assert!(parse_endpoint_command(&["delete", "svc-1", "rpe-1"]).is_write());
+        assert!(
+            parse_endpoint_command(&["delete", "--clickhouse", "svc-1", "--endpoint-id", "rpe-1"])
+                .is_write()
+        );
     }
 }

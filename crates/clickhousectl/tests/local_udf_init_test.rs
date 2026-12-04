@@ -204,7 +204,6 @@ fn udf_init_human_output_lists_each_created_file() {
         &["local", "udf", "init", "my_fn"],
     );
     assert!(output.status.success());
-    // A summary naming the UDF directory, then one line per created file.
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 3, "{stdout}");
@@ -247,8 +246,6 @@ fn udf_init_and_deploy_reject_an_overlong_name_before_writing() {
         let output = run(project.path(), home.path(), &args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        // The CLI's own length check names the offending length; the OS's
-        // ENAMETOOLONG never surfaces.
         assert!(stderr.contains("300"), "{stderr}");
         assert!(!stderr.contains("File name too long"), "{stderr}");
     }

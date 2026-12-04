@@ -1,7 +1,7 @@
 use super::MissingRequiredFields;
 use crate::models::*;
 
-impl TryFrom<ByocRestrictedFactsResponse> for ByocRestrictedFacts {
+impl TryFrom<ByocReportedRestrictedFacts> for ByocRestrictedFacts {
     type Error = MissingRequiredFields;
 
     /// Turns the restricted facts read from an infrastructure into ones that
@@ -10,7 +10,7 @@ impl TryFrom<ByocRestrictedFactsResponse> for ByocRestrictedFacts {
     /// Facts without `backupBucket`, `clusterName`, `dataBucket`, `imageMode`
     /// or `storageRoleArn` cannot be written back: inventing a bucket, cluster
     /// or role would point the infrastructure at the wrong resource.
-    fn try_from(value: ByocRestrictedFactsResponse) -> Result<Self, Self::Error> {
+    fn try_from(value: ByocReportedRestrictedFacts) -> Result<Self, Self::Error> {
         let mut missing = Vec::new();
         if value.backup_bucket.is_none() {
             missing.push("backupBucket");

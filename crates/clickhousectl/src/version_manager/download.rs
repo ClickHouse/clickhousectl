@@ -1,3 +1,4 @@
+use crate::backoff::Backoff;
 use crate::error::{Error, NetworkFailure, NetworkStage, Result};
 use crate::version_manager::platform::{DownloadSource, Platform};
 use crate::version_manager::{master::ArtifactInfo, network};
@@ -45,7 +46,6 @@ pub(crate) enum DownloadOutcome {
     NotModified,
 }
 
-/// Downloads from a DownloadSource to the specified path.
 pub async fn download_from_source(
     source: &DownloadSource,
     platform: &Platform,
@@ -54,8 +54,7 @@ pub async fn download_from_source(
     etag: Option<&str>,
 ) -> Result<DownloadOutcome> {
     let url = source.url(platform);
-    // Only the unit-test executable accepts an override, allowing isolated
-    // subprocess tests to exercise the actual local command dispatch.
+    // Test-only override so isolated subprocess tests can redirect master downloads.
     #[cfg(test)]
     let url = if matches!(source, DownloadSource::Builds { version_path } if version_path == "master")
     {
@@ -135,6 +134,7 @@ async fn download_with_retries(
     etag: Option<&str>,
 ) -> Result<DownloadOutcome> {
     let client = network::client(request_policy, NetworkStage::DownloadHeaders, url)?;
+    let mut backoff = Backoff::new(retry_policy.base_delay, retry_policy.max_delay);
     for attempt in 1..=retry_policy.max_attempts {
         match download_once(&client, url, dest_path, structured_output, etag).await {
             Ok(outcome) => return Ok(outcome),
@@ -142,7 +142,8 @@ async fn download_with_retries(
             Err(DownloadAttemptError::Network(error))
                 if error.retryable && attempt < retry_policy.max_attempts =>
             {
-                let delay = retry_delay(&retry_policy, attempt, error.retry_after);
+                // `Retry-After` can lengthen a delay, but never past `max_delay`.
+                let delay = backoff.next_delay_at_least(error.retry_after);
                 tokio::time::sleep(delay).await;
             }
             Err(DownloadAttemptError::Network(error)) => {
@@ -181,7 +182,6 @@ async fn download_once(
         })?;
     let status = response.status();
     if status == StatusCode::NOT_MODIFIED && etag.is_some() {
-        // No destination file or body stream is needed for a validated reuse.
         let _ = tokio::fs::remove_file(dest_path).await;
         return Ok(DownloadOutcome::NotModified);
     }
@@ -241,15 +241,6 @@ async fn download_once(
     file.shutdown().await.map_err(DownloadAttemptError::Io)?;
     pb.finish_with_message("Download complete");
     Ok(DownloadOutcome::Downloaded(metadata))
-}
-
-fn retry_delay(policy: &RetryPolicy, attempt: usize, retry_after: Option<Duration>) -> Duration {
-    let exponent = u32::try_from(attempt.saturating_sub(1)).unwrap_or(u32::MAX);
-    let multiplier = 2_u32.checked_pow(exponent).unwrap_or(u32::MAX);
-    let backoff = policy.base_delay.saturating_mul(multiplier);
-    backoff
-        .max(retry_after.unwrap_or_default())
-        .min(policy.max_delay)
 }
 
 fn parse_retry_after(value: &str, now: Timestamp) -> Option<Duration> {

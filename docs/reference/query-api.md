@@ -2,80 +2,72 @@
 
 [All documentation](../README.md)
 
-`cloud clickhouse query` runs ClickHouse SQL over HTTP without a local binary or service password. For the separate OAuth-only Postgres route, see [ClickHouse Managed Postgres](../guides/managed-postgres.md#run-read-only-sql-with-oauth).
+`cloud clickhouse query` executes ClickHouse SQL over HTTP without a local binary or service password. For OAuth-only Postgres queries, see [ClickHouse Managed Postgres](../guides/managed-postgres.md#run-read-only-sql-with-oauth).
 
 ## Authentication and network access
 
-OAuth queries run as your identity with read-only SQL access. They do not bind a key or need a configured service Query API endpoint.
-
-With API-key authentication, the CLI uses the active API key. If needed, it adds that key to the service's Query API endpoint, creating an endpoint with `sql_console_admin` roles when none exists. Existing endpoint roles and allowed origins are preserved, and other live key bindings remain. No new key is created or saved locally. Use `--no-auto-enable` to fail instead of making this change.
-
-Binding is a write. A read-only API key cannot bind itself: the query exits 1 with `query_key_bind_forbidden`, whose `api_key_id` names the key, and nothing is changed. Bind the read-only key once with a key that has write access, adding `--allowed-origins '*'` when the service has no endpoint yet:
-
-```bash
-clickhousectl cloud clickhouse query-endpoint create <service-id> --role <role> --open-api-key <key-id>
-```
-
-Endpoint roles apply to every bound key. Inspect the endpoint's roles and use appropriate key permissions before allowing a first-use bind. The command's help lists the conditional permissions it requires. A key already listed in the endpoint is not rebound: the CLI waits for acceptance, then reports `query_key_bound_rejected` if still refused. When the endpoint refuses a statement with HTTP 403 but answers a `SELECT 1` probe with the same key, the endpoint role lacks a grant for that statement. The CLI reports the refusal as a query failure (exit 1) without binding or re-running the statement, with or without `--no-auto-enable`.
-
-```bash
-clickhousectl cloud clickhouse query-endpoint get <service-id>
-clickhousectl cloud clickhouse query <service-id> --no-auto-enable --query "SELECT 1"
-```
-
-The Query API proxies requests from inside Cloud. The service's IP allowlist restricts direct connections, not that proxied route. API-key queries still enforce the key's own IP allowlist, endpoint binding, and database role; OAuth remains read-only.
-
-`query-endpoint create` merges and deduplicates key bindings while preserving existing browser origins. Its required `--role` replaces the roles for **all** bound keys. `--replace-open-api-keys` deliberately replaces the complete key list. Avoid concurrent endpoint updates or binds across projects: they can overwrite each other's changes. Removing a binding does not prevent the next query from restoring it unless `--no-auto-enable` is used.
+- **OAuth:** Runs read-only SQL as your Cloud user without binding a key or creating a Query API endpoint. A write statement rejected with ClickHouse `READONLY` (code 164) prints a hint pointing to `cloud access request`.
+- **API key:** Uses the active API key. If not yet bound, the CLI binds that key to the service's Query API endpoint, creating one with role `sql_console_admin` and `allowedOrigins: "*"` if none exists (existing roles, origins, and live key bindings are preserved; no new key is created). First-use bind retries key propagation up to 30 seconds and waits up to 120 seconds for endpoint readiness. Pass `--no-auto-enable` to require an existing binding.
+- **Read-only keys and role errors:**
+  - Binding is a write: an unbound read-only key exits 1 with `query_key_bind_forbidden` (carrying `api_key_id` and `command`) without changing anything. Bind it once with a write-capable key (adding `--allowed-origins '*'` if no endpoint exists):
+    ```bash
+    clickhousectl cloud clickhouse query-endpoint create --clickhouse <ID_OR_NAME> --role <ROLE> --open-api-key <key-id>
+    ```
+  - A key already listed in the endpoint is not rebound; if still rejected after the readiness window, the command exits 1 with `query_key_bound_rejected`.
+  - If a statement returns HTTP 403 while a `SELECT 1` probe succeeds, the endpoint role lacks SQL grants; the CLI reports the failure (exit 1) without rebinding or retrying.
+- **Endpoint management:** `query-endpoint create` merges key bindings and preserves origins, but `--role` replaces roles for **all** bound keys (`--replace-open-api-keys` replaces the entire key list). Avoid concurrent binds or endpoint edits.
+- **Network and host:** Requests are proxied inside Cloud (bypassing the service IP allowlist, while still enforcing API-key IP allowlists, endpoint bindings, and roles). The Query API host is derived from `--url` or a saved key's `api_url`, or overridden with `CLICKHOUSE_CLOUD_QUERY_HOST`.
 
 ## SQL input and output
 
-Supply one UTF-8 statement through `--query`, `--queries-file PATH`, or stdin. The two flags conflict; `--queries-file -` reads stdin explicitly. The Query API rejects multi-statement scripts. Use the native client for scripts.
+| Flag | Meaning |
+| --- | --- |
+| `--clickhouse <ID_OR_NAME>` | Target ClickHouse Cloud service (else the `cloud use` pin) |
+| `--query` / `-q <SQL>` | Inline UTF-8 SQL statement (conflicts with `--queries-file`; never reads stdin) |
+| `--queries-file <PATH\|->` | Read SQL from file or `-` for stdin |
+| `--database <NAME>` | Target database |
+| `--format <FORMAT>` | ClickHouse output format (overrides agent auto-JSON; conflicts with `--json`) |
+| `--no-auto-enable` | Fail instead of creating/updating the service Query API endpoint |
 
-```bash
-clickhousectl cloud clickhouse query <service-id> --queries-file query.sql
-clickhousectl cloud clickhouse query <service-id> --query "SELECT 1" --format JSONEachRow
-```
+(`--param` exists only on `cloud saved-query`, not `cloud clickhouse query`.)
 
-`--query` never reads stdin. Combining it with a separate CSV stream is refused. Put the INSERT statement and data in one stream instead, after creating the destination table:
-
-```bash
-printf 'INSERT INTO trips FORMAT CSV\n' | cat - data.csv | \
-  clickhousectl cloud clickhouse query <service-id>
-```
-
-`--format` overrides automatic agent JSON but cannot be combined with explicit `--json`. Defaults are `PrettyCompact` on a terminal, `TabSeparated` when piped, and `JSONEachRow` under explicit or automatic JSON mode.
+- Send one UTF-8 statement per call (the Query API rejects multi-statement scripts; non-UTF-8 input fails with `io`).
+- Because `--query` never reads stdin, stream `INSERT` plus data together:
+  ```bash
+  printf 'INSERT INTO trips FORMAT CSV\n' | cat - data.csv | \
+    clickhousectl cloud clickhouse query --clickhouse <ID_OR_NAME>
+  ```
+- Format defaults: `PrettyCompact` (TTY), `TabSeparated` (piped), `JSONEachRow` (`--json` or auto-JSON). Statements returning 0 bytes (such as `CREATE TABLE`, `INSERT`, or empty `SELECT`) print `OK` to **stderr** (including in `--json` mode).
 
 ## Timeouts and long-running queries
 
-The gateway can stop waiting after about 30 seconds. **A timeout does not prove that SQL failed or never ran.** The CLI does not retry timed-out SQL. Verify the result before resending an INSERT or another write; it may duplicate work. Check active queries through `system.processes`, but absence there alone does not prove a statement never executed.
+- The gateway can time out after ~30 seconds (`error.code: query_timeout`, with optional `command`, `host`, `port`). **A timeout never proves SQL failed or did not run.** The CLI does not retry timed-out SQL; verify results before repeating writes.
+- Idle services are woken automatically in either auth mode (stopped services fail with `service_stopped`; start with `cloud clickhouse start`). Always check the exit status even if stdout contains partial rows.
+- For bulk loads, binary formats (`RowBinary`/`Native`), multi-statement scripts, or long queries, use `cloud clickhouse client` (ClickHouse 25.12+, browser login, requires service IP allowlist):
+  ```bash
+  clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME> -- --queries-file backfill.sql
+  ```
 
-An idle service can be woken in either auth mode. If the gateway requests wake confirmation, the CLI resends with it. A wake-related timeout still leaves SQL completion uncertain. Check the service state and the statement's result before retrying. A stopped service is not woken: start it with `cloud clickhouse start`.
-
-Use a native client for bulk loads, binary formats such as `RowBinary`/`Native`, or long-running queries:
-
-```bash
-clickhousectl local use latest
-clickhousectl cloud clickhouse client <service-id> -- --queries-file backfill.sql
-```
-
-`cloud clickhouse client` connects to the service's `nativesecure` endpoint and signs in through a browser as your Cloud user, so no service password is needed; it needs ClickHouse 25.12 or newer. See [Open an interactive client](../guides/cloud-service.md#open-an-interactive-client). Direct connections must satisfy the service's IP allowlist.
-
-In JSON mode a timeout reports `error.code: query_timeout` on stderr. Optional `command`, `host`, and `port` fields suggest recovery; the SQL placeholder is never filled with your input. A possible wake delay instead suggests a service-state check. Always check the exit status even if stdout already contains rows.
+Common JSON error codes: `query_timeout`, `query_key_bind_forbidden`, `query_key_bound_rejected`, `service_stopped`, `sql_error`.
 
 ## Keys stored by earlier versions
 
-Earlier versions created a per-service key and stored it in `.clickhouse/credentials.json` under `service_query_keys`. The CLI no longer uses such a record; queries always bind the active API key. The first `cloud clickhouse query` or `cloud clickhouse delete` of that service removes the record and prints a notice to stderr that names the stored key's management ID. The key itself still exists in the organization, enabled and bound to the service's endpoint. Delete it when nothing else uses it:
+Earlier CLI versions created per-service keys (`clickhousectl-query-<service-name>`) under `service_query_keys` in `.clickhouse/credentials.json`. The CLI no longer uses them. The first `cloud clickhouse query` or `delete` on that service removes the local record and prints the key ID on stderr. Delete unused keys from the organization manually:
 
 ```bash
 clickhousectl cloud key list
-clickhousectl cloud key delete <key-id>
+clickhousectl cloud key delete --key <ID_OR_NAME>
 ```
 
-Those keys are named `clickhousectl-query-<service-name>`. Once a key is deleted, the next first-use bind removes its stale binding from the endpoint.
+Once deleted, the next first-use bind prunes the stale endpoint binding.
 
-## Named SQL endpoints and saved queries
+## Named endpoints and saved queries
 
-`cloud query-api-endpoint` manages named SQL endpoints, separate from the service-level binding above. A definition includes `name`, `sql`, `database`, `apiKeyIds`, and `roles`; `parameters` and `allowedOrigins` are optional. For example, save this as `endpoint.json` using an existing table and a management key ID from `cloud key list`:
+Both support OAuth reads and require API keys for writes.
+
+### Named SQL endpoints (`cloud query-api-endpoint`)
+
+Separate from the service-level Query API binding above. Define `name`, `sql`, `database`, `apiKeyIds` (management IDs), and `roles` (optional `parameters`, `allowedOrigins`):
 
 ```json
 {
@@ -90,29 +82,28 @@ Those keys are named `clickhousectl-query-<service-name>`. Once a key is deleted
 ```
 
 ```bash
-clickhousectl cloud query-api-endpoint create <service-id> --file endpoint.json
-clickhousectl cloud query-api-endpoint get <service-id> <endpoint-id>
+clickhousectl cloud query-api-endpoint create --clickhouse <ID_OR_NAME> --file endpoint.json
+clickhousectl cloud query-api-endpoint get --clickhouse <ID_OR_NAME> --endpoint <ID_OR_NAME>
 ```
 
-Update replaces the complete definition. Omitted parameters/origins become empty; GET output has response-only fields and cannot be resubmitted unchanged. User-owned endpoints can be read but not updated/deleted through this command. List JSON contains `items` and `pagination`; continue with `pagination.nextCursor` and `--cursor` (`--limit` is 1–100). `pagination.currentCursor` reflects the supplied cursor; `pagination.totalRecords` reflects the API's optional total count.
+- `--clickhouse` falls back to the `cloud use` pin; `--endpoint` (on `get`, `update` and `delete`) takes the endpoint's ID or exact name (a name pages through the list first).
+- `update` replaces the complete definition (omitted `parameters`/`allowedOrigins` become empty; do not resubmit raw `get` output). User-owned endpoints are read-only here.
+- `list --json` returns `{items, pagination}`; continue with `pagination.nextCursor` via `--cursor` (`--limit` `1` to `100`).
+- Call the returned `url` with the bound key's authentication `keyId:keySecret` (not management ID) and supply every SQL placeholder explicitly:
+  ```bash
+  curl --user "$QUERY_KEY_ID:$QUERY_KEY_SECRET" "$ENDPOINT_URL" \
+    --header 'Content-Type: application/json' \
+    --data '{"queryVariables":{"status":"paid"},"format":"JSONEachRow"}'
+  ```
+- `allowedOrigins` controls browser CORS only (`[]` denies cross-origin browsers; `["*"]` allows all).
 
-Call the returned `url` using the bound key's authentication `keyId` and `keySecret`, not its management ID. Supply every SQL placeholder explicitly: stored parameter defaults were not applied during live endpoint validation.
+### Saved queries (`cloud saved-query`)
 
 ```bash
-curl --user "$QUERY_KEY_ID:$QUERY_KEY_SECRET" "$ENDPOINT_URL" \
-  --header 'Content-Type: application/json' \
-  --data '{"queryVariables":{"status":"paid"},"format":"JSONEachRow"}'
-```
-
-`allowedOrigins` controls browser CORS, not access by authenticated non-browser clients. Empty means no cross-origin browser access; `["*"]` allows every origin.
-
-Saved queries store SQL for a service:
-
-```bash
-clickhousectl cloud saved-query create <service-id> --name "Order count" \
+clickhousectl cloud saved-query create --clickhouse <ID_OR_NAME> --name "Order count" \
   --sql 'SELECT count() FROM orders WHERE status = {status:String}' \
   --database default --param status=paid
-clickhousectl cloud saved-query get <service-id> <query-id>
+clickhousectl cloud saved-query get --clickhouse <ID_OR_NAME> --saved-query <ID_OR_NAME>
 ```
 
-Saved-query update also replaces the complete definition; pass every field again, including parameters to retain. `--sql-file -` reads stdin. List is paginated with `nextCursor`. Named endpoint and saved-query reads support OAuth; writes require API keys.
+`saved-query update` replaces the complete definition and **requires `--new-name <name>`** (even to keep the current name), `--database`, `--sql` or `--sql-file` (`-` reads stdin; max 4,194,304 chars), and every `--param` to retain (duplicate keys fail locally). `list` is paginated via `nextCursor`. `--clickhouse` falls back to the `cloud use` pin; `--saved-query` takes the query's ID or exact name (a name pages through the list first).

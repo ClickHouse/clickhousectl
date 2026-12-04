@@ -1,7 +1,6 @@
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("auth login", &[&op::WHOAMI_GET]).unscoped(),
     Permission::non_api(
@@ -38,43 +37,20 @@ const SCOPE: &str = "openid profile email offline_access";
 
 const DEFAULT_API_URL: &str = "https://api.clickhouse.cloud/v1";
 
-// With access negotiation compiled in, help and `auth status` point an OAuth
-// login at `cloud access request` for writes; a default binary must not.
-#[cfg(feature = "experimental-access-negotiation")]
 const LOGIN_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   OAuth device flow: opens a browser, needs a human; the tokens are read-only.
   For writes afterwards, run `cloud access request`.
   In JSON mode the device code and URL go to stderr; stdout holds only the JSON report.
   Prints the verified identity.";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const LOGIN_AFTER_HELP: &str = "\
-CONTEXT FOR AGENTS:
-  No flags: OAuth device flow, opens a browser, needs a human; the tokens are read-only.
-  In JSON mode the device code and URL go to stderr; stdout holds only the JSON report.
-  --api-key/--api-secret: no browser, read+write; a key the API rejects is not saved (exit 4).
-  Prints the verified identity; offline, the key is saved unverified with a warning.
-  Create API keys: https://clickhouse.com/docs/cloud/manage/openapi?referrer=clickhousectl";
 
-#[cfg(feature = "experimental-access-negotiation")]
 const SIGNUP_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Opens the ClickHouse Cloud sign-up page in a browser; a human must finish it.
   Next: `cloud auth login`";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const SIGNUP_AFTER_HELP: &str = "\
-CONTEXT FOR AGENTS:
-  Opens the ClickHouse Cloud sign-up page in a browser; a human must finish it.
-  Next: `cloud auth login --api-key X --api-secret Y`";
 
-/// What `auth status` reports as `write_access` while OAuth is the active source.
-#[cfg(feature = "experimental-access-negotiation")]
-const OAUTH_WRITE_ACCESS: Option<&str> = Some(
-    "none: OAuth is read-only. Run `clickhousectl cloud access roles`, then \
-     `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`; the user approves it in their browser.",
-);
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const OAUTH_WRITE_ACCESS: Option<&str> = None;
+const OAUTH_WRITE_ACCESS: &str = "none: OAuth is read-only. Run `clickhousectl cloud access roles`, then \
+     `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`; the user approves it in their browser.";
 
 #[derive(Subcommand)]
 pub enum AuthCommands {
@@ -115,7 +91,7 @@ CONTEXT FOR AGENTS:
     /// Show the identity behind the active credentials (Beta)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Works with OAuth or API key credentials and needs no --org-id.
+  Works with OAuth or API key credentials and needs no --org.
   Use it to confirm who you are and which orgs you can use; exits 4 if the credentials are rejected.")]
     Whoami,
     /// Create a ClickHouse Cloud account
@@ -181,8 +157,6 @@ impl AuthCommands {
         }
     }
 
-    /// Whether this command calls the Cloud API, and so needs a `CloudClient`
-    /// built from the resolved credentials. The others manage local state.
     pub fn needs_client(&self) -> bool {
         match self {
             AuthCommands::Login { .. }
@@ -194,7 +168,6 @@ impl AuthCommands {
     }
 }
 
-/// Run an auth command that calls the Cloud API (see [`AuthCommands::needs_client`]).
 pub async fn run_with_client(
     client: &CloudClient,
     command: AuthCommands,
@@ -220,13 +193,10 @@ pub async fn run_with_client(
 }
 
 impl CloudClient {
-    /// Resolve the caller behind the active credentials; not organization-scoped.
-    /// Also identifies the key `cloud clickhouse query` binds to an endpoint (#1043).
+    /// Resolve the caller behind the active credentials (not organization-scoped).
     pub(crate) async fn get_whoami(&self) -> CloudResult<Whoami> {
         let response = self.api().whoami_get().await.map_err(|error| {
-            // whoami answers any credential the API accepts, so its 403
-            // refuses the credentials themselves; elsewhere a 403 refuses
-            // only the request (#1225).
+            // Unlike other endpoints, a 403 from whoami rejects the credentials themselves.
             let refused = matches!(error, clickhouse_cloud_api::Error::Api { status: 403, .. });
             let error = self.convert_error(error);
             if refused {
@@ -309,7 +279,6 @@ pub async fn run(
             report.write(&mut crate::stdout::stdout(), json)
         }
         AuthCommands::Logout { oauth, api_keys } => {
-            // No flag (or both) clears everything.
             let clear_oauth = oauth || !api_keys;
             let clear_api_keys = api_keys || !oauth;
             if clear_oauth {
@@ -323,11 +292,8 @@ pub async fn run(
         AuthCommands::Status => {
             use tabled::{Table, settings::Style};
 
-            // Report the OAuth login as a command would find it: refresh a
-            // lapsed access token first, quietly, whatever the active source
-            // (nothing refreshes it while an API key wins). A failed refresh
-            // keeps the saved login, and a storage error leaves the report to
-            // the saved file.
+            // Quietly refresh a lapsed OAuth token first regardless of active source
+            // (normal commands skip refresh when an API key wins).
             let _ = ensure_fresh_tokens(true).await;
             let active = resolve_active_auth_source(api_key, api_secret);
             let now = jiff::Timestamp::now();
@@ -343,8 +309,7 @@ pub async fn run(
                 Ok(None) => OAuthState::NotConfigured,
             };
 
-            // An unreadable or corrupt file is reported, not shown as absent:
-            // Cloud commands fail on it rather than falling through (#1327).
+            // Report unreadable/corrupt credentials rather than showing absent, matching resolver behavior.
             let mut credentials_warning = None;
             let saved = match credentials::try_load_credentials() {
                 Ok(saved) => saved,
@@ -353,21 +318,16 @@ pub async fn run(
                     None
                 }
             };
-            // The saved key's grant from `cloud access request`: its roles and expiry.
-            #[cfg(feature = "experimental-access-negotiation")]
             let saved_grant = saved.as_ref().and_then(crate::cloud::grant::grant_of);
             let saved_key = match saved.as_ref() {
                 _ if credentials_warning.is_some() => SavedKeyState::Unreadable,
                 Some(creds) if creds.api_credentials().is_some() => {
-                    let grant_scope = None;
-                    let expired = None;
-                    #[cfg(feature = "experimental-access-negotiation")]
                     let (grant_scope, expired) = match saved_grant {
                         Some(grant) => (
                             Some(crate::cloud::grant::status_scope(grant, now)),
                             crate::cloud::grant::status_expired(grant, now),
                         ),
-                        None => (grant_scope, expired),
+                        None => (None, None),
                     };
                     SavedKeyState::Complete {
                         api_url: creds.api_base_url(),
@@ -406,11 +366,7 @@ pub async fn run(
                 }
             }
 
-            // A saved key with a grant takes its Scope from the grant.
-            #[cfg(feature = "experimental-access-negotiation")]
             let saved_has_grant = saved_grant.is_some();
-            #[cfg(not(feature = "experimental-access-negotiation"))]
-            let saved_has_grant = false;
 
             let mut key_roles = KeyRoles::Unknown;
             let identity = match active {
@@ -423,7 +379,6 @@ pub async fn run(
                     ) {
                         Ok(client) => {
                             let verification = classify_whoami(client.get_whoami().await);
-                            // Any other API key in use: read its roles, once verified.
                             let ungranted_key = source != AuthSource::OAuthTokens
                                 && !(source == AuthSource::CredentialsFile && saved_has_grant);
                             if ungranted_key && let Verification::Verified(whoami) = &verification {
@@ -451,15 +406,11 @@ pub async fn run(
             let rows = facts.rows();
             let summary = facts.summary();
 
-            // Only an active OAuth login lacks write access it could obtain;
-            // JSON names the roles of an API key in use.
             let write_access: Option<String> = match active {
-                Some(AuthSource::OAuthTokens) => OAUTH_WRITE_ACCESS.map(str::to_string),
+                Some(AuthSource::OAuthTokens) => Some(OAUTH_WRITE_ACCESS.to_string()),
                 Some(_) if json => Some(key_roles.write_access()),
                 _ => None,
             };
-            // JSON names what the saved `cloud access request` key may write.
-            #[cfg(feature = "experimental-access-negotiation")]
             let write_access = match saved_grant
                 .filter(|_| active == Some(AuthSource::CredentialsFile))
             {
@@ -524,23 +475,18 @@ pub async fn run(
     }
 }
 
-/// One credential source in the `auth status` table, in precedence order.
 #[derive(Debug, Serialize, tabled::Tabled)]
 struct AuthRow {
     #[tabled(rename = "Type")]
     #[serde(rename = "type")]
     auth_type: String,
-    /// Whether the credential exists and works.
     #[tabled(rename = "Status")]
     status: String,
     #[tabled(rename = "Scope")]
     scope: String,
-    /// `yes` for the one credential Cloud commands use, else `-`. The JSON
-    /// field keeps its `active` name so parsers do not break.
+    /// JSON field stays `active` for backward compatibility even though the table column is "In use".
     #[tabled(rename = "In use")]
     active: String,
-    /// The API a saved source is sent to (#1202); flags and env
-    /// vars carry no URL of their own.
     #[tabled(rename = "API URL", display = "display_api_url")]
     #[serde(skip_serializing_if = "Option::is_none")]
     api_url: Option<String>,
@@ -568,17 +514,14 @@ impl AuthRow {
     }
 }
 
-/// The saved OAuth login, as `auth status` sees it locally.
 #[derive(Debug)]
 enum OAuthState {
-    /// Unexpired; carries its API URL.
     Valid(String),
     Expired(String),
     LoginRequired,
     NotConfigured,
 }
 
-/// The saved API key (`.clickhouse/credentials.json`), as `auth status` sees it.
 #[derive(Debug)]
 enum SavedKeyState {
     Unreadable,
@@ -586,43 +529,29 @@ enum SavedKeyState {
     NotConfigured,
     Complete {
         api_url: String,
-        /// The Scope from its `cloud access request` grant; `None` without
-        /// one, when the Scope is the key's looked-up role.
         grant_scope: Option<String>,
-        /// The grant's expiry, `%Y-%m-%dT%H:%MZ`, once it is past.
         expired: Option<String>,
     },
 }
 
-/// Everything `auth status` reports, gathered before rendering.
 #[derive(Debug)]
 struct StatusFacts {
     active: Option<AuthSource>,
-    /// `IdentityCheck::verification` of the credential in use.
     verification: &'static str,
-    /// Whether `--api-key` / `--api-secret` were passed.
     flags: (bool, bool),
     saved_key: SavedKeyState,
-    /// Whether the env-tier key / secret are set.
     env: (bool, bool),
     env_provenance: Option<PathBuf>,
     oauth: OAuthState,
-    /// The Scope of the API key in use when it has no saved grant
-    /// ([`KeyRoles::scope`]); a key not in use is never looked up.
     in_use_key_scope: String,
 }
 
-/// The Scope of an API key whose roles `auth status` could not read.
 const ROLE_UNKNOWN: &str = "role unknown";
 
-/// The roles of the API key in use, read from its management record (the
-/// `cloud key get` call) when it did not come from `cloud access request`.
 #[derive(Debug, Clone, PartialEq)]
 enum KeyRoles {
-    /// Not looked up, or the lookup was refused or failed.
     Unknown,
     Known {
-        /// Role names, else ids, in the API's order; may be empty.
         roles: Vec<String>,
         expires: Option<jiff::Timestamp>,
     },
@@ -648,7 +577,6 @@ impl KeyRoles {
         }
     }
 
-    /// The Scope cell: `<roles>[, expires <time>]`, `no roles`, or `role unknown`.
     fn scope(&self, now: jiff::Timestamp) -> String {
         match self {
             Self::Unknown => ROLE_UNKNOWN.into(),
@@ -663,7 +591,6 @@ impl KeyRoles {
         }
     }
 
-    /// JSON `write_access`: `API key: <roles>[; expires <RFC 3339>]`.
     fn write_access(&self) -> String {
         match self {
             Self::Unknown => format!("API key: {ROLE_UNKNOWN}"),
@@ -679,8 +606,7 @@ impl KeyRoles {
     }
 }
 
-/// The roles of the verified API key `whoami` names, or `Unknown` when the
-/// lookup is refused or fails. Never an error: many roles cannot read keys.
+/// Best-effort role lookup for the active API key; returns `Unknown` on refusal/error since many roles cannot read keys.
 async fn lookup_key_roles(client: &CloudClient, whoami: &Whoami) -> KeyRoles {
     let Whoami::WhoamiApiKey(key) = whoami else {
         return KeyRoles::Unknown;
@@ -694,8 +620,6 @@ async fn lookup_key_roles(client: &CloudClient, whoami: &Whoami) -> KeyRoles {
     }
 }
 
-/// `expires 09:56Z`, with the date (`2026-11-20T09:56Z`) when it is not today
-/// in UTC, and `expired` once past.
 pub fn expiry_phrase(expires: jiff::Timestamp, now: jiff::Timestamp) -> String {
     use jiff::tz::TimeZone;
     let verb = if expires <= now { "expired" } else { "expires" };
@@ -708,18 +632,11 @@ pub fn expiry_phrase(expires: jiff::Timestamp, now: jiff::Timestamp) -> String {
     format!("{verb} {time}")
 }
 
-#[cfg(feature = "experimental-access-negotiation")]
 const OAUTH_IN_USE_SUMMARY: &str =
     "Commands here use the read-only OAuth login. For writes: `cloud access request`.";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const OAUTH_IN_USE_SUMMARY: &str = "Commands here use the read-only OAuth login.";
 
-/// The second summary line when the saved key fails but OAuth is valid.
-#[cfg(feature = "experimental-access-negotiation")]
-const OAUTH_REPLACES_KEY: Option<&str> =
-    Some("The OAuth login is valid: `cloud access request` works and replaces the key.");
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const OAUTH_REPLACES_KEY: Option<&str> = None;
+const OAUTH_REPLACES_KEY: &str =
+    "The OAuth login is valid: `cloud access request` works and replaces the key.";
 
 const NO_VALID_OAUTH: &str = "No valid OAuth login: `cloud auth login` (needs the user).";
 
@@ -728,7 +645,6 @@ impl StatusFacts {
         self.active == Some(source)
     }
 
-    /// The Status of the credential in use, from the whoami check.
     fn in_use_status(&self) -> &'static str {
         match self.verification {
             "verified" => "Valid",
@@ -737,9 +653,6 @@ impl StatusFacts {
         }
     }
 
-    /// The higher-priority source that keeps a configured `source` out of
-    /// use: complete or incomplete flags, or a saved key file that is usable
-    /// or unreadable (both block fallback).
     fn outranked_by(&self, source: AuthSource) -> Option<&'static str> {
         let flags = self.flags.0 || self.flags.1;
         if source != AuthSource::CliFlags && flags {
@@ -752,8 +665,6 @@ impl StatusFacts {
         (source == AuthSource::EnvVars && saved).then_some("saved API key")
     }
 
-    /// The Scope of a configured API key source without a saved grant: the
-    /// looked-up role of the key in use, else unknown.
     fn key_scope(&self, source: AuthSource) -> String {
         if self.in_use(source) {
             self.in_use_key_scope.clone()
@@ -762,7 +673,6 @@ impl StatusFacts {
         }
     }
 
-    /// The Status of a configured API key source.
     fn key_status(&self, source: AuthSource, provenance: &str) -> String {
         if self.in_use(source) {
             return format!("{}{provenance}", self.in_use_status());
@@ -773,7 +683,6 @@ impl StatusFacts {
         }
     }
 
-    /// One row per source, in precedence order.
     fn rows(&self) -> Vec<AuthRow> {
         use AuthSource::*;
         let flags = match self.flags {
@@ -886,8 +795,6 @@ impl StatusFacts {
         vec![flags, saved, env, oauth]
     }
 
-    /// Which credential commands here use and whether they work; one or two
-    /// lines joined by `\n`.
     fn summary(&self) -> String {
         let failure = match (self.active, &self.saved_key) {
             (None, _) => return "Not logged in: `cloud auth login` (needs the user).".into(),
@@ -914,25 +821,20 @@ impl StatusFacts {
         let mut lines = vec![format!(
             "Commands here use the saved API key, {failure}, so they fail."
         )];
-        match (&self.oauth, OAUTH_REPLACES_KEY) {
-            (OAuthState::Valid(_), Some(line)) => lines.push(line.into()),
-            (OAuthState::Valid(_), None) => {}
+        match &self.oauth {
+            OAuthState::Valid(_) => lines.push(OAUTH_REPLACES_KEY.into()),
             _ => lines.push(NO_VALID_OAUTH.into()),
         }
         lines.join("\n")
     }
 }
 
-/// How long `auth login`, `auth status` and `feedback` wait for whoami, so
-/// working offline never hangs on the identity check.
+/// Timeout for best-effort whoami checks (`auth login`, `auth status`, `feedback`) so offline runs don't hang.
 pub(crate) const VERIFY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The result of asking whoami about a credential set.
 enum Verification {
     Verified(Whoami),
-    /// The API refused the credentials (401/403).
     Rejected(super::CloudError),
-    /// Anything else: offline, timeout, 5xx, or an unbuildable client.
     Unavailable(super::CloudError),
 }
 
@@ -959,11 +861,9 @@ fn classify_whoami(result: CloudResult<Whoami>) -> Verification {
     }
 }
 
-/// The identity part of `auth status`; also flattened into its JSON output.
 #[derive(Serialize)]
 struct IdentityCheck {
     identity: Option<Whoami>,
-    /// `verified`, `rejected`, `unavailable`, or `skipped` (no active credentials).
     verification: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -1001,7 +901,6 @@ impl From<Verification> for IdentityCheck {
     }
 }
 
-/// What `auth signup` reports: the page it opened, or tried to.
 #[derive(Debug, Serialize)]
 struct SignupReport {
     url: String,
@@ -1019,7 +918,6 @@ impl SignupReport {
     }
 }
 
-/// What a saved credential source looks like after `auth logout`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum LogoutAction {
@@ -1037,7 +935,6 @@ impl LogoutAction {
     }
 }
 
-/// What `auth logout` did to each saved credential source.
 #[derive(Debug, Serialize)]
 struct LogoutReport {
     oauth_tokens: LogoutAction,
@@ -1071,12 +968,10 @@ impl LogoutReport {
     }
 }
 
-/// What `auth login` reports once credentials are saved.
 #[derive(Serialize)]
 struct LoginReport {
     saved: String,
     identity: Option<Whoami>,
-    /// `verified` or `unverified`.
     verification: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
@@ -1101,9 +996,7 @@ impl LoginReport {
     }
 }
 
-/// Verify an API key pair with whoami, then save it. Only a clear auth
-/// rejection blocks the save; any other failure saves with a warning, so
-/// credentials can still be set up offline.
+/// Verify with whoami and save. Only an auth rejection blocks saving; other failures warn so offline setup still works.
 async fn login_with_api_key(
     key: &str,
     secret: &str,
@@ -1136,8 +1029,7 @@ async fn login_with_api_key(
     print_login_report(&report, json)
 }
 
-/// Report who just logged in with OAuth. The device flow already proved the
-/// token works, so a whoami failure only warns.
+/// Best-effort whoami after device login (the token was just minted, so failure only warns).
 async fn oauth_login_report(tokens: &TokenStore, saved: String) -> LoginReport {
     let verification = verify_identity(CloudClient::for_oauth_tokens(tokens, VERIFY_TIMEOUT)).await;
     LoginReport::new(saved, verification, "could not fetch your identity")
@@ -1219,11 +1111,8 @@ where
     validated_auth_url(&value).map_err(serde::de::Error::custom)
 }
 
-/// Bounds each OAuth request, body included. A token refresh holds the token
-/// lock across its request, so a stalled issuer must not block every other
-/// process waiting on that lock (#1444).
+/// Per-request timeout for OAuth calls (token refresh holds `tokens.lock` across the request).
 const OAUTH_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// Bounds establishing the connection, within [`OAUTH_REQUEST_TIMEOUT`].
 const OAUTH_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// OAuth form bodies contain credentials; never forward them via redirects.
@@ -1243,8 +1132,6 @@ fn oauth_client_with_timeout(timeout: std::time::Duration) -> CloudResult<reqwes
         .map_err(oauth_http_error)
 }
 
-/// An OAuth request got no usable HTTP response. Classified from the reqwest
-/// error's own kind, as the Cloud API boundary classifies its transport errors.
 fn oauth_http_error(error: reqwest::Error) -> CloudError {
     let kind = if error.is_timeout() {
         FailureKind::Timeout
@@ -1254,7 +1141,6 @@ fn oauth_http_error(error: reqwest::Error) -> CloudError {
     CloudError::new(error.to_string()).with_failure(ApiFailure::new(kind))
 }
 
-/// The OAuth server answered with a status it should not have.
 fn oauth_status_error(message: String, status: reqwest::StatusCode) -> CloudError {
     CloudError::new(message).with_failure(ApiFailure::with_status(
         crate::failure::status_kind(status.as_u16()),
@@ -1277,10 +1163,7 @@ impl From<&KnownAuthConfig> for AuthConfig {
     }
 }
 
-/// Known API host → authorization configuration mappings.
-///
-/// Any host not listed here requires `CLICKHOUSECTL_AUTH_URL` and
-/// `CLICKHOUSECTL_CLIENT_ID` to be set; there is no built-in fallback.
+/// Built-in API host → OAuth config mappings; unlisted hosts require `CLICKHOUSECTL_AUTH_URL` and `CLICKHOUSECTL_CLIENT_ID`.
 const KNOWN_CONFIGS: &[KnownAuthConfig] = &[
     KnownAuthConfig {
         host: "api.clickhouse.cloud",
@@ -1299,7 +1182,6 @@ const KNOWN_CONFIGS: &[KnownAuthConfig] = &[
     },
 ];
 
-/// Look up bundled configuration without consulting the environment.
 fn known_auth_config_for_url(api_url: &str) -> Option<AuthConfig> {
     let parsed = url::Url::parse(api_url).ok()?;
     let host = parsed.host_str()?;
@@ -1310,19 +1192,12 @@ fn known_auth_config_for_url(api_url: &str) -> Option<AuthConfig> {
         .map(AuthConfig::from)
 }
 
-/// Injectable environment lookup keeps login tests independent of the shell.
 type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// Why a login could not resolve OAuth configuration for an API URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AuthConfigError {
-    /// The API URL is malformed or has no host.
     InvalidApiUrl,
-    /// Unknown host: the environment override is unset or empty. The payload
-    /// names the missing variable(s).
     MissingEnvVars(&'static str),
-    /// `CLICKHOUSECTL_AUTH_URL` was set but rejected by `validated_auth_url`;
-    /// the payload is the validation reason.
     InvalidAuthUrl(&'static str),
 }
 
@@ -1363,7 +1238,6 @@ fn auth_config_for_url_with(
         return Ok(config);
     }
 
-    // Unknown host: require both env vars, with no built-in fallback.
     let env = |key: &str| env_lookup(key).filter(|v| !v.is_empty());
     match (
         env("CLICKHOUSECTL_AUTH_URL"),
@@ -1385,9 +1259,6 @@ fn auth_config_for_url_with(
     }
 }
 
-/// Normalize a user-provided URL into the API base URL we store and use:
-/// trailing slashes are trimmed and a `/v1` path suffix is added if missing.
-/// The scheme is left as given.
 pub fn normalize_api_url(url: &str) -> String {
     let url = url.trim_end_matches('/');
     if url.ends_with("/v1") {
@@ -1402,7 +1273,6 @@ pub struct TokenStore {
     pub access_token: String,
     pub refresh_token: String,
     pub expires_at: i64,
-    /// The API base URL these tokens were issued for (e.g. "https://api.clickhouse.cloud/v1").
     pub api_url: String,
     /// Complete authorization configuration resolved at login, never at refresh.
     auth_config: AuthConfig,
@@ -1431,11 +1301,7 @@ struct TokenErrorResponse {
     error_description: Option<String>,
 }
 
-/// Global OAuth token store: `~/.clickhouse/tokens.json`.
-///
-/// OAuth login is user identity (not org-scoped like API keys), so tokens live
-/// in the CLI's global home alongside installed versions and configs, rather
-/// than per-project under `./.clickhouse/`.
+/// Global OAuth token path (`~/.clickhouse/tokens.json`): OAuth is user identity, not project-scoped.
 pub fn tokens_path() -> CloudResult<PathBuf> {
     let base = crate::paths::base_dir().map_err(|error| match error {
         Error::Io(error) => CloudError::from(error),
@@ -1452,11 +1318,8 @@ pub struct UnusableTokens;
 pub(super) const OAUTH_LOGIN_REQUIRED: &str =
     "Saved OAuth login can't be used. Run `clickhousectl cloud auth login` to log in again.";
 
-/// A saved login is readable but expired, and refreshing it was not possible
-/// (no refresh token, or the refresh failed). The file is kept.
 pub(super) const OAUTH_LOGIN_EXPIRED: &str = "Saved OAuth login has expired and could not be refreshed. Run `clickhousectl cloud auth login` to log in again.";
 
-/// The saved OAuth login. Reading never writes or removes a token file.
 pub fn load_tokens() -> Result<Option<TokenStore>, UnusableTokens> {
     read_tokens(&tokens_path().map_err(|_| UnusableTokens)?)
 }
@@ -1488,11 +1351,8 @@ fn save_tokens_to(path: &std::path::Path, tokens: &TokenStore) -> CloudResult<()
     Ok(())
 }
 
-/// Serializes token-file mutations across processes, so parallel commands
-/// refresh a near-expiry login once instead of racing on the refresh token.
-/// The lock is held by the open handle and released when it is dropped; it
-/// lives beside the token file as `tokens.lock`. Not reentrant: a holder
-/// writes with [`save_tokens_to`], never [`save_tokens`].
+/// Cross-process lock (`tokens.lock`) serializing token refresh and writes.
+/// Not reentrant: callers holding the lock must use [`save_tokens_to`], not [`save_tokens`].
 fn lock_tokens(tokens: &std::path::Path) -> std::io::Result<std::fs::File> {
     if let Some(parent) = tokens.parent() {
         std::fs::create_dir_all(parent)?;
@@ -1513,8 +1373,7 @@ pub fn is_token_valid(tokens: &TokenStore) -> bool {
     tokens.expires_at > now + 60
 }
 
-/// Run the OAuth device flow. The code and URL are instructions for a human,
-/// so in JSON mode they go to stderr and stdout keeps only the login report.
+/// Run the OAuth device flow (in JSON mode, human prompts go to stderr so stdout stays pure JSON).
 pub async fn device_auth_login(api_url: &str, json: bool) -> CloudResult<TokenStore> {
     let api_url = normalize_api_url(api_url);
     let config = auth_config_for_url(&api_url).map_err(|error| {
@@ -1525,7 +1384,6 @@ pub async fn device_auth_login(api_url: &str, json: bool) -> CloudResult<TokenSt
 
     let client = oauth_client()?;
 
-    // Step 1: Request device code
     let form_body = format!(
         "client_id={}&scope={}&audience={}",
         urlencoding::encode(&config.client_id),
@@ -1555,7 +1413,6 @@ pub async fn device_auth_login(api_url: &str, json: bool) -> CloudResult<TokenSt
 
     let device_resp: DeviceCodeResponse = serde_json::from_slice(&resp_body)?;
 
-    // Step 2: Display instructions
     let verification_url = device_resp
         .verification_uri_complete
         .as_deref()
@@ -1574,14 +1431,12 @@ pub async fn device_auth_login(api_url: &str, json: bool) -> CloudResult<TokenSt
     say(&format!("  URL:  {verification_url}"));
     say("");
 
-    // Best-effort browser open
     if open::that(verification_url).is_ok() {
         say("Browser opened. Waiting for authentication...");
     } else {
         say("Open the URL above in your browser. Waiting for authentication...");
     }
 
-    // Step 3: Poll for token
     let mut interval = device_resp.interval;
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(device_resp.expires_in);
@@ -1697,16 +1552,10 @@ async fn refresh_access_token_with(
     })
 }
 
-/// If tokens exist and are near-expiry, refresh them. Returns Ok(()) even if
-/// no tokens are present (the user may be using API keys instead).
-///
-/// Never removes the saved login (#1224): a refresh can fail for a transient
-/// reason, and an expired file keeps `auth status` showing `Expired` and lets
-/// the credential resolver report [`OAUTH_LOGIN_EXPIRED`] instead of "no
-/// credentials". Only `auth logout` and a new login replace the file.
+/// Refresh near-expiry OAuth tokens if present (no-op when absent or unusable).
+/// Never deletes the token file on refresh failure so `auth status` and the resolver report expiry rather than "no credentials".
 pub async fn ensure_fresh_tokens(json: bool) -> CloudResult<()> {
-    // Leave unusable files intact. The credential resolver reports the re-login
-    // error only if no higher-precedence credential source wins.
+    // Ignore unusable files here; the resolver only errors if no higher-precedence source wins.
     let Ok(Some(tokens)) = load_tokens() else {
         return Ok(());
     };
@@ -1716,9 +1565,7 @@ pub async fn ensure_fresh_tokens(json: bool) -> CloudResult<()> {
     refresh_saved_tokens(&tokens_path()?, json).await
 }
 
-/// Refresh the login at `path` under [`lock_tokens`]. The file is re-read once
-/// the lock is held: another process may have refreshed it while this one
-/// waited, and its refresh token may already be spent.
+/// Refresh under [`lock_tokens`], re-reading after acquiring the lock in case another process already refreshed it.
 async fn refresh_saved_tokens(path: &std::path::Path, json: bool) -> CloudResult<()> {
     let lock_path = path.to_path_buf();
     // Waiting can last as long as another process's refresh request.
@@ -1739,8 +1586,7 @@ async fn refresh_saved_tokens(path: &std::path::Path, json: bool) -> CloudResult
         Ok(new_tokens) => {
             save_tokens_to(path, &new_tokens)?;
         }
-        // JSON mode keeps stderr to the single error envelope; the resolver's
-        // expired-login error carries the action in both modes.
+        // Suppress prose warning in JSON mode to keep stderr clean for the error envelope.
         Err(_) if !json => {
             eprintln!("Warning: OAuth token refresh failed. The saved login was kept.");
         }
@@ -1847,7 +1693,6 @@ mod tests {
                 .command,
         ];
         assert!(commands.iter().all(|command| !command.is_write()));
-        // Only whoami calls the Cloud API; the rest manage local state.
         let remote: Vec<_> = commands
             .iter()
             .map(|command| matches!(command, AuthCommands::Whoami))
@@ -1972,8 +1817,6 @@ mod tests {
         }
     }
 
-    /// OAuth requests carry the typed class of their failure, so `--json`
-    /// reports `transport`/`http_5xx` rather than `other` (#1312).
     #[tokio::test]
     async fn oauth_request_failures_keep_their_class() {
         use wiremock::matchers::{method, path};
@@ -2004,8 +1847,6 @@ mod tests {
         }
     }
 
-    /// A stalled issuer fails the request within the bound, as a timeout: a
-    /// refresh holds the token lock across it (#1444).
     #[tokio::test]
     async fn a_stalled_oauth_request_times_out_as_a_timeout() {
         use wiremock::matchers::{method, path};
@@ -2089,7 +1930,7 @@ mod tests {
         let near_expiry = TokenStore {
             access_token: "a".into(),
             refresh_token: "r".into(),
-            expires_at: now + 30, // within 60s buffer
+            expires_at: now + 30,
             api_url: DEFAULT_API_URL.into(),
             auth_config: sample_auth_config(),
         };
@@ -2098,9 +1939,6 @@ mod tests {
 
     #[test]
     fn test_tokens_path() {
-        // Tokens live in the global ~/.clickhouse/ home, not the cwd, so the
-        // path must end with .clickhouse/tokens.json under the home directory
-        // and be independent of the current working directory.
         let path = tokens_path().expect("home dir should be resolvable");
         assert!(
             path.ends_with(".clickhouse/tokens.json"),
@@ -2180,7 +2018,6 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "tokens file should be 0o600");
         }
-        // Only the token file is left: the temporary file was renamed over it.
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
@@ -2188,8 +2025,6 @@ mod tests {
         assert_eq!(names, ["tokens.json"]);
     }
 
-    /// The saved login is re-read under the lock, so a login another process
-    /// refreshed while this one waited is not refreshed again.
     #[tokio::test]
     async fn locked_refresh_skips_a_login_already_fresh_on_disk() {
         use wiremock::matchers::{method, path};
@@ -2230,7 +2065,6 @@ mod tests {
         );
     }
 
-    /// Neither override is set: the error names both variables.
     fn assert_missing_both_env_vars(error: &AuthConfigError) {
         let AuthConfigError::MissingEnvVars(missing) = error else {
             panic!("expected MissingEnvVars, got {error:?}");
@@ -2250,7 +2084,6 @@ mod tests {
         assert!(lookup("https://api.control-plane.clickhouse-dev.com/v1").is_ok());
         assert_missing_both_env_vars(&lookup("https://api.unknown.com/v1").unwrap_err());
 
-        // Verify distinct configs without reading the process environment.
         let prod = lookup("https://api.clickhouse.cloud/v1").unwrap();
         let staging = lookup("https://api.control-plane.clickhouse-staging.com/v1").unwrap();
         let dev = lookup("https://api.control-plane.clickhouse-dev.com/v1").unwrap();
@@ -2258,7 +2091,6 @@ mod tests {
         assert_ne!(prod.client_id, dev.client_id);
         assert_ne!(staging.client_id, dev.client_id);
 
-        // Must not match known hosts by substring, regardless of the real env.
         assert!(lookup("https://api.clickhouse.cloud.evil.com/v1").is_err());
         assert!(lookup("https://evil-api.clickhouse.cloud.attacker.com/v1").is_err());
         assert!(lookup("https://not-api.clickhouse-staging.com.bad.com/v1").is_err());
@@ -2268,13 +2100,10 @@ mod tests {
     fn auth_config_unset_and_invalid_auth_url_are_distinct_errors() {
         let api_url = "https://api.example.com/v1";
 
-        // Env vars simply not set: the error names the variables and never
-        // carries the URL-format advice.
         let error = auth_config_for_url_with(api_url, &|_| None).unwrap_err();
         assert_missing_both_env_vars(&error);
         assert!(!error.to_string().contains(INVALID_AUTH_URL), "{error}");
 
-        // Set but invalid: the error carries the validation reason.
         let error = auth_config_for_url_with(api_url, &|key| match key {
             "CLICKHOUSECTL_AUTH_URL" => Some("http://auth.example.com".to_owned()),
             "CLICKHOUSECTL_CLIENT_ID" => Some("custom-client".to_owned()),
@@ -2387,8 +2216,6 @@ mod tests {
             "https://auth.example.com#fragment",
         ] {
             assert!(validated_auth_url(value).is_err(), "{value}");
-            // An empty value is filtered out as unset before validation, so
-            // it reports the missing variable rather than an invalid URL.
             let expected = if value.is_empty() {
                 AuthConfigError::MissingEnvVars("CLICKHOUSECTL_AUTH_URL")
             } else {
@@ -2436,8 +2263,7 @@ mod tests {
         }
     }
 
-    /// `auth signup` opens a real browser, so its JSON contract is checked
-    /// here rather than in a subprocess (#1233).
+    /// Unit-tested here rather than via subprocess because `auth signup` opens a browser.
     #[test]
     fn signup_json_report_is_one_object_with_the_url_and_browser_outcome() {
         for browser_opened in [true, false] {
@@ -2544,13 +2370,11 @@ mod tests {
             let report = oauth_login_report(&tokens_for(&server), "tokens.json".into()).await;
             assert_eq!(report.verification, "unverified", "{status}");
             assert!(report.identity.is_none());
-            // The warning relays the API's own error.
             let warning = report.warning.unwrap();
             assert!(warning.contains("whoami failed"), "{warning}");
         }
     }
 
-    /// `auth status` facts with nothing configured; tests set what they need.
     fn status_facts() -> StatusFacts {
         StatusFacts {
             active: None,
@@ -2572,7 +2396,6 @@ mod tests {
         }
     }
 
-    /// (type, status, scope, in use) per row.
     fn status_cells(facts: &StatusFacts) -> Vec<(String, String, String, String)> {
         facts
             .rows()
@@ -2635,15 +2458,11 @@ mod tests {
             lines[0],
             "Commands here use the saved API key, which has expired, so they fail."
         );
-        #[cfg(feature = "experimental-access-negotiation")]
         assert_eq!(
             lines[1..],
             ["The OAuth login is valid: `cloud access request` works and replaces the key."]
         );
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        assert_eq!(lines.len(), 1);
 
-        // Expired is shown even when flags outrank the saved key.
         let outranked = StatusFacts {
             active: Some(AuthSource::CliFlags),
             verification: "verified",
@@ -2749,7 +2568,6 @@ mod tests {
         assert_eq!(one.scope(now), "Service API Reader");
         assert_eq!(one.write_access(), "API key: Service API Reader");
 
-        // A role without a name shows its id; the key's expiry follows the roles.
         let several = KeyRoles::of(&key_record(serde_json::json!({
             "assignedRoles": [
                 {"roleName": "Service API Reader"},
@@ -2771,7 +2589,6 @@ mod tests {
         assert_eq!(none.scope(now), "no roles");
         assert_eq!(none.write_access(), "API key: no roles");
 
-        // A record without assignedRoles says nothing about them.
         assert_eq!(
             KeyRoles::of(&key_record(serde_json::json!({}))),
             KeyRoles::Unknown
@@ -2798,11 +2615,9 @@ mod tests {
         };
         let cells = status_cells(&flags);
         assert_eq!(cell(&cells, "CLI flags").2, "Organization Admin");
-        // Configured keys not in use are never looked up.
         assert_eq!(cell(&cells, "API key").2, "role unknown");
         assert_eq!(cell(&cells, "Env vars").2, "role unknown");
 
-        // An outranked saved key with a grant keeps the grant's Scope.
         let granted = StatusFacts {
             saved_key: saved_key(None),
             ..flags
@@ -2842,12 +2657,10 @@ mod tests {
             (oauth.1.as_str(), oauth.2.as_str(), oauth.3.as_str()),
             ("Valid", "read-only", "yes")
         );
-        #[cfg(feature = "experimental-access-negotiation")]
-        let expected =
-            "Commands here use the read-only OAuth login. For writes: `cloud access request`.";
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        let expected = "Commands here use the read-only OAuth login.";
-        assert_eq!(facts.summary(), expected);
+        assert_eq!(
+            facts.summary(),
+            "Commands here use the read-only OAuth login. For writes: `cloud access request`."
+        );
         let rejected = StatusFacts {
             verification: "rejected",
             ..facts
@@ -2868,8 +2681,6 @@ mod tests {
                 "status {status}"
             );
         }
-        // A local auth error (no HTTP response, such as a `--url` mismatch
-        // before the client is built) is unavailable, never rejected by the API.
         let local = CloudError::auth("saved key is for another API");
         assert!(matches!(
             classify_whoami(Err(local)),

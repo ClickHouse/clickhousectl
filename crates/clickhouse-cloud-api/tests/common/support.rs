@@ -1,11 +1,6 @@
-// Generic integration-test infrastructure: env-driven test context, failure
-// recording, polling, logging, ClickHouse Cloud provisioning, and the HTTP
-// query helper. Shared by every integration binary (cloud CRUD lifecycle and
-// ClickPipes E2E). ClickPipes-specific AWS/EC2/Kinesis/Redpanda helpers live
-// in `tests/clickpipes/support.rs`, which re-exports this module so callers
-// can pull both surfaces from a single `use crate::support::*;`.
-//
-// Each test binary uses a different subset — silence dead_code for the rest.
+// Shared live integration-test infrastructure (env config, failure recording,
+// cleanup registry, polling, ClickHouse provisioning, and HTTP query helper).
+// Each test binary uses a different subset, so allow dead_code crate-wide.
 #![allow(dead_code)]
 
 use clickhouse_cloud_api::Client;
@@ -16,7 +11,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// Inventory assertions must see every key, including keys beyond the first page.
 pub async fn list_all_api_keys(client: &Client, org_id: &str) -> TestResult<Vec<ApiKey>> {
     let mut keys = Vec::new();
     let mut cursor = None;
@@ -38,8 +32,6 @@ pub async fn list_all_api_keys(client: &Client, org_id: &str) -> TestResult<Vec<
     }
 }
 
-/// Role assertions must see every role, including roles beyond the first page.
-/// A small `limit` exercises the cursor walk against the live API.
 pub async fn list_all_org_roles(
     client: &Client,
     org_id: &str,
@@ -75,10 +67,8 @@ pub struct TestContext {
     pub provider: String,
     pub region: String,
     pub run_id: String,
-    /// Existing second user in the test org. Only required by the org
-    /// integration suite (members, invitations); other suites leave it unset.
-    /// Use [`TestContext::secondary_user_id`] to get the value with a
-    /// suite-specific error message.
+    /// Existing second user in the test org (`CLICKHOUSE_CLOUD_TEST_SECONDARY_USER_ID`).
+    /// Required only by the org integration suite; read via [`Self::secondary_user_id`].
     pub secondary_user_id: Option<String>,
     pub create_timeout: Duration,
     pub delete_timeout: Duration,
@@ -154,17 +144,15 @@ impl TestContext {
         })
     }
 
-    /// Keep generated resource names within the Cloud service name limit. Hash
-    /// the full run ID before shortening, so a shared label prefix does not
-    /// collapse distinct runs. Reserve the suffix before trimming the label.
+    /// Cap generated names at 50 chars (Cloud service name limit), hashing the
+    /// full `run_id` before truncating so shared label prefixes don't collide.
     fn resource_name(&self, prefix: &str, suffix: &str) -> String {
         const MAX_NAME_CHARS: usize = 50;
         let name = format!("{prefix}{}{suffix}", self.run_id);
         if name.chars().count() <= MAX_NAME_CHARS {
             return name;
         }
-        // Fixed FNV-1a keeps names reproducible across processes and Rust
-        // versions; this fingerprint is for collision avoidance, not security.
+        // Fixed FNV-1a keeps names deterministic across processes and Rust versions.
         let hash = self
             .run_id
             .bytes()
@@ -243,9 +231,6 @@ impl TestContext {
         ]
     }
 
-    /// Returns the secondary user id, erroring if the env var is not set.
-    /// Call this from the org integration suite (members, invitations) where
-    /// the fixture is mandatory.
     pub fn secondary_user_id(&self) -> TestResult<&str> {
         self.secondary_user_id.as_deref().ok_or_else(|| {
             "CLICKHOUSE_CLOUD_TEST_SECONDARY_USER_ID is required for the org integration \
@@ -254,7 +239,6 @@ impl TestContext {
         })
     }
 
-    /// Tags applied to org-scoped resources that support tagging.
     pub fn org_run_tags(&self) -> Vec<ResourceTagsV1> {
         vec![
             ResourceTagsV1 {
@@ -313,8 +297,6 @@ impl TestContext {
         ]
     }
 
-    /// Shared service name for the multi-source E2E driver — one ClickHouse
-    /// service hosts all per-source stages in a run.
     pub fn clickpipe_e2e_service_name(&self) -> String {
         self.resource_name("clickhousectl-it-cp-e2e-", "")
     }
@@ -344,11 +326,9 @@ impl TestContext {
         ]
     }
 
-    /// S3 bucket names must be globally unique, 3–63 chars, lowercase letters,
-    /// digits, hyphens. `run_id` is already constrained to safe chars.
+    /// S3 bucket names must be lowercase letters, digits, and hyphens (no `_`, max 63 chars).
     pub fn aws_s3_bucket_name(&self) -> String {
         let raw = self.resource_name("clickhousectl-e2e-s3-", "");
-        // S3 forbids underscores; substitute for safety even if run_id is clean today.
         raw.replace('_', "-").to_ascii_lowercase()
     }
 
@@ -356,14 +336,10 @@ impl TestContext {
         self.resource_name("clickhousectl-e2e-s3-", "")
     }
 
-    /// Kinesis stream names: 1–128 chars, `[A-Za-z0-9_.-]`. `run_id` is already
-    /// safe but keep this distinct from the S3 role/bucket names for clarity.
     pub fn aws_kinesis_stream_name(&self) -> String {
         self.resource_name("clickhousectl-e2e-kinesis-", "")
     }
 
-    /// IAM role name dedicated to the Kinesis stage (trust scoped to the
-    /// per-test CHC service principal).
     pub fn aws_kinesis_iam_role_name(&self) -> String {
         self.resource_name("clickhousectl-e2e-kinesis-", "")
     }
@@ -380,8 +356,6 @@ pub fn create_client() -> TestResult<Client> {
         None => Ok(Client::new(key, secret)),
     }
 }
-
-// ── Failure Recorder ─────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StepKind {
@@ -486,8 +460,6 @@ impl FailureRecorder {
     }
 }
 
-// ── Cleanup Registry ─────────────────────────────────────────────────
-
 #[derive(Debug, Clone)]
 pub struct ClickhouseSettingRestore {
     pub service_id: String,
@@ -499,39 +471,24 @@ pub struct ClickhouseSettingRestore {
 pub struct CleanupRegistry {
     service_ids: Vec<String>,
     postgres_ids: Vec<String>,
-    // Read replicas are tracked separately from primary postgres services so
-    // we can guarantee they are torn down first. The ClickHouse Cloud API
-    // refuses to delete a primary that still has live replicas, so cleanup
-    // order matters when a test fails mid-way and the on-success teardown
-    // never runs.
+    // Deleted before primaries; the API rejects deleting a primary with live replicas.
     postgres_replica_ids: Vec<String>,
     clickpipes: Vec<(String, String)>,
-    /// `default.<table>` names to DROP during teardown. Only relevant when
-    /// the service is NOT being deleted (attach mode); when the service is
-    /// being deleted, table drops are redundant but harmless.
+    /// `default.<table>` names dropped before service deletion (needed in attach mode).
     tables: Vec<String>,
     api_key_ids: Vec<String>,
-    // Query endpoint bindings reference an API key; they must be deleted
-    // before the key they point to, otherwise we can't distinguish "binding
-    // cleanup works" from "API key was already gone."
+    // Deleted before API keys since query endpoint bindings reference an API key.
     query_endpoint_service_ids: Vec<String>,
-    // Saved Query API endpoints are distinct from instance-level bindings.
+    // Saved Query API endpoints (`(service_id, endpoint_id)`), distinct from instance bindings.
     query_api_endpoints: Vec<(String, String)>,
-    /// `(service_id, saved_query_id)` pairs deleted before their service.
     saved_queries: Vec<(String, String)>,
-    /// `(service_id, jwt_provider_name)` pairs deleted before their service.
     jwt_providers: Vec<(String, String)>,
     role_ids: Vec<String>,
     invitation_ids: Vec<String>,
     clickhouse_setting_restores: Vec<ClickhouseSettingRestore>,
     scaling_schedule_restores: Vec<ScalingScheduleRestore>,
     upgrade_window_restores: Vec<UpgradeWindowRestore>,
-    /// Pending member-role restores: `(user_id, original_assigned_role_ids)`
-    /// pairs that teardown will PATCH back, even on failure. Registered by
-    /// the org suite before mutating a member's role assignments so the
-    /// post-test org state always equals the pre-test state. Custom Roles
-    /// has replaced the legacy `role` enum, so the restore stores the full
-    /// list of role ids and teardown patches `assignedRoleIds` directly.
+    /// `(user_id, original_assigned_role_ids)` pairs PATCHed back on teardown.
     member_role_restores: Vec<(String, Vec<String>)>,
 }
 
@@ -564,14 +521,6 @@ impl CleanupRegistry {
             .retain(|registered| registered != postgres_id);
     }
 
-    /// Register a Postgres read-replica id for cleanup.
-    ///
-    /// Replicas registered here are torn down before any primary Postgres
-    /// service registered via [`Self::register_postgres`], because the live
-    /// API rejects deleting a primary while replicas still reference it.
-    /// Always register the replica immediately after the create call
-    /// returns its id, before any further interaction, so a mid-test
-    /// failure cannot leak the replica and break the primary delete.
     pub fn register_postgres_replica(&mut self, replica_id: impl Into<String>) {
         self.postgres_replica_ids.push(replica_id.into());
     }
@@ -590,16 +539,11 @@ impl CleanupRegistry {
             .push((service_id.into(), clickpipe_id.into()));
     }
 
-    /// Register a `default.<table>` destination table so teardown drops it.
-    /// Stages call this just before pipe-create — once the table exists,
-    /// ClickPipes refuses a future pipe-create against the same name unless
-    /// it's empty, so test re-runs against a shared CHC service collide.
+    /// Queue `default.<table>` for `DROP TABLE` on teardown (avoids collisions on shared services).
     pub fn register_table(&mut self, table: impl Into<String>) {
         self.tables.push(table.into());
     }
 
-    /// Drain another registry's entries into this one. Used by the parallel
-    /// driver to fold per-stage registries back into the parent for teardown.
     pub fn merge_from(&mut self, mut other: CleanupRegistry) {
         self.service_ids.append(&mut other.service_ids);
         self.postgres_ids.append(&mut other.postgres_ids);
@@ -721,14 +665,6 @@ impl CleanupRegistry {
         });
     }
 
-    /// Register a scaling schedule pre-state for restore during cleanup.
-    ///
-    /// Cleanup runs the restore via `scaling_schedule_upsert` before
-    /// service deletion so the POST has a valid target. If the service
-    /// was already deleted in-test, the restore tolerates a 404; on the
-    /// happy path the caller should call
-    /// [`unregister_scaling_schedule_restore`] before deleting the
-    /// service to keep the registry tidy.
     pub fn register_scaling_schedule_restore(
         &mut self,
         service_id: impl Into<String>,
@@ -745,13 +681,6 @@ impl CleanupRegistry {
             .retain(|registered| registered.service_id != service_id);
     }
 
-    /// Register an upgrade window pre-state for restore during cleanup.
-    ///
-    /// Cleanup runs the restore via `upgrade_window_update` before service
-    /// deletion. If the service was already deleted in-test, the restore
-    /// tolerates a 404; on the happy path the caller should call
-    /// [`unregister_upgrade_window_restore`] before deleting the service to
-    /// keep the registry tidy.
     pub fn register_upgrade_window_restore(
         &mut self,
         service_id: impl Into<String>,
@@ -768,10 +697,6 @@ impl CleanupRegistry {
             .retain(|registered| registered.service_id != service_id);
     }
 
-    /// Record the original assigned role ids of an org member so teardown
-    /// can restore them even if the test body panics. Call this immediately
-    /// after capturing the current assignments, before issuing any
-    /// mutating `member_update`.
     pub fn register_member_role_restore(
         &mut self,
         user_id: impl Into<String>,
@@ -796,11 +721,7 @@ impl CleanupRegistry {
     ) -> Result<(), String> {
         let mut failures = Vec::new();
 
-        // Restore mutated member roles first. The org suite captures the
-        // pre-test role here before flipping it; if we leave a member with
-        // the wrong role, every subsequent run starts with bad state. A
-        // 404 means the user is no longer in the org and we have nothing
-        // to do.
+        // Restore mutated member roles first; 404 means the user left the org.
         while let Some((user_id, original_assigned_role_ids)) = self.member_role_restores.pop() {
             let body = MemberPatchRequest {
                 assigned_role_ids: Some(original_assigned_role_ids.clone()),
@@ -816,11 +737,10 @@ impl CleanupRegistry {
             }
         }
 
-        // Restore any ClickHouse settings before deleting the service that owns
-        // them. If the service is already gone (e.g. test deleted it as part of
-        // its body) the restore call will 404 and is skipped.
+        // Restore service settings, schedules, and upgrade windows before deleting the service (404 tolerated).
         while let Some(restore) = self.clickhouse_setting_restores.pop() {
             let body = ServiceClickhouseSettingsPatchRequest {
+                reset_settings: None,
                 settings: Some(std::collections::BTreeMap::from([(
                     restore.setting_name.clone(),
                     serde_json::json!(restore.original_value),
@@ -839,9 +759,6 @@ impl CleanupRegistry {
             }
         }
 
-        // Restore scaling schedules before service deletion so the
-        // restore POST can still find the service. If the service is
-        // already gone (in-test delete succeeded), 404 is tolerated.
         while let Some(restore) = self.scaling_schedule_restores.pop() {
             if let Err(error) = restore_scaling_schedule(client, org_id, &restore).await {
                 failures.push(format!(
@@ -851,9 +768,6 @@ impl CleanupRegistry {
             }
         }
 
-        // Restore upgrade windows before service deletion so the restore
-        // PUT can still find the service. If the service is already gone
-        // (in-test delete succeeded), 404 is tolerated.
         while let Some(restore) = self.upgrade_window_restores.pop() {
             if let Err(error) = restore_upgrade_window(client, org_id, &restore).await {
                 failures.push(format!(
@@ -863,8 +777,6 @@ impl CleanupRegistry {
             }
         }
 
-        // JWT providers belong to the service; delete only names this test
-        // created and registered, before the service itself.
         while let Some((service_id, provider_name)) = self.jwt_providers.pop() {
             match client
                 .jwt_provider_delete(org_id, &service_id, &provider_name)
@@ -878,8 +790,6 @@ impl CleanupRegistry {
             }
         }
 
-        // Saved queries belong to the service; delete only IDs this test
-        // created and registered, before the service itself.
         while let Some((service_id, query_id)) = self.saved_queries.pop() {
             match client
                 .saved_query_delete(org_id, &service_id, &query_id)
@@ -891,8 +801,7 @@ impl CleanupRegistry {
             }
         }
 
-        // Saved endpoints also reference API keys and services. Delete only
-        // endpoint IDs created and registered by this test, before either parent.
+        // Delete saved endpoints and instance bindings before their referenced API keys/services.
         while let Some((service_id, endpoint_id)) = self.query_api_endpoints.pop() {
             match client
                 .query_api_endpoint_delete(org_id, &service_id, &endpoint_id)
@@ -906,9 +815,6 @@ impl CleanupRegistry {
             }
         }
 
-        // Query endpoint bindings reference an API key, so drop them first.
-        // The service itself may still be around; that's fine — we're just
-        // removing the binding so the API key can be deleted cleanly next.
         while let Some(service_id) = self.query_endpoint_service_ids.pop() {
             match client
                 .instance_query_endpoint_delete(org_id, &service_id)
@@ -920,8 +826,6 @@ impl CleanupRegistry {
             }
         }
 
-        // Invitations and roles are org-scoped and cheap to delete; clear
-        // them before API keys so a botched service teardown doesn't leak them.
         while let Some(invitation_id) = self.invitation_ids.pop() {
             match client.invitation_delete(org_id, &invitation_id).await {
                 Ok(_) => {}
@@ -938,8 +842,7 @@ impl CleanupRegistry {
             }
         }
 
-        // API keys are cleaned up next; they belong to the org, not a
-        // specific service, so they outlive service deletion if leaked.
+        // Org-scoped API keys outlive service deletion if leaked.
         while let Some(key_id) = self.api_key_ids.pop() {
             match client.openapi_key_delete(org_id, &key_id).await {
                 Ok(_) => {}
@@ -964,10 +867,7 @@ impl CleanupRegistry {
             }
         }
 
-        // Drop registered destination tables BEFORE deleting the service —
-        // once the service is gone we can't query. If the service is also
-        // being deleted, drops are redundant but harmless; if we're attached
-        // to a shared service, drops are essential to avoid re-run collision.
+        // Drop destination tables before deleting the service (essential in attach mode).
         if let Some(query) = ch_query {
             while let Some(table) = self.tables.pop() {
                 eprintln!("  cleanup: drop table default.{table}");
@@ -979,8 +879,6 @@ impl CleanupRegistry {
                 }
             }
         } else {
-            // No query helper passed — clear the queue (service deletion will
-            // take the tables with it).
             self.tables.clear();
         }
 
@@ -993,9 +891,7 @@ impl CleanupRegistry {
             }
         }
 
-        // Replicas MUST be deleted before primaries. The live API will
-        // refuse a primary delete that still has replicas attached, which
-        // would then leak the primary too.
+        // Delete Postgres read replicas before primaries; the API rejects deleting a primary with replicas.
         while let Some(replica_id) = self.postgres_replica_ids.pop() {
             if let Err(error) =
                 ensure_postgres_gone(client, org_id, &replica_id, delete_timeout, poll_interval)
@@ -1043,7 +939,6 @@ async fn restore_scaling_schedule(
         .await
     {
         Ok(_) => Ok(()),
-        // Service deleted before cleanup ran — nothing to restore against.
         Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => Ok(()),
         Err(e) => Err(e.into()),
     }
@@ -1061,28 +956,20 @@ async fn restore_upgrade_window(
         .await
     {
         Ok(_) => Ok(()),
-        // Service deleted before cleanup ran — nothing to restore against.
         Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => Ok(()),
         Err(e) => Err(e.into()),
     }
 }
 
-/// Requires a response field a test cannot proceed without.
-///
-/// Every response model field is `Option<T>`, so a test that needs a value says
-/// so here instead of unwrapping and panicking on a field the API dropped.
+/// Unwrap a response `Option<T>` as a `TestResult` instead of panicking.
 pub fn require_field<T>(value: Option<T>, field: &str) -> TestResult<T> {
     value.ok_or_else(|| format!("the API response is missing required field '{field}'").into())
 }
 
-/// A response field rendered as a string, or an empty string when the API
-/// omitted it (which matches no real value).
 pub fn field_string<T: fmt::Display>(value: Option<T>) -> String {
     value.map(|value| value.to_string()).unwrap_or_default()
 }
 
-/// A service's state as a string, or an empty string when the API omitted it
-/// (which matches no known state).
 pub fn service_state(service: &Service) -> String {
     service
         .state
@@ -1091,7 +978,6 @@ pub fn service_state(service: &Service) -> String {
         .unwrap_or_default()
 }
 
-/// The service's HTTPS endpoint, which every query helper needs.
 pub fn https_endpoint(service: &Service) -> TestResult<ServiceEndpoint> {
     service
         .endpoints
@@ -1114,12 +1000,10 @@ async fn ensure_service_gone(
 ) -> TestResult<()> {
     eprintln!("  cleanup: ensuring service is gone");
 
-    // Try to stop the service first if it's running
     match client.instance_get(org_id, service_id).await {
         Ok(resp) => {
             if let Some(svc) = resp.result {
-                // A protected service answers delete with 409, so a test that
-                // left protection on must not leak the service.
+                // A protected service rejects DELETE with 409; disable protection first.
                 if svc.deletion_protection == Some(true) {
                     eprintln!("  cleanup: disabling deletion protection");
                     let _ = client
@@ -1145,7 +1029,6 @@ async fn ensure_service_gone(
                             },
                         )
                         .await;
-                    // Wait for stop
                     let _ = poll_until(
                         "service stop for cleanup",
                         delete_timeout,
@@ -1177,14 +1060,12 @@ async fn ensure_service_gone(
         Err(_) => {}
     }
 
-    // Delete
     match client.instance_delete(org_id, service_id).await {
         Ok(_) => {}
         Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => return Ok(()),
         Err(e) => return Err(e.into()),
     }
 
-    // Wait for deletion
     poll_until("service deletion", delete_timeout, poll_interval, || {
         let client = client.clone();
         let org_id = org_id.to_string();
@@ -1296,8 +1177,6 @@ async fn ensure_postgres_gone(
     Ok(())
 }
 
-// ── Polling ──────────────────────────────────────────────────────────
-
 pub async fn poll_until<F, Fut, T>(
     description: &str,
     timeout: Duration,
@@ -1337,23 +1216,9 @@ where
     }
 }
 
-// ── Retry ────────────────────────────────────────────────────────────
-
-/// Retry an API call whose error matches `retryable`.
-///
-/// Unlike [`poll_until`], which polls a *status* and returns once a condition
-/// is met, this retries an *operation* that may itself fail with a transient
-/// error. The closure is re-invoked on each attempt; errors for which
-/// `retryable` returns `true` are logged and retried after `interval`, up to
-/// `timeout`. Non-retryable errors are returned immediately. On timeout the
-/// last retryable error (if any) is returned, otherwise a generic timeout
-/// error.
-///
-/// Used to smooth over races where the API rejects an otherwise-valid request
-/// because a prerequisite resource hasn't settled yet (e.g. creating a
-/// Postgres read replica against a primary that hasn't taken its first
-/// backup). The test infra is ClickHouse-Cloud-specific, so this is typed to
-/// [`clickhouse_cloud_api::Error`] directly — no downcasting needed.
+/// Retry an API call while `retryable` returns `true`, up to `timeout`.
+/// Non-retryable errors return immediately. Used for eventual-consistency races
+/// (e.g. creating a Postgres read replica before the primary's first backup lands).
 pub async fn retry_api_call<F, Fut, T>(
     description: &str,
     timeout: Duration,
@@ -1404,8 +1269,6 @@ where
     }
 }
 
-// ── Logging ──────────────────────────────────────────────────────────
-
 pub fn log_run_header(test_name: &str, ctx: &TestContext) {
     eprintln!("== {} ==", test_name);
     eprintln!("run_id: {}", ctx.run_id);
@@ -1448,8 +1311,6 @@ fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
 }
 
-// ── Env helpers ──────────────────────────────────────────────────────
-
 fn duration_from_env(name: &str, default_secs: u64) -> TestResult<Duration> {
     match env::var(name) {
         Ok(value) => Ok(Duration::from_secs(value.parse()?)),
@@ -1479,27 +1340,16 @@ pub fn required_env(name: &str) -> TestResult<String> {
     Ok(value)
 }
 
-// ── ClickHouse Service Provisioning ──────────────────────────────────
-//
-// Reusable across E2E stages — a single provisioned service can host
-// multiple per-source stages back-to-back, amortising the ~1 min
-// provisioning + ~3 min teardown over N source tests.
-
 pub struct ProvisionedClickHouse {
     pub service_id: String,
     pub password: String,
-    /// The CHC service's ClickPipes IAM principal — put this in the trust
-    /// policy of any IAM role that ClickPipes will assume for this service.
+    /// ClickPipes IAM principal to trust in roles assumed for this service.
     pub iam_role: String,
     pub https_endpoint: ServiceEndpoint,
     pub username: String,
     pub query: ClickHouseQuery,
 }
 
-/// Create a ClickHouse Cloud service, wait for steady state, and bundle the
-/// metadata that source stages need to operate against it. Registers the
-/// service with `cleanup` so teardown is automatic regardless of which step
-/// later fails.
 pub async fn provision_clickhouse(
     client: &Client,
     ctx: &TestContext,
@@ -1607,10 +1457,8 @@ pub async fn provision_clickhouse(
     })
 }
 
-/// Attach to an externally-provisioned CHC service rather than creating one.
-/// Used by the harness when `CLICKHOUSE_CLOUD_TEST_SERVICE_ID` is set so
-/// multiple per-source test runs can share a single long-lived service.
-/// Does NOT register the service with cleanup — caller manages teardown.
+/// Attach to an externally-provisioned ClickHouse Cloud service without
+/// registering it for cleanup.
 pub async fn attach_clickhouse(
     client: &Client,
     org_id: &str,
@@ -1620,12 +1468,8 @@ pub async fn attach_clickhouse(
     let resp = client.instance_get(org_id, service_id).await?;
     let mut svc = resp.result.ok_or("service get returned no result")?;
 
-    // ClickPipes' pipe-create endpoint rejects idle services even though the
-    // service can serve queries from idle. The PATCH /state `start` command
-    // is a no-op for idle services (it's intended for `stopped` services);
-    // a query is what actually triggers the wake. Send `SELECT 1` and poll
-    // until the state field flips to `running` so subsequent pipe-creates
-    // succeed.
+    // ClickPipes create rejects idle services, and PATCH /state `start` is a no-op
+    // for idle (only applies to `stopped`). Run a wake query and wait for `running`.
     let state = service_state(&svc);
     if state == "idle" {
         eprintln!("  service is idle — sending wake query");
@@ -1695,12 +1539,6 @@ pub async fn attach_clickhouse(
         query,
     })
 }
-
-// ── ClickHouse HTTP Query Helper ─────────────────────────────────────
-//
-// Thin wrapper around the service's HTTPS endpoint for verifying that
-// rows arrived. The PG CDC test has its own inline copy; we'll leave
-// that alone but new tests should use this shared one.
 
 #[derive(Clone)]
 pub struct ClickHouseQuery {
@@ -1818,8 +1656,7 @@ mod name_tests {
                 assert!(name.chars().count() <= 50, "{name}");
             }
             assert!(ctx.updated_service_name().ends_with("-updated"));
-            // Each Cloud resource keeps its distinct purpose, even when the
-            // run ID consumes the entire available label budget.
+            // Each Cloud resource keeps a distinct prefix even when truncated to 50 chars.
             assert_eq!(names(&ctx)[..7].iter().collect::<HashSet<_>>().len(), 7);
             assert_eq!(names(&ctx), names(&ctx));
         }

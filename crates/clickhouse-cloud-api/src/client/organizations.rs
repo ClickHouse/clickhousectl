@@ -12,17 +12,7 @@ impl Client {
         let req = self.request(&operations::CREDIT_BALANCES_GET, &[organization_id])?;
 
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -41,17 +31,7 @@ impl Client {
             req = req.query(&[("offset", v)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -72,17 +52,7 @@ impl Client {
             req = req.query(&[("cursor", cursor)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
     /// Get organization details
@@ -92,17 +62,7 @@ impl Client {
     ) -> Result<ApiResponse<Organization>, Error> {
         let req = self.request(&operations::ORGANIZATION_GET, &[organization_id])?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -116,17 +76,7 @@ impl Client {
             &[organization_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -141,17 +91,7 @@ impl Client {
             &[organization_id, quota_code],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -164,17 +104,7 @@ impl Client {
         let mut req = self.request(&operations::ORGANIZATION_UPDATE, &[organization_id])?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -222,17 +152,7 @@ impl Client {
             req = req.query(&[("to_date", value)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -246,17 +166,7 @@ impl Client {
     ) -> Result<ApiResponse<Vec<NotificationType>>, Error> {
         let req = self.request(&operations::NOTIFICATION_TYPES_GET_LIST, &[organization_id])?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -276,17 +186,7 @@ impl Client {
         req = req.query(&[("cloud_provider", cloud_provider)]);
         req = req.query(&[("region_id", region_id)]);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -301,18 +201,7 @@ impl Client {
             req = req.query(&[("filtered_metrics", v)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            let body_text = resp.text().await?;
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text),
-            });
-        }
-        Ok(resp.text().await?)
+        super::success_body(resp).await
     }
 
     /// Discover Prometheus scrape targets for an organization
@@ -329,17 +218,7 @@ impl Client {
             req = req.query(&[("filtered_metrics", v)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -358,17 +237,7 @@ impl Client {
             req = req.query(&[("filter", f)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -386,17 +255,28 @@ impl Client {
         req = req.query(&[("from_date", from_date)]);
         req = req.query(&[("to_date", to_date)]);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Get organization observability (ClickStack) usage costs (Beta)
+    ///
+    /// Returns a grand total and one record per UTC day and ClickStack service
+    /// for `from_date` to `to_date` inclusive (`YYYY-MM-DD`, at most 31 days).
+    pub async fn observability_usage_cost_get(
+        &self,
+        organization_id: &str,
+        from_date: &str,
+        to_date: &str,
+    ) -> Result<ApiResponse<ObservabilityUsageCost>, Error> {
+        let mut req = self.request(
+            &operations::OBSERVABILITY_USAGE_COST_GET,
+            &[organization_id],
+        )?;
+        req = req.query(&[("from_date", from_date)]);
+        req = req.query(&[("to_date", to_date)]);
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -410,17 +290,7 @@ impl Client {
             &[organization_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
@@ -440,17 +310,7 @@ impl Client {
         )?;
         req = req.json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 }

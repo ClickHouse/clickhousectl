@@ -7,14 +7,113 @@ must change to upgrade.
 
 `clickhouse-cloud-api` is released in lockstep with `clickhousectl`: every release
 publishes both crates at the same version, even when this crate has not changed.
-Before 1.0, a minor release (0.x to 0.x+1) may contain breaking changes. The crate
-follows the ClickHouse Cloud OpenAPI spec, and many spec changes break Rust callers:
-a field that becomes required, a new method parameter, a renamed or added enum
-variant. Patch releases (0.x.y) do not contain breaking changes. Each entry says what
-changed and how to migrate. A Cargo requirement such as `0.6` already stays within one
-minor version; read the entries before raising it.
+Starting with 1.0, breaking changes bump the major version (`1.x` to `2.0`), while
+minor (`1.x` to `1.x+1`) and patch (`1.x.y`) releases are backwards-compatible. The
+crate follows the ClickHouse Cloud OpenAPI spec, and many spec changes break Rust
+callers: a field that becomes required, a new method parameter, a renamed or added
+enum variant. Before 1.0, minor releases (`0.x` to `0.x+1`) could contain breaking
+changes. Each entry says what changed and how to migrate. A Cargo requirement such
+as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
+
+**Breaking:** an HTTP 429 response is now `Error::RateLimited { message,
+retry_after }` instead of `Error::Api { status: 429, message }`, on every
+management API method and on the Query API methods (`run_query`,
+`run_query_bearer`, `run_postgres_query_bearer`). `retry_after:
+Option<std::time::Duration>` is the delay the response's `Retry-After` header
+asked for, read as delay-seconds or as an HTTP-date (measured from when the
+response arrived, and zero once the date has passed); it is `None` when the
+header is absent or unreadable. `Display` is unchanged (`API error (status 429):
+{message}`), and on the Query API a body that is a SQL error report is still
+`Error::Sql`. Callers that match `Error::Api { status: 429, .. }` must match
+`Error::RateLimited { .. }` instead; one that matches every `Error::Api` to read
+a status now needs a `RateLimited` arm (status 429) for rate limits. Every other
+status is still `Error::Api`.
+
+## 1.0.0
+
+The vendored OpenAPI snapshot is refreshed from the live spec.
+
+Six beta ClickStack app methods are added to `Client`: `click_stack_list_apps`,
+`click_stack_create_app`, `click_stack_validate_app`, `click_stack_get_app`,
+`click_stack_update_app`, and `click_stack_delete_app` (requiring
+`control-plane:service:manage-clickstack-api`), together with `ClickStackApp`,
+`ClickStackAppListItem`, `ClickStackAppManifest`, `ClickStackAppManifestQuery`,
+`ClickStackAppInput` / `ClickStackAppInputResponse` (with `TryFrom` write-back),
+`ClickStackAppUpdateInput`, `ClickStackAppValidateResponse`, and
+`ClickStackAppValidateResponseErrorsItem`.
+
+ClickPipes source patches gain table/collection resync and Postgres
+authentication updates:
+- `ClickPipePatchPostgresSource` gains `authentication:
+  Option<ClickPipePatchPostgresSourceAuthentication>`, `iam_role:
+  Option<String>` (`iamRole`), and `table_mappings_to_resync:
+  Option<Vec<ClickPipePostgresPipeTableMapping>>` (`tableMappingsToResync`).
+- `ClickPipePatchMySQLSource` gains `table_mappings_to_resync:
+  Option<Vec<ClickPipeMySQLPipeTableMapping>>` (`tableMappingsToResync`).
+- `ClickPipePatchMongoDBSource` gains `table_mappings_to_resync:
+  Option<Vec<ClickPipeMongoDBPipeResyncTableMapping>>`
+  (`tableMappingsToResync`), along with
+  `ClickPipeMongoDBPipeResyncTableMapping`,
+  `ClickPipeMongoDBPipeResyncTableMappingTableengine`, and
+  `ClickPipeMongoDBResyncStructuredIngestion`.
+- `ClickPipeObjectStorageSourceAuthentication`,
+  `ClickPipePatchObjectStorageSourceAuthentication`, and
+  `ClickPipePostObjectStorageSourceAuthentication` gain the `PUBLIC` variant.
+  Struct-literal callers of the patched source structs need the new fields set
+  to `None` or `..Default::default()`, and exhaustive matches on object-storage
+  authentication enums need a `PUBLIC` arm.
+
+The beta `observability_usage_cost_get` method reports an organization's daily,
+per-service observability (ClickStack) usage costs for `from_date` to `to_date`
+inclusive (at most 31 days) as `ApiResponse<ObservabilityUsageCost>`, with
+`ObservabilityUsageCostRecord` and `ObservabilityUsageCostMetric`. It needs
+`control-plane:organization:view-billing`.
+
+`Organization` gains `hipaa_contract_status: Option<String>`
+(`hipaaContractStatus`, read-only) and `is_pci_enabled: Option<bool>`
+(`isPciEnabled`). `OrganizationPatchRequest` gains `is_pci_enabled:
+Option<bool>` (`isPciEnabled`); struct-literal callers need `is_pci_enabled:
+None` or `..Default::default()`.
+
+`ByocReportedRestrictedFacts` replaces `ByocRestrictedFactsResponse` as the
+struct on `ByocInfrastructureDetails.restricted_facts` now that the OpenAPI
+spec separates reported restricted facts from the request schema.
+`ByocRestrictedFactsResponse` remains as a type alias to
+`ByocReportedRestrictedFacts`, so existing callers and
+`TryFrom<ByocRestrictedFactsResponse> for ByocRestrictedFacts` continue to
+compile unchanged.
+
+`ServiceClickhouseSettingsPatchRequest` gains `reset_settings: Option<Vec<String>>`
+(`resetSettings`) to reset named ClickHouse settings back to their platform
+default in the same PATCH request. Struct-literal callers need
+`reset_settings: None` or `..Default::default()`.
+
+`replica_aware_routing_get` and `replica_aware_routing_update` graduate out of
+`meta::BETA_OPERATIONS`. `meta::operations` and `meta::BETA_OPERATIONS` are
+regenerated for the new beta ClickStack app and observability usage cost
+operations.
+
+`organization_assignable_roles_get_list(organization_id)` uses a CLI user Bearer
+token to read the complete, unpaginated `ApiResponse<Vec<AssignableRole>>` array
+from `/v1/organizations/{organizationId}/roles`. Basic clients fail locally with
+`Error::AuthMismatch`; the server verifies the actual CLI user and organization
+authority. `organization_roles_get_list` retains its administrative catalog API.
+There is no catalog fallback or heuristic choice between the auth-dependent DTOs.
+The analyzer allowlists the distinct typed helper for this existing route.
+
+Assignable roles retain identity strings (including non-v4 system UUIDs), role
+type, all ALLOW/DENY policies, permission/resource strings and optional tags.
+`grants` strings, including REVOKE statements, are opaque; no SQL parsing or
+filtering occurs. This menu describes read-time authority, not an approval promise.
+
+Transport DTOs follow the library's all-`Option` compatibility policy: missing or
+null required fields remain `None`, distinct from explicit empty arrays. Consumers
+**must validate** result, role id/name/type/policies, and each policy's
+allowDeny/permissions/resources before human **or JSON** success output. Never
+convert absent fields into an empty/safe permission claim. Optional tags and their
+fields retain absence; unknown enum strings round-trip losslessly.
 
 ## 0.6.1
 
@@ -189,26 +288,6 @@ seconds. A caller that must keep `chrono` can convert with
 On the wire, timestamps are still RFC 3339 in UTC with a `Z` suffix. One
 difference: a fractional second is written with the fewest digits that
 represent it (`.5Z`), where `chrono` padded to 3, 6 or 9 (`.500Z`).
-
-`organization_assignable_roles_get_list(organization_id)` uses a CLI user Bearer
-token to read the complete, unpaginated `ApiResponse<Vec<AssignableRole>>` array
-from `/v1/organizations/{organizationId}/roles`. Basic clients fail locally with
-`Error::AuthMismatch`; the server verifies the actual CLI user and organization
-authority. `organization_roles_get_list` retains its administrative catalog API.
-There is no catalog fallback or heuristic choice between the auth-dependent DTOs.
-The analyzer allowlists the distinct typed helper for this existing route.
-
-Assignable roles retain identity strings (including non-v4 system UUIDs), role
-type, all ALLOW/DENY policies, permission/resource strings and optional tags.
-`grants` strings, including REVOKE statements, are opaque; no SQL parsing or
-filtering occurs. This menu describes read-time authority, not an approval promise.
-
-Transport DTOs follow the library's all-`Option` compatibility policy: missing or
-null required fields remain `None`, distinct from explicit empty arrays. Consumers
-**must validate** result, role id/name/type/policies, and each policy's
-allowDeny/permissions/resources before human **or JSON** success output. Never
-convert absent fields into an empty/safe permission claim. Optional tags and their
-fields retain absence; unknown enum strings round-trip losslessly.
 
 Structs with a required field no longer implement `Default`: request bodies
 such as `ServicePostRequest`, `ClickPipePostRequest` and

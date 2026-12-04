@@ -8,10 +8,6 @@ use crate::cloud::output::or_absent;
 use crate::cloud::shared::resolve_org_id;
 use tabled::{Table, Tabled, settings::Style};
 
-/// Discover the inferred schema for a Kafka, Kinesis, object-storage or
-/// Pub/Sub source without creating a ClickPipe (Beta). Side-effect-free, but
-/// the API gateway rejects OAuth/Bearer on this POST endpoint, so it is
-/// classified as a write command and requires API key auth.
 pub(super) async fn clickpipe_schema_discover(
     client: &CloudClient,
     command: &ClickPipeSchemaDiscoverCommands,
@@ -21,9 +17,9 @@ pub(super) async fn clickpipe_schema_discover(
         ClickPipeSchemaDiscoveryRequest, ClickPipeSchemaDiscoverySource,
     };
 
-    let (service_id, request) = match command {
+    let (service, request) = match command {
         ClickPipeSchemaDiscoverCommands::Kafka(args) => (
-            &args.service_id,
+            &args.service,
             ClickPipeSchemaDiscoveryRequest {
                 source: ClickPipeSchemaDiscoverySource {
                     kafka: Some(build_kafka_source(&args.source)?),
@@ -34,7 +30,7 @@ pub(super) async fn clickpipe_schema_discover(
             },
         ),
         ClickPipeSchemaDiscoverCommands::Kinesis(args) => (
-            &args.service_id,
+            &args.service,
             ClickPipeSchemaDiscoveryRequest {
                 source: ClickPipeSchemaDiscoverySource {
                     kafka: None,
@@ -45,17 +41,18 @@ pub(super) async fn clickpipe_schema_discover(
             },
         ),
         ClickPipeSchemaDiscoverCommands::ObjectStorage(args) => (
-            &args.service_id,
+            &args.service,
             build_object_storage_schema_discovery_request(&args.source)?,
         ),
         ClickPipeSchemaDiscoverCommands::PubSub(args) => (
-            &args.service_id,
+            &args.service,
             build_pubsub_schema_discovery_request(&args.source)?,
         ),
     };
+    let service_id = service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
     let response = client
-        .click_pipe_schema_discovery(&org_id, service_id, &request)
+        .click_pipe_schema_discovery(&org_id, &service_id, &request)
         .await?;
 
     if json {
@@ -85,7 +82,6 @@ struct SchemaDiscoveryRow {
     is_virtual_disabled_default: String,
 }
 
-/// One table row per discovered field; an absent flag renders as an empty cell.
 fn schema_discovery_rows(
     fields: Vec<clickhouse_cloud_api::models::ClickPipeSchemaDiscoveryField>,
 ) -> Vec<SchemaDiscoveryRow> {

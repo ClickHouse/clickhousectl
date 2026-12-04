@@ -146,6 +146,7 @@ fn validate_clickpipe_patch_source(
     config_source: &str,
 ) -> CloudResult<()> {
     use clickhouse_cloud_api::models::{
+        ClickPipeMongoDBPipeResyncTableMappingTableengine as MongoResyncEngine,
         ClickPipeMongoDBPipeTableMappingTableengine as MongoAddEngine,
         ClickPipeMySQLPipeTableMappingTableengine as MySqlAddEngine,
         ClickPipePatchKafkaSourceAuthentication as KafkaAuth,
@@ -156,6 +157,7 @@ fn validate_clickpipe_patch_source(
         ClickPipePatchMySQLSourceAuthentication as MySqlAuth,
         ClickPipePatchObjectStorageSourceAuthentication as ObjectStorageAuth,
         ClickPipePatchPostgresPipeRemoveTableMappingTableengine as PostgresRemoveEngine,
+        ClickPipePatchPostgresSourceAuthentication as PostgresAuth,
         ClickPipePatchPubSubSourceAuthentication as PubSubAuth,
         ClickPipePostgresPipeTableMappingTableengine as PostgresAddEngine,
     };
@@ -281,6 +283,54 @@ fn validate_clickpipe_patch_source(
 
     if let Some(source) = &patch.postgres {
         validate_clickpipe_patch_port(source.port, "source.postgres.port", config_source)?;
+        match source.authentication.as_ref() {
+            None => {}
+            Some(PostgresAuth::Basic) => {
+                if source.iam_role.is_some() {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: `source.postgres.authentication` value `basic` cannot be combined with `source.postgres.iamRole`"
+                    )));
+                }
+                if source
+                    .credentials
+                    .as_ref()
+                    .is_none_or(|credentials| credentials.password.is_empty())
+                {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: `source.postgres.authentication` value `basic` requires `source.postgres.credentials` with a non-empty `password`"
+                    )));
+                }
+            }
+            Some(PostgresAuth::IAM_ROLE) => {
+                if source
+                    .iam_role
+                    .as_deref()
+                    .is_none_or(|role| role.trim().is_empty())
+                    || source.credentials.is_some()
+                {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: `source.postgres.authentication` value `IAM_ROLE` requires non-empty `source.postgres.iamRole` and no `source.postgres.credentials`"
+                    )));
+                }
+            }
+            Some(PostgresAuth::ServiceAccountWorkloadIdentity) => {
+                if source.iam_role.is_some()
+                    || source
+                        .credentials
+                        .as_ref()
+                        .is_some_and(|credentials| !credentials.password.is_empty())
+                {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: `source.postgres.authentication` value `SERVICE_ACCOUNT_WORKLOAD_IDENTITY` cannot be combined with `source.postgres.iamRole` or a `source.postgres.credentials.password`"
+                    )));
+                }
+            }
+            Some(PostgresAuth::Unknown(value)) => {
+                return Err(CloudError::usage(format!(
+                    "invalid request body in config {config_source}: unknown `source.postgres.authentication` value `{value}`"
+                )));
+            }
+        }
         if let Some(mappings) = &source.table_mappings_to_add {
             for mapping in mappings {
                 if let PostgresAddEngine::Unknown(value) = &mapping.table_engine {
@@ -295,6 +345,15 @@ fn validate_clickpipe_patch_source(
                 if let Some(PostgresRemoveEngine::Unknown(value)) = &mapping.table_engine {
                     return Err(CloudError::usage(format!(
                         "invalid request body in config {config_source}: unknown `source.postgres.tableMappingsToRemove[].tableEngine` value `{value}`"
+                    )));
+                }
+            }
+        }
+        if let Some(mappings) = &source.table_mappings_to_resync {
+            for mapping in mappings {
+                if let PostgresAddEngine::Unknown(value) = &mapping.table_engine {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: unknown `source.postgres.tableMappingsToResync[].tableEngine` value `{value}`"
                     )));
                 }
             }
@@ -326,6 +385,15 @@ fn validate_clickpipe_patch_source(
                 }
             }
         }
+        if let Some(mappings) = &source.table_mappings_to_resync {
+            for mapping in mappings {
+                if let Some(MySqlAddEngine::Unknown(value)) = &mapping.table_engine {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: unknown `source.mysql.tableMappingsToResync[].tableEngine` value `{value}`"
+                    )));
+                }
+            }
+        }
     }
 
     if let Some(source) = &patch.mongodb {
@@ -349,6 +417,30 @@ fn validate_clickpipe_patch_source(
                     return Err(CloudError::usage(format!(
                         "invalid request body in config {config_source}: unknown `source.mongodb.tableMappingsToRemove[].tableEngine` value `{value}`"
                     )));
+                }
+            }
+        }
+        if let Some(mappings) = &source.table_mappings_to_resync {
+            for mapping in mappings {
+                if let Some(MongoResyncEngine::Unknown(value)) = &mapping.table_engine {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: unknown `source.mongodb.tableMappingsToResync[].tableEngine` value `{value}`"
+                    )));
+                }
+                if let Some(structured) = &mapping.structured_ingestion {
+                    if structured.reinfer_columns == Some(true) && structured.columns.is_some() {
+                        return Err(CloudError::usage(format!(
+                            "invalid request body in config {config_source}: `source.mongodb.tableMappingsToResync[].structuredIngestion.reinferColumns` cannot be set together with `columns`"
+                        )));
+                    }
+                    if structured.enabled
+                        && structured.columns.is_none()
+                        && structured.reinfer_columns != Some(true)
+                    {
+                        return Err(CloudError::usage(format!(
+                            "invalid request body in config {config_source}: `source.mongodb.tableMappingsToResync[].structuredIngestion` with `enabled: true` requires `columns` or `reinferColumns: true`"
+                        )));
+                    }
                 }
             }
         }
@@ -381,12 +473,9 @@ fn build_clickpipe_update_request(
         validate_clickpipe_patch_source(source, config_source)?;
     }
 
-    // The service accepts root `settings` on this PATCH but does not apply
-    // them: a settings-only body fails and a mixed body silently drops them
-    // (#824). Refuse them until ClickHouse/control-plane#44988 lands, then
-    // remove this check and restore `settings` to the no-op check below.
-    // Source-level `settings` (Postgres, MySQL, MongoDB) are applied and stay
-    // accepted.
+    // The PATCH endpoint ignores root `settings` (failing on a settings-only body
+    // and silently dropping them on a mixed body), while source-level `settings`
+    // (Postgres, MySQL, MongoDB) are applied.
     if request.settings.is_some() {
         return Err(CloudError::usage(format!(
             "invalid request body in config {config_source}: root `settings` cannot be \
@@ -438,7 +527,15 @@ mod tests {
     #[test]
     fn primary_json_file_argument_contract() {
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "clickpipe", "update", "svc-1", "pipe-1"],
+            &[
+                "cloud",
+                "clickpipe",
+                "update",
+                "--clickhouse",
+                "svc-1",
+                "--clickpipe",
+                "pipe-1",
+            ],
             "config_file",
             &["config-file"],
         );
@@ -448,26 +545,27 @@ mod tests {
     fn clickpipe_update_parses_file_and_stdin_paths() {
         for config_file in ["patch.json", "-"] {
             let ClickPipeCommands::Update {
-                service_id,
-                clickpipe_id,
+                target,
                 config_file: parsed_file,
             } = parse_clickpipe(&[
                 "update",
+                "--clickhouse",
                 "svc-1",
+                "--clickpipe",
                 "pipe-1",
                 "--file",
                 config_file,
-                "--org-id",
+                "--org",
                 "org-1",
             ])
             else {
                 panic!("expected clickpipe update");
             };
-            assert_eq!(service_id, "svc-1");
-            assert_eq!(clickpipe_id.id.as_deref(), Some("pipe-1"));
+            assert_eq!(target.service.clickhouse.as_deref(), Some("svc-1"));
+            assert_eq!(target.clickpipe, "pipe-1");
             assert_eq!(parsed_file, config_file);
         }
-        assert_rejected(&["update", "svc-1", "pipe-1"]);
+        assert_rejected(&["update", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"]);
     }
 
     #[test]
@@ -551,8 +649,6 @@ mod tests {
         }
     }
 
-    /// Each PATCH source arm survives the strict parse and serializes back
-    /// exactly, including explicit zeros, `false` and empty lists.
     #[test]
     fn clickpipe_update_builder_round_trips_every_source_variant() {
         for patch in [
@@ -690,9 +786,8 @@ mod tests {
         .unwrap_err();
         assert_names(&error.message, &["`source.bigquery`"]);
         assert!(!error.message.contains(".?."), "{error}");
-        // The dedicated rejection, not the generic unknown-field one that the
-        // typed body would also produce: the pre-deserialization check refuses
-        // BigQuery while it lets another unknown source key through to serde.
+        // Pre-deserialization specifically rejects `source.bigquery` while
+        // leaving other unknown source keys to serde.
         assert!(
             validate_clickpipe_patch_required_fields(
                 &serde_json::json!({"source": {"bigquery": {}}}),
@@ -708,8 +803,6 @@ mod tests {
             .is_ok()
         );
 
-        // The error names the config source and the full field path, with no
-        // serde path placeholders.
         let unknown = build_clickpipe_update_request(
             serde_json::json!({"source": {"kafka": {"unknownOption": true}}}),
             crate::cloud::config::config_source_label("-"),
@@ -795,14 +888,10 @@ mod tests {
         ] {
             let error = build_clickpipe_update_request(invalid.clone(), "patch.json")
                 .expect_err(&format!("accepted invalid patch: {invalid}"));
-            // Every rejection is attributed to the config source it came from.
             assert!(error.message.contains("patch.json"), "{invalid}: {error}");
         }
     }
 
-    /// Root `settings` are refused (#824) whether alone or mixed with another
-    /// field, and the error points to the command that applies them. Null root
-    /// settings and source-level settings are unaffected.
     #[test]
     fn clickpipe_update_builder_rejects_root_settings() {
         for patch in [
@@ -839,5 +928,313 @@ mod tests {
         }}});
         let request = build_clickpipe_update_request(source_settings.clone(), "test").unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), source_settings);
+    }
+
+    #[test]
+    fn clickpipe_update_validates_public_auth_postgres_auth_and_resync_engines() {
+        let public_patch = build_clickpipe_update_request(
+            serde_json::json!({"source": {"objectStorage": {"authentication": "PUBLIC"}}}),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(
+            public_patch
+                .source
+                .unwrap()
+                .object_storage
+                .unwrap()
+                .authentication,
+            Some(clickhouse_cloud_api::models::ClickPipePatchObjectStorageSourceAuthentication::PUBLIC)
+        );
+
+        let pg_patch = build_clickpipe_update_request(
+            serde_json::json!({
+                "source": {
+                    "postgres": {
+                        "authentication": "IAM_ROLE",
+                        "iamRole": "arn:aws:iam::123456789012:role/pg",
+                        "tableMappingsToResync": [{
+                            "excludedColumns": [],
+                            "partitionByExpr": "",
+                            "partitionKey": "",
+                            "sortingKeys": ["id"],
+                            "sourceSchemaName": "public",
+                            "sourceTable": "orders",
+                            "targetTable": "orders",
+                            "tableEngine": "ReplacingMergeTree",
+                            "useCustomSortingKey": false
+                        }]
+                    }
+                }
+            }),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(
+            pg_patch
+                .source
+                .unwrap()
+                .postgres
+                .unwrap()
+                .table_mappings_to_resync
+                .unwrap()
+                .len(),
+            1
+        );
+
+        for invalid in [
+            serde_json::json!({"source": {"postgres": {"authentication": "BOGUS"}}}),
+            serde_json::json!({
+                "source": {
+                    "mysql": {
+                        "host": "db.example.com",
+                        "port": 3306,
+                        "tableMappingsToResync": [{
+                            "sourceSchemaName": "shop",
+                            "sourceTable": "items",
+                            "targetTable": "items",
+                            "tableEngine": "BogusEngine"
+                        }]
+                    }
+                }
+            }),
+            serde_json::json!({
+                "source": {
+                    "mongodb": {
+                        "uri": "mongodb://db.example.com:27017",
+                        "readPreference": "primary",
+                        "tableMappingsToResync": [{
+                            "sourceDatabaseName": "mydb",
+                            "sourceCollection": "users",
+                            "targetTable": "users",
+                            "tableEngine": "BogusEngine"
+                        }]
+                    }
+                }
+            }),
+        ] {
+            let err = build_clickpipe_update_request(invalid, "test").unwrap_err();
+            assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+        }
+    }
+
+    #[test]
+    fn clickpipe_update_validates_postgres_authentication_cross_fields() {
+        for valid in [
+            // Omitted authentication leaves auth unchanged (e.g. rotating iamRole alone).
+            serde_json::json!({"source": {"postgres": {
+                "iamRole": "arn:aws:iam::123456789012:role/pg-rotated"
+            }}}),
+            serde_json::json!({"source": {"postgres": {
+                "authentication": "basic",
+                "credentials": {"username": "pg_user", "password": "secret"}
+            }}}),
+            serde_json::json!({"source": {"postgres": {
+                "authentication": "IAM_ROLE",
+                "iamRole": "arn:aws:iam::123456789012:role/pg"
+            }}}),
+            serde_json::json!({"source": {"postgres": {
+                "authentication": "SERVICE_ACCOUNT_WORKLOAD_IDENTITY"
+            }}}),
+            serde_json::json!({"source": {"postgres": {
+                "authentication": "SERVICE_ACCOUNT_WORKLOAD_IDENTITY",
+                "credentials": {"username": "cloudsql-iam-user", "password": ""}
+            }}}),
+        ] {
+            let request = build_clickpipe_update_request(valid.clone(), "patch.json")
+                .unwrap_or_else(|err| panic!("rejected valid postgres patch {valid}: {err}"));
+            assert_eq!(serde_json::to_value(request).unwrap(), valid);
+        }
+
+        for (invalid, expected_names) in [
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "basic",
+                    "iamRole": "arn:aws:iam::123456789012:role/pg",
+                    "credentials": {"username": "pg_user", "password": "secret"}
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`basic`",
+                    "`source.postgres.iamRole`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "basic"
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`basic`",
+                    "`source.postgres.credentials`",
+                    "`password`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "basic",
+                    "credentials": {"username": "pg_user", "password": ""}
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`basic`",
+                    "`source.postgres.credentials`",
+                    "`password`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "IAM_ROLE"
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`IAM_ROLE`",
+                    "`source.postgres.iamRole`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "IAM_ROLE",
+                    "iamRole": "   "
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`IAM_ROLE`",
+                    "`source.postgres.iamRole`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "IAM_ROLE",
+                    "iamRole": "arn:aws:iam::123456789012:role/pg",
+                    "credentials": {"username": "pg_user", "password": "secret"}
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`IAM_ROLE`",
+                    "`source.postgres.credentials`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "SERVICE_ACCOUNT_WORKLOAD_IDENTITY",
+                    "iamRole": "arn:aws:iam::123456789012:role/pg"
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`SERVICE_ACCOUNT_WORKLOAD_IDENTITY`",
+                    "`source.postgres.iamRole`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"source": {"postgres": {
+                    "authentication": "SERVICE_ACCOUNT_WORKLOAD_IDENTITY",
+                    "credentials": {"username": "cloudsql-iam-user", "password": "secret"}
+                }}}),
+                &[
+                    "patch.json",
+                    "`source.postgres.authentication`",
+                    "`SERVICE_ACCOUNT_WORKLOAD_IDENTITY`",
+                    "`source.postgres.credentials.password`",
+                ][..],
+            ),
+        ] {
+            let err = build_clickpipe_update_request(invalid.clone(), "patch.json")
+                .expect_err(&format!("accepted invalid postgres auth patch: {invalid}"));
+            assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+            assert_names(&err.message, expected_names);
+        }
+    }
+
+    #[test]
+    fn clickpipe_update_validates_mongodb_resync_structured_ingestion() {
+        let mongo_patch = |structured_ingestion: serde_json::Value| {
+            serde_json::json!({
+                "source": {
+                    "mongodb": {
+                        "uri": "mongodb://db.example.com:27017",
+                        "readPreference": "primary",
+                        "tableMappingsToResync": [{
+                            "sourceDatabaseName": "mydb",
+                            "sourceCollection": "users",
+                            "targetTable": "users",
+                            "structuredIngestion": structured_ingestion
+                        }]
+                    }
+                }
+            })
+        };
+
+        for valid in [
+            serde_json::json!({"enabled": false}),
+            serde_json::json!({"enabled": false, "reinferColumns": false}),
+            serde_json::json!({"enabled": true, "reinferColumns": true}),
+            serde_json::json!({"enabled": true, "columns": [{"name": "amount", "type": "Float64"}]}),
+            serde_json::json!({"enabled": true, "columns": [{"name": "amount", "type": "Float64"}], "reinferColumns": false}),
+            serde_json::json!({"enabled": true, "columns": []}),
+        ] {
+            let patch = mongo_patch(valid);
+            let request = build_clickpipe_update_request(patch.clone(), "patch.json")
+                .unwrap_or_else(|err| panic!("rejected valid mongodb resync patch {patch}: {err}"));
+            assert_eq!(serde_json::to_value(request).unwrap(), patch);
+        }
+
+        for (invalid, expected_names) in [
+            (
+                serde_json::json!({"enabled": true}),
+                &[
+                    "patch.json",
+                    "`source.mongodb.tableMappingsToResync[].structuredIngestion`",
+                    "`columns`",
+                    "`reinferColumns: true`",
+                ][..],
+            ),
+            (
+                serde_json::json!({"enabled": true, "reinferColumns": false}),
+                &[
+                    "patch.json",
+                    "`source.mongodb.tableMappingsToResync[].structuredIngestion`",
+                    "`columns`",
+                    "`reinferColumns: true`",
+                ][..],
+            ),
+            (
+                serde_json::json!({
+                    "enabled": true,
+                    "reinferColumns": true,
+                    "columns": [{"name": "amount", "type": "Float64"}]
+                }),
+                &[
+                    "patch.json",
+                    "`source.mongodb.tableMappingsToResync[].structuredIngestion.reinferColumns`",
+                    "`columns`",
+                ][..],
+            ),
+            (
+                serde_json::json!({
+                    "enabled": false,
+                    "reinferColumns": true,
+                    "columns": []
+                }),
+                &[
+                    "patch.json",
+                    "`source.mongodb.tableMappingsToResync[].structuredIngestion.reinferColumns`",
+                    "`columns`",
+                ][..],
+            ),
+        ] {
+            let patch = mongo_patch(invalid);
+            let err = build_clickpipe_update_request(patch.clone(), "patch.json")
+                .expect_err(&format!("accepted invalid mongodb resync patch: {patch}"));
+            assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
+            assert_names(&err.message, expected_names);
+        }
     }
 }

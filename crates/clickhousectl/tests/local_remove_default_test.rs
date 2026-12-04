@@ -1,10 +1,4 @@
-//! Subprocess coverage for the `local remove` default-version guard (issues #599 and #860).
-//!
-//! Strategy: spawn the binary with `HOME=<tempdir>`, pre-seed three fake installed
-//! versions plus the `~/.clickhouse/default` marker and the global
-//! `~/.local/bin/clickhouse` symlink, then assert that removing the default is
-//! refused (exit 1, nothing deleted) unless `--force` is passed, and that both
-//! human and `--json` output carry the same facts.
+//! Subprocess coverage for the `local remove` default-version guard.
 
 #![cfg(unix)]
 
@@ -27,8 +21,6 @@ struct Home {
 }
 
 impl Home {
-    /// Three installed versions, `DEFAULT_VERSION` marked default and linked from
-    /// `~/.local/bin/clickhouse`.
     fn with_default_version() -> Self {
         let home = tempfile::tempdir().expect("create home");
         let project = tempfile::tempdir().expect("create project");
@@ -73,8 +65,7 @@ impl Home {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(clickhousectl_binary());
         command
-            // `env_clear` keeps coding-agent detection from switching the
-            // subprocess to JSON, so human-output assertions stay meaningful.
+            // Clear env so coding-agent detection does not switch output to JSON.
             .env_clear()
             .env("DO_NOT_TRACK", "1")
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
@@ -96,9 +87,7 @@ impl Home {
             .expect("spawn clickhousectl")
     }
 
-    /// Takes the same `flock` the binary uses to serialize install commits,
-    /// default-marker writes and removals, so a spawned command blocks at that
-    /// point until the returned handle is dropped.
+    /// Acquires the version-manager commit flock to block concurrent commits/removals.
     fn hold_commit_lock(&self) -> std::fs::File {
         let lock = std::fs::OpenOptions::new()
             .read(true)
@@ -115,9 +104,7 @@ impl Home {
         self.home.path().join(".clickhouse/versions")
     }
 
-    /// `local remove` creates its staging directory immediately before it
-    /// blocks on the commit lock, so its appearance proves the pre-lock guard
-    /// has already been passed.
+    /// Waits for `local remove`'s staging dir, which is created right before blocking on the commit lock.
     fn wait_for_staging_dir(&self) {
         let staging = self.versions_dir().join(".staging");
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -342,9 +329,6 @@ fn removing_a_non_default_version_still_needs_no_force_and_keeps_the_default() {
 #[test]
 fn a_stale_default_marker_still_guards_and_is_cleared_by_force() {
     let home = Home::with_default_version();
-    // The marker names a version whose binary is gone: `local which` already
-    // fails here, and removal must still refuse, then clean the marker up under
-    // `--force` rather than leaving it dangling.
     std::fs::remove_file(home.binary(DEFAULT_VERSION)).expect("delete fake binary");
 
     let refused = home.run(&["local", "remove", DEFAULT_VERSION]);
@@ -354,8 +338,6 @@ fn a_stale_default_marker_still_guards_and_is_cleared_by_force() {
         "stderr: {}",
         stderr_of(&refused)
     );
-    // The default guard (not the running-server guard) refused: it names the
-    // default marker and the override.
     assert!(
         stderr_of(&refused).contains("~/.clickhouse/default")
             && stderr_of(&refused).contains("--force"),
@@ -382,10 +364,8 @@ fn a_stale_default_marker_still_guards_and_is_cleared_by_force() {
 #[test]
 fn a_version_made_default_while_remove_waits_for_the_lock_is_still_refused() {
     let home = Home::with_default_version();
-    // The other version is not the default when `remove` takes its pre-lock
-    // snapshot, so the early guard passes. Hold the commit lock so the removal
-    // blocks, then switch the default to it — what a concurrent `local use`
-    // would do — before letting the removal continue.
+    // Switch default to OTHER_VERSION while remove is blocked on the commit lock
+    // (after its pre-lock check passed), simulating a concurrent `local use`.
     let lock = home.hold_commit_lock();
     let child = home.spawn(&["local", "--json", "remove", OTHER_VERSION]);
     home.wait_for_staging_dir();
@@ -424,9 +404,7 @@ fn local_use_writes_the_default_marker_under_the_commit_lock() {
     let lock = home.hold_commit_lock();
     let mut child = home.spawn(&["local", "--json", "use", OTHER_VERSION]);
 
-    // While the lock is held the marker cannot move, and `use` cannot finish.
-    // An unlocked `use` finishes well within this window; a slow machine can
-    // only make the check weaker, never flaky.
+    // Verify `local use` stays blocked and leaves the marker unchanged while the lock is held.
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         std::fs::read_to_string(home.default_marker()).expect("default marker"),

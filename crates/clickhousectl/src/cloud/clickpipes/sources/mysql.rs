@@ -11,8 +11,9 @@ use crate::cloud::clickpipes::table_mapping::{
     parse_postgres_table_mapping_parts,
 };
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{parse_serde_enum, resolve_org_id};
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args};
 use clickhouse_cloud_api::models::{
     ClickPipeMutateMySQLSourceType, ClickPipeMySQLPipeSettingsReplicationmechanism,
@@ -27,9 +28,8 @@ use clickhouse_cloud_api::models::{
         .args(["table_mappings", "table_mappings_json"])
 ))]
 pub struct MySqlCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -186,8 +186,6 @@ pub struct MySqlCreateArgs {
     pub destination_roles: DestinationRoleArgs,
 }
 
-/// Check the `clickpipe create mysql` flag relationships clap cannot express,
-/// because each one depends on the value of `--auth` rather than its presence.
 pub(in crate::cloud::clickpipes) fn validate_mysql_create_args(
     args: &MySqlCreateArgs,
 ) -> CloudResult<()> {
@@ -303,18 +301,13 @@ fn build_mysql_request(
         .map(|path| read_flag_file("--ca-certificate", path))
         .transpose()?;
 
-    // Match the parsed authentication mode, not the raw `--auth` string, so a
-    // new mode added to the library enum is a compile error here rather than a
-    // silent credential-less create.
+    // Match the enum exhaustively so new auth modes require explicit handling.
     let credentials = match &authentication {
         ClickPipeMutateMySQLSourceAuthentication::Basic => {
             basic_auth_credentials(args.username.as_deref(), args.password.as_deref())
         }
-        // The role ARN is the whole credential: the `credentials` object must
-        // stay off the wire entirely.
         ClickPipeMutateMySQLSourceAuthentication::IAM_ROLE => None,
-        // Unreachable for parsed input, since --auth is restricted to
-        // DB_AUTHS; these modes have no credential shape to send.
+        // Not exposed in DB_AUTHS; no credentials object applies.
         ClickPipeMutateMySQLSourceAuthentication::ServiceAccountWorkloadIdentity
         | ClickPipeMutateMySQLSourceAuthentication::Unknown(_) => None,
     };
@@ -385,13 +378,21 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_mysql(
     json: bool,
 ) -> CloudResult<()> {
     let request = build_mysql_request(args)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
 
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.validation.wait,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -411,6 +412,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "mysql",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -461,17 +463,16 @@ mod tests {
             "true",
             "--destination-database",
             "analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected mysql create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.host, "mysql.example");
         assert_eq!(args.port, 3307);
-        // IAM_ROLE authentication takes the role ARN, not a credential pair.
         assert_eq!(args.username, None);
         assert_eq!(args.password, None);
         assert_eq!(args.table_mappings, ["source.one:one", "source.two:two"]);
@@ -502,6 +503,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "mysql",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -549,6 +551,7 @@ mod tests {
             assert_rejected(&[
                 "create",
                 "mysql",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -630,8 +633,6 @@ mod tests {
 
     #[test]
     fn mysql_iam_role_auth_does_not_require_username_or_password() {
-        // IAM_ROLE authentication has no username or password: the role ARN is
-        // the whole credential, so clap must not demand the pair.
         let mut args = mysql_create_cli_args();
         args.extend([
             "--auth",
@@ -654,8 +655,6 @@ mod tests {
         );
         assert_eq!(clickpipe_validation_message(&parse_clickpipe(&args)), None);
 
-        // The pair is rejected rather than silently dropped, the same way
-        // basic auth rejects --iam-role.
         args.extend(["--username", "user", "--password", "password"]);
         let (source, message) = parse_clickpipe(&args)
             .clickpipe_create_validation_error()
@@ -674,9 +673,6 @@ mod tests {
 
     #[test]
     fn mysql_iam_role_only_error_names_the_role_flag_and_not_the_pair() {
-        // `--auth IAM_ROLE` on its own must ask for --iam-role only: asking for
-        // the credential pair would send the user into the "cannot be used with
-        // --auth IAM_ROLE" rejection.
         let mut args = mysql_create_cli_args();
         args.extend(["--auth", "IAM_ROLE"]);
         let error = clickpipe_parse_error(&args);
@@ -692,9 +688,6 @@ mod tests {
 
     #[test]
     fn mysql_basic_auth_without_any_credentials_is_a_validation_error() {
-        // clap only pairs the two flags, so neither being present parses
-        // cleanly and `validate_mysql_create_args` owns the basic-auth rule:
-        // it depends on --auth's value, which clap cannot express.
         let args = mysql_create_cli_args();
         let ClickPipeCommands::Create {
             command: ClickPipeCreateCommands::MySQL(parsed),
@@ -723,8 +716,6 @@ mod tests {
 
     #[test]
     fn mysql_basic_auth_still_requires_username_and_password() {
-        // The two flags are joined with clap `requires`, so half a pair is a
-        // usage error naming the missing half rather than the whole set.
         for omitted in ["--username", "--password"] {
             let mut args = mysql_create_cli_args();
             args.extend(["--username", "user", "--password", "password"]);
@@ -743,8 +734,6 @@ mod tests {
 
     #[test]
     fn mysql_iam_role_with_basic_auth_is_a_validation_error() {
-        // The reverse of the credential rule, and the guard MySQL previously
-        // lacked entirely: basic auth has no use for a role ARN.
         let mut args = mysql_create_cli_args();
         args.extend([
             "--username",
@@ -764,7 +753,9 @@ mod tests {
 
     fn mysql_builder_args() -> MySqlCreateArgs {
         MySqlCreateArgs {
-            service_id: "svc-1".into(),
+            service: crate::cloud::selectors::ClickHouseSelector {
+                clickhouse: Some("svc-1".into()),
+            },
             name: "pipe-1".into(),
             validation: ClickPipeCreateValidationArgs::default(),
             host: "mysql.example".into(),
@@ -858,8 +849,6 @@ mod tests {
         args.name = "maximal-pipe".into();
         args.host = "rds.example".into();
         args.port = 3307;
-        // IAM_ROLE auth has no username or password: the role ARN is the whole
-        // credential, so the `credentials` object is omitted entirely.
         args.username = None;
         args.password = None;
         args.table_mappings = vec!["source.users:users_raw".into()];
@@ -910,7 +899,6 @@ mod tests {
         assert_eq!(source.host, "rds.example");
         assert_eq!(source.port, 3307);
         assert_eq!(source.tls_host.as_deref(), Some("database.internal"));
-        // The file contents are sent, not the path.
         assert_eq!(source.ca_certificate.as_deref(), Some("MYSQL_CA"));
         assert_eq!(source.disable_tls, None);
         assert_eq!(source.skip_cert_verification, Some(true));
@@ -1017,13 +1005,11 @@ mod tests {
             },
         ];
 
-        // Each case breaks one rule; the error names the flags involved.
         for (args, names) in cases {
             let error = build_mysql_request(&args).unwrap_err();
             assert_names(&error.message, names);
         }
 
-        // A minimum names its bound.
         let mut args = mysql_builder_args();
         args.sync_interval_seconds = Some(0);
         let message = build_mysql_request(&args).unwrap_err().message;

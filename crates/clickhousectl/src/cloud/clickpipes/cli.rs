@@ -15,7 +15,8 @@ use super::sources::postgres::{PostgresCreateArgs, validate_postgres_create_args
 use super::sources::pubsub::{
     PubSubCreateArgs, PubSubSchemaDiscoverArgs, validate_pubsub_source_args,
 };
-use crate::cloud::shared::NameSelector;
+use crate::cloud::selectors::ClickHouseSelector;
+use crate::cloud::wait::WaitArgs;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Args, Subcommand};
 
@@ -49,25 +50,34 @@ fn parse_streaming_memory_gb(value: &str) -> Result<f64, String> {
     Ok(value)
 }
 
+/// The ClickPipe a command acts on: `--clickpipe` within the `--clickhouse` service.
+#[derive(Args, Debug)]
+pub struct ClickPipeTarget {
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
+
+    /// ClickPipe ID or exact name (from `cloud clickpipe list`)
+    #[arg(
+        long = "clickpipe",
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    pub clickpipe: String,
+}
+
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub enum ClickPipeCommands {
     /// List ClickPipes
     List {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
 
     /// Get ClickPipe details
     Get {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
     },
 
     /// Update a ClickPipe
@@ -81,13 +91,8 @@ CONTEXT FOR AGENTS:
   GET returns fieldMappings: [] for CDC pipes: remove it before reusing the output.
   Root settings are rejected; change them with `clickpipe settings update`.")]
     Update {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
 
         /// JSON PATCH body path, or `-` for stdin
         #[arg(
@@ -101,13 +106,8 @@ CONTEXT FOR AGENTS:
 
     /// Delete a ClickPipe
     Delete {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
     },
 
     /// Start a ClickPipe
@@ -117,16 +117,16 @@ CONTEXT FOR AGENTS:
   use Paused. Inspect the current state with `get` before requesting start.
   Rejected while Running, Degraded, InternalError or Provisioning. Failed pipes re-run.
   A start answered with Pausing, or with Paused just after a stop, is not applied
-  and exits 1: wait for Paused (`get`), rerun start until it returns Running.
-  A Completed pipe does not re-run: start exits 1 and there is nothing to retry.")]
+  and exits 1, even with --wait: wait for Paused (`get`), rerun start until it returns Running.
+  A Completed pipe does not re-run: start exits 1 and there is nothing to retry.
+  Returns once the start is accepted: pass --wait, or poll `next` until Running, Snapshot or Completed.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running, Snapshot or Completed (progress on stderr)")))]
     Start {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Stop a ClickPipe
@@ -134,30 +134,30 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Streaming and object-storage pipes transition through Stopping to Stopped;
   database CDC pipes transition through Pausing to Paused.
-  Rejected while Stopped, Stopping, Paused, Pausing, Modifying, Resync or Provisioning.")]
+  Rejected while Stopped, Stopping, Paused, Pausing, Modifying, Resync or Provisioning.
+  Returns once the stop is accepted: pass --wait, or poll `next` until Stopped, Paused or Completed.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Stopped, Paused or Completed (progress on stderr)")))]
     Stop {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Resync a ClickPipe (database pipes only)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Re-ingests data, so it is not a safe retry target. Only Postgres, MySQL, MongoDB and
-  BigQuery pipes; rejected for a Postgres CDC-only pipe with a named replication slot.")]
+  BigQuery pipes; rejected for a Postgres CDC-only pipe with a named replication slot.
+  --wait counts Running, Snapshot or Completed only after the pipe has left the state it was accepted in.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the resync is Running, Snapshot or Completed (progress on stderr)")))]
     Resync {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Update ClickPipe scaling
@@ -165,13 +165,8 @@ CONTEXT FOR AGENTS:
         group(ArgGroup::new("scale_target").required(true).multiple(true).args(["replicas", "cpu_millicores", "memory_gb"]))
     )]
     Scale {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
 
         /// Number of replicas (1-40, streaming pipes)
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..=40))]
@@ -190,7 +185,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   The allocation applies to database CDC ClickPipes on the service.
-  Typical flow: `get` -> `update` -> poll `get` until the new values show.")]
+  Typical flow: `get` -> `update --wait` (or poll `get` until the new values show).")]
     CdcScaling {
         #[command(subcommand)]
         command: ClickPipeCdcScalingCommands,
@@ -225,7 +220,7 @@ CONTEXT FOR AGENTS:
   `clickpipe create <source> --columns-from`, which takes the same source flags.
   Virtual fields are metadata ClickPipes adds (e.g. `_topic`, `_path`), not source data.
   GCP workload identity uses the principal from `clickpipe context get`.
-  Typical flow: `schema-discover <source> <service-id>` -> `create <source> <service-id>`.")]
+  Typical flow: `schema-discover <source>` -> `create <source>`, with the same --clickhouse.")]
     SchemaDiscover {
         #[command(subcommand)]
         command: ClickPipeSchemaDiscoverCommands,
@@ -240,7 +235,7 @@ CONTEXT FOR AGENTS:
   stays in PendingAcceptance until accepted in the account that owns the source.
   Kafka: pass the endpoint's id to `clickpipe create kafka --reverse-private-endpoint-id`.
   Postgres and MySQL CDC: pass one of the endpoint's DNS names as --host (see `get`).
-  Typical flow: `create` -> `get` until Ready -> `clickpipe create <source>`."
+  Typical flow: `create --wait` (or `get` until Ready) -> `clickpipe create <source>`."
     )]
     ReversePrivateEndpoint {
         #[command(subcommand)]
@@ -251,13 +246,13 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   For kafka, kinesis, object-storage and pubsub, pass the --json output of
-  `clickpipe schema-discover <source> <service-id>` as --columns-from (or use --column).
+  `clickpipe schema-discover <source>` as --columns-from (or use --column).
   GCP workload identity is private preview for GCS, GCMK, Pub/Sub and BigQuery:
   run `clickpipe context get`, grant its principal access, then pass --auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY.
   The source must be reachable from ClickPipes; allow the static egress IPs:
   https://clickhouse.com/docs/integrations/clickpipes/networking/static-ips
-  Prints the pipe's name, ID and state; it is not ready to query yet.
-  Next: `clickpipe list <service-id>`, `clickpipe get <service-id> <clickpipe-id>`.")]
+  Returns once the pipe is created, before it ingests: pass --wait (not with --start-paused),
+  or poll `next` (`clickpipe get --clickpipe <ID_OR_NAME>`) until Running, Snapshot or Completed.")]
     Create {
         #[command(subcommand)]
         command: ClickPipeCreateCommands,
@@ -276,10 +271,8 @@ impl ClickPipeCommands {
             ClickPipeCommands::Resync { .. } => true,
             ClickPipeCommands::Scale { .. } => true,
             ClickPipeCommands::CdcScaling { command } => command.is_write(),
-            // Side-effect-free, but the API gateway rejects OAuth/JWT on
-            // POST /clickpipes/schemaDiscovery ("This endpoint is not
-            // available for JWT authentication"), so classify it as a
-            // write to fail fast with the API-key guidance.
+            // Read-only, but POST /clickpipes/schemaDiscovery rejects OAuth/JWT,
+            // so classify as a write to fail fast with API-key guidance.
             ClickPipeCommands::SchemaDiscover { .. } => true,
             ClickPipeCommands::Create { .. } => true,
             ClickPipeCommands::Context { .. } => false,
@@ -288,18 +281,14 @@ impl ClickPipeCommands {
         }
     }
 
-    /// The `clickpipe create` validation message for invalid source or request
-    /// flags, paired with the source
-    /// subcommand the usage error belongs to. clap cannot express "forbidden
-    /// for this value of another argument", so these checks run after parsing.
+    /// Post-parse validation for `clickpipe create` rules clap cannot express
+    /// (value-dependent flag constraints), returning `(source_subcommand, message)`.
     pub(crate) fn clickpipe_create_validation_error(&self) -> Option<(&'static str, String)> {
         let ClickPipeCommands::Create { command } = self else {
             return None;
         };
 
-        // Exhaustive so every source runs common request validation before
-        // credentials, file reads, or HTTP. Database-specific validation runs
-        // after the common shape and compatibility checks.
+        // Exhaustive so every source runs no-I/O flag validation before credentials or HTTP.
         let (source, error) = match command {
             ClickPipeCreateCommands::ObjectStorage(args) => (
                 "object-storage",
@@ -370,9 +359,8 @@ impl ClickPipeCommands {
         error.map(|error| (source, error.message))
     }
 
-    /// Read a streaming create's `--columns-from` file before credentials are
-    /// resolved, so a malformed file is a usage error (exit 2) and an
-    /// unreadable one an I/O error (exit 1), whatever the credentials.
+    /// Pre-read `--columns-from` files before credential lookup so malformed
+    /// input exits 2 (usage) and unreadable files exit 1 (I/O) regardless of auth.
     pub(crate) fn prepare_create_before_credentials(&mut self) -> crate::cloud::client::Result<()> {
         let ClickPipeCommands::Create { command } = self else {
             return Ok(());
@@ -396,8 +384,6 @@ impl ClickPipeCommands {
         let Self::SchemaDiscover { command } = self else {
             return None;
         };
-        // Exhaustive so every source runs its no-I/O checks before credentials,
-        // file reads, or HTTP.
         let (source, error) = match command {
             ClickPipeSchemaDiscoverCommands::Kinesis(args) => {
                 ("kinesis", validate_kinesis_source_args(&args.source).err())
@@ -429,9 +415,8 @@ impl ClickPipeCommands {
 pub enum ClickPipeContextCommands {
     /// Get GCP workload identity readiness and principal
     Get {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
 }
 
@@ -439,20 +424,20 @@ pub enum ClickPipeContextCommands {
 pub enum ClickPipeCdcScalingCommands {
     /// Get CDC scaling
     Get {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
 
     /// Update CDC scaling
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Exit 0 means accepted, not completed; the change takes minutes and the output shows the old values.
-  Poll `cdc-scaling get <service-id> --json` until they change; another update meanwhile is rejected.")]
+  Pass --wait, or poll `next` (`cdc-scaling get --json`) until they change; another update meanwhile is rejected.
+  Requesting the current allocation completes --wait at once: nothing changes.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until `cdc-scaling get` shows the requested CPU (progress on stderr)")))]
     Update {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
         /// CPU millicores per replica (1000-32000, in increments of 1000)
         #[arg(long, required = true, value_parser = parse_cdc_cpu_millicores)]
@@ -463,6 +448,9 @@ CONTEXT FOR AGENTS:
         /// Must equal --cpu-millicores / 250, for example 8 with 2000.
         #[arg(long, required = true, value_parser = parse_cdc_memory_gb)]
         memory_gb: f64,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 }
 
@@ -501,13 +489,8 @@ CONTEXT FOR AGENTS:
 pub enum ClickPipeSettingsCommands {
     /// Get ingestion settings (streaming, object-storage pipes)
     Get {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
     },
 
     /// Update ingestion settings (streaming, object-storage pipes)
@@ -536,13 +519,8 @@ CONTEXT FOR AGENTS:
   Omitted object-storage settings keep their current values.
   Kafka read-committed is preserved unless explicitly changed.")]
     Update {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
-
-        /// ClickPipe ID
         #[command(flatten)]
-        clickpipe_id: NameSelector,
+        target: ClickPipeTarget,
 
         #[command(flatten)]
         settings: ClickPipeSettingsValues,
@@ -630,7 +608,7 @@ pub enum ClickPipeCreateCommands {
         name = "object-storage",
         after_help = "\
 CONTEXT FOR AGENTS:
-  First run `clickpipe schema-discover object-storage <service-id>` with the same
+  First run `clickpipe schema-discover object-storage` with the same --clickhouse and
   source flags and --json, then pass its output as --columns-from (or --column).
   Auth is inferred from the credential flags, in order: --iam-role,
   --access-key-id/--secret-key, --connection-string, --service-account-file.
@@ -665,7 +643,7 @@ CONTEXT FOR AGENTS:
   mapped table, and REPLICATION on the source user:
   https://clickhouse.com/docs/integrations/clickpipes/postgres
   TLS verifies certificates by default; use --ca-certificate for a private CA instead of disabling verification.
-  Managed Postgres CA: `cloud postgres certs get <pg-id> --output ca.pem`.
+  Managed Postgres CA: `cloud postgres certs get --postgres <ID_OR_NAME> --output ca.pem`.
   Only --sync-interval-seconds and --pull-batch-size can change after creation.
   Current-state queries: SELECT ... FROM target FINAL WHERE _peerdb_is_deleted = 0.")]
     Postgres(PostgresCreateArgs),
@@ -731,19 +709,23 @@ pub struct DestinationRoleArgs {
     pub roles: Vec<String>,
 }
 
-/// Sample validation shared by every `clickpipe create` source.
+/// Sample validation and `--wait`, shared by every `clickpipe create` source.
 #[derive(Args, Debug, Default)]
+#[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running, Snapshot or Completed (progress on stderr)")))]
 pub struct ClickPipeCreateValidationArgs {
     /// Validate source data samples, not only connectivity
     #[arg(long, value_name = "true|false")]
     pub validate_samples: Option<bool>,
+
+    #[command(flatten)]
+    pub wait: WaitArgs,
 }
 
 /// Request controls shared by streaming and object-storage creates.
 #[derive(Args, Debug, Default)]
 pub struct ClickPipeCreateRequestArgs {
     /// Create stopped; start ingestion later with `clickpipe start`
-    #[arg(long)]
+    #[arg(long, conflicts_with = "wait")]
     pub start_paused: bool,
 
     #[command(flatten)]
@@ -1001,8 +983,9 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "kafka",
-            "--org-id",
+            "--org",
             "org-kafka",
+            "--clickhouse",
             "svc-kafka",
             "--brokers",
             "broker:9092",
@@ -1016,14 +999,12 @@ mod tests {
         else {
             panic!("expected kafka schema discovery");
         };
-        assert_eq!(args.service_id, "svc-kafka");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-kafka"));
         let args = args.source;
         assert_eq!(args.brokers, "broker:9092");
         assert_eq!(args.kafka_type, "kafka");
         assert_eq!(args.offset, "from_beginning");
 
-        // A credential flag alone satisfies discovery authentication; --auth is
-        // then inferred by the builder.
         assert_eq!(args.auth, None);
         assert_eq!(args.iam_role.as_deref(), Some("arn:role"));
 
@@ -1032,8 +1013,9 @@ mod tests {
         } = parse_clickpipe(&[
             "schema-discover",
             "kinesis",
-            "--org-id",
+            "--org",
             "org-kinesis",
+            "--clickhouse",
             "svc-kinesis",
             "--stream-name",
             "stream-1",
@@ -1045,7 +1027,7 @@ mod tests {
         else {
             panic!("expected kinesis schema discovery");
         };
-        assert_eq!(args.service_id, "svc-kinesis");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-kinesis"));
         let args = args.source;
         assert_eq!(args.stream_name, "stream-1");
         assert_eq!(args.auth, None);
@@ -1106,7 +1088,7 @@ mod tests {
     }
 
     #[test]
-    fn every_schema_discovery_source_accepts_flags_around_service_id() {
+    fn every_schema_discovery_source_accepts_flags_around_the_service() {
         for (source, source_args) in schema_discovery_sources() {
             for service_position in (0..=source_args.len()).step_by(2) {
                 for org_position in [
@@ -1117,72 +1099,51 @@ mod tests {
                 ] {
                     let mut args = vec!["schema-discover"];
                     if org_position == "before-source" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
                     args.push(source);
                     args.extend_from_slice(&source_args[..service_position]);
                     if org_position == "before-service" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
-                    args.push("svc-1");
+                    args.extend(["--clickhouse", "svc-1"]);
                     if org_position == "after-service" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
                     args.extend_from_slice(&source_args[service_position..]);
                     if org_position == "after-options" {
-                        args.extend(["--org-id", "org-1"]);
+                        args.extend(["--org", "org-1"]);
                     }
-
-                    let ClickPipeCommands::SchemaDiscover { command } = parse_clickpipe(&args)
-                    else {
-                        panic!("expected {source} schema discovery");
-                    };
-                    let (parsed_source, service_id) = match command {
-                        ClickPipeSchemaDiscoverCommands::Kafka(args) => ("kafka", args.service_id),
-                        ClickPipeSchemaDiscoverCommands::Kinesis(args) => {
-                            ("kinesis", args.service_id)
-                        }
-                        ClickPipeSchemaDiscoverCommands::ObjectStorage(args) => {
-                            ("object-storage", args.service_id)
-                        }
-                        ClickPipeSchemaDiscoverCommands::PubSub(args) => {
-                            ("pubsub", args.service_id)
-                        }
-                    };
-                    assert_eq!(parsed_source, source, "{args:?}");
-                    assert_eq!(service_id, "svc-1", "{args:?}");
+                    assert_eq!(
+                        schema_discovery_service(&args),
+                        (source, Some("svc-1".to_string())),
+                        "{args:?}"
+                    );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn every_schema_discovery_source_rejects_service_before_source() {
-        for (source, source_args) in schema_discovery_sources() {
-            let mut args = vec!["schema-discover", "svc-1", source];
+            // Without --clickhouse the `cloud use` pin supplies the service.
+            let mut args = vec!["schema-discover", source];
             args.extend_from_slice(source_args);
-            let error = clickpipe_parse_error(&args);
-            assert_eq!(
-                error.kind(),
-                clap::error::ErrorKind::InvalidSubcommand,
-                "{args:?}: {error}"
-            );
-            assert_eq!(error.exit_code(), 2, "{args:?}: {error}");
+            assert_eq!(schema_discovery_service(&args), (source, None), "{args:?}");
+        }
+    }
 
-            let mut missing_id = vec!["schema-discover", source];
-            missing_id.extend_from_slice(source_args);
-            let error = clickpipe_parse_error(&missing_id);
-            assert_eq!(
-                error.kind(),
-                clap::error::ErrorKind::MissingRequiredArgument,
-                "{missing_id:?}: {error}"
-            );
-            assert_eq!(error.exit_code(), 2, "{missing_id:?}: {error}");
+    fn schema_discovery_service(args: &[&str]) -> (&'static str, Option<String>) {
+        let ClickPipeCommands::SchemaDiscover { command } = parse_clickpipe(args) else {
+            panic!("expected schema discovery: {args:?}");
+        };
+        match command {
+            ClickPipeSchemaDiscoverCommands::Kafka(args) => ("kafka", args.service.clickhouse),
+            ClickPipeSchemaDiscoverCommands::Kinesis(args) => ("kinesis", args.service.clickhouse),
+            ClickPipeSchemaDiscoverCommands::ObjectStorage(args) => {
+                ("object-storage", args.service.clickhouse)
+            }
+            ClickPipeSchemaDiscoverCommands::PubSub(args) => ("pubsub", args.service.clickhouse),
         }
     }
 
     #[test]
-    fn every_schema_discovery_source_exposes_org_id() {
+    fn every_schema_discovery_source_exposes_org_and_an_optional_service() {
         use clap::CommandFactory;
 
         let mut command = Cli::command();
@@ -1192,7 +1153,6 @@ mod tests {
             .and_then(|cloud| cloud.find_subcommand("clickpipe"))
             .and_then(|clickpipe| clickpipe.find_subcommand("schema-discover"))
             .expect("clickpipe schema-discover command");
-        assert_eq!(schema_discover.get_positionals().count(), 0);
         for source in ["kafka", "kinesis", "object-storage", "pubsub"] {
             let command = schema_discover
                 .find_subcommand(source)
@@ -1200,27 +1160,21 @@ mod tests {
             assert!(
                 command
                     .get_arguments()
-                    .any(|argument| argument.get_id() == "org_id" && argument.is_global_set()),
-                "clickpipe schema-discover {source} is missing global --org-id"
+                    .any(|argument| argument.get_id() == "org" && argument.is_global_set()),
+                "clickpipe schema-discover {source} is missing global --org"
             );
-            let positionals: Vec<_> = command.get_positionals().collect();
-            assert_eq!(positionals.len(), 1, "{source}");
-            assert_eq!(positionals[0].get_id(), "service_id", "{source}");
-            assert!(positionals[0].is_required_set(), "{source}");
+            let service = command
+                .get_arguments()
+                .find(|argument| argument.get_long() == Some("clickhouse"))
+                .unwrap_or_else(|| panic!("clickpipe schema-discover {source} lacks --clickhouse"));
+            assert!(!service.is_required_set(), "{source}");
         }
     }
 
-    /// `main` formats the `clickpipe create` usage error against the source
-    /// subcommand named by `clickpipe_create_validation_error`, so every name
-    /// that hook can return has to resolve in the real clap command tree.
     #[test]
     fn every_clickpipe_create_validation_source_resolves_to_a_subcommand() {
         use clap::CommandFactory;
 
-        // One failing invocation per source whose flag relationships are
-        // validated after parsing. The match in
-        // `clickpipe_create_validation_error` is exhaustive, so a new source
-        // that gains checks has to be added here too.
         let mut postgres = postgres_cli_args(Some("public.events:events"));
         postgres.extend(["--iam-role", "arn:aws:iam::123456789012:role/clickpipe"]);
         let sources: Vec<&'static str> = [postgres, mysql_create_cli_args()]
@@ -1254,6 +1208,7 @@ mod tests {
             vec![
                 "create",
                 "mysql",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -1267,6 +1222,7 @@ mod tests {
             vec![
                 "create",
                 "mongodb",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -1280,6 +1236,7 @@ mod tests {
             vec![
                 "create",
                 "bigquery",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -1302,10 +1259,6 @@ mod tests {
         }
     }
 
-    /// Every value a CLI-owned list accepts must deserialize to a known
-    /// variant of the library enum the builder converts it to; a value the
-    /// library would read as `Unknown` means the two have drifted. Each value
-    /// is then parsed on its flag, which pins the list each flag is wired to.
     #[test]
     fn accepted_possible_values_are_library_variants() {
         use clickhouse_cloud_api::models::{
@@ -1427,8 +1380,7 @@ mod tests {
             assert_pubsub_value("--auth", value);
         }
         for &value in PUBSUB_SEEK_TYPES {
-            // `timestamp` needs its companion flag, which is covered by
-            // `pubsub_seek_timestamp_pairs_with_the_timestamp_seek_type`.
+            // `timestamp` requires `--seek-timestamp`; covered by pubsub tests.
             if value == "timestamp" {
                 continue;
             }
@@ -1449,7 +1401,6 @@ mod tests {
                 assert!(!choices.is_empty(), "{}", command.get_name());
                 for choice in choices {
                     let value = choice.get_name();
-                    // Validate every advertised choice through the existing domain parser.
                     match command.get_name() {
                         "object-storage" => {
                             parse_supported_object_storage_auth(value).unwrap();
@@ -1472,8 +1423,6 @@ mod tests {
                 visit(child, count);
             }
         }
-        // The domain parsers behind the custom auth value parsers reject what
-        // they do not advertise.
         for parse in [
             parse_supported_object_storage_auth,
             parse_supported_kafka_auth,
@@ -1500,6 +1449,7 @@ mod tests {
             "object-storage",
             "--column",
             "id:Int64",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -1521,6 +1471,7 @@ mod tests {
         let kafka_base = [
             "create",
             "kafka",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -1551,6 +1502,7 @@ mod tests {
         let kinesis_base = [
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -1574,21 +1526,123 @@ mod tests {
         }
     }
 
+    fn clickpipe_target(command: ClickPipeCommands) -> ClickPipeTarget {
+        match command {
+            ClickPipeCommands::Get { target }
+            | ClickPipeCommands::Update { target, .. }
+            | ClickPipeCommands::Delete { target }
+            | ClickPipeCommands::Start { target, .. }
+            | ClickPipeCommands::Stop { target, .. }
+            | ClickPipeCommands::Resync { target, .. }
+            | ClickPipeCommands::Scale { target, .. }
+            | ClickPipeCommands::Settings {
+                command:
+                    ClickPipeSettingsCommands::Get { target }
+                    | ClickPipeSettingsCommands::Update { target, .. },
+            } => target,
+            _ => panic!("expected a command that targets one ClickPipe"),
+        }
+    }
+
+    #[test]
+    fn every_pipe_command_takes_clickpipe_and_an_optional_clickhouse_flag() {
+        use clap::error::ErrorKind;
+        let commands: [(&[&str], &[&str]); 9] = [
+            (&["get"], &[]),
+            (&["update"], &["--file", "pipe.json"]),
+            (&["delete"], &[]),
+            (&["start"], &[]),
+            (&["stop"], &[]),
+            (&["resync"], &[]),
+            (&["scale"], &["--replicas", "2"]),
+            (&["settings", "get"], &[]),
+            (
+                &["settings", "update"],
+                &["--streaming-max-insert-wait-ms", "1000"],
+            ),
+        ];
+        for (command, extra) in commands {
+            let args = |selector: &[&'static str]| -> Vec<&'static str> {
+                command
+                    .iter()
+                    .chain(selector)
+                    .chain(extra)
+                    .copied()
+                    .collect()
+            };
+            let pinned = clickpipe_target(parse_clickpipe(&args(&["--clickpipe", "events"])));
+            assert!(pinned.service.clickhouse.is_none(), "{command:?}");
+            assert_eq!(pinned.clickpipe, "events");
+            let explicit = clickpipe_target(parse_clickpipe(&args(&[
+                "--clickpipe",
+                "events",
+                "--clickhouse",
+                "svc-1",
+            ])));
+            assert_eq!(explicit.service.clickhouse.as_deref(), Some("svc-1"));
+            assert_eq!(explicit.clickpipe, "events");
+            let args = args(&[]);
+            assert_eq!(
+                clickpipe_parse_error(&args).kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{args:?}"
+            );
+        }
+    }
+
     #[test]
     fn clickpipe_write_classification_delegates_from_cloud_commands() {
-        assert_write(&["list", "svc-1"], false);
-        assert_write(&["get", "svc-1", "pipe-1"], false);
-        assert_write(&["update", "svc-1", "pipe-1", "--file", "patch.json"], true);
-        assert_write(&["delete", "svc-1", "pipe-1"], true);
-        assert_write(&["start", "svc-1", "pipe-1"], true);
-        assert_write(&["stop", "svc-1", "pipe-1"], true);
-        assert_write(&["resync", "svc-1", "pipe-1"], true);
-        assert_write(&["scale", "svc-1", "pipe-1", "--replicas", "4"], true);
-        assert_write(&["cdc-scaling", "get", "svc-1"], false);
+        assert_write(&["list", "--clickhouse", "svc-1"], false);
+        assert_write(
+            &["get", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"],
+            false,
+        );
+        assert_write(
+            &[
+                "update",
+                "--clickhouse",
+                "svc-1",
+                "--clickpipe",
+                "pipe-1",
+                "--file",
+                "patch.json",
+            ],
+            true,
+        );
+        assert_write(
+            &["delete", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"],
+            true,
+        );
+        assert_write(
+            &["start", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"],
+            true,
+        );
+        assert_write(
+            &["stop", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"],
+            true,
+        );
+        assert_write(
+            &["resync", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"],
+            true,
+        );
+        assert_write(
+            &[
+                "scale",
+                "--clickhouse",
+                "svc-1",
+                "--clickpipe",
+                "pipe-1",
+                "--replicas",
+                "4",
+            ],
+            true,
+        );
+        assert_write(&["cdc-scaling", "get", "--clickhouse", "svc-1"], false);
         assert_write(
             &[
                 "cdc-scaling",
                 "update",
+                "--clickhouse",
                 "svc-1",
                 "--cpu-millicores",
                 "1000",
@@ -1597,12 +1651,24 @@ mod tests {
             ],
             true,
         );
-        assert_write(&["settings", "get", "svc-1", "pipe-1"], false);
+        assert_write(
+            &[
+                "settings",
+                "get",
+                "--clickhouse",
+                "svc-1",
+                "--clickpipe",
+                "pipe-1",
+            ],
+            false,
+        );
         assert_write(
             &[
                 "settings",
                 "update",
+                "--clickhouse",
                 "svc-1",
+                "--clickpipe",
                 "pipe-1",
                 "--kafka-read-committed",
                 "false",
@@ -1614,6 +1680,7 @@ mod tests {
             &[
                 "schema-discover",
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--stream-name",
                 "stream-1",
@@ -1628,6 +1695,7 @@ mod tests {
             &[
                 "schema-discover",
                 "object-storage",
+                "--clickhouse",
                 "svc-1",
                 "--source-url",
                 "https://bucket.example/data/*.json",
@@ -1636,12 +1704,13 @@ mod tests {
             ],
             true,
         );
-        let mut pubsub_discover = vec!["schema-discover", "pubsub", "svc-1"];
+        let mut pubsub_discover = vec!["schema-discover", "pubsub", "--clickhouse", "svc-1"];
         pubsub_discover.extend(pubsub_source_flags("./sa-key.json"));
         assert_write(&pubsub_discover, true);
         let mut pubsub_create = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -1660,6 +1729,7 @@ mod tests {
                 "object-storage",
                 "--column",
                 "id:Int64",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -1702,7 +1772,6 @@ mod tests {
             .expect("Glue without a role is rejected before schema discovery");
         assert!(message.contains("--glue-role-arn"), "{message}");
 
-        // A source authenticating with --iam-role supplies the Glue role.
         let mut iam_role = kafka_create_cli_args_without_auth();
         iam_role.extend(&create[create.len() - 6..]);
         iam_role.extend(["--iam-role", "arn:role"]);
@@ -1712,8 +1781,6 @@ mod tests {
         );
     }
 
-    /// The source rules each operation checks after parsing, as
-    /// `(operation, source, error)` for the parsed invocation.
     fn source_validation_error(args: &[&str]) -> Option<(&'static str, &'static str, String)> {
         let command = parse_clickpipe(args);
         command
@@ -1749,6 +1816,7 @@ mod tests {
         let mut discover = vec![
             "schema-discover",
             "object-storage",
+            "--clickhouse",
             "svc-1",
             "--source-url",
             "gs://bucket/events/*.json",
@@ -1766,13 +1834,12 @@ mod tests {
 
     #[test]
     fn pubsub_seek_and_auth_rules_run_before_execution() {
-        // The key file does not exist: the rules reject the invocation before
-        // anything reads it.
         let mut flags = pubsub_source_flags("/missing/sa-key.json");
         flags.extend(["--seek-timestamp", "2026-04-10T12:00:00Z"]);
         let mut create = vec![
             "create",
             "pubsub",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -1784,7 +1851,7 @@ mod tests {
             "id:UInt64",
         ];
         create.extend(flags.iter().copied());
-        let mut discover = vec!["schema-discover", "pubsub", "svc-1"];
+        let mut discover = vec!["schema-discover", "pubsub", "--clickhouse", "svc-1"];
         discover.extend(flags.iter().copied());
         for (args, operation) in [(create, "create"), (discover, "schema-discover")] {
             let (actual, source, message) =
@@ -1828,5 +1895,89 @@ mod tests {
                 .kind,
             crate::cloud::client::CloudErrorKind::Usage
         );
+    }
+
+    /// The `--wait` flags of every ClickPipes command that takes them.
+    fn wait_of(command: ClickPipeCommands) -> WaitArgs {
+        use crate::cloud::clickpipe_endpoints::ReversePrivateEndpointCommands;
+        match command {
+            ClickPipeCommands::Start { wait, .. }
+            | ClickPipeCommands::Stop { wait, .. }
+            | ClickPipeCommands::Resync { wait, .. }
+            | ClickPipeCommands::CdcScaling {
+                command: ClickPipeCdcScalingCommands::Update { wait, .. },
+            } => wait,
+            ClickPipeCommands::Create { command } => match command {
+                ClickPipeCreateCommands::Kafka(args) => args.request.validation.wait,
+                ClickPipeCreateCommands::Postgres(args) => args.validation.wait,
+                _ => panic!("not a source under test"),
+            },
+            ClickPipeCommands::ReversePrivateEndpoint {
+                command: ReversePrivateEndpointCommands::Create(args),
+            } => args.wait,
+            _ => panic!("not a command with --wait"),
+        }
+    }
+
+    #[test]
+    fn async_clickpipe_commands_take_wait_and_a_wait_timeout() {
+        use clap::error::ErrorKind;
+        let pipe = ["--clickhouse", "svc-1", "--clickpipe", "pipe-1"];
+        let commands: Vec<Vec<&str>> = vec![
+            [&["start"][..], &pipe].concat(),
+            [&["stop"][..], &pipe].concat(),
+            [&["resync"][..], &pipe].concat(),
+            vec![
+                "cdc-scaling",
+                "update",
+                "--clickhouse",
+                "svc-1",
+                "--cpu-millicores",
+                "2000",
+                "--memory-gb",
+                "8",
+            ],
+            kafka_create_cli_args(),
+            postgres_cli_args(Some("public.t:t")),
+            vec![
+                "reverse-private-endpoint",
+                "create",
+                "--clickhouse",
+                "svc-1",
+                "--type",
+                "VPC_ENDPOINT_SERVICE",
+                "--description",
+                "d",
+                "--vpc-endpoint-service-name",
+                "svc",
+            ],
+        ];
+        for command in &commands {
+            let parse = |extra: &[&str]| parse_clickpipe(&[&command[..], extra].concat());
+            assert_eq!(wait_of(parse(&[])), WaitArgs::default(), "{command:?}");
+            assert_eq!(
+                wait_of(parse(&["--wait", "--wait-timeout", "30"])),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: Some(30)
+                },
+                "{command:?}"
+            );
+            let error = clickpipe_parse_error(&[&command[..], &["--wait-timeout", "30"]].concat());
+            assert_eq!(
+                error.kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_wait_refuses_start_paused_which_never_runs() {
+        let error = clickpipe_parse_error(
+            &[&kafka_create_cli_args()[..], &["--start-paused", "--wait"]].concat(),
+        );
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_names(&error.to_string(), &["--start-paused", "--wait"]);
     }
 }

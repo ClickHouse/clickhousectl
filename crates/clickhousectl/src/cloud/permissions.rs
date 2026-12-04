@@ -1,8 +1,7 @@
-//! CLI workflows declare their OpenAPI calls beside their domain commands.
+//! Per-command Cloud API permission declarations rendered into clap help.
 //!
-//! The shared clap factory refuses incomplete/stale declarations, including
-//! commands which run without a required subcommand. This checks declarations,
-//! not the Rust call graph: changes to handlers still require call-path review.
+//! Validated against the clap command tree and OpenAPI catalog, not the Rust
+//! call graph; handler changes still require manual call-path review.
 
 use clap::Command;
 use clickhouse_cloud_api::meta::{OperationMetadata, operations};
@@ -16,13 +15,37 @@ pub(super) type Operations = &'static [&'static OperationMetadata];
 pub(super) const CONFIRM_SERVICE: Conditional =
     Conditional::new("If the request answers 404", &[&operations::INSTANCE_GET]);
 
+/// The service list a `--clickhouse <NAME>` lookup needs (an ID or the pin needs none).
+pub(super) const CLICKHOUSE_BY_NAME: Conditional =
+    Conditional::name_lookup("clickhouse", &[&operations::INSTANCE_GET_LIST]);
+
+/// The service list a `--postgres <NAME>` lookup needs (an ID or the pin needs none).
+pub(super) const POSTGRES_BY_NAME: Conditional =
+    Conditional::name_lookup("postgres", &[&operations::POSTGRES_SERVICE_GET_LIST]);
+
+/// Calls organization resolution can add: the list behind an `--org <NAME>` lookup (an ID
+/// or the pin needs none), and the one that tells a stale pin from a real refusal.
+const ORGANIZATION: [Conditional; 2] = [
+    Conditional::name_lookup("org", &[&operations::ORGANIZATION_GET_LIST]),
+    Conditional::tolerated(
+        "If the request is refused under the pinned organization",
+        &[&operations::ORGANIZATION_GET_LIST],
+    ),
+];
+
+#[derive(Clone, Copy, Debug)]
+enum FlagCondition {
+    /// The call happens whenever the flag is passed.
+    Passed,
+    /// The call resolves a name given to a unified `--<flag> <ID_OR_NAME>` selector.
+    Name,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Conditional {
     pub condition: &'static str,
     pub operations: Operations,
-    flag: Option<&'static str>,
-    /// False for a best-effort call whose refusal the command tolerates: it
-    /// stays declared and validated, but is never rendered as a need.
+    flag: Option<(&'static str, FlagCondition)>,
     rendered: bool,
 }
 
@@ -36,18 +59,28 @@ impl Conditional {
         }
     }
 
-    /// Bind an optional call to an actual flag on the owning command.
+    /// Conditional call validated against an actual `--<flag>` on the owning command.
     pub const fn flag(flag: &'static str, operations: Operations) -> Self {
         Self {
             condition: flag,
             operations,
-            flag: Some(flag),
+            flag: Some((flag, FlagCondition::Passed)),
             rendered: true,
         }
     }
 
-    /// A best-effort call: the command carries on when it is refused, so its
-    /// permissions are declared (and validated) but not listed as needs.
+    /// Name lookup behind an `--<flag> <ID_OR_NAME>` selector on the owning command:
+    /// rendered "When --<flag> is a name", since an ID needs no lookup.
+    pub const fn name_lookup(flag: &'static str, operations: Operations) -> Self {
+        Self {
+            condition: flag,
+            operations,
+            flag: Some((flag, FlagCondition::Name)),
+            rendered: true,
+        }
+    }
+
+    /// Best-effort call whose refusal the command tolerates: validated, not rendered as a need.
     pub const fn tolerated(condition: &'static str, operations: Operations) -> Self {
         Self {
             condition,
@@ -58,10 +91,11 @@ impl Conditional {
     }
 
     fn label(&self) -> String {
-        self.flag.map_or_else(
-            || self.condition.to_owned(),
-            |flag| format!("With --{flag}"),
-        )
+        match self.flag {
+            None => self.condition.to_owned(),
+            Some((flag, FlagCondition::Passed)) => format!("With --{flag}"),
+            Some((flag, FlagCondition::Name)) => format!("When --{flag} is a name"),
+        }
     }
 }
 
@@ -71,10 +105,8 @@ pub(super) struct Declaration {
     pub required: Operations,
     pub conditional: &'static [Conditional],
     pub authorization: Option<&'static str>,
-    /// Organization resolution is lazy and adds a list call without --org-id.
+    /// The command acts in an organization, so resolving it can add [`ORGANIZATION`] calls.
     pub organization: bool,
-    /// The handler rejects API keys before any call, so API-key permission
-    /// lines would never apply. Unlike `non_api`, operations stay declared.
     pub oauth_only: bool,
 }
 
@@ -90,7 +122,6 @@ impl Declaration {
         }
     }
 
-    /// A command that makes no Cloud API call, so it has no operations.
     pub const fn non_api(path: &'static str, purpose: &'static str) -> Self {
         Self {
             path,
@@ -102,9 +133,7 @@ impl Declaration {
         }
     }
 
-    /// For a command that refuses API keys before resolving anything: its
-    /// calls (including org and `--name` lookups) stay declared and validated,
-    /// but help renders only the authorization line, never `API key` lines.
+    /// Keeps operations declared and validated, but renders only the authorization line (no `API key` lines).
     pub const fn oauth_only(mut self, authorization: &'static str) -> Self {
         self.authorization = Some(authorization);
         self.oauth_only = true;
@@ -127,24 +156,18 @@ impl Declaration {
     }
 
     fn groups(&self) -> impl Iterator<Item = Conditional> + '_ {
-        self.conditional
-            .iter()
-            .copied()
-            .chain(self.organization.then_some(Conditional::new(
-                "Without --org-id",
-                &[&operations::ORGANIZATION_GET_LIST],
-            )))
+        self.conditional.iter().copied().chain(
+            self.organization
+                .then_some(ORGANIZATION)
+                .into_iter()
+                .flatten(),
+        )
     }
 }
 
 fn declarations() -> impl Iterator<Item = &'static Declaration> {
-    // Feature-gated declarations stay a compile-time constant in both builds
-    // so the iterator's shape is feature-agnostic.
-    #[cfg(feature = "experimental-access-negotiation")]
-    const ACCESS_DECLARATIONS: &[&[Declaration]] = &[super::access::PERMISSIONS];
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    const ACCESS_DECLARATIONS: &[&[Declaration]] = &[];
     [
+        super::access::PERMISSIONS,
         super::activity::PERMISSIONS,
         super::api_keys::PERMISSIONS,
         super::auth::PERMISSIONS,
@@ -161,7 +184,6 @@ fn declarations() -> impl Iterator<Item = &'static Declaration> {
         super::udfs::PERMISSIONS,
     ]
     .into_iter()
-    .chain(ACCESS_DECLARATIONS.iter().copied())
     .flatten()
 }
 
@@ -172,8 +194,6 @@ fn permission_set(operations: Operations) -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// The renderer only prints additional permissions in conditional groups.
-/// Operations remain declared even when they require no named permissions.
 fn permission_lines(declaration: &Declaration) -> Vec<String> {
     if declaration.oauth_only {
         return declaration
@@ -202,8 +222,6 @@ fn permission_lines(declaration: &Declaration) -> Vec<String> {
     lines
 }
 
-/// The permissions only some runs need, beyond `required`, each with the
-/// labels of the conditions that need it. Tolerated calls are left out.
 fn conditional_permissions(
     declaration: &Declaration,
     required: &BTreeSet<&'static str>,
@@ -221,9 +239,6 @@ fn conditional_permissions(
     conditional
 }
 
-/// The named permissions a command declares, as its help renders them:
-/// the required ones, then each conditional one with its condition labels.
-#[cfg(feature = "experimental-access-negotiation")]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DeclaredNeeds {
     pub required: Vec<&'static str>,
@@ -231,13 +246,11 @@ pub(crate) struct DeclaredNeeds {
     pub conditional: Vec<(String, &'static str)>,
 }
 
-#[cfg(feature = "experimental-access-negotiation")]
 impl DeclaredNeeds {
     pub fn is_empty(&self) -> bool {
         self.required.is_empty() && self.conditional.is_empty()
     }
 
-    /// `a, b, (<condition>): c`, comma-separated as the help lists them.
     pub fn render(&self) -> String {
         self.required
             .iter()
@@ -252,8 +265,6 @@ impl DeclaredNeeds {
     }
 }
 
-/// What the command at `path` (e.g. `clickhouse update`) declares it needs.
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn declared_needs(path: &str) -> Option<DeclaredNeeds> {
     let declaration = declarations().find(|declaration| declaration.path == path)?;
     let required = permission_set(declaration.required);
@@ -267,17 +278,13 @@ pub(crate) fn declared_needs(path: &str) -> Option<DeclaredNeeds> {
     })
 }
 
-/// The cloud command path this process runs (e.g. `clickhouse update`), set
-/// once from the parsed command line so errors can name what it declares.
-#[cfg(feature = "experimental-access-negotiation")]
+/// Active cloud subcommand path (without `cloud `), set once after parsing for error hints.
 static RUNNING_COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn set_running_command(path: String) {
     let _ = RUNNING_COMMAND.set(path);
 }
 
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) fn running_command() -> Option<&'static str> {
     RUNNING_COMMAND.get().map(String::as_str)
 }
@@ -349,7 +356,7 @@ fn decorate_tree(
             .remove(path)
             .ok_or_else(|| format!("cloud {path}: missing permission declaration"))?;
         for group in declaration.conditional {
-            if let Some(flag) = group.flag
+            if let Some((flag, _)) = group.flag
                 && !command
                     .get_arguments()
                     .any(|argument| argument.get_long() == Some(flag))
@@ -550,6 +557,74 @@ mod tests {
         assert!(validate_declaration(&Declaration::api("sample", &[&STALE])).is_err());
     }
 
+    /// A `--<flag> <ID_OR_NAME>` selector lists its resource for a name, so the
+    /// command declares that lookup (`--org` is covered by `Declaration::organization`).
+    #[test]
+    fn every_id_or_name_selector_declares_its_name_lookup() {
+        fn walk(command: &Command, path: &str, missing: &mut Vec<String>) {
+            if let Some(declaration) = declarations().find(|declaration| declaration.path == path) {
+                let selectors = command.get_arguments().filter(|arg| {
+                    arg.get_long() != Some("org")
+                        && arg
+                            .get_value_names()
+                            .is_some_and(|names| names.iter().any(|name| name == "ID_OR_NAME"))
+                });
+                for arg in selectors {
+                    let flag = arg.get_long().unwrap();
+                    if !declaration
+                        .conditional
+                        .iter()
+                        .any(|group| group.flag.is_some_and(|(declared, _)| declared == flag))
+                    {
+                        missing.push(format!("cloud {path} --{flag}"));
+                    }
+                }
+            }
+            for child in command.get_subcommands() {
+                let child_path = match path {
+                    "" => child.get_name().to_string(),
+                    _ => format!("{path} {}", child.get_name()),
+                };
+                walk(child, &child_path, missing);
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut missing = Vec::new();
+        walk(command.find_subcommand("cloud").unwrap(), "", &mut missing);
+        assert!(missing.is_empty(), "{missing:#?}");
+    }
+
+    #[test]
+    fn name_lookups_read_as_a_condition_on_the_unified_flag_and_must_exist() {
+        assert_eq!(CLICKHOUSE_BY_NAME.label(), "When --clickhouse is a name");
+        assert_eq!(POSTGRES_BY_NAME.label(), "When --postgres is a name");
+        const SAMPLE: Declaration = Declaration::api("sample", &[])
+            .when(&[Conditional::name_lookup(
+                "clickhouse",
+                &[&operations::INSTANCE_GET],
+            )])
+            .unscoped();
+        let lines = permission_lines(&SAMPLE);
+        assert!(!lines.is_empty());
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("(When --clickhouse is a name)")),
+            "{lines:?}"
+        );
+        const MISSING: Declaration = Declaration::api("org get", &[&operations::ORGANIZATION_GET])
+            .when(&[CLICKHOUSE_BY_NAME]);
+        let registry = declarations()
+            .filter(|declaration| declaration.path != "org get")
+            .chain([&MISSING]);
+        assert!(
+            decorate_with(raw_command(), registry)
+                .unwrap_err()
+                .contains("--clickhouse")
+        );
+    }
+
     #[test]
     fn decoration_preserves_context_and_leaves_pure_groups_and_local_help_unchanged() {
         fn compare(before: &Command, after: &Command, path: &str) {
@@ -633,7 +708,6 @@ mod tests {
         assert!(permission_lines(&DECLARATION).is_empty());
     }
 
-    #[cfg(feature = "experimental-access-negotiation")]
     #[test]
     fn declared_needs_match_the_rendered_help() {
         let needs = declared_needs("clickhouse update").unwrap();
@@ -651,7 +725,6 @@ mod tests {
         );
         assert!(declared_needs("clickhouse list").unwrap().is_empty());
         assert!(declared_needs("no such command").is_none());
-        // `clickhouse query` first use does not list the tolerated key lookup.
         let query = declared_needs("clickhouse query").unwrap();
         assert!(query.required.is_empty());
         assert!(

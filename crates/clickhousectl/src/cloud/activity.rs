@@ -1,7 +1,6 @@
 use super::permissions::Declaration as Permission;
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("activity list", &[&op::ACTIVITY_GET_LIST]),
     Permission::api("activity get", &[&op::ACTIVITY_GET]),
@@ -31,8 +30,8 @@ pub enum ActivityCommands {
 
     /// Get activity log entry details
     Get {
-        /// Activity ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Activity ID (from `cloud activity list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
         activity_id: String,
     },
 }
@@ -102,11 +101,10 @@ async fn activity_list(
     Ok(())
 }
 
-/// Days `activity list` covers when `--from-date` is absent, counting the end day.
 const DEFAULT_WINDOW_DAYS: i64 = 7;
 
-/// Without a start date the API returns the whole history, so default to the
-/// last `DEFAULT_WINDOW_DAYS` days ending on `--to-date`, or on `today`.
+/// Without a start date the API returns full history; default to an inclusive
+/// window ending on `--to-date` or `today`.
 fn default_from_date(to_date: Option<&str>, today: Date) -> String {
     let end = to_date
         .and_then(|date| Date::strptime("%Y-%m-%d", date).ok())
@@ -122,9 +120,8 @@ fn today_utc() -> Date {
         .date()
 }
 
-/// The API reads `to_date` as midnight at the start of that day, so a bare
-/// date would exclude the day it names. Send the following day instead, which
-/// makes `--to-date` inclusive like `org usage --to-date`.
+/// The API interprets `to_date` as midnight UTC (start of day), so send the
+/// next day to keep `--to-date` inclusive.
 fn exclusive_end_date(to_date: &str) -> String {
     Date::strptime("%Y-%m-%d", to_date)
         .ok()
@@ -243,7 +240,6 @@ mod tests {
         }
     }
 
-    /// A date flag's value parser rejected `value`, naming the format to use.
     fn assert_date_rejected(error: &clap::Error, value: &str) {
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
         let message = error.to_string();
@@ -255,12 +251,9 @@ mod tests {
     fn default_from_date_covers_seven_days_ending_today() {
         let today = jiff::civil::date(2026, 3, 3);
         assert_eq!(default_from_date(None, today), "2026-02-25");
-        // A named end day wins over today, across a leap day.
         assert_eq!(default_from_date(Some("2024-03-01"), today), "2024-02-24");
     }
 
-    /// The API reads `to_date` as midnight, so the named day is sent as the
-    /// day after it, across month, leap-day and year boundaries.
     #[test]
     fn exclusive_end_date_sends_the_day_after_the_named_day() {
         for (to_date, sent) in [
@@ -271,15 +264,24 @@ mod tests {
         ] {
             assert_eq!(exclusive_end_date(to_date), sent, "{to_date}");
         }
-        // No representable next day: the value is sent as given.
         assert_eq!(exclusive_end_date("9999-12-31"), "9999-12-31");
     }
 
     #[test]
     fn every_activity_command_is_read_only() {
         assert!(!parse_activity(&["clickhousectl", "cloud", "activity", "list"]).is_write());
-        assert!(
-            !parse_activity(&["clickhousectl", "cloud", "activity", "get", "act-1"]).is_write()
-        );
+        let get = parse_activity(&[
+            "clickhousectl",
+            "cloud",
+            "activity",
+            "get",
+            "--activity-id",
+            "act-1",
+        ]);
+        assert!(!get.is_write());
+        let ActivityCommands::Get { activity_id } = get else {
+            panic!("expected activity get");
+        };
+        assert_eq!(activity_id, "act-1");
     }
 }

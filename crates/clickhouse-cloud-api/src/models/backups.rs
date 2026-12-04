@@ -378,8 +378,7 @@ impl std::fmt::Display for GcpBackupBucketPropertiesBucketprovider {
 
 /// `BackupBucket` - one of multiple variants.
 ///
-/// Dispatched on the `bucketProvider` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `bucketProvider` field (`"AWS"`, `"GCP"`, `"AZURE"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum BackupBucket {
@@ -414,8 +413,7 @@ impl std::fmt::Display for BackupBucket {
 
 /// `BackupBucketPatchRequest` - one of multiple variants.
 ///
-/// Dispatched on the `bucketProvider` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `bucketProvider` field (`"AWS"`, `"GCP"`, `"AZURE"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum BackupBucketPatchRequest {
@@ -452,8 +450,7 @@ impl std::fmt::Display for BackupBucketPatchRequest {
 
 /// `BackupBucketPostRequest` - one of multiple variants.
 ///
-/// Dispatched on the `bucketProvider` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `bucketProvider` field (`"AWS"`, `"GCP"`, `"AZURE"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum BackupBucketPostRequest {
@@ -488,8 +485,7 @@ impl std::fmt::Display for BackupBucketPostRequest {
 
 /// `BackupBucketProperties` - one of multiple variants.
 ///
-/// Dispatched on the `bucketProvider` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `bucketProvider` field (`"AWS"`, `"GCP"`, `"AZURE"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum BackupBucketProperties {
@@ -740,12 +736,10 @@ pub struct BackupConfigurationPatchRequest {
     /// Three states, because a PATCH that can only set a value cannot undo it:
     /// `None` omits the key and leaves the stored start time alone,
     /// `Some(None)` sends an explicit `null`, and `Some(Some(time))` sends the
-    /// time string. An explicit `null` is what clears a stored start time
-    /// (verified against api.clickhouse.cloud on 2026-09-01: the PATCH returns
-    /// 200 and the following GET no longer carries the field), which matters
-    /// because the API refuses any backup period other than 24 or 48 hours
-    /// while one is stored. The empty string is not an alternative: the API
-    /// answers it with `BAD_REQUEST: customBackupStartTime must be a valid
+    /// time string. An explicit `null` clears a stored start time, which
+    /// matters because the API refuses any backup period other than 24 or 48
+    /// hours while one is stored. The empty string is not an alternative: the
+    /// API answers it with `BAD_REQUEST: customBackupStartTime must be a valid
     /// time (HH:00)`.
     #[serde(rename = "backupStartTime", skip_serializing_if = "Option::is_none")]
     pub backup_start_time: Option<Option<String>>,

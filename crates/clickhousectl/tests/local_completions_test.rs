@@ -1,9 +1,5 @@
-//! Shell completion through the real binary (#1155). A Tab press runs the
-//! binary with `CHCTL_COMPLETE` set; it must answer from the command tree and
-//! local state alone, and leave nothing behind: no telemetry notice, marker or
-//! event, no update cache, no project state.
-//!
-//!     cargo test -p clickhousectl --test local_completions_test
+//! Shell completion via `CHCTL_COMPLETE` must answer from the command tree and local state
+//! without writing telemetry, update cache, or project state.
 
 #![cfg(unix)]
 
@@ -15,7 +11,6 @@ fn clickhousectl_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_clickhousectl"))
 }
 
-/// Ask for bash candidates for the last of `words`, as the bash hook does.
 fn tab(home: &Path, cwd: &Path, words: &[&str]) -> Output {
     std::process::Command::new(clickhousectl_binary())
         .arg("--")
@@ -43,7 +38,6 @@ fn candidates(output: &Output) -> Vec<String> {
         .collect()
 }
 
-/// Every path under `root`, so a test can assert nothing was created.
 fn tree(root: &Path) -> BTreeSet<PathBuf> {
     let mut paths = BTreeSet::new();
     let mut pending = vec![root.to_path_buf()];
@@ -95,12 +89,10 @@ fn tab_completes_local_names_and_versions_without_writing() {
         )
         .unwrap();
     }
-    // From a subdirectory, so the project root is discovered as for any command.
     let cwd = project.path().join("src");
     std::fs::create_dir(&cwd).unwrap();
     let before = (tree(home.path()), tree(project.path()));
 
-    // Each name argument offers only its own engine's servers.
     for (words, expected, other) in [
         (
             &["chctl", "local", "clickhouse", "stop", ""][..],

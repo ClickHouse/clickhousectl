@@ -1,12 +1,7 @@
 #![allow(dead_code)]
 
-//! Shared harness for ClickPipes E2E test binaries.
-//!
-//! Every test binary (`clickpipe_e2e_test`, `clickpipe_s3_test`,
-//! `clickpipe_mysql_test`, etc.) follows the same lifecycle: load env, build
-//! AWS clients, provision one ClickHouse Cloud service, run one or more
-//! source stages against it, then tear everything down. [`E2eHarness`] holds
-//! the boilerplate so each per-source test file is ~15 lines.
+//! Shared harness for ClickPipes E2E test binaries: provisions (or attaches to)
+//! one ClickHouse Cloud service, runs source stages against it, and tears down.
 
 use std::time::Duration;
 
@@ -29,9 +24,6 @@ pub struct E2eHarness {
 }
 
 impl E2eHarness {
-    /// Build AWS clients, provision a shared CHC service, and return a harness
-    /// ready to run stages against it. The service is registered for cleanup
-    /// before any stage runs so teardown happens even on panic.
     pub async fn provision(test_name: &str) -> TestResult<Self> {
         let ctx = TestContext::from_env()?;
         let client = create_client()?;
@@ -54,12 +46,9 @@ impl E2eHarness {
 
         log_run_header(test_name, &ctx);
 
-        // If CLICKHOUSE_CLOUD_TEST_SERVICE_ID is set, attach to an existing
-        // externally-managed service rather than provisioning a new one.
-        // Useful for sharing one CHC service across multiple per-source test
-        // runs without re-paying the ~3 min provision/teardown each time.
-        // Requires CLICKHOUSE_CLOUD_TEST_SERVICE_PASSWORD too. The service is
-        // NOT registered with cleanup — caller is responsible for teardown.
+        // When CLICKHOUSE_CLOUD_TEST_SERVICE_ID (and CLICKHOUSE_CLOUD_TEST_SERVICE_PASSWORD)
+        // is set, attach to an existing service instead of provisioning a new one.
+        // Attached services are not registered for cleanup; the caller owns teardown.
         let ch = match std::env::var("CLICKHOUSE_CLOUD_TEST_SERVICE_ID")
             .ok()
             .filter(|s| !s.is_empty())
@@ -100,9 +89,8 @@ impl E2eHarness {
         })
     }
 
-    /// Build a fresh `StageCtx` for one stage. Each call returns owned cleanup
-    /// registries so multiple stages can run concurrently under `tokio::join!`
-    /// without overlapping `&mut` borrows.
+    /// Build a `StageCtx` with owned cleanup registries so stages can run
+    /// concurrently under `tokio::join!` without overlapping `&mut` borrows.
     pub fn make_stage_ctx(&self) -> StageCtx<'_> {
         StageCtx {
             client: &self.client,
@@ -118,8 +106,6 @@ impl E2eHarness {
         }
     }
 
-    /// Merge a stage outcome's cleanup state into the harness and record any
-    /// failure. Must be called for every stage outcome before teardown.
     pub fn collect(
         &mut self,
         name: &str,
@@ -137,8 +123,6 @@ impl E2eHarness {
         }
     }
 
-    /// Tear down the CHC service + AWS resources and return the final test
-    /// result. Always runs both cleanup passes even if `run_result` is `Err`.
     pub async fn teardown(self, run_result: TestResult<()>) -> TestResult<()> {
         log_phase("Teardown");
         let Self {
@@ -176,8 +160,6 @@ impl E2eHarness {
     }
 }
 
-/// Build a single combined `TestResult` from per-stage failure entries. Used
-/// after every per-source test collects its outcomes.
 pub fn check_failures(failures: Vec<(String, String)>) -> TestResult<()> {
     if failures.is_empty() {
         return Ok(());
@@ -190,8 +172,7 @@ pub fn check_failures(failures: Vec<(String, String)>) -> TestResult<()> {
     Err(format!("{} stage failure(s):\n{summary}", failures.len()).into())
 }
 
-/// Walk an error's `source()` chain so SDK errors aren't reduced to the
-/// opaque `"service error"` Display.
+/// Walk `source()` so AWS SDK errors aren't reduced to opaque `"service error"` Display output.
 pub fn render_error_chain(err: &dyn std::error::Error) -> String {
     let mut parts = vec![err.to_string()];
     let mut cur = err.source();
@@ -206,7 +187,5 @@ pub fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or(text)
 }
 
-// Silence "unused" warnings when only some helpers are referenced by a given
-// test binary.
 #[allow(dead_code)]
 const _DURATION_USED: Duration = Duration::from_secs(0);

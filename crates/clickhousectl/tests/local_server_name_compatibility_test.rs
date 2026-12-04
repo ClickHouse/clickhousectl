@@ -1,4 +1,4 @@
-//! Subprocess coverage for ClickHouse server name compatibility (issues #474 and #889).
+//! Subprocess coverage for ClickHouse server name compatibility.
 
 #![cfg(unix)]
 

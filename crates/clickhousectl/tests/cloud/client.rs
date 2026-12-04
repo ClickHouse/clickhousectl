@@ -10,9 +10,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-/// #1202: a command without `--url` uses the API saved with the key and says
-/// so on stderr; a `--url` naming another API is refused with exit 4 before
-/// the key is sent anywhere, even with env credentials to fall back to.
 #[tokio::test]
 async fn saved_key_is_sent_only_to_its_saved_api() {
     let saved_api = MockServer::start().await;
@@ -58,8 +55,6 @@ async fn saved_key_is_sent_only_to_its_saved_api() {
     assert!(other_api.received_requests().await.unwrap().is_empty());
 }
 
-/// #1290: saved API keys live with the project, so a command run from a
-/// subdirectory sends the enclosing project's key.
 #[tokio::test]
 async fn saved_key_is_found_from_a_project_subdirectory() {
     let mock = MockServer::start().await;
@@ -101,9 +96,6 @@ async fn saved_key_is_found_from_a_project_subdirectory() {
     assert!(!sub.join(".clickhouse").exists());
 }
 
-/// A corrupt credentials file fails Cloud commands instead of falling through
-/// to the usable env credentials below it, and `auth status` reports it
-/// rather than showing the API key tier as absent (#1327).
 #[tokio::test]
 async fn corrupt_credentials_file_fails_closed_and_is_reported_by_status() {
     let mock = MockServer::start().await;
@@ -113,7 +105,12 @@ async fn corrupt_credentials_file_fails_closed_and_is_reported_by_status() {
     std::fs::write(credentials_dir.join("credentials.json"), b"{corrupt\n").unwrap();
 
     let output = cloud_runtime_error_command(dir.path(), &mock.uri(), "explicit")
-        .args(["clickhouse", "list", "--org-id", "org-1"])
+        .args([
+            "clickhouse",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -144,12 +141,12 @@ async fn corrupt_credentials_file_fails_closed_and_is_reported_by_status() {
     assert!(mock.received_requests().await.unwrap().is_empty());
 }
 
-// ── Concrete Cloud error routing (issue #233) ──────────────────────────────
-
 async fn invoke_service_list_api_error(status: u16, message: &str) -> std::process::Output {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(
             ResponseTemplate::new(status).set_body_json(serde_json::json!({
                 "status": status,
@@ -160,7 +157,15 @@ async fn invoke_service_list_api_error(status: u16, message: &str) -> std::proce
         .mount(&mock)
         .await;
 
-    invoke_cli_with_cloud_credentials(&mock, &["clickhouse", "list", "--org-id", "org-1"])
+    invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "clickhouse",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    )
 }
 
 #[tokio::test]
@@ -173,8 +178,6 @@ async fn dispatched_cloud_401_exits_with_auth_required() {
 
 #[tokio::test]
 async fn dispatched_cloud_403_is_a_request_refusal_not_auth_required() {
-    // A 403 refuses the request (quota, precondition, policy, grant), which
-    // logging in again cannot fix, so it is not `auth_required` (#1225).
     let output = invoke_service_list_api_error(403, "Forbidden").await;
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(cloud_runtime_error(&output)["message"], "Forbidden");
@@ -192,16 +195,13 @@ async fn dispatched_cloud_500_remains_a_generic_error() {
     assert_eq!(cloud_runtime_error(&output)["code"], "http_5xx");
 }
 
-/// The API's 401 to a request sent with the saved key (no grant here) keeps
-/// the API's text first, then names the file and how to replace or clear the
-/// key, since it outranks the OAuth login; exit 4 and `auth_required` are
-/// kept. The same 401 under `--api-key/--api-secret` or env vars keeps the
-/// API's message.
 #[tokio::test]
 async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
             "status": 401,
             "error": "UNAUTHORIZED: Key is not active",
@@ -209,7 +209,12 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
         })))
         .mount(&mock)
         .await;
-    let args = ["clickhouse", "list", "--org-id", "org-1"];
+    let args = [
+        "clickhouse",
+        "list",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     for oauth in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let cloud_dir = dir.path().join("home/.clickhouse");
@@ -263,12 +268,9 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
             "`clickhousectl cloud auth login`"
         };
         assert!(message.contains(recovery), "{message}");
-        #[cfg(not(feature = "experimental-access-negotiation"))]
-        assert!(!message.contains("cloud access"), "{message}");
         assert!(!message.contains("file-secret"));
     }
 
-    // CLI flags (outranking a saved key) and env vars keep the API's message.
     let dir = tempfile::tempdir().unwrap();
     write_project_api_credentials(dir.path(), "file-key", "file-secret", &mock.uri());
     let flags = cloud_runtime_error_command(dir.path(), &mock.uri(), "explicit")
@@ -288,8 +290,6 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
         assert_eq!(error["message"], "UNAUTHORIZED: Key is not active");
     }
 }
-
-// ── Credential precedence visibility (issue #336) ─────────────────────────
 
 #[tokio::test]
 async fn credentials_file_reports_that_environment_credentials_are_ignored() {
@@ -319,7 +319,6 @@ async fn credentials_file_reports_that_environment_credentials_are_ignored() {
         .expect("failed to spawn clickhousectl");
 
     assert_success(&output);
-    // One notice naming both ignored variables and the flag that explains why.
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     for identifier in [
@@ -347,9 +346,6 @@ async fn credentials_file_reports_that_environment_credentials_are_ignored() {
     assert_eq!(authorization, expected);
 }
 
-/// #677: credential-precedence and debug notices are emitted before dispatch.
-/// A reader may close stderr before either notice is written; the command must
-/// still reach the API and report its outcome through the exit status.
 #[tokio::test]
 async fn cloud_command_survives_closed_stderr_with_credential_notice_and_debug() {
     let mock = MockServer::start().await;
@@ -403,14 +399,6 @@ async fn cloud_command_survives_closed_stderr_with_credential_notice_and_debug()
     );
 }
 
-// ── Dotenv ─────────────────────────────────────────────────────────────────
-//
-// A `.env` file in the current working directory supplying
-// `CLICKHOUSE_CLOUD_API_KEY` + `CLICKHOUSE_CLOUD_API_SECRET` should produce
-// the exact same `Authorization: Basic <base64>` header as exporting those
-// vars in the shell. End-to-end proof that the resolver picks up `.env` and
-// hands them to the lib client's basic-auth path.
-
 #[tokio::test]
 async fn dotenv_creds_produce_basic_auth_request() {
     use std::io::Write;
@@ -428,11 +416,6 @@ async fn dotenv_creds_produce_basic_auth_request() {
         .mount(&mock)
         .await;
 
-    // Put `.env` in the working directory and run the binary cd'd into it,
-    // because the loader reads `cwd/.env` first (the project root's only when
-    // `cwd` has none). The child's environment is cleared and its HOME is
-    // empty, so the .env is the only source of credentials — otherwise the
-    // test could silently pass for the wrong reason.
     let dir = tempfile::tempdir().unwrap();
     let mut env_file = std::fs::File::create(dir.path().join(".env")).unwrap();
     env_file
@@ -478,15 +461,6 @@ async fn dotenv_creds_produce_basic_auth_request() {
     );
 }
 
-// ── Issue #267: agent session/trace headers land on outbound requests ────────
-//
-// When invoked under a detected AI agent that publishes a session id /
-// traceparent to its subprocesses (Claude Code uses CLAUDE_CODE_SESSION_ID;
-// TRACEPARENT is the W3C standard var), `clickhousectl` forwards them as the
-// `agent-session-id` and `traceparent` request headers via the default headers
-// on the shared HTTP client (`crate::http::client_builder`). This proves they
-// reach the wire through the client the Cloud library actually uses.
-
 #[tokio::test]
 async fn agent_session_and_trace_headers_are_forwarded() {
     let mock = MockServer::start().await;
@@ -513,7 +487,6 @@ async fn agent_session_and_trace_headers_are_forwarded() {
         .args(["cloud", "--url", &url, "--json", "org", "list"])
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
-        // Mark this invocation as Claude Code and expose the session/trace ids.
         .env("AGENT", "claude-code")
         .env("CLAUDE_CODE_SESSION_ID", "sess-test-267")
         .env("TRACEPARENT", traceparent)
@@ -555,19 +528,33 @@ async fn by_id_read_not_found_carries_the_resource_not_found_code_in_json_mode()
         (
             format!("/v1/organizations/{LOOKUP_ORG_ID}/postgres/{UNKNOWN_UUID}"),
             "Postgres service",
-            vec!["postgres", "get", UNKNOWN_UUID, "--org-id", LOOKUP_ORG_ID],
-            format!("clickhousectl cloud postgres list --org-id {LOOKUP_ORG_ID}"),
+            vec![
+                "postgres",
+                "get",
+                "--postgres",
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ],
+            format!("clickhousectl cloud postgres list --org {LOOKUP_ORG_ID}"),
         ),
         (
             format!("/v1/organizations/{LOOKUP_ORG_ID}/services/{UNKNOWN_UUID}"),
             "service",
-            vec!["clickhouse", "get", UNKNOWN_UUID, "--org-id", LOOKUP_ORG_ID],
-            format!("clickhousectl cloud clickhouse list --org-id {LOOKUP_ORG_ID}"),
+            vec![
+                "clickhouse",
+                "get",
+                "--clickhouse",
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ],
+            format!("clickhousectl cloud clickhouse list --org {LOOKUP_ORG_ID}"),
         ),
         (
             format!("/v1/organizations/{UNKNOWN_UUID}"),
             "organization",
-            vec!["org", "get", "--org-id", UNKNOWN_UUID],
+            vec!["org", "get", "--org", UNKNOWN_UUID],
             "clickhousectl cloud org list".to_string(),
         ),
     ] {
@@ -586,8 +573,6 @@ async fn by_id_read_not_found_carries_the_resource_not_found_code_in_json_mode()
             Value::String(expected_command),
             "{stderr}"
         );
-        // The JSON message is the same text human mode prints, server detail
-        // and all.
         let message = error["error"]["message"].as_str().expect("a message");
         assert!(
             message.ends_with(&format!(
@@ -598,10 +583,8 @@ async fn by_id_read_not_found_carries_the_resource_not_found_code_in_json_mode()
     }
 }
 
-/// The API answers a bare 400 to a DELETE of a service that is still
-/// provisioning. The service exists, so neither `clickhouse delete` (with or
-/// without `--force`) nor `postgres delete` may report it as
-/// `resource_not_found`, which automation reads as already gone (#1226).
+/// The API returns a bare 400 when deleting a provisioning service; neither `clickhouse delete`
+/// nor `postgres delete` may classify that as `resource_not_found`.
 #[tokio::test]
 async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_found() {
     let bare_400 = || {
@@ -617,8 +600,9 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
             vec![
                 "clickhouse",
                 "delete",
+                "--clickhouse",
                 UNKNOWN_UUID,
-                "--org-id",
+                "--org",
                 LOOKUP_ORG_ID,
             ],
             service_path.clone(),
@@ -628,8 +612,9 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
             vec![
                 "clickhouse",
                 "delete",
+                "--clickhouse",
                 UNKNOWN_UUID,
-                "--org-id",
+                "--org",
                 LOOKUP_ORG_ID,
                 "--force",
             ],
@@ -640,8 +625,9 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
             vec![
                 "postgres",
                 "delete",
+                "--postgres",
                 UNKNOWN_UUID,
-                "--org-id",
+                "--org",
                 LOOKUP_ORG_ID,
             ],
             postgres_path,
@@ -676,7 +662,6 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
             assert!(message.contains(UNKNOWN_UUID), "{message}");
             assert!(message.contains("'provisioning'"), "{message}");
         }
-        // No stop was attempted for a provisioning service.
         assert!(
             received_request_shape(&mock)
                 .await
@@ -687,7 +672,6 @@ async fn delete_rejected_with_400_for_an_existing_service_is_not_resource_not_fo
     }
 }
 
-// Deleted resources return 404, while never-existing UUIDs may return 400 (#831).
 fn deleted_resource_404_response() -> ResponseTemplate {
     ResponseTemplate::new(404).set_body_json(serde_json::json!({
         "status": 404, "error": "NOT_FOUND: Not Found", "requestId": "deleted-resource"
@@ -696,8 +680,6 @@ fn deleted_resource_404_response() -> ResponseTemplate {
 
 #[tokio::test]
 async fn deleted_resource_404_get_and_delete_have_structured_scope_and_guidance() {
-    // Each wrapper's lookup refinement once; the output mode alternates because
-    // human and JSON rendering of the refined error is shared.
     for (domain, collection, operation, human) in [
         ("clickhouse", "services", "get", false),
         ("clickhouse", "services", "delete", true),
@@ -734,9 +716,21 @@ async fn deleted_resource_404_get_and_delete_have_structured_scope_and_guidance(
         .mount(&mock)
         .await;
         let args = if domain == "org" {
-            vec![domain, operation, "--org-id", UNKNOWN_UUID]
+            vec![domain, operation, "--org", UNKNOWN_UUID]
         } else {
-            vec![domain, operation, UNKNOWN_UUID, "--org-id", LOOKUP_ORG_ID]
+            let flag = if domain == "postgres" {
+                "--postgres"
+            } else {
+                "--clickhouse"
+            };
+            vec![
+                domain,
+                operation,
+                flag,
+                UNKNOWN_UUID,
+                "--org",
+                LOOKUP_ORG_ID,
+            ]
         };
         let output = if human {
             invoke_cli_human(&mock, &args)
@@ -758,7 +752,7 @@ async fn deleted_resource_404_get_and_delete_have_structured_scope_and_guidance(
             let command = if domain == "org" {
                 "clickhousectl cloud org list".to_string()
             } else {
-                format!("clickhousectl cloud {domain} list --org-id {LOOKUP_ORG_ID}")
+                format!("clickhousectl cloud {domain} list --org {LOOKUP_ORG_ID}")
             };
             assert_eq!(error["error"]["command"], command);
         }
@@ -793,8 +787,9 @@ async fn deleted_resource_404_query_endpoint_checks_parent_before_naming_missing
                 "clickhouse",
                 "query-endpoint",
                 "get",
+                "--clickhouse",
                 UNKNOWN_UUID,
-                "--org-id",
+                "--org",
                 LOOKUP_ORG_ID,
             ],
         );
@@ -824,106 +819,178 @@ async fn deleted_resource_404_query_endpoint_checks_parent_before_naming_missing
     }
 }
 
-/// Every by-ID and `--name` path the 2026-11-04 sweep found reports a missing
-/// resource as `resource_not_found`, naming the list command for whatever is
-/// missing (#1237). Unmatched requests answer wiremock's 404, so only the
-/// resources that do exist are mounted.
+/// Unmatched routes return wiremock's default 404, so only resources that exist are mounted.
 #[tokio::test]
 async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
     const SERVICE: &str = "11111111-2222-4333-8444-555555555555";
     let org = LOOKUP_ORG_ID;
-    let service_list = format!("clickhousectl cloud clickhouse list --org-id {org}");
-    let in_service =
-        |command: &str| format!("clickhousectl cloud {command} {SERVICE} --org-id {org}");
+    let service_list = format!("clickhousectl cloud clickhouse list --org {org}");
+    let in_service_flag =
+        |command: &str| format!("clickhousectl cloud {command} --clickhouse {SERVICE} --org {org}");
     let cases: Vec<(Vec<&str>, &[&str], String)> = vec![
         // The service itself is missing.
         (
-            vec!["clickhouse", "stop", SERVICE],
+            vec!["clickhouse", "stop", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "settings", "list", SERVICE],
-            &[],
-            service_list.clone(),
-        ),
-        (vec!["backup", "list", SERVICE], &[], service_list.clone()),
-        (
-            vec!["clickpipe", "list", SERVICE],
+            vec!["clickhouse", "settings", "list", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["saved-query", "list", SERVICE],
+            vec!["backup", "list", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["query-api-endpoint", "list", SERVICE],
+            vec!["clickpipe", "list", "--clickhouse", SERVICE],
+            &[],
+            service_list.clone(),
+        ),
+        (
+            vec!["saved-query", "list", "--clickhouse", SERVICE],
+            &[],
+            service_list.clone(),
+        ),
+        (
+            vec!["query-api-endpoint", "list", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
         // A resource inside a missing service names the service.
         (
-            vec!["clickpipe", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "clickpipe",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--clickpipe",
+                UNKNOWN_UUID,
+            ],
             &[],
             service_list.clone(),
         ),
         // A resource inside an existing service names the resource.
         (
-            vec!["clickpipe", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "clickpipe",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--clickpipe",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("clickpipe list"),
+            in_service_flag("clickpipe list"),
         ),
         (
-            vec!["clickpipe", "delete", SERVICE, UNKNOWN_UUID],
+            vec![
+                "clickpipe",
+                "delete",
+                "--clickhouse",
+                SERVICE,
+                "--clickpipe",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("clickpipe list"),
+            in_service_flag("clickpipe list"),
         ),
         (
-            vec!["saved-query", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "saved-query",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--saved-query",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("saved-query list"),
+            in_service_flag("saved-query list"),
         ),
         (
-            vec!["query-api-endpoint", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "query-api-endpoint",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--endpoint",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("query-api-endpoint list"),
+            in_service_flag("query-api-endpoint list"),
         ),
-        // A service's singleton settings, and a Postgres service's
-        // observability, name the missing parent (#1315).
+        // Service singletons and Postgres observability name the missing parent.
         (
-            vec!["clickhouse", "upgrade-window", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "upgrade-window",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "replica-aware-routing", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "replica-aware-routing",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "scaling-schedule", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "scaling-schedule",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "private-endpoint", "get-config", SERVICE],
+            vec![
+                "clickhouse",
+                "private-endpoint",
+                "get-config",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "snapshot", "config", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "snapshot",
+                "config",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["backup", "bucket", "get", SERVICE],
+            vec!["backup", "bucket", "get", "--clickhouse", SERVICE],
             &[],
             service_list.clone(),
         ),
         (
-            vec!["clickhouse", "backup-config", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "backup-config",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             &[],
             service_list.clone(),
         ),
@@ -931,6 +998,7 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
             vec![
                 "postgres",
                 "metrics",
+                "--postgres",
                 SERVICE,
                 "--from-date",
                 "2026-04-16T12:00:00Z",
@@ -938,21 +1006,28 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
                 "2026-04-16T13:00:00Z",
             ],
             &[],
-            format!("clickhousectl cloud postgres list --org-id {org}"),
+            format!("clickhousectl cloud postgres list --org {org}"),
         ),
         (
-            vec!["backup", "get", SERVICE, UNKNOWN_UUID],
+            vec![
+                "backup",
+                "get",
+                "--clickhouse",
+                SERVICE,
+                "--backup-id",
+                UNKNOWN_UUID,
+            ],
             &["service"],
-            in_service("backup list"),
+            in_service_flag("backup list"),
         ),
         // An attachment names whichever of the UDF and the service is missing.
         (
-            vec!["udf", "attach", "my_udf", SERVICE],
+            vec!["udf", "attach", "--udf", "my_udf", "--clickhouse", SERVICE],
             &[],
-            format!("clickhousectl cloud udf list --org-id {org}"),
+            format!("clickhousectl cloud udf list --org {org}"),
         ),
         (
-            vec!["udf", "attach", "my_udf", SERVICE],
+            vec!["udf", "attach", "--udf", "my_udf", "--clickhouse", SERVICE],
             &["udf"],
             service_list.clone(),
         ),
@@ -964,14 +1039,14 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
         ),
         // A name or email that matches nothing.
         (
-            vec!["clickhouse", "delete", "--name", "ghost"],
+            vec!["clickhouse", "delete", "--clickhouse", "ghost"],
             &["services"],
             service_list.clone(),
         ),
         (
             vec!["member", "get", "--email", "ghost@example.com"],
             &["members"],
-            format!("clickhousectl cloud member list --org-id {org}"),
+            format!("clickhousectl cloud member list --org {org}"),
         ),
     ];
     for (args, existing, expected_command) in cases {
@@ -1003,7 +1078,7 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
                 .await;
         }
         let mut cli_args = args.clone();
-        cli_args.extend(["--org-id", org]);
+        cli_args.extend(["--org", org]);
 
         let output = invoke_cli_with_cloud_credentials(&mock, &cli_args);
 
@@ -1015,9 +1090,6 @@ async fn missing_resources_report_resource_not_found_on_by_id_and_name_paths() {
     }
 }
 
-/// A 404 from a service singleton or a Postgres subresource whose parent
-/// exists is the subresource's own answer, so it is reported unchanged
-/// after the confirming read of the parent (#1315).
 #[tokio::test]
 async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
     const SERVICE: &str = "11111111-2222-4333-8444-555555555555";
@@ -1026,7 +1098,13 @@ async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
     let postgres_path = format!("/v1/organizations/{org}/postgres/{SERVICE}");
     for (args, parent_path, leaf_path) in [
         (
-            vec!["clickhouse", "upgrade-window", "get", SERVICE],
+            vec![
+                "clickhouse",
+                "upgrade-window",
+                "get",
+                "--clickhouse",
+                SERVICE,
+            ],
             service_path.clone(),
             format!("{service_path}/upgradeWindow"),
         ),
@@ -1034,6 +1112,7 @@ async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
             vec![
                 "postgres",
                 "metrics",
+                "--postgres",
                 SERVICE,
                 "--from-date",
                 "2026-04-16T12:00:00Z",
@@ -1056,7 +1135,7 @@ async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
             .mount(&mock)
             .await;
         let mut cli_args = args.clone();
-        cli_args.extend(["--org-id", org]);
+        cli_args.extend(["--org", org]);
 
         let output = invoke_cli_with_cloud_credentials(&mock, &cli_args);
 
@@ -1073,10 +1152,7 @@ async fn subresource_404_under_an_existing_parent_keeps_the_original_error() {
 
 #[tokio::test]
 async fn global_org_id_from_an_ancestor_position_scopes_the_request() {
-    // Clap propagates `--org-id` from every position
-    // (`cli::org_id_reaches_cloud_args_at_every_command_and_positional_boundary`);
-    // one run from the ancestor position shows the value reaches the request.
-    let endpoint = "/v1/organizations/org-selected/postgres/pg-1/config";
+    let endpoint = "/v1/organizations/f0000000-0000-4000-8000-00000000000f/postgres/b0000000-0000-4000-8000-00000000a001/config";
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path(endpoint))
@@ -1091,12 +1167,13 @@ async fn global_org_id_from_an_ancestor_position_scopes_the_request() {
     assert_success(&invoke_cli_with_cloud_credentials(
         &mock,
         &[
-            "--org-id",
-            "org-selected",
+            "--org",
+            "f0000000-0000-4000-8000-00000000000f",
             "postgres",
             "config",
             "get",
-            "pg-1",
+            "--postgres",
+            "b0000000-0000-4000-8000-00000000a001",
         ],
     ));
     let requests = mock.received_requests().await.unwrap();
@@ -1110,13 +1187,11 @@ async fn global_org_id_does_not_add_lookup_to_auth_status_or_org_list() {
     let status_mock = MockServer::start().await;
     assert_success(&invoke_cli_with_cloud_credentials(
         &status_mock,
-        &["--org-id", "ignored-scope", "auth", "status"],
+        &["--org", "ignored-scope", "auth", "status"],
     ));
-    // Only the identity check: no organization lookup.
     let requests = status_mock.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].url.path(), "/v1/whoami");
-    // A list call must return every org even if a shared selector is supplied.
     let organizations = serde_json::json!([
         {"id": "00000000-0000-0000-0000-000000000001", "name": "First"},
         {"id": "00000000-0000-0000-0000-000000000002", "name": "Second"}
@@ -1130,7 +1205,7 @@ async fn global_org_id_does_not_add_lookup_to_auth_status_or_org_list() {
         .mount(&mock)
         .await;
     let output =
-        invoke_cli_with_cloud_credentials(&mock, &["org", "list", "--org-id", "ignored-scope"]);
+        invoke_cli_with_cloud_credentials(&mock, &["org", "list", "--org", "ignored-scope"]);
     assert_success(&output);
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
@@ -1139,13 +1214,8 @@ async fn global_org_id_does_not_add_lookup_to_auth_status_or_org_list() {
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
 }
 
-// ── All Cloud runtime errors use the JSON envelope (issue #825) ────────────
-
 #[tokio::test]
 async fn cloud_runtime_errors_classify_http_statuses_in_explicit_and_agent_json() {
-    // One run per distinct error code; the status → kind mapping is
-    // `failure::api_errors_are_classified_from_the_variant_not_the_message`, and
-    // the output mode is independent of the status.
     for (status, code, exit, mode) in [
         (400, "http_4xx", 1, "explicit"),
         (401, "auth_required", 4, "agent"),
@@ -1157,7 +1227,9 @@ async fn cloud_runtime_errors_classify_http_statuses_in_explicit_and_agent_json(
         let mock = MockServer::start().await;
         // Deliberately identical prose: classification must come from status.
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/services"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+            ))
             .respond_with(
                 ResponseTemplate::new(status).set_body_json(serde_json::json!({
                     "status": status, "error": "same diagnostic", "requestId": "test"
@@ -1168,7 +1240,12 @@ async fn cloud_runtime_errors_classify_http_statuses_in_explicit_and_agent_json(
             .await;
         let dir = tempfile::tempdir().unwrap();
         let output = cloud_runtime_error_command(dir.path(), &mock.uri(), mode)
-            .args(["clickhouse", "list", "--org-id", "org-1"])
+            .args([
+                "clickhouse",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ])
             .output()
             .unwrap();
         assert_eq!(
@@ -1217,7 +1294,12 @@ async fn cloud_runtime_errors_cover_missing_auth_validation_transport_and_usage(
         assert_eq!(cloud_runtime_error(&validation)["code"], "other");
 
         let transport = cloud_runtime_error_command(dir.path(), &closed_url, mode)
-            .args(["clickhouse", "list", "--org-id", "org-1"])
+            .args([
+                "clickhouse",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ])
             .output()
             .unwrap();
         assert_eq!(transport.status.code(), Some(1));
@@ -1262,7 +1344,9 @@ async fn cloud_runtime_errors_report_sql_errors_with_the_typed_code() {
 async fn cloud_runtime_errors_keep_credential_notices_out_of_json() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
             "status": 400, "error": "request failed", "requestId": "test"
         })))
@@ -1273,7 +1357,12 @@ async fn cloud_runtime_errors_keep_credential_notices_out_of_json() {
         let dir = tempfile::tempdir().unwrap();
         write_project_api_credentials(dir.path(), "file-key", "file-secret", &mock.uri());
         let output = cloud_runtime_error_command(dir.path(), &mock.uri(), mode)
-            .args(["clickhouse", "list", "--org-id", "org-1"])
+            .args([
+                "clickhouse",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
@@ -1284,8 +1373,7 @@ async fn cloud_runtime_errors_keep_credential_notices_out_of_json() {
         let mut command = cloud_runtime_error_command(dir.path(), &mock.uri(), mode);
         let token_dir = dir.path().join("home/.clickhouse");
         std::fs::create_dir_all(&token_dir).unwrap();
-        // Old records without configuration are not usable credentials.
-        // Require a new login rather than guessing from the environment.
+        // Legacy token record without `auth_config` triggers the unusable-login auth error.
         std::fs::write(
             token_dir.join("tokens.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -1298,33 +1386,36 @@ async fn cloud_runtime_errors_keep_credential_notices_out_of_json() {
         let output = command
             .env_remove("CLICKHOUSE_CLOUD_API_KEY")
             .env_remove("CLICKHOUSE_CLOUD_API_SECRET")
-            // Even configured env values must not repair an unknown legacy issuer.
             .env("CLICKHOUSECTL_AUTH_URL", mock.uri())
             .env("CLICKHOUSECTL_CLIENT_ID", "must-not-be-used")
-            .args(["clickhouse", "list", "--org-id", "org-1"])
+            .args([
+                "clickhouse",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(4));
         assert!(output.stdout.is_empty());
         assert_eq!(cloud_runtime_error(&output)["code"], "auth_required");
-        // Loading rejects the old file without modifying it; login replaces it.
         assert!(token_dir.join("tokens.json").exists());
     }
 }
 
-// Old OAuth records must not block higher-precedence API keys.
 #[tokio::test]
 async fn expired_custom_host_tokens_do_not_block_api_key_auth() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "result": [] })))
         .expect(1)
         .mount(&mock)
         .await;
 
     let dir = tempfile::tempdir().unwrap();
-    // API keys supplied via env (EnvVars source) outrank OAuth tokens.
     let mut command = cloud_runtime_error_command(dir.path(), &mock.uri(), "explicit");
     let token_dir = dir.path().join("home/.clickhouse");
     std::fs::create_dir_all(&token_dir).unwrap();
@@ -1338,7 +1429,12 @@ async fn expired_custom_host_tokens_do_not_block_api_key_auth() {
     )
     .unwrap();
     let output = command
-        .args(["clickhouse", "list", "--org-id", "org-1"])
+        .args([
+            "clickhouse",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ])
         .output()
         .unwrap();
 
@@ -1348,20 +1444,12 @@ async fn expired_custom_host_tokens_do_not_block_api_key_auth() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // The command reached the API using the API keys instead of failing fast.
     assert_eq!(mock.received_requests().await.unwrap().len(), 1);
-    // Old files are ignored, not refreshed or modified; API-key auth succeeds.
     assert!(token_dir.join("tokens.json").exists());
 }
 
 #[tokio::test]
 async fn api_key_precedence_skips_oauth_refresh_and_preserves_tokens() {
-    // Every credential source with a refreshable (current, expired) login: the
-    // skip in `cloud::run` is inline, and only a current record reaches the
-    // refresh. Old and malformed records never refresh, so they run once each
-    // to show an API key still wins over an unusable login
-    // (`client::credentials_file_overrides_env` and the other resolver unit
-    // tests own the ordering itself).
     for (format, source) in [
         ("current", "flags"),
         ("current", "file"),
@@ -1374,7 +1462,6 @@ async fn api_key_precedence_skips_oauth_refresh_and_preserves_tokens() {
     ] {
         let api = MockServer::start().await;
         let issuer = MockServer::start().await;
-        // If refresh is accidentally attempted it would reject and clear tokens.
         Mock::given(method("POST"))
             .and(path("/oauth/token"))
             .respond_with(ResponseTemplate::new(401))
@@ -1382,7 +1469,9 @@ async fn api_key_precedence_skips_oauth_refresh_and_preserves_tokens() {
             .mount(&issuer)
             .await;
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/services"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+            ))
             .and(wiremock::matchers::basic_auth(
                 "winning-key",
                 "winning-secret",
@@ -1413,7 +1502,6 @@ async fn api_key_precedence_skips_oauth_refresh_and_preserves_tokens() {
         std::fs::write(&token_path, &original).unwrap();
         match source {
             "flags" => {
-                // Populate lower tiers too, proving the same precedence as the client.
                 write_project_api_credentials(
                     dir.path(),
                     "ignored-file",
@@ -1458,7 +1546,12 @@ async fn api_key_precedence_skips_oauth_refresh_and_preserves_tokens() {
             _ => unreachable!(),
         }
         let output = command
-            .args(["clickhouse", "list", "--org-id", "org-1"])
+            .args([
+                "clickhouse",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ])
             .output()
             .unwrap();
         assert_eq!(
@@ -1491,7 +1584,9 @@ async fn incomplete_lower_priority_keys_do_not_prevent_oauth_refresh() {
             .mount(&issuer)
             .await;
         Mock::given(method("GET"))
-            .and(path("/v1/organizations/org-1/services"))
+            .and(path(
+                "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+            ))
             .and(wiremock::matchers::header(
                 "authorization",
                 "Bearer refreshed",
@@ -1524,7 +1619,12 @@ async fn incomplete_lower_priority_keys_do_not_prevent_oauth_refresh() {
             _ => unreachable!(),
         }
         let output = command
-            .args(["clickhouse", "list", "--org-id", "org-1"])
+            .args([
+                "clickhouse",
+                "list",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
+            ])
             .output()
             .unwrap();
         assert_success(&output);
@@ -1548,7 +1648,9 @@ async fn closed_stdout_large_cloud_list_succeeds_in_human_and_json_modes() {
         .map(|id| serde_json::json!({"id": format!("00000000-0000-0000-0000-{id:012x}"), "name": "x".repeat(4096)}))
         .collect();
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": services})),
         )
@@ -1573,8 +1675,8 @@ async fn closed_stdout_large_cloud_list_succeeds_in_human_and_json_modes() {
                 "test-secret",
                 "clickhouse",
                 "list",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ]);
         if json {
             command.arg("--json");
@@ -1593,7 +1695,9 @@ async fn closed_stdout_large_cloud_list_succeeds_in_human_and_json_modes() {
 async fn closed_stdout_keeps_a_genuine_cloud_failure_and_error_envelope() {
     let mock = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(ResponseTemplate::new(401).set_body_string("Denied"))
         .mount(&mock)
         .await;
@@ -1615,8 +1719,8 @@ async fn closed_stdout_keeps_a_genuine_cloud_failure_and_error_envelope() {
                 "test-secret",
                 "clickhouse",
                 "list",
-                "--org-id",
-                "org-1",
+                "--org",
+                "a0000000-0000-4000-8000-000000000001",
             ])
             .stdout(closed_stdout());
         if json {
@@ -1635,8 +1739,6 @@ async fn closed_stdout_keeps_a_genuine_cloud_failure_and_error_envelope() {
 
 #[tokio::test]
 async fn ambiguous_org_name_points_to_org_id_with_every_match() {
-    // Organizations can share a name and have no positional ID, so the
-    // runtime error (exit 1) points to --org-id and lists both IDs (#1200).
     let mock = MockServer::start().await;
     mount_cursor_page(
         &mock,
@@ -1651,24 +1753,20 @@ async fn ambiguous_org_name_points_to_org_id_with_every_match() {
     .await;
 
     let output =
-        invoke_cli_with_cloud_credentials(&mock, &["clickhouse", "list", "--org-name", "shared"]);
+        invoke_cli_with_cloud_credentials(&mock, &["clickhouse", "list", "--org", "shared"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty());
     let message = cloud_runtime_error(&output)["message"]
         .as_str()
         .unwrap()
         .to_owned();
-    for token in ["--org-id", PAGED_ORG_FIRST, PAGED_ORG_SECOND] {
+    for token in ["--org", PAGED_ORG_FIRST, PAGED_ORG_SECOND] {
         assert!(message.contains(token), "missing {token}: {message}");
     }
     let requests = mock.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
 }
 
-/// An OAuth login that only needs a refresh is left alone while a working
-/// saved key outranks it (no request to the issuer), and is refreshed when the
-/// saved key earns a 401, so the message reports it valid and offers clearing
-/// the key rather than a new login.
 #[tokio::test]
 async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
     let mock = MockServer::start().await;
@@ -1682,7 +1780,9 @@ async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
         .mount(&mock)
         .await;
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services"))
+        .and(path(
+            "/v1/organizations/a0000000-0000-4000-8000-000000000001/services",
+        ))
         .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
             "status": 401, "error": "UNAUTHORIZED: Key is not active", "requestId": "stub-401",
         })))
@@ -1712,7 +1812,12 @@ async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
     assert!(issuer.received_requests().await.unwrap().is_empty());
     assert_eq!(saved_access_token(&token_path), "expired-access");
 
-    let output = run(&["clickhouse", "list", "--org-id", "org-1"]);
+    let output = run(&[
+        "clickhouse",
+        "list",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ]);
     assert_eq!(output.status.code(), Some(4), "{output:?}");
     let error = cloud_runtime_error(&output);
     assert_eq!(error["code"], "auth_required");
@@ -1796,7 +1901,7 @@ fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() 
     assert_eq!(local_err["error"]["code"], "unsupported_platform");
 
     // `cloud clickhouse client` exits 1 with guidance mentioning Windows and `cloud clickhouse query` / WSL.
-    let client_human = run(&["cloud", "clickhouse", "client", "svc-1"]);
+    let client_human = run(&["cloud", "clickhouse", "client", "--clickhouse", "svc-1"]);
     assert_eq!(client_human.status.code(), Some(1), "{client_human:?}");
     assert!(client_human.stdout.is_empty(), "{client_human:?}");
     let client_stderr = String::from_utf8_lossy(&client_human.stderr);
@@ -1809,8 +1914,22 @@ fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() 
 
     // `cloud clickhouse client` with `--json` (before or trailing) exits 1 with `unsupported_platform` JSON error envelope on stderr.
     for args in [
-        &["cloud", "--json", "clickhouse", "client", "svc-1"][..],
-        &["cloud", "clickhouse", "client", "svc-1", "--json"][..],
+        &[
+            "cloud",
+            "--json",
+            "clickhouse",
+            "client",
+            "--clickhouse",
+            "svc-1",
+        ][..],
+        &[
+            "cloud",
+            "clickhouse",
+            "client",
+            "--clickhouse",
+            "svc-1",
+            "--json",
+        ][..],
     ] {
         let client_json = run(args);
         assert_eq!(

@@ -2,22 +2,16 @@
 //!
 //! # Direction-aware checking
 //!
-//! Every spec schema is classified by the position(s) it is used in: request
-//! position (reachable from a request body or operation parameter) and/or
-//! response position (reachable from an operation response). Requiredness and
-//! optionality rules (`required[]`, PATCH-all-optional, the description
-//! heuristic, `partial_required_schemas`, `optional_request_schemas`) apply
-//! only in request position. In
-//! response position every field is `Option<T>` by policy — a server-dropped
-//! or `null` field must never fail deserialization — so response-side
-//! optionality drift is invisible by design; field *presence* (missing/extra
-//! fields) and enum-value drift are the retained signals and are checked in
-//! both directions.
+//! Spec schemas are classified as request-position (reachable from a request
+//! body or parameter) and/or response-position (reachable from a response).
+//! Requiredness and optionality rules apply only in request position; response
+//! fields are `Option<T>` by policy so server-dropped or `null` fields never
+//! fail deserialization, leaving field presence and enum values as the signals
+//! checked in both directions.
 //!
-//! A schema used in both directions maps to two Rust types: the request
-//! variant keeps the schema's name, and the response variant is
-//! `{Name}Response` when that type exists (falling back to `{Name}` while the
-//! split has not happened yet).
+//! A bidirectional schema maps to `{Name}` for requests and `{Name}Response`
+//! for responses when that split type exists (falling back to `{Name}` when
+//! unsplit).
 
 mod compare;
 mod openapi;
@@ -44,8 +38,8 @@ use thiserror::Error;
 pub struct AnalysisInput<'a> {
     pub spec_json: &'a str,
     pub snapshot_json: &'a str,
-    /// Directory containing the `client`, `models`, and `meta` root modules.
-    /// Both `<name>.rs` and `<name>/mod.rs` facade layouts are supported.
+    /// Directory containing `client`, `models`, `meta`, and optional `error`
+    /// root modules (`<name>.rs` or `<name>/mod.rs`).
     pub rust_source_root: &'a Path,
 }
 
@@ -78,28 +72,21 @@ pub fn analyze(
     Ok(compare::compare(&rust, &spec, &snapshot, config))
 }
 
-/// The Rust response tree: model types reachable from `Client` method return
-/// types, for policy enforcement tests ("every field of every
-/// response-reachable type is `Option<T>`").
+/// Model types reachable from `Client` method return types, used to enforce
+/// response-tree serialization and all-`Option<T>` policies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResponseTree {
     /// Model type names transitively reachable from `Client` method return
-    /// types via struct fields, enum variant payloads, and type aliases.
+    /// types via struct fields, enum payloads, type aliases, and error payloads.
     pub types: BTreeSet<String>,
-    /// `(type name, spec/wire field name)` pairs for struct fields in the
-    /// response tree whose Rust type is not `Option<T>` — the pairs a policy
-    /// enforcement test must require to be empty (modulo its exception list).
+    /// `(type name, wire field name)` pairs in the response tree not typed as `Option<T>`.
     pub non_option_fields: BTreeSet<(String, String)>,
-    /// `(type name, spec/wire field name)` pairs for `Option<T>` struct fields
-    /// in the response tree lacking `#[serde(skip_serializing_if = "...")]`.
-    /// The policy pins the serialization decision: an absent response field is
-    /// OMITTED from serialized output (`--json`, `print_human`), never emitted
-    /// as `null`, so this set must also be empty.
+    /// `(type name, wire field name)` pairs for response-tree `Option<T>` fields
+    /// lacking `#[serde(skip_serializing_if = "...")]` (absent fields must be
+    /// omitted rather than serialized as `null`).
     pub option_fields_missing_skip_serializing_if: BTreeSet<(String, String)>,
 }
 
-/// Computes response-tree membership from the library's client and model module
-/// trees.
 pub fn response_tree(rust_source_root: &Path) -> Result<ResponseTree, AnalyzeError> {
     let rust = load_rust_inventory(rust_source_root)?;
     let types = rust.response_reachable_types();
@@ -126,13 +113,9 @@ pub fn response_tree(rust_source_root: &Path) -> Result<ResponseTree, AnalyzeErr
 }
 
 /// Lists direct OpenAPI `integer` properties represented as `f64` in a request
-/// model or a model reachable from a wired `Client` response.
-///
-/// The analyzer resolves request/response split variants with the same mapping
-/// used by drift analysis. Response targets are additionally constrained to the
-/// Rust response tree, so unused schemas do not expand the policy surface.
-/// Verified response-only runtime divergences in `fractional_response_exemptions`
-/// are excluded; drift analysis reports stale entries using this same inventory.
+/// model or a wired `Client` response model (excluding response-only entries in
+/// `fractional_response_exemptions`). Response targets are constrained to the
+/// Rust response tree so unused schemas do not expand the policy surface.
 pub fn integer_model_fields_typed_as_float(
     spec_json: &str,
     rust_source_root: &Path,
@@ -152,54 +135,29 @@ pub fn integer_model_fields_typed_as_float(
     Ok(fields.all)
 }
 
-/// Lists every public model struct field in the model module tree that carries a
-/// field-level `#[serde(default)]` (a container-level one reports every field
-/// of its struct), as `StructName.rust_field_name`.
+/// Lists public model struct fields carrying `#[serde(default)]` (a
+/// container-level attribute reports every field of its struct), as
+/// `StructName.rust_field_name`.
 ///
-/// `#[serde(default)]` is banned repository-wide: on a required request field
-/// it fabricates a value (`""`/`0`/`false`) indistinguishable from a genuine
-/// server-sent one — the write-back hazard that sank the superseded
-/// tolerant-deserialization policy — and on all-`Option` response fields it is
-/// meaningless, because a missing key or explicit `null` already deserializes
-/// to `None`. This backs the policy test in `clickhouse-cloud-api`'s
-/// `spec_coverage_test.rs`; it is intentionally not a drift `FindingKind`,
-/// because it compares Rust source against a repository policy rather than
-/// against the OpenAPI spec. The parsing stays behind this narrow function so
-/// `syn` never enters the `clickhouse-cloud-api` dependency graph.
+/// Repository-policy helper (not an OpenAPI drift finding), kept in this crate
+/// so `syn` stays out of `clickhouse-cloud-api`.
 pub fn model_fields_with_serde_default(
     rust_source_root: &Path,
 ) -> Result<Vec<String>, AnalyzeError> {
     Ok(load_rust_inventory(rust_source_root)?.model_fields_with_serde_default())
 }
 
-/// Lists the public model structs with at least one non-`Option` field, and the
-/// subset of them that implements `Default` (derived or hand-written).
-///
-/// A required request field is the compiler's guard that a caller supplies a
-/// value. `Default` undoes it: `..Default::default()` fills a newly added
-/// required field with `""`, `0`, `false` or the first enum variant and still
-/// compiles — the fabrication the `#[serde(default)]` ban exists to prevent,
-/// moved to the constructor. This backs the policy test in
-/// `clickhouse-cloud-api`'s `spec_coverage_test.rs`; like
-/// [`model_fields_with_serde_default`], it is a repository-policy check rather
-/// than a drift `FindingKind`, and it keeps `syn` out of the published crate's
-/// dependency graph.
+/// Lists public model structs with at least one non-`Option` field, and the
+/// subset implementing `Default` (derived or hand-written).
 pub fn model_structs_with_default_and_required_fields(
     rust_source_root: &Path,
 ) -> Result<StrictModelDefaults, AnalyzeError> {
     Ok(load_rust_inventory(rust_source_root)?.strict_model_defaults())
 }
 
-/// Lists the public model structs without `Default` that carry a
-/// `#[cfg(feature = "deprecated-fields")]` field, and the subset of them that
-/// defines an inherent `pub fn new`.
-///
-/// Such a struct can only be built from an exhaustive literal, which breaks
-/// when any crate in the dependency graph enables `deprecated-fields` (Cargo
-/// unifies features). A `new` taking only the required fields keeps the
-/// feature additive. Backs a policy test in `clickhouse-cloud-api`'s
-/// `spec_coverage_test.rs`; like [`model_structs_with_default_and_required_fields`],
-/// it is a repository-policy check rather than a drift `FindingKind`.
+/// Lists public model structs without `Default` that have a
+/// `#[cfg(feature = "deprecated-fields")]` field, and the subset defining an
+/// inherent `pub fn new` (keeps the feature additive under Cargo unification).
 pub fn model_structs_with_deprecated_fields_and_constructors(
     rust_source_root: &Path,
 ) -> Result<DeprecatedFieldConstructors, AnalyzeError> {
@@ -211,20 +169,7 @@ pub fn model_types(rust_source_root: &Path) -> Result<BTreeSet<String>, AnalyzeE
     Ok(load_rust_inventory(rust_source_root)?.model_types)
 }
 
-/// Lists every model type in the model module tree with a hand-written `impl
-/// Default for` block, sorted by name.
-///
-/// Backs the completeness half of
-/// `discriminated_union_defaults_round_trip_to_the_same_variant` in
-/// `clickhouse-cloud-api`'s `tests/models/cross_domain.rs` (the `models_test`
-/// binary): a `discriminated_union!` enum's `Default` must round-trip to the
-/// same variant, and every union with a `Default` uses a manual impl (derived
-/// `Default` cannot pick a payload variant), so requiring the test's
-/// covered-type list to equal this set means a new manual `Default` impl
-/// cannot silently escape the invariant. Like
-/// [`model_fields_with_serde_default`], this is a repository-policy check
-/// rather than a drift `FindingKind`, and it keeps `syn` out of the published
-/// crate's dependency graph.
+/// Lists model types with a hand-written `impl Default for` block, sorted by name.
 pub fn model_types_with_manual_default_impl(
     rust_source_root: &Path,
 ) -> Result<Vec<String>, AnalyzeError> {
@@ -234,13 +179,9 @@ pub fn model_types_with_manual_default_impl(
         .collect())
 }
 
-/// Generates the `BETA_OPERATIONS` and `DEPRECATED_FIELDS` declarations for
-/// `meta.rs`, exactly as committed, from the spec and the library source tree.
-///
-/// Both lists come from the inventory drift analysis compares against, so the
-/// output is the one list the analyzer accepts: `DEPRECATED_FIELDS` names every
-/// Rust type a deprecated property maps to, including the `{Name}Response`
-/// variant of a split schema, and leaves out configured exemptions.
+/// Generates `BETA_OPERATIONS` and `DEPRECATED_FIELDS` for `meta.rs` using the
+/// same inventory as drift analysis (including split `{Name}Response` types,
+/// excluding configured exemptions).
 pub fn generate_stability_lists(
     spec_json: &str,
     rust_source_root: &Path,

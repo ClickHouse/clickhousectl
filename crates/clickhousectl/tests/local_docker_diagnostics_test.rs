@@ -36,9 +36,7 @@ enum SocketState {
     Stale,
 }
 
-/// A real socket in each failure state reaches `classify_docker_failure`
-/// through bollard's own error chain, which the unit tests only synthesize.
-/// The guidance text itself is unit-tested per platform in `local/docker.rs`.
+/// Exercises bollard's real error chain against sockets in each failure state.
 #[test]
 fn unusable_docker_sockets_are_classified_without_leaking_the_endpoint() {
     let running_as_root = unsafe { libc::geteuid() } == 0;
@@ -84,7 +82,6 @@ fn unusable_docker_sockets_are_classified_without_leaking_the_endpoint() {
         assert_eq!(error["error"]["code"], "docker_unavailable", "{error}");
         assert!(!String::from_utf8_lossy(&json.stderr).contains("docker-secret-token"));
     }
-    // Each socket state is classified to its own cause.
     let distinct: std::collections::BTreeSet<_> = causes.iter().collect();
     assert_eq!(distinct.len(), causes.len(), "{causes:#?}");
 }
@@ -111,7 +108,6 @@ fn missing_psql_reports_which_program_could_not_run() {
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
     assert!(stderr.contains("psql"), "{stderr}");
 
-    // The failure comes from the Postgres client path, not the ClickHouse one.
     let json = Command::new(clickhousectl_binary())
         .env_clear()
         .env("DO_NOT_TRACK", "1")

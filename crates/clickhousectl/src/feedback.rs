@@ -1,24 +1,11 @@
-//! `clickhousectl feedback` (#1211): send a short free-text message to the
-//! clickhousectl team.
+//! Explicit free-text feedback (`clickhousectl feedback`).
 //!
-//! Unlike telemetry, the payload deliberately carries text the user typed, so
-//! running the command is the consent: it is not gated by the telemetry
-//! preference or `DO_NOT_TRACK`, which control passive collection only. The
-//! message is validated here so the user sees why it was refused, and the
-//! ingest worker sanitises it again on arrival; neither side relies on the
-//! other's checks.
-//!
-//! The send is a synchronous POST through
-//! [`crate::http::clickhouse_client_builder`], so the user learns whether it
-//! arrived and the request carries the same User-Agent and agent session/trace
-//! headers as the CLI's other requests to ClickHouse hosts. Delivery is decided from the HTTP status alone, never from the
-//! response text.
-//!
-//! When Cloud credentials are active, the payload also names the kind of
-//! credential and the organization IDs whoami reports for it, so feedback can
-//! be grouped by organization. The lookup is best-effort and quiet: any failure
-//! sends an empty list, and nothing about the user or key (name, email, user
-//! ID, key ID, organization names) is read from the response.
+//! Running the command is explicit consent, so it is not gated by telemetry
+//! preferences or `DO_NOT_TRACK`. Sends synchronously via
+//! [`crate::http::clickhouse_client_builder`] and decides delivery from the
+//! HTTP status alone. When Cloud credentials are active, performs a quiet
+//! best-effort `whoami` to attach only auth kind and organization IDs (never
+//! user/key PII or organization names).
 
 use std::time::Duration;
 
@@ -31,34 +18,24 @@ use crate::client_facts::{ClientFacts, real_env_lookup};
 use crate::cloud::client::{AuthSource, CloudClient};
 use crate::error::{Error, Result};
 
-/// Production ingest endpoint (the same Cloudflare worker as telemetry).
 const DEFAULT_ENDPOINT: &str = "https://chctl.clickhouse.com/v1/feedback";
-
-/// Overrides the ingest endpoint (integration tests, local worker dev).
+/// Overrides the ingest endpoint for integration tests and local worker dev.
 const URL_ENV: &str = "CHCTL_FEEDBACK_URL";
-
-/// Bounds the whole send; tests shorten it with
-/// [`crate::timing::FEEDBACK_SEND_TIMEOUT_ENV`].
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Longest accepted message, in Unicode scalar values after trimming and NFC
-/// normalisation. The worker enforces the same cap on the same text, counted
-/// the same way.
+/// Maximum message length in Unicode scalar values after trim + NFC, matching
+/// the ingest worker's cap.
 const MAX_MESSAGE_CHARS: usize = 500;
 
-/// The wire payload: one JSON object, never an array.
 #[derive(serde::Serialize)]
 struct Payload<'a> {
     message: &'a str,
-    /// `is_agent`, `agent`, `ci`, `version`, `os`, `arch`.
     #[serde(flatten)]
     client: ClientFacts,
-    /// `cloud_auth`, `org_ids`.
     #[serde(flatten)]
     cloud: CloudIdentity,
 }
 
-/// The kind of Cloud credential that won precedence, from a closed vocabulary.
 #[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum CloudAuth {
@@ -79,24 +56,17 @@ impl From<AuthSource> for CloudAuth {
     }
 }
 
-/// The only Cloud identity feedback carries: the credential kind and the
-/// organization IDs. Built from [`Whoami`] by [`organization_ids`], never by
-/// serialising it.
+/// Privacy boundary: carries only auth kind and org IDs extracted by
+/// [`organization_ids`], never serialized `Whoami` fields.
 #[derive(serde::Serialize, Debug, Default, PartialEq, Eq)]
 struct CloudIdentity {
     cloud_auth: CloudAuth,
     org_ids: Vec<Uuid>,
 }
 
-/// Most organization IDs one message carries. The ingest worker keeps at
-/// most its `MAX_ORG_IDS` (100) after deduplicating, so sending more would
-/// only be dropped there.
+/// Matches the ingest worker's `MAX_ORG_IDS` cap after deduplication.
 const MAX_ORG_IDS: usize = 100;
 
-/// The organizations a whoami response names: the owning organization for an
-/// API key, every membership for a user, none for an unrecognised caller.
-/// Duplicates are dropped and the list stops at [`MAX_ORG_IDS`], keeping the
-/// order whoami gave.
 fn organization_ids(identity: &Whoami) -> Vec<Uuid> {
     let ids: Vec<Uuid> = match identity {
         Whoami::WhoamiApiKey(key) => key.organization_id.into_iter().collect(),
@@ -115,8 +85,6 @@ fn organization_ids(identity: &Whoami) -> Vec<Uuid> {
         .collect()
 }
 
-/// Bounds the whoami lookup, as `auth status` bounds its own; tests shorten
-/// it with [`crate::timing::FEEDBACK_WHOAMI_TIMEOUT_ENV`].
 fn whoami_timeout() -> Duration {
     crate::timing::duration_override(
         crate::timing::FEEDBACK_WHOAMI_TIMEOUT_ENV,
@@ -124,11 +92,8 @@ fn whoami_timeout() -> Duration {
     )
 }
 
-/// The active credentials' kind and organizations. No credentials means no
-/// Cloud request. Otherwise one whoami call, bounded by [`whoami_timeout`];
-/// any failure keeps the kind and sends no organizations. This never logs
-/// in, refreshes tokens, retries or prints, and never writes or removes a
-/// token file: resolving credentials only reads them.
+/// Best-effort single `whoami` lookup when credentials exist: never prompts,
+/// refreshes tokens, retries, or modifies credential files.
 async fn cloud_identity() -> CloudIdentity {
     let Ok(client) = CloudClient::new_with_timeout(None, None, None, whoami_timeout()) else {
         return CloudIdentity::default();
@@ -143,7 +108,6 @@ async fn cloud_identity() -> CloudIdentity {
     }
 }
 
-/// Why a message is refused before anything is sent.
 #[derive(Debug, PartialEq, Eq)]
 enum InvalidMessage {
     Empty,
@@ -166,10 +130,8 @@ impl std::fmt::Display for InvalidMessage {
     }
 }
 
-/// The message as it will be sent: trimmed, NFC-normalised (as the worker
-/// stores it, so the cap is measured on the stored text), non-empty, at most
-/// [`MAX_MESSAGE_CHARS`] scalar values, and free of control characters other
-/// than `\n` and `\t`.
+/// Trim, NFC-normalize (matching how the worker stores and counts length),
+/// and validate control characters and length.
 fn validate(message: &str) -> std::result::Result<String, InvalidMessage> {
     let message: String = message.trim().nfc().collect();
     if message.is_empty() {
@@ -188,20 +150,13 @@ fn validate(message: &str) -> std::result::Result<String, InvalidMessage> {
     Ok(message)
 }
 
-/// Why the feedback service did not accept a request, from its HTTP status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rejection {
-    /// 400: the service found the message invalid.
     Invalid,
-    /// 413: the request was too large. The worker answers 413 both for an
-    /// oversized body and for an over-length message, so this does not claim
-    /// which.
+    /// Worker returns 413 for both oversized bodies and over-length messages.
     TooLarge,
-    /// 429: rate limited.
     RateLimited,
-    /// 5xx.
     Unavailable,
-    /// Any other unsuccessful status.
     Refused,
 }
 
@@ -229,14 +184,11 @@ impl std::fmt::Display for Rejection {
     }
 }
 
-/// The error for an HTTP status that means the message was not accepted.
 fn rejection(status: u16) -> Error {
     let reason = Rejection::from_status(status);
     Error::Feedback(format!("Feedback was not sent: {reason} (HTTP {status})"))
 }
 
-/// A timeout for a human: whole seconds in production, milliseconds when a
-/// test override is not a whole second.
 fn describe_timeout(timeout: Duration) -> String {
     if timeout.subsec_nanos() == 0 {
         format!("{}s", timeout.as_secs())
@@ -390,7 +342,6 @@ mod tests {
         let decomposed = "e\u{301}";
         assert_eq!(decomposed.chars().count(), 2);
         assert_eq!(validate(decomposed).as_deref(), Ok("\u{e9}"));
-        // Twice the cap in scalar values before NFC, exactly the cap after.
         let at_cap = decomposed.repeat(MAX_MESSAGE_CHARS);
         assert_eq!(
             validate(&at_cap).map(|m| m.chars().count()),
@@ -476,7 +427,6 @@ mod tests {
     #[test]
     fn org_ids_are_deduplicated_and_capped_at_the_worker_limit() {
         let ids: Vec<Uuid> = (0..MAX_ORG_IDS as u128 + 20).map(Uuid::from_u128).collect();
-        // Every ID twice, the second copy straight after the first.
         let organizations: Vec<serde_json::Value> = ids
             .iter()
             .flat_map(|id| [id, id])

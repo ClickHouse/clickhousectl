@@ -11,20 +11,17 @@ pub fn home_dir() -> Result<PathBuf> {
     })
 }
 
-/// Returns the base directory for ClickHouse CLI (~/.clickhouse/)
 pub fn base_dir() -> Result<PathBuf> {
     Ok(home_dir()?.join(".clickhouse"))
 }
 
-/// Returns the versions directory (~/.clickhouse/versions/)
 #[cfg(unix)]
 pub fn versions_dir() -> Result<PathBuf> {
     Ok(base_dir()?.join("versions"))
 }
 
-/// Rejects a version that is not a single installed-version directory name, so
-/// joining it onto `versions_dir()` can never escape that directory (`..`, an
-/// absolute path, a separator) or name a hidden staging directory (`.`-prefixed).
+/// Ensures `version` is a single visible directory name so joining it onto
+/// `versions_dir()` cannot traverse directories or collide with `.`-prefixed staging dirs.
 #[cfg(unix)]
 pub fn validate_installed_version(version: &str) -> Result<()> {
     let reason = if version.is_empty() {
@@ -44,47 +41,37 @@ pub fn validate_installed_version(version: &str) -> Result<()> {
     }
 }
 
-/// Returns the directory for a specific version (~/.clickhouse/versions/<version>/)
 #[cfg(unix)]
 pub fn version_dir(version: &str) -> Result<PathBuf> {
     Ok(versions_dir()?.join(version))
 }
 
-/// Returns the path to the ClickHouse binary for a specific version
 #[cfg(unix)]
 pub fn binary_path(version: &str) -> Result<PathBuf> {
     Ok(version_dir(version)?.join("clickhouse"))
 }
 
-/// Returns the path to the default version file (~/.clickhouse/default)
 #[cfg(unix)]
 pub fn default_file() -> Result<PathBuf> {
     Ok(base_dir()?.join("default"))
 }
 
-/// Returns the custom server configs directory (~/.clickhouse/configs/)
 #[cfg(unix)]
 pub fn configs_dir() -> Result<PathBuf> {
     Ok(base_dir()?.join("configs"))
 }
 
-/// Returns the global always-applied server config directory
-/// (~/.clickhouse/config.d/)
 #[cfg(unix)]
 pub fn global_config_d_dir() -> Result<PathBuf> {
     Ok(base_dir()?.join(GLOBAL_CONFIG_D))
 }
 
-/// The directories every `~/.clickhouse/` holds, relative to it.
 #[cfg(unix)]
 const BASE_LAYOUT: [&str; 3] = ["versions", "configs", GLOBAL_CONFIG_D];
 
 #[cfg(unix)]
 const GLOBAL_CONFIG_D: &str = "config.d";
 
-/// Creates the base layout of `~/.clickhouse/`: `versions/`, `configs/` and
-/// `config.d/`. The one place that owns that layout, so every caller that
-/// creates the directory leaves it complete.
 #[cfg(unix)]
 pub fn ensure_dirs() -> Result<()> {
     ensure_base_layout_in(&base_dir()?)
@@ -106,13 +93,8 @@ pub(crate) fn ensure_dir(path: &Path) -> Result<()> {
     })
 }
 
-/// Replace `path` with `bytes` so readers see either the old file or the
-/// complete new one, never a truncated file.
-///
-/// The bytes go to a temporary file in the same directory that already has
-/// `mode` (Unix only) before any byte is written, and is synced before it is
-/// renamed over `path`. Pass `0o600` for secrets. The parent directory must
-/// exist.
+/// Atomically replace `path` via a same-directory tempfile with `mode` set
+/// (Unix) before writing and `sync_all()` before rename. Parent must exist.
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     atomic_write_with(path, bytes, mode, sync_directory)
 }
@@ -156,9 +138,8 @@ fn atomic_write_with(
         )
     })?;
 
-    // The replacement is already authoritative. Reporting a later directory
-    // fsync failure as an unsuccessful save can make callers undo work whose
-    // result is present in the file (for example, delete a live API key).
+    // The rename is already authoritative; returning a directory fsync error
+    // could make callers roll back work already persisted (e.g. delete a live API key).
     let _ = sync_parent(dir);
 
     Ok(())
@@ -174,13 +155,11 @@ fn sync_directory(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Returns the user-local PATH-style bin directory (~/.local/bin/)
 #[cfg(unix)]
 pub fn global_bin_dir() -> Result<PathBuf> {
     Ok(home_dir()?.join(".local").join("bin"))
 }
 
-/// Returns the path to the global `clickhouse` symlink (~/.local/bin/clickhouse)
 #[cfg(unix)]
 pub fn global_clickhouse_symlink() -> Result<PathBuf> {
     Ok(global_bin_dir()?.join("clickhouse"))
@@ -222,7 +201,6 @@ mod tests {
         for dir in BASE_LAYOUT {
             assert!(base.join(dir).is_dir(), "{dir}");
         }
-        // The accessors name directories in that layout.
         let home_base = base_dir().unwrap();
         for accessor in [versions_dir(), configs_dir(), global_config_d_dir()] {
             let dir = accessor.unwrap();
@@ -246,7 +224,6 @@ mod tests {
 
         assert_eq!(path, &directory);
         assert_eq!(source.kind(), std::io::ErrorKind::NotADirectory);
-        // The message carries the path and the io error's own text.
         let message = error.to_string();
         assert!(
             message.contains(&format!("'{}'", directory.display())),

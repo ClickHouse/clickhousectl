@@ -1,4 +1,5 @@
 mod alerts;
+mod apps;
 mod dashboards;
 mod enums;
 mod roles;
@@ -8,6 +9,7 @@ mod tiles;
 mod webhooks;
 
 pub use alerts::*;
+pub use apps::*;
 pub use dashboards::*;
 pub use enums::*;
 pub use roles::*;
@@ -20,8 +22,8 @@ use serde::{Deserialize, Serialize};
 
 /// `ClickStackNumberTileColorCondition` - one of multiple variants.
 ///
-/// Dispatched on the `operator` field; see the `discriminated_union!`
-/// invocation below for the wire values.
+/// Dispatched on the `operator` field (`"gt"`, `"gte"`, `"lt"`, `"lte"`,
+/// `"between"`, `"eq"`, `"neq"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackNumberTileColorCondition {
@@ -69,7 +71,7 @@ impl std::fmt::Display for ClickStackNumberTileColorCondition {
 /// Dispatched on the `operator` field, exactly as the request union is: dispatch
 /// reads the raw JSON rather than trying each variant's shape, so all-`Option`
 /// arms — which would match any object under `untagged` matching — cannot
-/// misroute a payload. A `operator` this crate does not know, or a payload that
+/// misroute a payload. An `operator` this crate does not know, or a payload that
 /// does not fit the variant its `operator` selects, lands in `Unknown` with the
 /// raw JSON intact.
 ///

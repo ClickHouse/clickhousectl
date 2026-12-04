@@ -1,12 +1,8 @@
-//! Query API endpoint access for `cloud clickhouse query`.
-//!
-//! On first use the caller's own API key is bound to the service's query
-//! endpoint (#1043), which is created with role `sql_console_admin` when the
-//! service has none; an existing endpoint keeps its roles. No key is created
-//! and nothing is written locally. Per-service keys that earlier versions
-//! created and stored in `.clickhouse/credentials.json` are no longer used
-//! (#1325): see [`crate::cloud::credentials::take_legacy_service_query_key`].
+//! Binds the caller's own API key to a service's Query API endpoint on first
+//! use (creating the endpoint with `sql_console_admin` if absent, or preserving
+//! existing roles) without creating keys or writing local state.
 
+use crate::backoff::Backoff;
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::credentials;
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail};
@@ -17,11 +13,9 @@ use clickhouse_cloud_api::models::{
 };
 use std::time::Duration;
 
-/// Default `allowedOrigins` for the query endpoint. The CLI is a non-browser
-/// caller so CORS doesn't apply, but the API still requires a value.
+/// Required by the API on endpoint creation even though CLI calls are non-browser.
 const ALLOWED_ORIGINS: &str = "*";
 
-/// Requires a response field the provisioning flow cannot proceed without.
 fn require_field<T>(value: Option<T>, field: &str) -> CloudResult<T> {
     value.ok_or_else(|| {
         CloudError::new(format!(
@@ -30,18 +24,9 @@ fn require_field<T>(value: Option<T>, field: &str) -> CloudResult<T> {
     })
 }
 
-/// How long a key may take to become visible to the service behind the
-/// query-endpoint upsert (#658).
-///
-/// Keys and `PUT .../serviceQueryEndpoint` are answered by different
-/// services, and the second can answer `400` for a key that was created
-/// moments earlier and `GET /keys/{id}` already returns. The wait is bounded
-/// and exponential like the query-endpoint readiness wait in
-/// `services/query.rs`. Live on 2026-09-02, 1 of 20 back-to-back binds of a
-/// just-created key hit it and the first retry, one second later, succeeded; the 30 s deadline leaves ample
-/// headroom. The deadline decides whether another attempt is *started*; an
-/// attempt already in flight is never cut off, so a last-attempt success is
-/// never discarded.
+/// Retry policy for newly created API keys propagating to the query-endpoint
+/// service (which briefly returns 400 until it sees the key). `timeout` bounds
+/// starting new attempts without canceling an in-flight request.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct KeyPropagation {
     pub(crate) timeout: Duration,
@@ -55,7 +40,6 @@ pub(crate) const KEY_PROPAGATION: KeyPropagation = KeyPropagation {
     max_backoff: Duration::from_secs(8),
 };
 
-/// [`KEY_PROPAGATION`], with the hidden test override of its window.
 fn key_propagation() -> KeyPropagation {
     KeyPropagation {
         timeout: crate::timing::duration_override(
@@ -66,30 +50,15 @@ fn key_propagation() -> KeyPropagation {
     }
 }
 
-/// Whether an upsert failure can be the endpoint service not yet seeing a key
-/// created moments ago. Structural: the status of the typed [`Error::Api`]
-/// variant, never the message text (#450). The propagation failure is a
-/// `400` whose body names the key ID; because that ID varies, no fixed
-/// message could tell it apart honestly, so *every* `400` inside the window
-/// is retried. The request body is built by this module from the endpoint
-/// configuration it just read, so a genuine `400` is rare, and it costs
-/// exactly the window before it fails as it would have without the wait.
-///
-/// [`Error::Api`]: clickhouse_cloud_api::Error::Api
+/// Retry any `400` during propagation: the missing-key response has no fixed
+/// error code, and the request is built from just-read config so real 400s are rare.
 fn key_propagation_error(error: &clickhouse_cloud_api::Error) -> bool {
     matches!(error, clickhouse_cloud_api::Error::Api { status: 400, .. })
 }
 
-/// The upsert notice, printed once per run on the first retry. Stderr in every
-/// output mode, like the readiness notice, so `--json` stdout stays one value.
 const KEY_PROPAGATION_NOTICE: &str =
     "Waiting for the Query API endpoint to accept the API key binding...";
 
-/// Run `upsert` until it succeeds, fails for a reason other than key
-/// propagation, or `propagation.timeout` elapses. Only the upsert is repeated,
-/// with the same body each time; a success is never followed by another
-/// attempt. Each retry is noted for telemetry so a dashboard sees that the
-/// run waited on propagation, the same way the readiness loop does (#450).
 pub(super) async fn upsert_until_key_propagates<T, F, Fut>(
     propagation: KeyPropagation,
     mut upsert: F,
@@ -98,8 +67,8 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, clickhouse_cloud_api::Error>>,
 {
-    let deadline = tokio::time::Instant::now() + propagation.timeout;
-    let mut backoff = propagation.initial_backoff;
+    let mut backoff = Backoff::new(propagation.initial_backoff, propagation.max_backoff)
+        .with_deadline(tokio::time::Instant::now() + propagation.timeout);
     let mut waiting = false;
 
     loop {
@@ -108,27 +77,20 @@ where
             Err(error) if key_propagation_error(&error) => error,
             Err(error) => return Err(error),
         };
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
+        if backoff.expired() {
             return Err(error);
         }
         if !waiting {
-            // A closed stderr must not panic here: the caller has yet to
-            // report the upsert's outcome.
             eprintln!("{KEY_PROPAGATION_NOTICE}");
             waiting = true;
         }
         crate::failure::note_retry();
-        tokio::time::sleep(backoff.min(remaining)).await;
-        backoff = backoff.saturating_mul(2).min(propagation.max_backoff);
+        tokio::time::sleep(backoff.next_delay()).await;
     }
 }
 
-/// The keys already bound to an existing query endpoint, taken from a
-/// successful GET. The upsert replaces `openApiKeys` wholesale, so an absent
-/// `openApiKeys` cannot be read as "no keys bound": merging into an empty list
-/// would revoke every binding the response failed to report. An explicitly
-/// empty list is a real answer and merges normally.
+/// Require `openApiKeys` on an existing endpoint: upsert replaces the list
+/// wholesale, so treating an omitted field as empty would revoke existing keys.
 pub(crate) fn existing_open_api_keys(
     endpoint: ServiceQueryAPIEndpoint,
 ) -> CloudResult<Vec<String>> {
@@ -140,13 +102,9 @@ pub(crate) fn existing_open_api_keys(
     })
 }
 
-/// The configuration of the service's existing query endpoint, or `None` when
-/// the service has none yet. A bind rewrites only `openApiKeys`, so `roles`
-/// and `allowedOrigins` are echoed back unchanged. `roles` is required by the
-/// upsert and must be known: an absent one is refused before anything is
-/// written rather than replaced by a default. `allowedOrigins` is optional on
-/// both sides, so an absent one is echoed back as absent. Every failure
-/// belongs to the endpoint read.
+/// Read an existing endpoint's fields to echo back on bind. Refuses an absent
+/// `roles` field rather than overwriting endpoint-wide roles with defaults;
+/// `allowedOrigins` is optional on both sides and passed through as-is.
 async fn read_bind_endpoint(
     client: &CloudClient,
     org_id: &str,
@@ -171,8 +129,6 @@ async fn read_bind_endpoint(
     }))
 }
 
-/// Whether two `openApiKeys` entries name the same key: equal as UUIDs when
-/// both parse (so case and hyphenation do not matter), else equal as strings.
 fn same_key(a: &str, b: &str) -> bool {
     match (uuid::Uuid::parse_str(a), uuid::Uuid::parse_str(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -180,10 +136,6 @@ fn same_key(a: &str, b: &str) -> bool {
     }
 }
 
-/// The `openApiKeys` to upsert: the existing bindings minus those known to be
-/// `gone`, without duplicates and in their original order, with `api_key_uuid`
-/// appended when it is not already bound. Never drops a key it was not told is
-/// gone, so the upsert cannot silently revoke another binding.
 fn merged_open_api_keys(existing: Vec<String>, api_key_uuid: &str, gone: &[String]) -> Vec<String> {
     let mut merged: Vec<String> = Vec::with_capacity(existing.len() + 1);
     for key in existing {
@@ -200,10 +152,6 @@ fn merged_open_api_keys(existing: Vec<String>, api_key_uuid: &str, gone: &[Strin
     merged
 }
 
-/// The upsert body that binds `open_api_keys` to the endpoint. An existing
-/// endpoint keeps its own `roles` and `allowedOrigins`, since roles are
-/// endpoint-wide and apply to every bound key; only a new endpoint gets this
-/// module's defaults.
 fn build_bind_endpoint_request(
     existing: Option<&InstanceServiceQueryApiEndpointsPostRequest>,
     open_api_keys: Vec<String>,
@@ -215,9 +163,7 @@ fn build_bind_endpoint_request(
             allowed_origins: existing.allowed_origins.clone(),
         },
         None => InstanceServiceQueryApiEndpointsPostRequest {
-            // The binding grants read/write SQL access only through this
-            // service's endpoint; it does not assign an organization-level
-            // role to the key.
+            // Scoped to this service's Query API endpoint; does not grant an org-level role.
             roles: vec![QueryEndpointRole::SqlConsoleAdmin],
             open_api_keys,
             allowed_origins: Some(ALLOWED_ORIGINS.to_string()),
@@ -225,39 +171,31 @@ fn build_bind_endpoint_request(
     }
 }
 
-/// What [`bind_caller_query_key`] did to the endpoint.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CallerKeyBinding {
-    /// The caller's key was merged into the endpoint (or the endpoint was
-    /// created); the binding still has to reach the Query API host.
+    /// Key was merged or endpoint was created; still needs to propagate to the Query API.
     Bound,
-    /// The endpoint already listed the caller's key and no stale binding was
-    /// pruned, so nothing was written. Another process may have just bound
-    /// it, so the binding may still have to reach the Query API host;
-    /// otherwise rebinding cannot fix the rejection.
+    /// Key was already listed and nothing was pruned, so no upsert was sent;
+    /// a concurrent bind may still be propagating.
     AlreadyBound { caller_uuid: String },
 }
 
-/// The caller's key was already bound to the endpoint, nothing stale was
-/// pruned, and the Query API kept rejecting the key for the whole readiness
-/// window `waited`, so rebinding cannot help. The verdict comes from the
-/// endpoint read (the caller records that stage); like any exhausted
-/// readiness window it is classified as a timeout (#450).
 pub(crate) fn bound_caller_key_rejected_error(
     service_id: &str,
     org_id: &str,
     caller_uuid: &str,
     waited: Duration,
 ) -> CloudError {
-    let inspect =
-        format!("clickhousectl cloud clickhouse query-endpoint get {service_id} --org-id {org_id}");
+    let inspect = format!(
+        "clickhousectl cloud clickhouse query-endpoint get --clickhouse {service_id} --org {org_id}"
+    );
     let message = format!(
         "the authenticated API key {caller_uuid} is already bound to the Query API endpoint of \
          service {service_id}, yet the Query API still rejected it after waiting {}s. Nothing \
          was changed. Likely causes: the endpoint's roles or allowed origins, the key's IP \
          access list not covering this machine, or the key's role. Inspect the endpoint \
-         with\n  {inspect}\nand the key with\n  clickhousectl cloud key get {caller_uuid} \
-         --org-id {org_id}",
+         with\n  {inspect}\nand the key with\n  clickhousectl cloud key get --key {caller_uuid} \
+         --org {org_id}",
         waited.as_secs()
     );
     CloudError::new(message.clone())
@@ -272,12 +210,6 @@ pub(crate) fn bound_caller_key_rejected_error(
         })
 }
 
-/// The upsert's `403`, re-presented: a key without write access, such as a
-/// read-only one, cannot bind itself to the endpoint (#1325). The status comes
-/// from the classification of the typed library error, never the message, and
-/// the classification and exit code (a `403` is not an auth failure) are
-/// carried across; the API's own message is kept. Any other failure is
-/// returned unchanged.
 fn bind_forbidden_or(
     error: CloudError,
     service_id: &str,
@@ -287,14 +219,15 @@ fn bind_forbidden_or(
     if error.failure.and_then(|failure| failure.http_status) != Some(403) {
         return error;
     }
-    let inspect =
-        format!("clickhousectl cloud clickhouse query-endpoint get {service_id} --org-id {org_id}");
+    let inspect = format!(
+        "clickhousectl cloud clickhouse query-endpoint get --clickhouse {service_id} --org {org_id}"
+    );
     let message = format!(
         "the authenticated API key {caller_uuid} must be bound to the Query API endpoint of \
          service {service_id} before it can query it, and the Cloud API refused the binding \
          ({}). Nothing was changed. Binding needs write access, so bind this key with an API \
-         key that has it:\n  clickhousectl cloud clickhouse query-endpoint create {service_id} \
-         --role <role> --open-api-key {caller_uuid} --org-id {org_id}\n(add \
+         key that has it:\n  clickhousectl cloud clickhouse query-endpoint create --clickhouse {service_id} \
+         --role <ROLE> --open-api-key {caller_uuid} --org {org_id}\n(add \
          --allowed-origins '*' when the service has no endpoint yet). --role replaces the \
          endpoint's roles for every bound key; read them first with\n  {inspect}",
         error.message
@@ -313,10 +246,6 @@ fn bind_forbidden_or(
     }
 }
 
-/// The resource UUID of the caller's own API key — the value `openApiKeys`
-/// takes — from a `whoami` answer (#1043). Refuses anything but an API key
-/// that names its UUID and belongs to `org_id`: binding a key of another
-/// organization, or guessing at a user's identity, must fail before any write.
 fn caller_key_uuid(identity: &Whoami, org_id: &str) -> CloudResult<String> {
     const PREFIX: &str = "cannot bind the caller's API key to the query endpoint";
     let key = match identity {
@@ -354,18 +283,13 @@ fn caller_key_uuid(identity: &Whoami, org_id: &str) -> CloudResult<String> {
     Ok(key_id.to_string())
 }
 
-/// Whether a bound key's lookup proves it was deleted. Only a confirmed
-/// absence counts: a lookup that failed says nothing about the key, so the
-/// binding is kept rather than revoked on uncertainty.
 fn bound_key_is_gone(lookup: &CloudResult<Option<ApiKey>>) -> bool {
     matches!(lookup, Ok(None))
 }
 
-/// The bound keys other than `caller_uuid` that the organization no longer
-/// has. A deleted key's UUID left in `openApiKeys` makes every later upsert
-/// fail with `400` (#659), so it is pruned before the caller's key is merged.
-/// A failed lookup never aborts the bind and records no failure stage: the
-/// key is simply kept.
+/// Find bound keys confirmed deleted so they can be pruned before upsert
+/// (leaving a deleted key in `openApiKeys` causes subsequent upserts to fail
+/// with 400). Failed lookups keep the binding rather than aborting or revoking.
 async fn dangling_bound_keys(
     client: &CloudClient,
     org_id: &str,
@@ -385,27 +309,9 @@ async fn dangling_bound_keys(
     gone
 }
 
-/// Bind the caller's own API key to the service's query endpoint (#1043),
-/// creating the endpoint when absent. Identifies the key with `whoami`,
-/// refusing before any write unless it is an API key of `org_id`; then prunes
-/// bindings to deleted keys and merges the caller's UUID into the rest,
-/// keeping an existing endpoint's roles and allowed origins. Creates no key
-/// and writes nothing locally, so a first-use query works from any directory,
-/// read-only or not, and a later failure has nothing to roll back (#1450). On
-/// success the run's provisioning state becomes
-/// [`ProvisioningState::BoundCallerKey`].
-///
-/// The read-merge-upsert is not serialized across processes: concurrent binds
-/// of the same key write the same list, and a bind of a different key that
-/// lands in between can only drop a binding the next run of its owner
-/// restores.
-///
-/// When the endpoint already lists the caller and nothing was pruned, an
-/// upsert would change nothing, so none is made and the result is
-/// [`CallerKeyBinding::AlreadyBound`]: the caller still waits for the
-/// endpoint (a concurrent run may have just bound the key) and, if the Query
-/// API rejects the key for the whole window, fails with
-/// [`bound_caller_key_rejected_error`].
+/// Bind the caller's API key to the service's query endpoint (creating it if absent).
+/// Read-merge-upsert is not serialized across processes: concurrent binds of the same
+/// key write the same list, and a dropped sibling binding is restored on its next run.
 pub(crate) async fn bind_caller_query_key(
     client: &CloudClient,
     org_id: &str,
@@ -443,24 +349,16 @@ pub(crate) async fn bind_caller_query_key(
     Ok(CallerKeyBinding::Bound)
 }
 
-/// Drop the Query API key record an earlier version stored for `service_id`
-/// in `.clickhouse/credentials.json`, if there is one, and tell the user
-/// which management key it names (#1325). That key still exists in the
-/// organization, enabled and bound to the endpoint, so the notice gives the
-/// command that deletes it; once deleted, the next bind prunes its binding.
-///
-/// Best effort: the command never depends on the record, so a store that
-/// cannot be read or written leaves it for a later run without failing this
-/// one. Stderr in every output mode, so `--json` stdout stays one value.
+/// Best-effort removal of a legacy per-service query-key record from
+/// `.clickhouse/credentials.json`, printing cleanup instructions to stderr
+/// because the underlying org API key still exists until deleted.
 pub(crate) fn retire_legacy_query_key_record(service_id: &str, org_id: &str) {
     if let Ok(Some(record)) = credentials::take_legacy_service_query_key(service_id) {
         eprintln!("{}", legacy_query_key_notice(&record, service_id, org_id));
     }
 }
 
-/// The notice for a dropped legacy record. The record is opaque JSON from an
-/// earlier version, so every field is optional; only the management key IDs
-/// and names are read, never the key secret.
+/// Format the cleanup notice from opaque legacy JSON without reading any key secret.
 fn legacy_query_key_notice(record: &serde_json::Value, service_id: &str, org_id: &str) -> String {
     let org_id = record
         .get("organization_id")
@@ -494,13 +392,13 @@ fn legacy_query_key_notice(record: &serde_json::Value, service_id: &str, org_id:
             .map(|name| format!(" (named clickhousectl-query-{name})"))
             .unwrap_or_default();
         return format!(
-            "{prefix} find it{name} with\n  clickhousectl cloud key list --org-id {org_id}\nand \
-             delete it with `clickhousectl cloud key delete <id> --org-id {org_id}`."
+            "{prefix} find it{name} with\n  clickhousectl cloud key list --org {org_id}\nand \
+             delete it with `clickhousectl cloud key delete --key <ID_OR_NAME> --org {org_id}`."
         );
     }
     let commands: String = api_key_ids
         .iter()
-        .map(|id| format!("\n  clickhousectl cloud key delete {id} --org-id {org_id}"))
+        .map(|id| format!("\n  clickhousectl cloud key delete --key {id} --org {org_id}"))
         .collect();
     format!("{prefix} delete it with{commands}")
 }
@@ -510,10 +408,6 @@ mod tests {
     use super::*;
     use crate::cloud::client::CloudErrorKind;
 
-    // ── key propagation wait (issue #658) ───────────────────────────────
-
-    /// A policy that finishes within a test: real sleeps of a few
-    /// milliseconds, so the loop's own timing is what is exercised.
     const FAST_PROPAGATION: KeyPropagation = KeyPropagation {
         timeout: Duration::from_millis(60),
         initial_backoff: Duration::from_millis(1),
@@ -530,8 +424,6 @@ mod tests {
     #[test]
     fn only_a_400_counts_as_key_propagation() {
         assert!(key_propagation_error(&propagation_400()));
-        // Any 400 qualifies: the ID in the message varies, so the message is
-        // not what is matched.
         assert!(key_propagation_error(&clickhouse_cloud_api::Error::Api {
             status: 400,
             message: "invalid roles".into(),
@@ -624,8 +516,6 @@ mod tests {
         let attempts = attempts.load(Ordering::SeqCst);
         assert!(attempts >= 2, "at least one retry before the deadline");
         assert!(started.elapsed() >= FAST_PROPAGATION.timeout);
-        // The error is the last attempt's, not a made-up timeout: the upsert
-        // itself said no, and that is what the user must see.
         match result {
             Err(clickhouse_cloud_api::Error::Api { status, message }) => {
                 assert_eq!(status, 400);
@@ -650,9 +540,7 @@ mod tests {
         let stamps = Arc::new(Mutex::new(Vec::new()));
         let counter = Arc::clone(&attempts);
         let recorder = Arc::clone(&stamps);
-        // The paused clock only moves when the loop sleeps, so the stamps are
-        // exact. `std::time::Instant` ignores the pause and would make every
-        // bound below vacuous.
+        // Must use `tokio::time::Instant` under `start_paused = true`; `std::time::Instant` ignores the pause.
         let started = tokio::time::Instant::now();
         let _ = upsert_until_key_propagates(propagation, move || {
             counter.fetch_add(1, Ordering::SeqCst);
@@ -661,8 +549,6 @@ mod tests {
         })
         .await;
         let stamps = stamps.lock().unwrap();
-        // Sleeps of 5, then 10 (the cap) until the last one is cut to the 5 ms
-        // left before the deadline; the attempt at the deadline is the last.
         let expected: Vec<Duration> = [0, 5, 15, 25, 35, 40]
             .into_iter()
             .map(Duration::from_millis)
@@ -705,8 +591,6 @@ mod tests {
         assert!(err.to_string().contains("'openApiKeys'"), "{err}");
     }
 
-    // ── binding the caller's own key (issue #1043) ──────────────────────
-
     const ORG: &str = "5fae43a3-0000-4000-8000-000000000001";
 
     fn whoami_key(key_id: Option<&str>, org: Option<&str>) -> Whoami {
@@ -722,15 +606,12 @@ mod tests {
     fn whoami_api_key_of_the_resolved_org_yields_its_resource_uuid() {
         let identity = whoami_key(Some("key-uuid-1"), Some(ORG));
         assert_eq!(caller_key_uuid(&identity, ORG).unwrap(), "key-uuid-1");
-        // The resolved org is compared as a UUID, not as text.
         assert_eq!(
             caller_key_uuid(&identity, &ORG.to_uppercase()).unwrap(),
             "key-uuid-1"
         );
     }
 
-    /// Only an API key of the resolved organization is the caller's key;
-    /// every other identity is a generic error naming what was wrong.
     #[test]
     fn whoami_identities_other_than_a_key_of_the_resolved_org_are_refused() {
         let other = "5fae43a3-0000-4000-8000-000000000002";
@@ -757,7 +638,6 @@ mod tests {
                 ORG,
                 vec![other, ORG],
             ),
-            // An org id that is not a UUID can never match.
             (whoami_key(Some("key-uuid-1"), Some(ORG)), "acme", vec![]),
         ];
         for (identity, org, needles) in cases {
@@ -789,7 +669,6 @@ mod tests {
             merged_open_api_keys(existing, "caller", &["gone-b".to_string()]),
             ["keep-a", "keep-c", "caller"]
         );
-        // An already-bound caller keeps its position and is never pruned.
         assert_eq!(
             merged_open_api_keys(
                 vec!["caller".to_string(), "keep-a".to_string()],
@@ -840,8 +719,6 @@ mod tests {
         assert!(same_key("caller", "caller"));
         assert!(!same_key("Caller", "caller"));
         assert!(!same_key(LOWER, "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f1"));
-        // An uppercase binding of the caller is the caller: kept in place,
-        // never pruned, and not appended a second time.
         assert_eq!(
             merged_open_api_keys(
                 vec![UPPER.to_string(), "keep-a".to_string()],
@@ -864,8 +741,8 @@ mod tests {
         for needle in [
             "key-uuid-1",
             "after waiting 120s",
-            "cloud clickhouse query-endpoint get svc-1 --org-id org-1",
-            "cloud key get key-uuid-1 --org-id org-1",
+            "cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1",
+            "cloud key get --key key-uuid-1 --org org-1",
         ] {
             assert!(
                 error.message.contains(needle),
@@ -878,12 +755,12 @@ mod tests {
         assert_eq!(details.api_key_id.as_deref(), Some("key-uuid-1"));
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse query-endpoint get svc-1 --org-id org-1")
+            Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1"
+            )
         );
         assert_eq!(error.failure.unwrap().kind, FailureKind::Timeout);
     }
-
-    // ── read-only keys and legacy records (issue #1325) ─────────────────
 
     fn converted(status: u16) -> CloudError {
         CloudError::new("API error (403): FORBIDDEN").with_failure(
@@ -904,8 +781,8 @@ mod tests {
         for needle in [
             "key-uuid-1",
             "API error (403): FORBIDDEN",
-            "cloud clickhouse query-endpoint create svc-1",
-            "--open-api-key key-uuid-1 --org-id org-1",
+            "cloud clickhouse query-endpoint create --clickhouse svc-1",
+            "--open-api-key key-uuid-1 --org org-1",
         ] {
             assert!(
                 error.message.contains(needle),
@@ -919,7 +796,9 @@ mod tests {
         assert_eq!(details.api_key_id.as_deref(), Some("key-uuid-1"));
         assert_eq!(
             details.command.as_deref(),
-            Some("clickhousectl cloud clickhouse query-endpoint get svc-1 --org-id org-1")
+            Some(
+                "clickhousectl cloud clickhouse query-endpoint get --clickhouse svc-1 --org org-1"
+            )
         );
     }
 
@@ -951,7 +830,7 @@ mod tests {
         let notice = legacy_query_key_notice(&record, "svc-1", "org-now");
         assert!(notice.contains("svc-1"), "{notice}");
         for id in ["key-active", "key-retired"] {
-            let command = format!("clickhousectl cloud key delete {id} --org-id org-stored");
+            let command = format!("clickhousectl cloud key delete --key {id} --org org-stored");
             assert_eq!(notice.matches(&command).count(), 1, "{id}: {notice}");
         }
         assert!(!notice.contains("query-key-secret"), "{notice}");
@@ -965,17 +844,13 @@ mod tests {
             serde_json::json!({"key_id": "kid", "key_secret": "sec", "service_name": "demo"});
         let notice = legacy_query_key_notice(&record, "svc-1", "org-now");
         for needle in [
-            "clickhousectl cloud key list --org-id org-now",
+            "clickhousectl cloud key list --org org-now",
             "clickhousectl-query-demo",
         ] {
             assert!(notice.contains(needle), "{needle}: {notice}");
         }
 
-        // Not even the shape is trusted: anything else still yields a notice.
         let notice = legacy_query_key_notice(&serde_json::json!("garbage"), "svc-1", "org-now");
-        assert!(
-            notice.contains("cloud key list --org-id org-now"),
-            "{notice}"
-        );
+        assert!(notice.contains("cloud key list --org org-now"), "{notice}");
     }
 }

@@ -1,9 +1,7 @@
-//! `search`: find commands and flags by keyword (#1161).
+//! Runtime keyword search over the clap command tree.
 //!
-//! The index is built at run time from the clap tree, so it can never go
-//! stale. It reads the undecorated tree (`Cli::augment_args`, not
-//! `Cli::command`), so the permission lines `cloud::permissions` appends to
-//! Cloud help are not indexed as agent context.
+//! Indexes the undecorated tree (`Cli::augment_args`, not `Cli::command`) so
+//! `cloud::permissions` lines appended to Cloud help are not indexed as context.
 
 use std::fmt;
 
@@ -18,7 +16,6 @@ const FLAG_NAME_WEIGHT: u32 = 5;
 const ABOUT_WEIGHT: u32 = 4;
 const FLAG_HELP_WEIGHT: u32 = 2;
 const CONTEXT_WEIGHT: u32 = 1;
-/// Matching flags shown under each command.
 const MAX_FLAGS: usize = 3;
 /// A query word this long also matches words it begins ("time" → "timeout").
 const MIN_PREFIX_LEN: usize = 3;
@@ -39,7 +36,6 @@ const SYNONYMS: &[(&[&str], &str)] = &[
     (&["postgresql"], "postgres"),
 ];
 
-/// The query's distinct words, with synonym phrases replaced.
 fn query_terms(query: &[String]) -> Vec<String> {
     let words: Vec<String> = query.iter().flat_map(|word| tokenize(word)).collect();
     let mut terms = Vec::new();
@@ -78,7 +74,6 @@ pub fn run(args: SearchArgs, json: bool) -> Result<()> {
     Ok(())
 }
 
-/// Lowercase words: runs of ASCII letters and digits.
 fn tokenize(text: &str) -> Vec<String> {
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -132,7 +127,6 @@ impl Entry {
         self.path.join(" ")
     }
 
-    /// Sum over query words of the heaviest field each one matches.
     fn score(&self, terms: &[String]) -> u32 {
         terms
             .iter()
@@ -162,10 +156,8 @@ impl Entry {
     }
 }
 
-/// Every visible executable command under `root`, with its visible
-/// command-specific flags. Grouping commands (those that require a
-/// subcommand), hidden commands and their subtrees, hidden flags and the
-/// shared flag block (`help_order` ranks) are left out.
+/// Index visible executable commands and their command-specific flags,
+/// skipping grouping commands, hidden subtrees/flags, and shared `help_order` flags.
 fn index(root: &Command) -> Vec<Entry> {
     fn walk(command: &Command, path: &mut Vec<String>, entries: &mut Vec<Entry>) {
         for child in command.get_subcommands() {
@@ -197,7 +189,7 @@ fn entry(command: &Command, path: Vec<String>) -> Entry {
     let context = context.trim_start().trim_start_matches(CONTEXT_HEADER);
     let flags = command
         .get_arguments()
-        .filter(|arg| !arg.is_hide_set() && arg.get_display_order() < help_order::ORG_ID)
+        .filter(|arg| !arg.is_hide_set() && arg.get_display_order() < help_order::ORG)
         .filter_map(|arg| {
             let long = arg.get_long()?;
             let help = arg.get_help().map(ToString::to_string).unwrap_or_default();
@@ -237,9 +229,8 @@ struct FlagMatch {
     help: String,
 }
 
-/// The `limit` best commands for the query, best first. Ties go to the
-/// shorter command path, then to the command `--help` lists first: help
-/// order puts the main resources before secondary ones.
+/// Rank up to `limit` matching commands; ties break by shorter path, then
+/// `--help` declaration order (stable sort).
 fn search(entries: &[Entry], query: &[String], limit: usize) -> SearchOutput {
     let terms = query_terms(query);
     let mut scored: Vec<(u32, &Entry)> = entries
@@ -347,9 +338,6 @@ mod tests {
         assert!(!term_matches("out", "timeout"));
     }
 
-    /// Only visible executable commands are indexed, and only their own
-    /// visible flags: never a hidden command or flag, a grouping command, or
-    /// the shared flag block.
     #[test]
     fn index_skips_hidden_grouping_and_shared_entries() {
         let root = <Cli as clap::Args>::augment_args(Command::new("clickhousectl"));
@@ -383,8 +371,7 @@ mod tests {
         }
 
         let shared = [
-            "--org-id",
-            "--org-name",
+            "--org",
             "--api-key",
             "--api-secret",
             "--url",
@@ -471,7 +458,6 @@ mod tests {
             commands(&output),
             ["gadget", "flag", "about", "help-text", "ctx"]
         );
-        // The context header itself is never a match.
         assert!(commands(&search(&index(&root), &query("agents"), 10)).is_empty());
     }
 
@@ -541,7 +527,6 @@ mod tests {
                 "{phrase:?}"
             );
         }
-        // A phrase only counts when its words are adjacent and in order.
         assert!(!query_terms(&query("list access")).contains(&"allow".to_owned()));
     }
 

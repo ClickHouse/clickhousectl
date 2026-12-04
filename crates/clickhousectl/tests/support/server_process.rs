@@ -1,15 +1,9 @@
-//! A live process that a project's server metadata can name as running.
-//!
-//! The CLI only treats a recorded PID as a ClickHouse server while that
-//! process runs from the server's data directory (issue #1299), so a test that
-//! needs a "running" server spawns `sleep` from there instead of recording its
-//! own PID.
+//! Spawns a live `sleep` process from a server's data directory so PID liveness checks
+//! treat it as a running ClickHouse server.
 
 use std::path::Path;
 use std::process::{Child, Command};
 
-/// A `sleep` run from `<project>/.clickhouse/servers/<name>/data`, killed on
-/// drop.
 pub struct ServerProcess(Child);
 
 impl ServerProcess {

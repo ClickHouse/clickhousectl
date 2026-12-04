@@ -6,8 +6,8 @@ use crate::cloud::output::{
     ABSENT, CloudErrorCode, CloudErrorDetail, NextStep, cloud_command, json_with_next, or_absent,
     print_human, yes_no,
 };
-use crate::cloud::shared::{Outcome, POLL_INTERVAL, PollProgress, Wait, wait_for};
 use crate::cloud::shared::{parse_ip_access_entries, parse_serde_enum, parse_tags, resolve_org_id};
+use crate::cloud::wait::{Completion, Outcome, Subject, Wait, WaitArgs, wait_for};
 use crate::failure::{ApiFailure, FailureKind};
 use clickhouse_cloud_api::models::{
     AutoscalingMode, BackupEncryptionConfig, InstancePrivateEndpointsPatch, InstanceTagsPatch,
@@ -21,18 +21,9 @@ use clickhouse_cloud_api::models::{
 };
 #[cfg(test)]
 use clickhouse_cloud_api::models::{IpAccessListEntryResponse, ResourceTagsV1Response};
-use std::{collections::HashSet, io::IsTerminal, path::Path, time::Duration};
+use std::{collections::HashSet, path::Path};
 use tabled::{Table, Tabled, settings::Style};
 
-/// Longest `clickhouse delete --force` waits for a stop to finish. A real stop
-/// takes minutes, so the wait can emit dozens of progress lines — see
-/// `crate::stdout` for why none of them may panic.
-const SERVICE_STOP_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// `host:port` of a service's first endpoint, for list tables.
-///
-/// Renders [`ABSENT`] when the API returned no endpoints, and keeps whichever
-/// half of a partial endpoint it did return (`host` alone, or `-:port`).
 fn first_endpoint(endpoints: Option<&[ServiceEndpoint]>) -> String {
     endpoints
         .and_then(|endpoints| endpoints.first())
@@ -128,7 +119,6 @@ pub(super) async fn service_list(
     } else {
         client.list_services_filtered(&org_id, filters).await?
     };
-    #[cfg(feature = "experimental-access-negotiation")]
     if services.is_empty()
         && let Some(note) = crate::cloud::grant::active_grant(client.auth_source())
             .as_ref()
@@ -194,9 +184,8 @@ pub(super) async fn service_get(
     Ok(())
 }
 
-/// The `.env` connection settings for a service, with the same meanings as
-/// `local clickhouse dotenv`: `CLICKHOUSE_PORT` is the native (TLS) port. Keys the
-/// API response can't supply are left out rather than guessed.
+/// Matches `local clickhouse dotenv` conventions (`CLICKHOUSE_PORT` is native TLS);
+/// omits keys absent from the API response rather than guessing defaults.
 fn service_dotenv_vars(
     service: Option<&Service>,
     password: Option<&str>,
@@ -257,7 +246,7 @@ pub(super) async fn service_dotenv(
     if !vars.iter().any(|(key, _)| *key == "CLICKHOUSE_HOST") {
         return Err(CloudError::new(format!(
             "the API returned no endpoints for service {service_id}, so there is no host to \
-             write; check `clickhousectl cloud clickhouse get {service_id}`"
+             write; check `clickhousectl cloud clickhouse get --clickhouse {service_id}`"
         )));
     }
 
@@ -286,13 +275,8 @@ pub(super) async fn service_dotenv(
     Ok(())
 }
 
-/// The region for a create, from `--region` or its deprecated alias
-/// `--custom-region` (`flag` names the one that was passed).
-///
-/// Region is a deliberate exception to client-side validation (#1383): Cloud
-/// has private regions the spec does not list, so Cloud validates the value.
-/// A listed region becomes its variant and anything else `Unknown`; both
-/// serialize as the bare string.
+/// Unlisted regions become `Unknown` and are validated by Cloud, since private
+/// regions are not in the OpenAPI spec.
 fn parse_region(region: &str, flag: &str) -> CloudResult<ServicePostRequestRegion> {
     let region = region.trim();
     if region.is_empty() {
@@ -302,14 +286,10 @@ fn parse_region(region: &str, flag: &str) -> CloudResult<ServicePostRequestRegio
         .map_err(|error| CloudError::usage(format!("invalid {flag}: {error}")))
 }
 
-/// Furthest edit distance at which a known region still reads as a typo.
 const REGION_TYPO_DISTANCE: usize = 2;
 
-/// The known regions closest to `region`: every one at the smallest edit
-/// distance, when that distance is small enough to be a typo.
 fn closest_known_regions(region: &str) -> Vec<&'static str> {
     let known = ServicePostRequestRegion::VALUES;
-    // Known regions are all lowercase, so case alone never counts as a typo.
     let region = region.to_ascii_lowercase();
     let distance = |known: &str| strsim::damerau_levenshtein(&region, known);
     let closest = known.iter().map(|known| distance(known)).min();
@@ -323,13 +303,6 @@ fn closest_known_regions(region: &str) -> Vec<&'static str> {
     }
 }
 
-/// Point a rejected create at the closest known regions when the region sent
-/// is not a known one, e.g. a typo such as `us-esat-1`.
-///
-/// Both conditions are structural: the API answered 400 (the typed status on
-/// `failure`, never the response text) and the region is the `Unknown`
-/// variant. A known region, or one with no close match, leaves the error as
-/// it is; the kind, failure and details are always carried across.
 fn with_region_hint(error: CloudError, region: &ServicePostRequestRegion) -> CloudError {
     let ServicePostRequestRegion::Unknown(region) = region else {
         return error;
@@ -354,7 +327,6 @@ pub(super) struct CreateServiceOptions {
     pub(super) name: String,
     pub(super) provider: String,
     pub(super) region: String,
-    pub(super) custom_region: Option<String>,
     pub(super) min_replica_memory_gb: Option<u32>,
     pub(super) max_replica_memory_gb: Option<u32>,
     pub(super) num_replicas: Option<u32>,
@@ -432,10 +404,6 @@ fn resolve_horizontal_autoscaling(
     })
 }
 
-/// Read a backup's `encryption_config.json` from a file or stdin (`-`), passing
-/// the object through unchanged. Every failure is raised before any request is
-/// sent: input that cannot be read is an `Io` failure (exit 1), and a document
-/// that is not a JSON object is a usage error.
 pub(super) fn read_backup_encryption_config(path: &str) -> CloudResult<BackupEncryptionConfig> {
     use std::io::Read as _;
 
@@ -506,10 +474,7 @@ fn build_create_service_request(options: &CreateServiceOptions) -> CloudResult<S
         "provider",
         ServicePostRequestProvider::VALUES,
     )?;
-    let region = match options.custom_region.as_deref() {
-        Some(region) => parse_region(region, "--custom-region")?,
-        None => parse_region(&options.region, "--region")?,
-    };
+    let region = parse_region(&options.region, "--region")?;
 
     Ok(ServicePostRequest {
         min_replica_memory_gb: options.min_replica_memory_gb.map(f64::from),
@@ -626,19 +591,12 @@ fn build_update_service_request(
     })
 }
 
-/// Whether `options` requests removing anything from a service, so callers
-/// can decide whether a pre-update `GET` is needed to check the removals
-/// against the current state.
 fn has_removals(options: &ServiceUpdateOptions) -> bool {
     !options.remove_ip_allow.is_empty()
         || !options.remove_private_endpoint_ids.is_empty()
         || !options.remove_tags.is_empty()
 }
 
-/// Requested values that do not match anything in `current` (by exact string
-/// equality). The service update API silently no-ops a removal that matches
-/// nothing, which is idempotent but can hide a typo, so the caller surfaces
-/// each unmatched entry as a warning instead of failing.
 fn unmatched<'a>(requested: &'a [String], current: &HashSet<&str>) -> Vec<&'a str> {
     requested
         .iter()
@@ -647,9 +605,9 @@ fn unmatched<'a>(requested: &'a [String], current: &HashSet<&str>) -> Vec<&'a st
         .collect()
 }
 
-/// Human-readable warnings for every `--remove-*` value that does not match
-/// anything in `current`. IP entries come from the validated request so the
-/// comparison uses the same parsed source that the API receives.
+/// Warn on `--remove-*` entries absent from `current` (the update API silently
+/// no-ops unmatched removals). Uses IPs from `validated_request` so comparison
+/// matches the normalized sources sent to the API.
 fn unmatched_removal_warnings(
     options: &ServiceUpdateOptions,
     validated_request: &ServicePatchRequest,
@@ -713,8 +671,7 @@ fn unmatched_removal_warnings(
     warnings
 }
 
-/// The key portion of a `key` or `key=value` tag argument, matching how
-/// [`crate::cloud::shared::parse_tag`] splits removal/addition arguments.
+/// Match [`crate::cloud::shared::parse_tag`]: tag removal matches on key only.
 fn tag_key(value: &str) -> &str {
     value.split_once('=').map_or(value, |(key, _)| key).trim()
 }
@@ -736,7 +693,6 @@ pub(super) fn build_service_state_patch_request(
     }
 }
 
-/// The ClickHouse service operations that return before they finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServiceOperation {
     Create,
@@ -746,16 +702,21 @@ enum ServiceOperation {
     Delete,
 }
 
-/// `next` for an accepted service operation: poll `clickhouse get` for `state`
-/// (#1162). A finished delete is gone, so `clickhouse get` then fails with
-/// `resource_not_found`.
 fn service_next(org_id: &str, service_id: &str, operation: ServiceOperation) -> NextStep {
     use ServiceState::*;
-    let poll = NextStep::poll(&["clickhouse", "get", service_id], org_id, "state").every(5);
+    let poll = NextStep::poll(
+        &["clickhouse", "get", "--clickhouse", service_id],
+        org_id,
+        "state",
+    )
+    .every(5);
     match operation {
-        ServiceOperation::Create | ServiceOperation::Start | ServiceOperation::Wake => {
-            poll.until(&[Running]).fail_on(&[Failed])
+        // `degraded` is a resting state, not a step on the way to `running`.
+        ServiceOperation::Create | ServiceOperation::Wake => {
+            poll.until(&[Running]).fail_on(&[Failed, Degraded])
         }
+        // Starting an idle service leaves it idle: it wakes on connection.
+        ServiceOperation::Start => poll.until(&[Running, Idle]).fail_on(&[Failed, Degraded]),
         ServiceOperation::Stop => poll.until(&[Stopped, Idle]).fail_on(&[Failed, Terminated]),
         ServiceOperation::Delete => poll
             .until(&[Terminated, Softdeleted])
@@ -764,10 +725,27 @@ fn service_next(org_id: &str, service_id: &str, operation: ServiceOperation) -> 
     }
 }
 
+/// The service a `--wait` on `operation` follows.
+fn service_subject(service_id: &str, operation: ServiceOperation) -> Subject {
+    let (verb, change) = match operation {
+        ServiceOperation::Create => ("create", "creation"),
+        ServiceOperation::Start => ("start", "start"),
+        ServiceOperation::Wake => ("wake", "wake"),
+        ServiceOperation::Stop => ("stop", "stop"),
+        ServiceOperation::Delete => ("delete", "deletion"),
+    };
+    Subject::new(
+        "clickhouse",
+        service_id,
+        verb,
+        format!("the {change} of service {service_id}"),
+    )
+}
+
 fn service_query_hint(service_id: Option<uuid::Uuid>) -> Option<String> {
     service_id.map(|id| {
         format!(
-            "Run SQL with: clickhousectl cloud clickhouse query {} --query \"SELECT 1\"\n\
+            "Run SQL with: clickhousectl cloud clickhouse query --clickhouse {} --query \"SELECT 1\"\n\
              (the Query API endpoint is provisioned automatically on first use)",
             id
         )
@@ -784,13 +762,13 @@ fn service_credentials_block(password: Option<&str>, service_id: Option<uuid::Uu
         (None, Some(id)) => format!(
             "WARNING: the API response omitted the one-time password, so it cannot be shown.\n\
              The service was created; reset the password to get a usable credential:\n  \
-             clickhousectl cloud clickhouse reset-password {}",
+             clickhousectl cloud clickhouse reset-password --clickhouse {}",
             id
         ),
         (None, None) => "WARNING: the API response omitted the one-time password, so it cannot be \
                          shown.\nThe service was created; once you have its id, reset the password \
-                         with `clickhousectl cloud clickhouse reset-password <service-id>` to get a \
-                         usable credential."
+                         with `clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>` to \
+                         get a usable credential."
             .to_string(),
     }
 }
@@ -799,6 +777,7 @@ pub(super) async fn service_create(
     client: &CloudClient,
     options: CreateServiceOptions,
     dotenv: Option<&Path>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     // The password is returned only once, so find an unwritable file before
@@ -806,6 +785,7 @@ pub(super) async fn service_create(
     if let Some(path) = dotenv {
         check_dotenv_target(path)?;
     }
+    let waiter = wait.waiter(json);
     let request = build_create_service_request(&options)?;
     let org_id = resolve_org_id(client).await?;
     validate_dynamic_byoc_profile(client, &org_id, &request).await?;
@@ -817,6 +797,8 @@ pub(super) async fn service_create(
     let next =
         service_id.map(|id| service_next(&org_id, &id.to_string(), ServiceOperation::Create));
 
+    // `--dotenv` is written before any wait, so a wait that fails or is
+    // killed never loses the one-time password.
     let written = match dotenv {
         None => None,
         Some(path) => {
@@ -838,9 +820,9 @@ pub(super) async fn service_create(
             if !vars.iter().any(|(key, _)| *key == "CLICKHOUSE_HOST") {
                 eprintln!(
                     "Warning: the API response had no endpoints, so {} has no host or ports. \
-                     Add them later with `clickhousectl cloud clickhouse dotenv {}`.",
+                     Add them later with `clickhousectl cloud clickhouse dotenv --clickhouse {}`.",
                     path.display(),
-                    service_id.map_or_else(|| "<service-id>".to_string(), |id| id.to_string())
+                    service_id.map_or_else(|| "<ID>".to_string(), |id| id.to_string())
                 );
             }
             Some(DotenvWritten {
@@ -850,43 +832,53 @@ pub(super) async fn service_create(
         }
     };
 
-    match written {
-        None => print_created_service(&response, service_id, next, json)?,
-        Some(written) if json => {
-            let mut value = serde_json::to_value(&response)?;
-            if let Some(object) = value.as_object_mut() {
-                object.remove("password");
-                object.insert("dotenv".to_string(), serde_json::to_value(&written)?);
-            }
-            println!("{}", json_with_next(&value, next)?);
-        }
-        Some(written) => {
-            println!("Service created successfully!");
-            println!();
-            if let Some(service) = &response.service {
-                print_human(service)?;
-            }
-            println!();
-            if response.password.is_some() {
-                println!(
-                    "Credentials: username default; the one-time password was written to {} as \
-                     CLICKHOUSE_PASSWORD (not shown).",
-                    written.file
-                );
-            } else {
-                println!("{}", service_credentials_block(None, service_id));
-            }
-            println!("Wrote {} to {}", written.keys.join(", "), written.file);
-            if let Some(hint) = service_query_hint(service_id) {
-                println!();
-                println!("{}", hint);
-            }
-        }
+    // Human mode shows the one-time password before any wait begins.
+    if !json {
+        print_created_human(&response, service_id, written.as_ref())?;
     }
-    Ok(())
+    let (Some(id), Some(next)) = (service_id, next) else {
+        if json {
+            print_created_json(&response, None, written.as_ref())?;
+        }
+        if waiter.requested() {
+            return Err(CloudError::new(
+                "the service was created, but the API response omitted its ID, so --wait cannot \
+                 follow it; find it with `clickhousectl cloud clickhouse list`",
+            ));
+        }
+        return Ok(());
+    };
+    let id = id.to_string();
+    let completion = Completion::new(service_subject(&id, ServiceOperation::Create), next, || {
+        client.get_service(&org_id, &id)
+    });
+    waiter
+        .settle_with(response, completion, |response, service| {
+            response.service = Some(service)
+        })
+        .await
+        .print(|response, next| {
+            if json {
+                print_created_json(&response, next, written.as_ref())
+            } else {
+                if next.is_none() {
+                    println!();
+                    println!("{}", service_now(response.service.as_ref()));
+                }
+                Ok(())
+            }
+        })
 }
 
-/// The create output without `--dotenv`, which shows the one-time password.
+/// "Service <NAME> is now <STATE>", after a wait that completed.
+fn service_now(service: Option<&Service>) -> String {
+    format!(
+        "Service {} is now {}",
+        or_absent(service.and_then(|service| service.name.as_deref())),
+        or_absent(service.and_then(|service| service.state.as_ref()))
+    )
+}
+
 fn print_created_service(
     response: &ServicePostResponse,
     service_id: Option<uuid::Uuid>,
@@ -894,35 +886,72 @@ fn print_created_service(
     json: bool,
 ) -> CloudResult<()> {
     if json {
-        println!("{}", json_with_next(response, next)?);
+        print_created_json(response, next, None)
     } else {
-        println!("Service created successfully!");
-        println!();
-        if let Some(service) = &response.service {
-            print_human(service)?;
-        }
-        println!();
-        println!(
-            "{}",
-            service_credentials_block(response.password.as_deref(), service_id)
-        );
-        if let Some(hint) = service_query_hint(service_id) {
-            println!();
-            println!("{}", hint);
+        print_created_human(response, service_id, None)
+    }
+}
+
+/// The create response with `next`; with `--dotenv`, `dotenv` in place of the password.
+fn print_created_json(
+    response: &ServicePostResponse,
+    next: Option<NextStep>,
+    written: Option<&DotenvWritten>,
+) -> CloudResult<()> {
+    match written {
+        None => println!("{}", json_with_next(response, next)?),
+        Some(written) => {
+            let mut value = serde_json::to_value(response)?;
+            if let Some(object) = value.as_object_mut() {
+                object.remove("password");
+                object.insert("dotenv".to_string(), serde_json::to_value(written)?);
+            }
+            println!("{}", json_with_next(&value, next)?);
         }
     }
     Ok(())
 }
 
-/// What `create --dotenv` wrote, reported in place of the password.
+fn print_created_human(
+    response: &ServicePostResponse,
+    service_id: Option<uuid::Uuid>,
+    written: Option<&DotenvWritten>,
+) -> CloudResult<()> {
+    println!("Service created successfully!");
+    println!();
+    if let Some(service) = &response.service {
+        print_human(service)?;
+    }
+    println!();
+    match written {
+        Some(written) if response.password.is_some() => println!(
+            "Credentials: username default; the one-time password was written to {} as \
+             CLICKHOUSE_PASSWORD (not shown).",
+            written.file
+        ),
+        Some(_) => println!("{}", service_credentials_block(None, service_id)),
+        None => println!(
+            "{}",
+            service_credentials_block(response.password.as_deref(), service_id)
+        ),
+    }
+    if let Some(written) = written {
+        println!("Wrote {} to {}", written.keys.join(", "), written.file);
+    }
+    if let Some(hint) = service_query_hint(service_id) {
+        println!();
+        println!("{}", hint);
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize)]
 struct DotenvWritten {
     file: String,
     keys: Vec<&'static str>,
 }
 
-/// Reject a `--dotenv` target that cannot be written, before the service is
-/// created. Opening for append checks write access without changing the file.
+/// Pre-flight check `--dotenv` writability; append mode probes access without modifying the file.
 fn check_dotenv_target(path: &Path) -> CloudResult<()> {
     if path.exists() {
         if !path.is_file() {
@@ -1000,8 +1029,6 @@ async fn validate_dynamic_byoc_profile(
     Ok(())
 }
 
-/// Classify one probe of the `delete --force` stop wait. The match is
-/// exhaustive, so a state the library learns is a compile error here.
 fn classify_stop_poll_state(state: Option<&ServiceState>) -> CloudResult<Outcome> {
     use ServiceState::*;
     match state {
@@ -1027,15 +1054,14 @@ fn service_delete_conflict(error: CloudError, service_id: &str) -> CloudError {
     let api_message = error.message.clone();
     let message = format!(
         "service could not be deleted because of a conflict. If it is running, use --force to \
-         stop it first, or `clickhousectl cloud clickhouse stop {service_id}`. API response: \
+         stop it first, or `clickhousectl cloud clickhouse stop --clickhouse {service_id}`. API response: \
          {api_message}"
     );
     CloudError { message, ..error }
 }
 
-/// A delete refused because the service has deletion protection on, known
-/// from a read of the service. `error` is the API's 409 when the DELETE was
-/// sent; `None` when `--force` found protection before stopping anything.
+/// `error` is `Some` after a DELETE 409, or `None` when `--force` caught
+/// deletion protection before stopping the service.
 pub(super) fn service_delete_protected(
     error: Option<CloudError>,
     service_id: &str,
@@ -1045,6 +1071,7 @@ pub(super) fn service_delete_protected(
         &[
             "clickhouse",
             "update",
+            "--clickhouse",
             service_id,
             "--deletion-protection",
             "false",
@@ -1066,9 +1093,6 @@ pub(super) fn service_delete_protected(
     }
 }
 
-/// A delete the API rejected for a service that a read shows still exists,
-/// such as one still provisioning (#1226). The service's state comes from
-/// that read, never from the response text.
 pub(super) fn service_delete_rejected(
     error: CloudError,
     service_id: &str,
@@ -1083,9 +1107,8 @@ pub(super) fn service_delete_rejected(
     CloudError { message, ..error }
 }
 
-/// Convert a failed DELETE of a service. Only the typed 404 reads as the
-/// service being missing: a 400 can be the API refusing to delete a service
-/// in its current state (#1226), so the caller confirms with a read first.
+/// Only 404 maps to not-found here; 400 can mean a non-deletable state and is
+/// disambiguated by the caller via a service read.
 pub(super) fn service_delete_error(
     client: &CloudClient,
     error: clickhouse_cloud_api::Error,
@@ -1113,9 +1136,12 @@ pub(super) async fn service_delete(
     client: &CloudClient,
     service_id: &str,
     force: bool,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    // One deadline covers the stop `--force` waits for and, with `--wait`, the deletion.
+    let waiter = wait.waiter(json);
 
     if force {
         let service = client.get_service_if_exists(&org_id, service_id).await?;
@@ -1132,34 +1158,27 @@ pub(super) async fn service_delete(
             state,
             Some(ServiceState::Running | ServiceState::Idle | ServiceState::Starting)
         ) {
-            // This loop streams progress for as long as the stop takes
-            // (minutes), so it routinely outlives whatever was reading its
-            // output; a panicking write once turned a successful delete into
-            // exit 101 (#598). The crate's print macros never panic.
-            eprintln!("Stopping service {} before deletion...", service_id);
+            if !json {
+                eprintln!("Stopping service {} before deletion...", service_id);
+            }
             client
                 .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Stop)
                 .await?;
 
-            let verbose_polling =
-                std::io::stderr().is_terminal() && !json && std::env::var_os("CI").is_none();
-            let mut progress = PollProgress::default();
-            let what = format!("the stop of service {service_id}");
+            // The stop wait fails on more states than `stop --wait` does, so
+            // it keeps its own classifier on the shared deadline.
+            let subject = service_subject(service_id, ServiceOperation::Stop);
+            let stop_next = service_next(&org_id, service_id, ServiceOperation::Stop);
+            let mut progress = waiter.progress(&subject, &stop_next);
             let hint = format!(
                 "the service was not deleted; check it with `clickhousectl cloud clickhouse get \
-                 {service_id}`, then rerun `clickhousectl cloud clickhouse delete {service_id} --force`"
+                 --clickhouse {service_id}`, then rerun `clickhousectl cloud clickhouse delete \
+                 --clickhouse {service_id} --force`"
             );
             let wait = Wait {
-                what: &what,
-                timeout: crate::timing::duration_override(
-                    crate::timing::SERVICE_STOP_TIMEOUT_ENV,
-                    SERVICE_STOP_TIMEOUT,
-                ),
+                what: &subject.what,
+                deadline: waiter.deadline(),
                 hint: &hint,
-                interval: crate::timing::duration_override(
-                    crate::timing::SERVICE_STOP_POLL_INTERVAL_ENV,
-                    POLL_INTERVAL,
-                ),
                 // The stop was just requested; an idle service may still read
                 // `idle` on an immediate probe.
                 settle_first: true,
@@ -1168,97 +1187,111 @@ pub(super) async fn service_delete(
                 wait,
                 || client.get_service(&org_id, service_id),
                 |service| classify_stop_poll_state(service.state.as_ref()),
-                |service, _| {
-                    let state = or_absent(service.state.as_ref());
-                    if let Some(line) = progress.render(&state, verbose_polling) {
-                        eprintln!("{line}");
-                    }
-                },
+                |service, _| progress.state(&or_absent(service.state.as_ref()), None),
             )
             .await?;
         }
     }
 
     let response = client.delete_service(&org_id, service_id, force).await?;
-    // A Query API key an earlier version stored for the service outlives it in
-    // the organization; drop the record and name the key (#1325).
     crate::cloud::services::query_key::retire_legacy_query_key_record(service_id, &org_id);
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Delete);
-        println!("{}", json_with_next(&response, Some(next))?);
-    } else {
-        println!("Service {} deletion initiated", service_id);
-    }
-    Ok(())
+    let completion = Completion::new(
+        service_subject(service_id, ServiceOperation::Delete),
+        service_next(&org_id, service_id, ServiceOperation::Delete),
+        || client.get_service(&org_id, service_id),
+    );
+    // Stdout stays the delete response: a deleted service has no final state.
+    waiter
+        .settle_with(response, completion, |_, _| ())
+        .await
+        .print(|response, next| {
+            if json {
+                println!("{}", json_with_next(&response, next)?);
+            } else if next.is_none() {
+                println!("Service {} deleted", service_id);
+            } else {
+                println!("Service {} deletion initiated", service_id);
+            }
+            Ok(())
+        })
 }
 
 pub(super) async fn service_start(
     client: &CloudClient,
     service_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
-    let org_id = resolve_org_id(client).await?;
-    let service = client
-        .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Start)
-        .await?;
-
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Start);
-        println!("{}", json_with_next(&service, Some(next))?);
-    } else {
-        println!(
-            "Service {} start request accepted (returned state: {})",
-            or_absent(service.name.as_deref()),
-            or_absent(service.state.as_ref())
-        );
-    }
-    Ok(())
+    service_state_change(client, service_id, ServiceOperation::Start, wait, json).await
 }
 
 pub(super) async fn service_stop(
     client: &CloudClient,
     service_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
-    let org_id = resolve_org_id(client).await?;
-    let service = client
-        .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Stop)
-        .await?;
-
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Stop);
-        println!("{}", json_with_next(&service, Some(next))?);
-    } else {
-        println!(
-            "Service {} stop request accepted (returned state: {})",
-            or_absent(service.name.as_deref()),
-            or_absent(service.state.as_ref())
-        );
-    }
-    Ok(())
+    service_state_change(client, service_id, ServiceOperation::Stop, wait, json).await
 }
 
 pub(super) async fn service_wake(
     client: &CloudClient,
     service_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
-    let org_id = resolve_org_id(client).await?;
-    let service = client
-        .change_service_state(&org_id, service_id, ServiceStatePatchRequestCommand::Awake)
-        .await?;
+    service_state_change(client, service_id, ServiceOperation::Wake, wait, json).await
+}
 
-    if json {
-        let next = service_next(&org_id, service_id, ServiceOperation::Wake);
-        println!("{}", json_with_next(&service, Some(next))?);
-    } else {
-        println!(
-            "Service {} waking (state: {})",
-            or_absent(service.name.as_deref()),
-            or_absent(service.state.as_ref())
-        );
-    }
-    Ok(())
+/// `start`, `stop` and `wake`: send the state command, then settle on its `next`.
+async fn service_state_change(
+    client: &CloudClient,
+    service_id: &str,
+    operation: ServiceOperation,
+    wait: WaitArgs,
+    json: bool,
+) -> CloudResult<()> {
+    let command = match operation {
+        ServiceOperation::Start => ServiceStatePatchRequestCommand::Start,
+        ServiceOperation::Stop => ServiceStatePatchRequestCommand::Stop,
+        ServiceOperation::Wake => ServiceStatePatchRequestCommand::Awake,
+        ServiceOperation::Create | ServiceOperation::Delete => {
+            unreachable!("not a state command")
+        }
+    };
+    let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
+    let service = client
+        .change_service_state(&org_id, service_id, command)
+        .await?;
+    let completion = Completion::new(
+        service_subject(service_id, operation),
+        service_next(&org_id, service_id, operation),
+        || client.get_service(&org_id, service_id),
+    );
+    waiter
+        .settle(service, completion)
+        .await
+        .print(|service, next| {
+            if json {
+                println!("{}", json_with_next(&service, next)?);
+                return Ok(());
+            }
+            if next.is_none() {
+                println!("{}", service_now(Some(&service)));
+                return Ok(());
+            }
+            let name = or_absent(service.name.as_deref());
+            let state = or_absent(service.state.as_ref());
+            match operation {
+                ServiceOperation::Wake => println!("Service {name} waking (state: {state})"),
+                ServiceOperation::Stop => {
+                    println!("Service {name} stop request accepted (returned state: {state})")
+                }
+                _ => println!("Service {name} start request accepted (returned state: {state})"),
+            }
+            Ok(())
+        })
 }
 
 pub(super) async fn service_update(
@@ -1456,21 +1489,28 @@ mod tests {
     use crate::cloud::output::{CloudErrorCode, CloudErrorDetail};
     use crate::failure::{ApiFailure, FailureKind};
 
-    /// The start/stop hints and their wiring are the subprocess tests; this
-    /// covers the create, wake and delete states, and that `state` is the field
-    /// `clickhouse get --json` prints.
     #[test]
     fn service_next_names_the_states_that_end_each_operation() {
         let create = service_next("org-1", "svc-1", ServiceOperation::Create);
         assert_eq!(create.until, [serde_json::json!("running")]);
-        assert_eq!(create.fail_on, [serde_json::json!("failed")]);
+        assert_eq!(
+            create.fail_on,
+            [serde_json::json!("failed"), serde_json::json!("degraded")]
+        );
         assert_eq!(create.until_error_code, None);
 
-        // A wake ends where a start does.
+        let wake = service_next("org-1", "svc-1", ServiceOperation::Wake);
         assert_eq!(
-            service_next("org-1", "svc-1", ServiceOperation::Wake),
-            service_next("org-1", "svc-1", ServiceOperation::Start)
+            (&wake.until, &wake.fail_on),
+            (&create.until, &create.fail_on)
         );
+
+        let start = service_next("org-1", "svc-1", ServiceOperation::Start);
+        assert_eq!(
+            start.until,
+            [serde_json::json!("running"), serde_json::json!("idle")]
+        );
+        assert_eq!(start.fail_on, create.fail_on);
 
         let delete = service_next("org-1", "svc-1", ServiceOperation::Delete);
         assert_eq!(
@@ -1526,7 +1566,7 @@ mod tests {
         let hint = service_query_hint(Some(id)).unwrap();
         assert!(
             hint.contains(
-                "clickhousectl cloud clickhouse query a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6 \
+                "clickhousectl cloud clickhouse query --clickhouse a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6 \
                  --query \"SELECT 1\""
             ),
             "{hint}"
@@ -1534,7 +1574,6 @@ mod tests {
         assert_eq!(hint.lines().count(), 2, "{hint}");
     }
 
-    /// A heading, then the username and the password each under its label.
     fn assert_credentials_block(block: &str, password: &str) {
         let lines: Vec<&str> = block.lines().collect();
         assert_eq!(lines.len(), 3, "{block}");
@@ -1563,20 +1602,19 @@ mod tests {
         let block = service_credentials_block(None, Some(id));
         assert!(!block.contains(&format!("Password: {ABSENT}")));
         assert!(block.contains(
-            "clickhousectl cloud clickhouse reset-password a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6"
+            "clickhousectl cloud clickhouse reset-password --clickhouse a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6"
         ));
     }
 
     #[test]
     fn service_credentials_block_warns_generically_when_the_service_id_is_absent() {
         assert!(
-            service_credentials_block(None, None)
-                .contains("clickhousectl cloud clickhouse reset-password <service-id>")
+            service_credentials_block(None, None).contains(
+                "clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>"
+            )
         );
     }
 
-    /// Every typed state, so a variant added to the library has to be placed
-    /// here as well as in the exhaustive match.
     #[test]
     fn classify_stop_poll_state_covers_every_service_state() {
         use ServiceState::*;
@@ -1641,12 +1679,11 @@ mod tests {
         };
         let rewritten = service_delete_error(&client, error, false, "svc-1", "org-1");
 
-        // Both ways out, then the API's own answer verbatim at the end.
         assert!(rewritten.message.contains("--force"), "{rewritten}");
         assert!(
             rewritten
                 .message
-                .contains("`clickhousectl cloud clickhouse stop svc-1`"),
+                .contains("`clickhousectl cloud clickhouse stop --clickhouse svc-1`"),
             "{rewritten}"
         );
         assert!(
@@ -1736,19 +1773,20 @@ mod tests {
             let command = detail.command.as_deref().expect("command");
             let args = shlex::split(command).unwrap();
             assert_eq!(
-                &args[..8],
+                &args[..9],
                 [
                     "clickhousectl",
                     "cloud",
                     "clickhouse",
                     "update",
+                    "--clickhouse",
                     "svc-1",
                     "--deletion-protection",
                     "false",
-                    "--org-id"
+                    "--org"
                 ]
             );
-            assert_eq!(args[8], "org-1");
+            assert_eq!(args[9], "org-1");
             assert!(error.message.contains(command), "{error}");
         };
 
@@ -2211,7 +2249,6 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        // The value is quoted as typed, before trimming.
         assert!(error.message.contains("' =prod'"), "{error}");
     }
 
@@ -2320,7 +2357,6 @@ mod tests {
         let request = build_update_service_request(&options).unwrap();
 
         assert!(unmatched_removal_warnings(&options, &request, &current).is_empty());
-        // The removal sends the trimmed source with its description.
         assert_eq!(
             serde_json::to_value(request.ip_access_list.unwrap().remove).unwrap(),
             serde_json::json!([
@@ -2355,8 +2391,6 @@ mod tests {
 
     #[test]
     fn unmatched_removal_warnings_matches_tag_removal_by_key_only() {
-        // Removing "env=staging" should still match a current "env=prod" tag:
-        // the key is what the server matches on for removal.
         let current = service_with_ip_allow_endpoints_and_tags();
         let options = ServiceUpdateOptions {
             remove_tags: vec!["env=staging".to_string()],
@@ -2404,51 +2438,30 @@ mod tests {
 
     #[test]
     fn build_create_service_request_sends_an_unlisted_region_as_is() {
-        for options in [
-            CreateServiceOptions {
-                region: "sa-east-1".to_string(),
-                ..minimal_create_options()
-            },
-            // The deprecated alias takes the same path.
-            CreateServiceOptions {
-                custom_region: Some("sa-east-1".to_string()),
-                ..minimal_create_options()
-            },
-        ] {
-            let request = build_create_service_request(&options).unwrap();
-            assert_eq!(
-                request.region,
-                ServicePostRequestRegion::Unknown("sa-east-1".to_string())
-            );
-            assert_eq!(
-                serde_json::to_value(&request).unwrap()["region"],
-                "sa-east-1"
-            );
-        }
+        let request = build_create_service_request(&CreateServiceOptions {
+            region: "sa-east-1".to_string(),
+            ..minimal_create_options()
+        })
+        .unwrap();
+        assert_eq!(
+            request.region,
+            ServicePostRequestRegion::Unknown("sa-east-1".to_string())
+        );
+        assert_eq!(
+            serde_json::to_value(&request).unwrap()["region"],
+            "sa-east-1"
+        );
     }
 
     #[test]
     fn build_create_service_request_rejects_a_blank_region() {
-        for (options, flag) in [
-            (
-                CreateServiceOptions {
-                    region: "  ".to_string(),
-                    ..minimal_create_options()
-                },
-                "--region",
-            ),
-            (
-                CreateServiceOptions {
-                    custom_region: Some("  ".to_string()),
-                    ..minimal_create_options()
-                },
-                "--custom-region",
-            ),
-        ] {
-            let error = build_create_service_request(&options).unwrap_err();
-            assert_eq!(error.kind, CloudErrorKind::Usage);
-            assert!(error.to_string().contains(flag), "{error}");
-        }
+        let error = build_create_service_request(&CreateServiceOptions {
+            region: "  ".to_string(),
+            ..minimal_create_options()
+        })
+        .unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        assert!(error.to_string().contains("--region"), "{error}");
     }
 
     fn rejected_create(status: u16) -> CloudError {
@@ -2481,14 +2494,11 @@ mod tests {
     fn region_hint_is_absent_without_a_rejected_unknown_region_close_to_a_known_one() {
         let typo = ServicePostRequestRegion::Unknown("us-esat-1".to_string());
         for (error, region) in [
-            // A known region is never the typo.
             (rejected_create(400), ServicePostRequestRegion::Us_east_2),
-            // Nothing close to suggest.
             (
                 rejected_create(400),
                 ServicePostRequestRegion::Unknown("private-region-7".to_string()),
             ),
-            // Not a rejected request: another status, or no API response.
             (rejected_create(403), typo.clone()),
             (CloudError::new("api said no"), typo),
         ] {

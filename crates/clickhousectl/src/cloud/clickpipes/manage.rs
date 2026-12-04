@@ -5,6 +5,7 @@ use crate::cloud::output::{
     json_with_next, or_absent, print_human,
 };
 use crate::cloud::shared::resolve_org_id;
+use crate::cloud::wait::{Completion, Subject, WaitArgs};
 use tabled::{Table, Tabled, settings::Style};
 
 pub(super) async fn clickpipe_context_get(
@@ -150,37 +151,73 @@ impl ClickPipeLifecycleCommand {
         }
     }
 
-    /// `next` for the accepted state change: poll `clickpipe get` for `state`
-    /// (#1162). A stopped CDC pipe reports `Paused`; a one-off load that
-    /// finishes after the request reports `Completed`. A start answered with
-    /// `Completed` never gets here: `not_applied_in` rejects it.
+    /// Poll target for an accepted state change: CDC pipes settle in `Paused`,
+    /// and one-off loads may transition directly to `Completed`.
     fn next(self, org_id: &str, service_id: &str, clickpipe_id: &str) -> NextStep {
-        use clickhouse_cloud_api::models::ClickPipeState::*;
-        let poll = NextStep::poll(
-            &["clickpipe", "get", service_id, clickpipe_id],
-            org_id,
-            "state",
-        )
-        .fail_on(&[Failed, InternalError]);
+        use clickhouse_cloud_api::models::ClickPipeState::{Completed, Paused, Stopped};
         match self {
-            Self::Start | Self::Resync => poll.until(&[Running, Completed]),
-            Self::Stop => poll.until(&[Stopped, Paused]),
+            Self::Start | Self::Resync => clickpipe_running_next(org_id, service_id, clickpipe_id),
+            // A stop is accepted on a `Completed` pipe, which stays `Completed`.
+            Self::Stop => pipe_state_next(org_id, service_id, clickpipe_id)
+                .until(&[Stopped, Paused, Completed]),
         }
     }
 
-    /// Whether `state`, returned by an accepted request, shows the request
-    /// was not applied (#1228). A start that reaches a CDC pipe still
-    /// `Pausing`, or one that has only just reached `Paused`, is answered with
-    /// that state and then dropped; an applied start answers `Running`. Only
-    /// start: a resync answered with `Paused` is applied. `Stopped` and
-    /// `Stopping` are not included: streaming and object-storage pipes halt in
-    /// `Stopped`, and no start answered with either has been seen dropped.
-    /// A start on a `Completed` pipe is accepted and has no effect (#926): it
-    /// does not re-run the pipe, which stays `Completed`.
+    /// The pipe a `--wait` on this command follows.
+    fn subject(self, clickpipe_id: &str) -> Subject {
+        let label = self.label();
+        Subject::new(
+            "clickpipe",
+            clickpipe_id,
+            label,
+            format!("the {label} of ClickPipe {clickpipe_id}"),
+        )
+    }
+
+    /// Detect accepted `start` responses that the API silently ignores: a CDC pipe
+    /// still `Pausing` or just `Paused` drops the start (an applied start returns
+    /// `Running`), and a `Completed` pipe stays `Completed`. `resync` and
+    /// `Stopped`/`Stopping` pipes do not exhibit this behavior.
     fn not_applied_in(self, state: Option<&clickhouse_cloud_api::models::ClickPipeState>) -> bool {
         use clickhouse_cloud_api::models::ClickPipeState::{Completed, Paused, Pausing};
         matches!(self, Self::Start) && matches!(state, Some(Pausing | Paused | Completed))
     }
+}
+
+/// `clickpipe get` until the pipe ingests: streaming and CDC pipes settle in
+/// `Running`, one-off loads in `Completed`, and a CDC pipe's initial load sits
+/// in `Snapshot` (possibly for hours). Shared by `start`, `resync` and
+/// `create`, so their `next` hints and `--wait` agree.
+pub(super) fn clickpipe_running_next(
+    org_id: &str,
+    service_id: &str,
+    clickpipe_id: &str,
+) -> NextStep {
+    use clickhouse_cloud_api::models::ClickPipeState::{Completed, Running, Snapshot};
+    pipe_state_next(org_id, service_id, clickpipe_id).until(&[Running, Snapshot, Completed])
+}
+
+/// `clickpipe get` on `state`, failing on `Failed` and `InternalError`.
+fn pipe_state_next(org_id: &str, service_id: &str, clickpipe_id: &str) -> NextStep {
+    use clickhouse_cloud_api::models::ClickPipeState::{Failed, InternalError};
+    NextStep::poll(
+        &pipe_command("get", service_id, clickpipe_id),
+        org_id,
+        "state",
+    )
+    .fail_on(&[Failed, InternalError])
+}
+
+/// `clickpipe <verb> --clickhouse <ID_OR_NAME> --clickpipe <pipe>`, for generated commands.
+fn pipe_command<'a>(verb: &'a str, service_id: &'a str, clickpipe_id: &'a str) -> [&'a str; 6] {
+    [
+        "clickpipe",
+        verb,
+        "--clickhouse",
+        service_id,
+        "--clickpipe",
+        clickpipe_id,
+    ]
 }
 
 pub(super) async fn clickpipe_state(
@@ -188,9 +225,11 @@ pub(super) async fn clickpipe_state(
     service_id: &str,
     clickpipe_id: &str,
     command: ClickPipeLifecycleCommand,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
     let clickpipe = client
         .change_clickpipe_state(&org_id, service_id, clickpipe_id, command.api_command())
         .await?;
@@ -198,14 +237,15 @@ pub(super) async fn clickpipe_state(
         .name
         .as_deref()
         .filter(|name| !name.is_empty())
-        .unwrap_or(clickpipe_id);
+        .unwrap_or(clickpipe_id)
+        .to_string();
 
     if command.not_applied_in(clickpipe.state.as_ref()) {
         use clickhouse_cloud_api::models::ClickPipeState::{Completed, Pausing};
         let label = command.label();
         let (code, retry, message) = match clickpipe.state {
             Some(Pausing) => {
-                let check = cloud_command(&["clickpipe", "get", service_id, clickpipe_id], &org_id);
+                let check = cloud_command(&pipe_command("get", service_id, clickpipe_id), &org_id);
                 let message = format!(
                     "ClickPipe {name} is still Pausing, so the {label} request was not applied. \
                      Repeat `{check}` until the state is Paused, then run {label} again."
@@ -220,7 +260,7 @@ pub(super) async fn clickpipe_state(
                 (CloudErrorCode::ClickPipeStartNoEffect, None, message)
             }
             _ => {
-                let retry = cloud_command(&["clickpipe", label, service_id, clickpipe_id], &org_id);
+                let retry = cloud_command(&pipe_command(label, service_id, clickpipe_id), &org_id);
                 let message = format!(
                     "ClickPipe {name} answered the {label} request with state Paused, so it was \
                      not applied. Wait a few seconds, then repeat `{retry}` until it returns \
@@ -241,18 +281,45 @@ pub(super) async fn clickpipe_state(
         );
     }
 
-    if json {
-        let next = command.next(&org_id, service_id, clickpipe_id);
-        println!("{}", json_with_next(&clickpipe, Some(next))?);
-    } else {
-        println!(
-            "ClickPipe {} {} request accepted (returned state: {})",
-            name,
-            command.label(),
-            or_absent(clickpipe.state.as_ref())
-        );
-    }
-    Ok(())
+    // A rejected start (above) is reported before any wait and never retried.
+    let completion = Completion::new(
+        command.subject(clickpipe_id),
+        command.next(&org_id, service_id, clickpipe_id),
+        || client.get_clickpipe(&org_id, service_id, clickpipe_id),
+    );
+    // All three are accepted on a `Failed` pipe, and the response keeps the old
+    // state when nothing changed within 2 s, so that `Failed` is pending until
+    // the pipe moves. A resync is also accepted on a `Running` or `Completed`
+    // pipe, which still reads as done until the resync begins. A start is
+    // rejected while `Running` (and a `Completed` answer fails above), and a
+    // stop leaves a halted or `Completed` pipe as it is, so for those a done
+    // state after acceptance is their own result.
+    let completion = completion.accepted_while_failed();
+    let completion = match command {
+        ClickPipeLifecycleCommand::Resync => completion.require_change(),
+        ClickPipeLifecycleCommand::Start | ClickPipeLifecycleCommand::Stop => completion,
+    };
+    waiter
+        .settle(clickpipe, completion)
+        .await
+        .print(|clickpipe, next| {
+            if json {
+                println!("{}", json_with_next(&clickpipe, next)?);
+            } else if next.is_none() {
+                println!(
+                    "ClickPipe {name} is now {}",
+                    or_absent(clickpipe.state.as_ref())
+                );
+            } else {
+                println!(
+                    "ClickPipe {} {} request accepted (returned state: {})",
+                    name,
+                    command.label(),
+                    or_absent(clickpipe.state.as_ref())
+                );
+            }
+            Ok(())
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -294,19 +361,24 @@ pub(super) async fn clickpipe_scale(
     Ok(())
 }
 
-/// The API sets CPU and memory together: an omitted field reads as 0 and
-/// fails the fixed ratio check (#1242), so both flags are required.
+/// The API treats an omitted CPU or memory field as 0 and fails its ratio
+/// check, so both values are always required together.
 #[derive(Debug, PartialEq)]
 pub(super) struct CdcScalingValues {
     pub(super) cpu_millicores: u32,
     pub(super) memory_gb: f64,
 }
 
-/// `next` for an accepted CDC scaling change, which applies in the background
-/// while the PATCH response still shows the old allocation (#1162). CPU and
-/// memory change together, so the requested CPU confirms both.
+/// CDC scaling applies asynchronously (PATCH returns the old allocation).
+/// CPU and memory update together, so polling `replicaCpuMillicores` confirms both.
 fn cdc_scaling_next(org_id: &str, service_id: &str, values: &CdcScalingValues) -> NextStep {
-    let args = ["clickpipe", "cdc-scaling", "get", service_id];
+    let args = [
+        "clickpipe",
+        "cdc-scaling",
+        "get",
+        "--clickhouse",
+        service_id,
+    ];
     NextStep::poll(&args, org_id, "replicaCpuMillicores")
         .until(&[serde_json::json!(values.cpu_millicores)])
         .every(30)
@@ -356,28 +428,61 @@ pub(super) async fn clickpipe_cdc_scaling_update(
     client: &CloudClient,
     service_id: &str,
     values: &CdcScalingValues,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let request = build_cdc_scaling_request(values)?;
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
     let scaling = client
         .update_clickpipe_cdc_scaling(&org_id, service_id, &request)
         .await?;
 
-    if json {
-        let next = cdc_scaling_next(&org_id, service_id, values);
-        println!("{}", json_with_next(&scaling, Some(next))?);
-    } else {
-        println!("CDC scaling update accepted");
-        println!();
-        print_human(&scaling)?;
-        eprint_background_change(
-            "The new allocation",
-            &cloud_command(&["clickpipe", "cdc-scaling", "get", service_id], &org_id),
-        );
-        eprintln!("Another scaling update before it applies fails with a conflict.");
-    }
-    Ok(())
+    // The PATCH answers with the old allocation (#1241), so a response that
+    // already holds the requested value means nothing changes.
+    let completion = Completion::new(
+        Subject::new(
+            "clickpipe cdc-scaling",
+            service_id,
+            "update",
+            format!("the CDC scaling change of service {service_id}"),
+        ),
+        cdc_scaling_next(&org_id, service_id, values),
+        || client.get_clickpipe_cdc_scaling(&org_id, service_id),
+    );
+    waiter
+        .settle(scaling, completion)
+        .await
+        .print(|scaling, next| {
+            if json {
+                println!("{}", json_with_next(&scaling, next)?);
+                return Ok(());
+            }
+            if next.is_none() {
+                println!("CDC scaling updated");
+                println!();
+                print_human(&scaling)?;
+                return Ok(());
+            }
+            println!("CDC scaling update accepted");
+            println!();
+            print_human(&scaling)?;
+            eprint_background_change(
+                "The new allocation",
+                &cloud_command(
+                    &[
+                        "clickpipe",
+                        "cdc-scaling",
+                        "get",
+                        "--clickhouse",
+                        service_id,
+                    ],
+                    &org_id,
+                ),
+            );
+            eprintln!("Another scaling update before it applies fails with a conflict.");
+            Ok(())
+        })
 }
 
 #[cfg(test)]
@@ -390,23 +495,68 @@ mod tests {
         assert_names, assert_rejected, clickpipe_parse_error, names_word, parse_clickpipe,
     };
 
-    /// Start and the CPU field are the subprocess tests.
     #[test]
     fn clickpipe_stop_and_resync_next_name_their_end_states() {
         let stop = ClickPipeLifecycleCommand::Stop.next("org", "svc", "pipe");
         assert_eq!(
             stop.until,
-            [serde_json::json!("Stopped"), serde_json::json!("Paused")]
+            [
+                serde_json::json!("Stopped"),
+                serde_json::json!("Paused"),
+                serde_json::json!("Completed")
+            ]
         );
         let resync = ClickPipeLifecycleCommand::Resync.next("org", "svc", "pipe");
-        assert_eq!(
-            resync.until,
-            [serde_json::json!("Running"), serde_json::json!("Completed")]
-        );
+        assert_eq!(resync, clickpipe_running_next("org", "svc", "pipe"));
     }
 
-    /// A start answered with `Completed` has no effect (#926); a resync that
-    /// finishes as `Completed` is still applied.
+    #[test]
+    fn start_resync_and_create_share_one_running_spec() {
+        let create = clickpipe_running_next("org", "svc", "pipe");
+        assert_eq!(create.field, "state");
+        assert_eq!(
+            create.until,
+            [
+                serde_json::json!("Running"),
+                serde_json::json!("Snapshot"),
+                serde_json::json!("Completed")
+            ]
+        );
+        assert_eq!(
+            create.fail_on,
+            [
+                serde_json::json!("Failed"),
+                serde_json::json!("InternalError")
+            ]
+        );
+        assert!(
+            create.command.contains("clickpipe get"),
+            "{}",
+            create.command
+        );
+        for command in [
+            ClickPipeLifecycleCommand::Start,
+            ClickPipeLifecycleCommand::Resync,
+        ] {
+            assert_eq!(command.next("org", "svc", "pipe"), create);
+        }
+    }
+
+    #[test]
+    fn cdc_scaling_next_waits_for_the_requested_cpu() {
+        let next = cdc_scaling_next(
+            "org",
+            "svc",
+            &CdcScalingValues {
+                cpu_millicores: 2000,
+                memory_gb: 8.0,
+            },
+        );
+        assert_eq!(next.field, "replicaCpuMillicores");
+        assert_eq!(next.until, [serde_json::json!(2000)]);
+        assert!(next.fail_on.is_empty());
+    }
+
     #[test]
     fn only_a_start_answered_with_completed_is_not_applied() {
         use clickhouse_cloud_api::models::ClickPipeState::Completed;
@@ -417,14 +567,15 @@ mod tests {
     #[test]
     fn parses_scale_flags_and_defaults() {
         let ClickPipeCommands::Scale {
-            service_id,
-            clickpipe_id,
+            target,
             replicas,
             cpu_millicores,
             memory_gb,
         } = parse_clickpipe(&[
             "scale",
+            "--clickhouse",
             "svc-1",
+            "--clickpipe",
             "pipe-1",
             "--replicas",
             "4",
@@ -432,14 +583,14 @@ mod tests {
             "500",
             "--memory-gb",
             "1.5",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected scale");
         };
-        assert_eq!(service_id, "svc-1");
-        assert_eq!(clickpipe_id.id.as_deref(), Some("pipe-1"));
+        assert_eq!(target.service.clickhouse.as_deref(), Some("svc-1"));
+        assert_eq!(target.clickpipe, "pipe-1");
         assert_eq!(replicas, Some(4));
         assert_eq!(cpu_millicores, Some(500));
         assert_eq!(memory_gb, Some(1.5));
@@ -455,7 +606,9 @@ mod tests {
                 ..
             } = parse_clickpipe(&[
                 "scale",
+                "--clickhouse",
                 "svc-1",
+                "--clickpipe",
                 "pipe-1",
                 "--replicas",
                 replicas,
@@ -497,7 +650,14 @@ mod tests {
         ] {
             for value in values {
                 let argument = format!("--{flag}={value}");
-                let error = clickpipe_parse_error(&["scale", "svc-1", "pipe-1", &argument]);
+                let error = clickpipe_parse_error(&[
+                    "scale",
+                    "--clickhouse",
+                    "svc-1",
+                    "--clickpipe",
+                    "pipe-1",
+                    &argument,
+                ]);
                 assert_eq!(
                     error.kind(),
                     clap::error::ErrorKind::ValueValidation,
@@ -510,7 +670,7 @@ mod tests {
 
     #[test]
     fn scale_requires_at_least_one_of_replicas_cpu_or_memory() {
-        assert_rejected(&["scale", "svc-1", "pipe-1"]);
+        assert_rejected(&["scale", "--clickhouse", "svc-1", "--clickpipe", "pipe-1"]);
     }
 
     #[test]
@@ -520,7 +680,15 @@ mod tests {
             cpu_millicores,
             memory_gb,
             ..
-        } = parse_clickpipe(&["scale", "svc-1", "pipe-1", "--replicas", "4"])
+        } = parse_clickpipe(&[
+            "scale",
+            "--clickhouse",
+            "svc-1",
+            "--clickpipe",
+            "pipe-1",
+            "--replicas",
+            "4",
+        ])
         else {
             panic!("expected scale");
         };
@@ -533,7 +701,15 @@ mod tests {
             cpu_millicores,
             memory_gb,
             ..
-        } = parse_clickpipe(&["scale", "svc-1", "pipe-1", "--cpu-millicores", "500"])
+        } = parse_clickpipe(&[
+            "scale",
+            "--clickhouse",
+            "svc-1",
+            "--clickpipe",
+            "pipe-1",
+            "--cpu-millicores",
+            "500",
+        ])
         else {
             panic!("expected scale");
         };
@@ -546,7 +722,15 @@ mod tests {
             cpu_millicores,
             memory_gb,
             ..
-        } = parse_clickpipe(&["scale", "svc-1", "pipe-1", "--memory-gb", "1.5"])
+        } = parse_clickpipe(&[
+            "scale",
+            "--clickhouse",
+            "svc-1",
+            "--clickpipe",
+            "pipe-1",
+            "--memory-gb",
+            "1.5",
+        ])
         else {
             panic!("expected scale");
         };
@@ -564,7 +748,9 @@ mod tests {
             ..
         } = parse_clickpipe(&[
             "scale",
+            "--clickhouse",
             "svc-1",
+            "--clickpipe",
             "pipe-1",
             "--replicas",
             "4",
@@ -581,14 +767,28 @@ mod tests {
 
     #[test]
     fn cdc_scaling_update_requires_both_values_and_enforces_schema_ranges() {
-        // The API reads an omitted value as 0, so one flag alone is a usage error (#1242).
-        assert_rejected(&["cdc-scaling", "update", "svc-1"]);
-        assert_rejected(&["cdc-scaling", "update", "svc-1", "--cpu-millicores", "1000"]);
-        assert_rejected(&["cdc-scaling", "update", "svc-1", "--memory-gb", "4"]);
+        assert_rejected(&["cdc-scaling", "update", "--clickhouse", "svc-1"]);
+        assert_rejected(&[
+            "cdc-scaling",
+            "update",
+            "--clickhouse",
+            "svc-1",
+            "--cpu-millicores",
+            "1000",
+        ]);
+        assert_rejected(&[
+            "cdc-scaling",
+            "update",
+            "--clickhouse",
+            "svc-1",
+            "--memory-gb",
+            "4",
+        ]);
         for value in ["999", "1500", "33000"] {
             assert_rejected(&[
                 "cdc-scaling",
                 "update",
+                "--clickhouse",
                 "svc-1",
                 "--cpu-millicores",
                 value,
@@ -600,6 +800,7 @@ mod tests {
             assert_rejected(&[
                 "cdc-scaling",
                 "update",
+                "--clickhouse",
                 "svc-1",
                 "--cpu-millicores",
                 "1000",
@@ -607,7 +808,6 @@ mod tests {
                 value,
             ]);
         }
-        // Both ends of each range are accepted.
         for (cpu, memory) in [(1000, 4.0), (32000, 128.0)] {
             let ClickPipeCommands::CdcScaling {
                 command:
@@ -619,6 +819,7 @@ mod tests {
             } = parse_clickpipe(&[
                 "cdc-scaling",
                 "update",
+                "--clickhouse",
                 "svc-1",
                 "--cpu-millicores",
                 &cpu.to_string(),
@@ -652,21 +853,21 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
         assert_names(&error.message, &["--memory-gb", "--cpu-millicores"]);
-        // The user's CPU value and the memory it requires.
         assert!(names_word(&error.message, "2000"), "{}", error.message);
         assert!(names_word(&error.message, "8"), "{}", error.message);
     }
 
     #[test]
     fn context_get_parses_and_is_read_only() {
-        let command = parse_clickpipe(&["context", "get", "svc-1", "--org-id", "org-1"]);
+        let command =
+            parse_clickpipe(&["context", "get", "--clickhouse", "svc-1", "--org", "org-1"]);
         assert!(!command.is_write());
         let ClickPipeCommands::Context {
-            command: ClickPipeContextCommands::Get { service_id },
+            command: ClickPipeContextCommands::Get { service },
         } = command
         else {
             panic!("expected context get");
         };
-        assert_eq!(service_id, "svc-1");
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
     }
 }

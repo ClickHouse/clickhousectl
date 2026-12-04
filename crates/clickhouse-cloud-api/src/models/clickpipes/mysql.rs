@@ -554,6 +554,11 @@ pub struct ClickPipePatchMySQLSource {
         skip_serializing_if = "Option::is_none"
     )]
     pub table_mappings_to_remove: Option<Vec<ClickPipePatchMySQLPipeRemoveTableMapping>>,
+    #[serde(
+        rename = "tableMappingsToResync",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub table_mappings_to_resync: Option<Vec<ClickPipeMySQLPipeTableMapping>>,
     #[serde(rename = "tlsHost", skip_serializing_if = "Option::is_none")]
     pub tls_host: Option<String>,
 }

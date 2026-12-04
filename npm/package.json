@@ -1,6 +1,6 @@
 {
   "name": "clickhousectl",
-  "version": "0.6.1",
+  "version": "1.0.0",
   "description": "The CLI for ClickHouse and Postgres: local and cloud.",
   "homepage": "https://github.com/ClickHouse/clickhousectl",
   "repository": {
@@ -20,10 +20,10 @@
     "README.md"
   ],
   "optionalDependencies": {
-    "clickhousectl-darwin-arm64": "0.6.1",
-    "clickhousectl-darwin-x64": "0.6.1",
-    "clickhousectl-linux-arm64": "0.6.1",
-    "clickhousectl-linux-x64": "0.6.1"
+    "clickhousectl-darwin-arm64": "1.0.0",
+    "clickhousectl-darwin-x64": "1.0.0",
+    "clickhousectl-linux-arm64": "1.0.0",
+    "clickhousectl-linux-x64": "1.0.0"
   },
   "os": [
     "linux",

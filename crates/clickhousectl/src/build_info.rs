@@ -7,7 +7,6 @@
 #[used]
 static EXPERIMENTAL_BUILD_MARKER: [u8; 32] = *b"CLICKHOUSECTL_EXPERIMENTAL_BUILD";
 
-/// Returns `true` when `haystack` contains the ASCII substring `needle`.
 #[cfg(any(feature = "experimental", test))]
 const fn contains_ascii(haystack: &str, needle: &str) -> bool {
     let h = haystack.as_bytes();
@@ -32,7 +31,6 @@ const fn contains_ascii(haystack: &str, needle: &str) -> bool {
     false
 }
 
-/// Returns `true` when `value` starts with `prefix`.
 #[cfg(any(feature = "experimental", test))]
 const fn starts_with_ascii(value: &str, prefix: &str) -> bool {
     let v = value.as_bytes();
@@ -50,7 +48,6 @@ const fn starts_with_ascii(value: &str, prefix: &str) -> bool {
     true
 }
 
-/// Returns `true` when `value` contains only printable non-whitespace ASCII.
 #[cfg(any(feature = "experimental", test))]
 const fn is_printable_token(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -68,8 +65,6 @@ const fn is_printable_token(value: &str) -> bool {
     true
 }
 
-/// Validates an experimental build version string: must start with the crate
-/// version, contain `experimental`, and be a single printable ASCII token.
 #[cfg(any(feature = "experimental", test))]
 const fn is_valid_experimental_version(value: &str, pkg_version: &str) -> bool {
     is_printable_token(value)
@@ -77,18 +72,11 @@ const fn is_valid_experimental_version(value: &str, pkg_version: &str) -> bool {
         && contains_ascii(value, "experimental")
 }
 
-/// Version reported by `--version`, `User-Agent`, telemetry, feedback, debug
-/// logs, and Docker container labels.
+/// Version reported across CLI output, HTTP headers, telemetry, and container labels.
 ///
-/// Normal builds always report `CARGO_PKG_VERSION` (`X.Y.Z`), ignoring any
-/// compile-time environment overrides.
-///
-/// Experimental builds (`--features experimental`) report
-/// `CLICKHOUSECTL_EXPERIMENTAL_VERSION` when set at compile time (used by
-/// `experimental-release.yml` to embed the build date and commit SHA, e.g.
-/// `0.6.1-experimental.20261128.a1b2c3d`), or `<CARGO_PKG_VERSION>-experimental`
-/// for local builds. A compile-time assertion ensures every experimental binary
-/// identifies itself as experimental.
+/// Standard builds always report `CARGO_PKG_VERSION`. Experimental builds use
+/// `CLICKHOUSECTL_EXPERIMENTAL_VERSION` (set by `experimental-release.yml`) or
+/// `<CARGO_PKG_VERSION>-experimental`, validated at compile time.
 #[cfg(feature = "experimental")]
 pub const VERSION: &str = {
     let version = match option_env!("CLICKHOUSECTL_EXPERIMENTAL_VERSION") {

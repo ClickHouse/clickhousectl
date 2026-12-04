@@ -1,33 +1,48 @@
-use super::permissions::{Conditional, Declaration as Permission};
+use super::permissions::{
+    CLICKHOUSE_BY_NAME, CONFIRM_SERVICE, Conditional, Declaration as Permission,
+};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
+/// The endpoint list an `--endpoint <NAME>` lookup reads.
+const ENDPOINT_BY_NAME: Conditional =
+    Conditional::name_lookup("endpoint", &[&op::QUERY_API_ENDPOINT_LIST]);
+
 pub(super) const PERMISSIONS: &[Permission] = &[
-    Permission::api("query-api-endpoint list", &[&op::QUERY_API_ENDPOINT_LIST]),
-    Permission::api("query-api-endpoint get", &[&op::QUERY_API_ENDPOINT_GET])
-        .when(&[Conditional::flag("name", &[&op::QUERY_API_ENDPOINT_LIST])]),
+    Permission::api("query-api-endpoint list", &[&op::QUERY_API_ENDPOINT_LIST])
+        .when(&[CLICKHOUSE_BY_NAME]),
+    Permission::api("query-api-endpoint get", &[&op::QUERY_API_ENDPOINT_GET]).when(&[
+        CLICKHOUSE_BY_NAME,
+        ENDPOINT_BY_NAME,
+        CONFIRM_SERVICE,
+    ]),
     Permission::api(
         "query-api-endpoint create",
         &[&op::QUERY_API_ENDPOINT_CREATE],
-    ),
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
     Permission::api(
         "query-api-endpoint update",
         &[&op::QUERY_API_ENDPOINT_UPDATE],
     )
-    .when(&[Conditional::flag("name", &[&op::QUERY_API_ENDPOINT_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME, ENDPOINT_BY_NAME, CONFIRM_SERVICE]),
     Permission::api(
         "query-api-endpoint delete",
         &[&op::QUERY_API_ENDPOINT_DELETE],
     )
-    .when(&[Conditional::flag("name", &[&op::QUERY_API_ENDPOINT_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME, ENDPOINT_BY_NAME, CONFIRM_SERVICE]),
 ];
+
+/// `--endpoint <ID_OR_NAME>`: Query API endpoint IDs are UUIDs.
+const ENDPOINT: ResourceFlag =
+    ResourceFlag::new("endpoint", ResourceKind::QueryApiEndpoint, IdPattern::UUID);
 
 use crate::cloud::client::{
     CloudClient, CloudError, LookupPage, ResourceKind, ResourceLookup, Result as CloudResult, Scope,
 };
 use crate::cloud::config::{deserialize_strict_config, read_config_value};
 use crate::cloud::output::{ABSENT, or_absent, print_human};
-use crate::cloud::shared::{NameSelector, resolve_org_id, select_named_id};
+use crate::cloud::selectors::{ClickHouseSelector, IdPattern, ResourceFlag};
+use crate::cloud::shared::resolve_org_id;
 use crate::cloud::types::DeleteResponse;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Subcommand};
@@ -60,9 +75,8 @@ CONTEXT FOR AGENTS:
 pub enum QueryApiEndpointCommands {
     /// List Query API endpoints
     List {
-        /// Service ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
         /// Cursor from pagination.nextCursor
         #[arg(long, allow_hyphen_values = true)]
         cursor: Option<String>,
@@ -89,12 +103,15 @@ pub enum QueryApiEndpointCommands {
 
 #[derive(Args)]
 pub struct QueryApiEndpointTarget {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    service_id: String,
-    /// Query API endpoint ID
     #[command(flatten)]
-    endpoint_id: NameSelector,
+    service: ClickHouseSelector,
+    /// Query API endpoint ID or exact name (from `cloud query-api-endpoint list`)
+    #[arg(
+        long = "endpoint",
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    endpoint: String,
 }
 
 #[derive(Args)]
@@ -106,9 +123,8 @@ pub struct QueryApiEndpointConfigArgs {
 
 #[derive(Args)]
 pub struct QueryApiEndpointCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    service_id: String,
+    #[command(flatten)]
+    service: ClickHouseSelector,
     #[command(flatten)]
     input: QueryApiEndpointConfigArgs,
 }
@@ -130,35 +146,36 @@ pub async fn run(client: &CloudClient, args: QueryApiEndpointArgs, json: bool) -
             let config_file = &input.input.config_file;
             let request =
                 build_query_api_endpoint_request(read_config_value(config_file)?, config_file)?;
+            let service = input.service.resolve(client).await?;
             let org = resolve_org_id(client).await?;
             output(
                 &client
-                    .create_query_api_endpoint(&org, &input.service_id, &request)
+                    .create_query_api_endpoint(&org, &service, &request)
                     .await?,
                 json,
             )
         }
         QueryApiEndpointCommands::Update { target, input } => {
-            let endpoint_id = resolve_endpoint_id(client, &target).await?;
             let config_file = &input.config_file;
             let request =
                 build_query_api_endpoint_request(read_config_value(config_file)?, config_file)?;
-            let org = resolve_org_id(client).await?;
+            let (org, service, endpoint) = target.resolve(client).await?;
             output(
                 &client
-                    .update_query_api_endpoint(&org, &target.service_id, &endpoint_id, &request)
+                    .update_query_api_endpoint(&org, &service, &endpoint, &request)
                     .await?,
                 json,
             )
         }
         QueryApiEndpointCommands::List {
-            service_id,
+            service,
             cursor,
             limit,
         } => {
+            let service = service.resolve(client).await?;
             let org = resolve_org_id(client).await?;
             let data = client
-                .list_query_api_endpoints(&org, &service_id, cursor.as_deref(), limit)
+                .list_query_api_endpoints(&org, &service, cursor.as_deref(), limit)
                 .await?;
             if json {
                 output(&data, true)
@@ -168,79 +185,74 @@ pub async fn run(client: &CloudClient, args: QueryApiEndpointArgs, json: bool) -
             }
         }
         QueryApiEndpointCommands::Get(target) => {
-            let endpoint_id = resolve_endpoint_id(client, &target).await?;
-            let org = resolve_org_id(client).await?;
+            let (org, service, endpoint) = target.resolve(client).await?;
             output(
                 &client
-                    .get_query_api_endpoint(&org, &target.service_id, &endpoint_id)
+                    .get_query_api_endpoint(&org, &service, &endpoint)
                     .await?,
                 json,
             )
         }
         QueryApiEndpointCommands::Delete(target) => {
-            let endpoint_id = resolve_endpoint_id(client, &target).await?;
-            let org = resolve_org_id(client).await?;
+            let (org, service, endpoint) = target.resolve(client).await?;
             let data = client
-                .delete_query_api_endpoint(&org, &target.service_id, &endpoint_id)
+                .delete_query_api_endpoint(&org, &service, &endpoint)
                 .await?;
             if json {
                 output(&data, true)
             } else {
-                println!("Deleted Query API endpoint {}", endpoint_id);
+                println!("Deleted Query API endpoint {endpoint}");
                 Ok(())
             }
         }
     }
 }
 
-async fn resolve_endpoint_id(
-    client: &CloudClient,
-    target: &QueryApiEndpointTarget,
-) -> CloudResult<String> {
-    let name = match (&target.endpoint_id.id, &target.endpoint_id.name) {
-        (Some(id), None) => return Ok(id.clone()),
-        (None, Some(name)) => name,
-        _ => {
-            return Err(CloudError::usage(
-                "supply exactly one positional endpoint ID or --name",
-            ));
-        }
-    };
-    let org = resolve_org_id(client).await?;
-    let service_id = target.service_id.as_str();
-    let rows = CloudClient::collect_lookup_pages(
-        "endpoint",
-        |cursor| {
-            let org = org.as_str();
-            async move {
-                let page = client
-                    .list_query_api_endpoints(org, service_id, cursor.as_deref(), Some(100))
-                    .await?;
-                let items = page
-                    .items
-                    .ok_or_else(|| CloudError::new("endpoint list response is missing items"))?;
-                let pagination = page.pagination.ok_or_else(|| {
-                    CloudError::new("endpoint list response is missing pagination")
-                })?;
-                Ok(LookupPage {
-                    items,
-                    total_count: pagination.total_records,
-                    next_cursor: pagination.next_cursor,
-                })
-            }
-        },
-        |item: &PublicQueryApiEndpointListItem| item.id,
-    )
-    .await?;
-    select_named_id(
-        ResourceKind::QueryApiEndpoint,
-        Scope::Service {
+impl QueryApiEndpointTarget {
+    /// The organization, service, and endpoint IDs this target names.
+    async fn resolve(&self, client: &CloudClient) -> CloudResult<(String, String, String)> {
+        let service = self.service.resolve(client).await?;
+        let org = resolve_org_id(client).await?;
+        let scope = Scope::Service {
             org_id: &org,
-            service_id: &target.service_id,
-        },
-        name,
-        rows.iter().map(|r| (r.name.as_deref(), r.id.as_ref())),
-    )
+            service_id: &service,
+        };
+        let endpoint = ENDPOINT
+            .resolve(scope, &self.endpoint, || async {
+                let rows = CloudClient::collect_lookup_pages(
+                    "endpoint",
+                    |cursor| {
+                        let (org, service) = (org.as_str(), service.as_str());
+                        async move {
+                            let page = client
+                                .list_query_api_endpoints(
+                                    org,
+                                    service,
+                                    cursor.as_deref(),
+                                    Some(100),
+                                )
+                                .await?;
+                            let items = page.items.ok_or_else(|| {
+                                CloudError::new("endpoint list response is missing items")
+                            })?;
+                            let pagination = page.pagination.ok_or_else(|| {
+                                CloudError::new("endpoint list response is missing pagination")
+                            })?;
+                            Ok(LookupPage {
+                                items,
+                                total_count: pagination.total_records,
+                                next_cursor: pagination.next_cursor,
+                            })
+                        }
+                    },
+                    |item: &PublicQueryApiEndpointListItem| item.id,
+                )
+                .await?;
+                Ok(rows.into_iter().map(|row| (row.name, row.id)).collect())
+            })
+            .await?;
+        Ok((org, service, endpoint))
+    }
 }
 
 fn output<T: Serialize>(data: &T, json: bool) -> CloudResult<()> {
@@ -283,8 +295,6 @@ fn print_endpoints(data: QueryApiEndpointListResponse) {
     }
 }
 
-/// Check a `--file` endpoint definition; `source` is the file path (or `-`)
-/// that errors name, as for every other `--file` body.
 fn build_query_api_endpoint_request(
     value: Value,
     source: &str,
@@ -417,7 +427,7 @@ mod tests {
     #[test]
     fn primary_json_file_argument_contract() {
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "query-api-endpoint", "create", "svc-1"],
+            &["cloud", "query-api-endpoint", "create"],
             "config_file",
             &["config-file"],
         );
@@ -426,7 +436,7 @@ mod tests {
                 "cloud",
                 "query-api-endpoint",
                 "update",
-                "svc-1",
+                "--endpoint",
                 "endpoint-1",
             ],
             "config_file",
@@ -539,10 +549,14 @@ mod tests {
         assert!(build_query_api_endpoint_request(value, "definition.json").is_err());
     }
 
-    fn parse(extra: &[&str]) -> QueryApiEndpointArgs {
+    fn try_parse(extra: &[&str]) -> Result<Cli, clap::Error> {
         let mut args = vec!["chctl", "cloud", "query-api-endpoint"];
         args.extend_from_slice(extra);
-        let cli = Cli::try_parse_from(args).unwrap();
+        Cli::try_parse_from(args)
+    }
+
+    fn parse(extra: &[&str]) -> QueryApiEndpointArgs {
+        let cli = try_parse(extra).unwrap();
         let Commands::Cloud(cloud) = cli.command else {
             panic!("cloud command")
         };
@@ -556,11 +570,14 @@ mod tests {
     #[test]
     fn query_api_endpoint_clap_classifies_reads_and_writes() {
         for (args, write) in [
-            (vec!["list", "svc"], false),
-            (vec!["get", "svc", "endpoint"], false),
-            (vec!["create", "svc", "--file", "definition.json"], true),
-            (vec!["update", "svc", "endpoint", "--file", "-"], true),
-            (vec!["delete", "svc", "endpoint"], true),
+            (vec!["list"], false),
+            (vec!["get", "--endpoint", "endpoint"], false),
+            (vec!["create", "--file", "definition.json"], true),
+            (
+                vec!["update", "--endpoint", "endpoint", "--file", "-"],
+                true,
+            ),
+            (vec!["delete", "--endpoint", "endpoint"], true),
         ] {
             assert_eq!(parse(&args).is_write(), write);
         }
@@ -568,58 +585,80 @@ mod tests {
 
     #[test]
     fn query_api_endpoint_clap_parses_config_targets_and_org_placement() {
+        use clap::error::ErrorKind;
         let args = parse(&[
-            "--org-id",
+            "--org",
             "org",
             "create",
+            "--clickhouse",
             "svc",
             "--file",
             "definition.json",
         ]);
-
         let QueryApiEndpointCommands::Create(input) = args.command else {
             panic!("create")
         };
-        assert_eq!(input.service_id, "svc");
+        assert_eq!(input.service.clickhouse.as_deref(), Some("svc"));
         assert_eq!(input.input.config_file, "definition.json");
-        let args = parse(&[
-            "update", "svc", "endpoint", "--file", "-", "--org-id", "org",
-        ]);
+        let QueryApiEndpointCommands::Create(input) =
+            parse(&["create", "--file", "definition.json"]).command
+        else {
+            panic!("create")
+        };
+        assert!(input.service.clickhouse.is_none());
 
+        let args = parse(&[
+            "update",
+            "--endpoint",
+            "daily totals",
+            "--file",
+            "-",
+            "--org",
+            "org",
+        ]);
         let QueryApiEndpointCommands::Update { target, input } = args.command else {
             panic!("update")
         };
-        assert_eq!(target.service_id, "svc");
-        assert_eq!(target.endpoint_id.id.as_deref(), Some("endpoint"));
+        assert!(target.service.clickhouse.is_none());
+        assert_eq!(target.endpoint, "daily totals");
         assert_eq!(input.config_file, "-");
         for command in ["get", "delete"] {
-            let args = parse(&[command, "svc", "endpoint"]);
+            let args = parse(&[command, "--clickhouse", "svc", "--endpoint", "endpoint"]);
             let target = match args.command {
                 QueryApiEndpointCommands::Get(target)
                 | QueryApiEndpointCommands::Delete(target) => target,
                 _ => panic!("target"),
             };
-            assert_eq!(target.service_id, "svc");
-            assert_eq!(target.endpoint_id.id.as_deref(), Some("endpoint"));
+            assert_eq!(target.service.clickhouse.as_deref(), Some("svc"));
+            assert_eq!(target.endpoint, "endpoint");
+            assert_eq!(
+                try_parse(&[command]).err().unwrap().kind(),
+                ErrorKind::MissingRequiredArgument
+            );
         }
     }
 
     #[test]
     fn query_api_endpoint_clap_pagination_defaults_and_bounds() {
         let QueryApiEndpointCommands::List {
-            service_id,
+            service,
             cursor,
             limit,
-        } = parse(&["list", "svc"]).command
+        } = parse(&["list"]).command
         else {
             panic!("list")
         };
-        assert_eq!(service_id, "svc");
+        assert!(service.clickhouse.is_none());
         assert!(cursor.is_none());
         assert!(limit.is_none());
         for limit_value in ["1", "100"] {
-            let QueryApiEndpointCommands::List { cursor, limit, .. } = parse(&[
+            let QueryApiEndpointCommands::List {
+                service,
+                cursor,
+                limit,
+            } = parse(&[
                 "list",
+                "--clickhouse",
                 "svc",
                 "--cursor",
                 "-next+/=",
@@ -630,44 +669,87 @@ mod tests {
             else {
                 panic!("list")
             };
+            assert_eq!(service.clickhouse.as_deref(), Some("svc"));
             assert_eq!(cursor.as_deref(), Some("-next+/="));
             assert_eq!(limit, Some(limit_value.parse().unwrap()));
         }
         for value in ["-1", "0", "101", "not-a-number"] {
-            let error = Cli::try_parse_from([
-                "chctl",
-                "cloud",
-                "query-api-endpoint",
-                "list",
-                "svc",
-                "--limit",
-                value,
-            ])
-            .err()
-            .unwrap();
+            let error = try_parse(&["list", "--limit", value]).err().unwrap();
             assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
         }
-        let negative_equals = Cli::try_parse_from([
-            "chctl",
-            "cloud",
-            "query-api-endpoint",
-            "list",
-            "svc",
-            "--limit=-1",
-        ])
-        .err()
-        .unwrap();
+        let negative_equals = try_parse(&["list", "--limit=-1"]).err().unwrap();
         assert_eq!(
             negative_equals.kind(),
             clap::error::ErrorKind::ValueValidation
         );
-        for args in [vec!["create", "svc"], vec!["update", "svc", "endpoint"]] {
-            let mut command = vec!["chctl", "cloud", "query-api-endpoint"];
-            command.extend(args);
+        for args in [vec!["create"], vec!["update", "--endpoint", "endpoint"]] {
             assert_eq!(
-                Cli::try_parse_from(command).err().unwrap().kind(),
+                try_parse(&args).err().unwrap().kind(),
                 clap::error::ErrorKind::MissingRequiredArgument
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_endpoint_target_uses_the_service_pin_and_resolves_an_id_or_exact_name() {
+        use crate::cloud::context::PinSlot;
+        use crate::cloud::context::tests::{pin, pin_service};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const ORG: &str = "00000000-0000-4000-8000-0000000000a1";
+        const PINNED: &str = "00000000-0000-4000-8000-0000000000c1";
+        const FLAGGED: &str = "00000000-0000-4000-8000-0000000000c2";
+        const DAILY: &str = "00000000-0000-4000-8000-0000000000e1";
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/organizations/{ORG}/services/{PINNED}/query-api-endpoints"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "result": [{"id": DAILY, "name": "daily"}]
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::tempdir().unwrap();
+        pin(tmp.path(), &server.uri(), ORG);
+        pin_service(tmp.path(), &server.uri(), PinSlot::Clickhouse, PINNED);
+        let client = || CloudClient::for_tests(&server.uri(), None).with_pin_dir(tmp.path());
+        let target = |service: Option<&str>, endpoint: &str| QueryApiEndpointTarget {
+            service: ClickHouseSelector {
+                clickhouse: service.map(str::to_owned),
+            },
+            endpoint: endpoint.to_owned(),
+        };
+
+        let pinned = client();
+        assert_eq!(
+            target(None, "daily").resolve(&pinned).await.unwrap(),
+            (ORG.to_owned(), PINNED.to_owned(), DAILY.to_owned())
+        );
+        assert_eq!(pinned.used_pins(), [PinSlot::Org, PinSlot::Clickhouse]);
+
+        // An ID needs no list, and an explicit --clickhouse beats the pin.
+        let flagged = client();
+        assert_eq!(
+            target(Some(FLAGGED), DAILY)
+                .resolve(&flagged)
+                .await
+                .unwrap(),
+            (ORG.to_owned(), FLAGGED.to_owned(), DAILY.to_owned())
+        );
+        assert_eq!(flagged.used_pins(), [PinSlot::Org]);
+
+        let missing = target(None, "weekly").resolve(&client()).await.unwrap_err();
+        assert_eq!(
+            missing.details.unwrap().command.as_deref(),
+            Some(
+                format!(
+                    "clickhousectl cloud query-api-endpoint list --clickhouse {PINNED} --org {ORG}"
+                )
+                .as_str()
+            )
+        );
     }
 }

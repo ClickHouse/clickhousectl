@@ -1,33 +1,20 @@
-//! Executable UDF definitions shared by `local udf` and `cloud udf`.
+//! Target-neutral UDF layout, `Value`-level definition validation, and
+//! deterministic source walking shared by `local udf` and `cloud udf`.
 //!
-//! A UDF is a directory `clickhouse/udfs/<NAME>/` holding `udf.json`, the
-//! definition shape the Cloud API accepts, next to the function's files. This
-//! module owns the target-neutral parts: the file-name conventions, the
-//! `NAME` + parent directory resolution and the shared `--dir` flag, the
-//! `Value`-level validation both targets apply before their own typed
-//! deserialization, and the deterministic source walk shared by the Cloud
-//! archive builder and the local copier. It knows nothing about `CloudError`
-//! or the local `Error`; each target converts.
+//! Returns [`UdfInputError`] rather than target-specific error types so each
+//! surface maps into its own error model.
 
 use serde_json::Value;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Parent directory holding one `<NAME>/` directory per UDF, relative to the
-/// project root. Matches the `udfs/` entry of the `local init` scaffold.
+/// Matches the `udfs/` entry of the `local init` scaffold.
 pub const DEFAULT_UDF_PARENT: &str = "clickhouse/udfs";
-/// Definition file inside a UDF directory.
 pub const DEFINITION_FILE: &str = "udf.json";
-/// Entrypoint the `python3.11` runtime requires at the root of the sources.
 pub const PYTHON_ENTRYPOINT: &str = "main.py";
-/// Entrypoint of the `native` runtime: `main` inside each architecture
-/// directory (`amd64/`, `arm64/`), both locally and on Cloud.
 pub const NATIVE_ENTRYPOINT: &str = "main";
-/// Architecture directories a `native` UDF ships, each holding a `main`
-/// binary the user builds. Matches the Cloud upload layout; nothing outside
-/// them is deployed.
+/// Architecture directories deployed for `native` UDFs (matching Cloud upload layout).
 pub const NATIVE_ARCH_DIRS: [&str; 2] = ["amd64", "arm64"];
-/// Directory names skipped at any depth when collecting sources.
 pub const EXCLUDED_DIRS: &[&str] = &["__pycache__"];
 
 /// `--dir PATH`: the parent directory that contains `<NAME>/`. Flattened into
@@ -43,14 +30,11 @@ pub struct UdfDirArg {
 }
 
 impl UdfDirArg {
-    /// Whether `--dir` was omitted, so [`Self::parent`] is the project default.
     #[cfg(unix)]
     pub fn is_default(&self) -> bool {
         self.dir.is_none()
     }
 
-    /// The parent directory: `--dir` as given, else the project root's
-    /// [`DEFAULT_UDF_PARENT`].
     pub fn parent(&self) -> std::io::Result<PathBuf> {
         match &self.dir {
             Some(dir) => Ok(dir.clone()),
@@ -59,12 +43,10 @@ impl UdfDirArg {
     }
 }
 
-/// [`DEFAULT_UDF_PARENT`] under this invocation's project root.
 pub fn default_udf_parent() -> std::io::Result<PathBuf> {
     Ok(crate::init::project_root()?.dir.join(DEFAULT_UDF_PARENT))
 }
 
-/// Runtime a definition targets; drives entrypoint checks on both targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UdfRuntimeKind {
     Python311,
@@ -81,7 +63,6 @@ impl UdfRuntimeKind {
     }
 }
 
-/// Failure reading, parsing or checking a UDF directory or definition file.
 #[derive(Debug)]
 pub enum UdfInputError {
     Read {
@@ -96,8 +77,7 @@ pub enum UdfInputError {
         path: PathBuf,
         reason: String,
     },
-    /// [`resolve_source_dir`] found nothing at the path, so a caller can add
-    /// how to create it.
+    /// Path does not exist; kept separate so callers can suggest scaffolding.
     Missing {
         path: PathBuf,
     },
@@ -133,8 +113,7 @@ fn invalid(path: &Path, reason: impl Into<String>) -> UdfInputError {
     }
 }
 
-/// Function, return and argument names: a letter, then letters, digits or
-/// underscores. Matches the Cloud API pattern `^[A-Za-z][A-Za-z0-9_]*$`.
+/// Matches the Cloud API identifier pattern `^[A-Za-z][A-Za-z0-9_]*$`.
 pub fn validate_function_name(value: &str) -> Result<(), String> {
     let mut bytes = value.bytes();
     if !bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
@@ -145,11 +124,9 @@ pub fn validate_function_name(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// How [`UdfInputError::Missing`] describes its path.
 pub const SOURCE_DIR_MISSING: &str = "does not exist";
 
-/// `<parent>/<name>/`, which must be a real directory: a missing path, a
-/// file, or a symbolic link (checked without following it) is rejected.
+/// Resolve `<parent>/<name>/`, rejecting symlinks without following them.
 pub fn resolve_source_dir(parent: &Path, name: &str) -> Result<PathBuf, UdfInputError> {
     let dir = parent.join(name);
     match std::fs::symlink_metadata(&dir) {
@@ -165,8 +142,6 @@ pub fn resolve_source_dir(parent: &Path, name: &str) -> Result<PathBuf, UdfInput
     }
 }
 
-/// Read and parse a definition file. Shape checks are left to
-/// [`validate_definition`] so callers can report them separately.
 pub fn load_definition(path: &Path) -> Result<Value, UdfInputError> {
     let contents = std::fs::read_to_string(path).map_err(|source| UdfInputError::Read {
         path: path.to_path_buf(),
@@ -178,7 +153,6 @@ pub fn load_definition(path: &Path) -> Result<Value, UdfInputError> {
     })
 }
 
-/// Read `dir/udf.json`.
 pub fn load_definition_from_dir(dir: &Path) -> Result<Value, UdfInputError> {
     if !dir.is_dir() {
         return Err(invalid(dir, "is not a directory"));
@@ -186,9 +160,8 @@ pub fn load_definition_from_dir(dir: &Path) -> Result<Value, UdfInputError> {
     load_definition(&dir.join(DEFINITION_FILE))
 }
 
-/// The directory name is the function name: a `udf.json` naming a different
-/// function is rejected with both values. A missing `functionName` is left
-/// to [`validate_definition`].
+/// Reject a `udf.json` whose `functionName` disagrees with `name`; missing
+/// names are left to [`validate_definition`].
 pub fn check_function_name(value: &Value, name: &str) -> Result<(), String> {
     match value.get("functionName").and_then(Value::as_str) {
         Some(found) if found != name => Err(format!(
@@ -198,11 +171,10 @@ pub fn check_function_name(value: &Value, name: &str) -> Result<(), String> {
     }
 }
 
-/// Check the definition's shape and return its `type` value. Field names,
-/// enum values and unknown keys are checked later by each target's strict
-/// typed deserialization; this covers what that step cannot express: the
-/// `uploadId` the CLI owns, integer ranges, nulls on non-nullable fields,
-/// identifier syntax, and (`require_name`) the presence of `functionName`.
+/// Pre-deserialization shape checks returning `type`: rejects CLI-owned
+/// `uploadId`, out-of-range integers, explicit nulls on non-nullable fields,
+/// invalid identifiers, and (when `require_name`) missing `functionName`.
+/// Unknown keys and enum variants are checked by target-specific deserialization.
 pub fn validate_definition(value: &Value, require_name: bool) -> Result<String, String> {
     let object = value
         .as_object()
@@ -284,9 +256,7 @@ pub fn validate_definition(value: &Value, require_name: bool) -> Result<String, 
     Ok(kind)
 }
 
-/// Remove `functionName` from a definition, as version-create requests
-/// carry the name in the URL instead. Returns the removed name when it was a
-/// string.
+/// Remove `functionName` for version-create requests, which carry it in the URL.
 pub fn strip_function_name(value: &mut Value) -> Option<String> {
     value
         .as_object_mut()?
@@ -294,10 +264,8 @@ pub fn strip_function_name(value: &mut Value) -> Option<String> {
         .and_then(|name| name.as_str().map(str::to_owned))
 }
 
-/// One file or directory inside a UDF source directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceEntry {
-    /// Path relative to the source directory.
     pub relative: PathBuf,
     pub absolute: PathBuf,
     pub is_dir: bool,
@@ -305,14 +273,11 @@ pub struct SourceEntry {
     pub mode: u32,
 }
 
-/// Walk a UDF source directory in a deterministic order (sorted by name,
-/// depth first). Symbolic links are rejected because Cloud rejects archives
-/// that contain them; hidden entries and [`EXCLUDED_DIRS`] are skipped.
-///
-/// `python3.11` deploys the whole directory except `udf.json` and needs
-/// `main.py` at the root. `native` deploys only `amd64/` and `arm64/`, each
-/// of which must hold a regular `main` file; source code, build files and
-/// anything else at the root are not inspected and not deployed.
+/// Walk a UDF directory deterministically (depth-first, sorted by name),
+/// skipping dotfiles and [`EXCLUDED_DIRS`], and rejecting symlinks (Cloud
+/// rejects archives containing them). `python3.11` walks everything except root
+/// `udf.json` and requires `main.py`; `native` walks only `amd64/` and `arm64/`
+/// (ignoring root build files) and requires `main` in each.
 pub fn collect_source_entries(
     dir: &Path,
     runtime: UdfRuntimeKind,
@@ -320,10 +285,8 @@ pub fn collect_source_entries(
     collect_source_entries_for(dir, runtime, &NATIVE_ARCH_DIRS)
 }
 
-/// [`collect_source_entries`], but a `native` UDF needs (and yields) only the
-/// architecture directories in `native_arches`, a subset of
-/// [`NATIVE_ARCH_DIRS`]. A local server runs only its host's binary, while
-/// Cloud needs both.
+/// Like [`collect_source_entries`], restricting `native` UDFs to
+/// `native_arches` (local needs only the host arch; Cloud needs both).
 pub fn collect_source_entries_for(
     dir: &Path,
     runtime: UdfRuntimeKind,
@@ -553,7 +516,6 @@ mod tests {
             .collect()
     }
 
-    /// The reason of an [`UdfInputError::Invalid`] about `path`.
     fn invalid_reason(error: UdfInputError, path: &Path) -> String {
         match error {
             UdfInputError::Invalid {
@@ -591,7 +553,6 @@ mod tests {
             resolve_source_dir(&parent, "missing").unwrap_err(),
             UdfInputError::Missing { path } if path == parent.join("missing")
         ));
-        // A file and a symbolic link are rejected for different reasons.
         let file = invalid_reason(
             resolve_source_dir(&parent, "file").unwrap_err(),
             &parent.join("file"),
@@ -638,7 +599,6 @@ mod tests {
             panic!("expected Parse, got {error:?}");
         };
         assert_eq!(path, &dir.join("udf.json"));
-        // The message carries the file and serde's own diagnostic.
         assert!(error.to_string().contains(&file), "{error}");
         assert!(error.to_string().contains(&source.to_string()), "{error}");
 
@@ -663,7 +623,6 @@ mod tests {
         nullable["memoryLimitMib"] = Value::Null;
         nullable["returnName"] = Value::Null;
         assert!(validate_definition(&nullable, true).is_ok());
-        // Unknown enum values and keys are left to typed deserialization.
         let mut future = definition("future", true);
         future["typo"] = json!(1);
         assert_eq!(validate_definition(&future, true).unwrap(), "future");
@@ -672,7 +631,6 @@ mod tests {
     #[test]
     fn validate_definition_rejects_shape_errors_naming_the_field() {
         let max = i64::MAX.to_string();
-        // Each case fails, and its message names the field and any bound.
         let cases: Vec<(&str, Value, Vec<&str>)> = vec![
             ("deterministic", Value::Null, vec!["deterministic"]),
             (
@@ -782,7 +740,6 @@ mod tests {
             &dir,
         );
         assert!(no_entrypoint.contains(PYTHON_ENTRYPOINT), "{no_entrypoint}");
-        // An empty directory is its own failure, not a missing entrypoint.
         assert_ne!(empty, no_entrypoint);
 
         write(&dir.join("main.py"), "");
@@ -793,7 +750,6 @@ mod tests {
         );
         assert!(reason.ends_with(" link.py"), "{reason}");
 
-        // A missing directory is rejected before the binaries are checked.
         let missing = tmp.path().join("missing");
         let reason = invalid_reason(
             collect_source_entries(&missing, UdfRuntimeKind::Native).unwrap_err(),
@@ -815,8 +771,7 @@ mod tests {
         write(&dir.join("amd64/.cache"), "");
         write(&dir.join("arm64/main"), "binary\n");
         write(&dir.join("arm64/__pycache__/x.pyc"), "");
-        // Entries outside the architecture directories are not inspected,
-        // so even a symlink there is irrelevant.
+        // Symlinks outside architecture dirs are not inspected.
         std::os::unix::fs::symlink(dir.join("Cargo.toml"), dir.join("link")).unwrap();
 
         let entries = collect_source_entries(&dir, UdfRuntimeKind::Native).unwrap();
@@ -876,7 +831,6 @@ mod tests {
         let dir = tmp.path().join("native_fn");
         write(&dir.join("arm64/main"), "binary\n");
 
-        // Only the requested architecture's binary is named as missing.
         let reason = invalid_reason(
             collect_source_entries_for(&dir, UdfRuntimeKind::Native, &["amd64"]).unwrap_err(),
             &dir,

@@ -1,4 +1,3 @@
-#[cfg(feature = "experimental-access-negotiation")]
 pub(crate) use crate::cloud::access::AccessCommands;
 pub(crate) use crate::cloud::activity::ActivityCommands;
 pub(crate) use crate::cloud::api_keys::KeyCommands;
@@ -24,13 +23,15 @@ pub struct CloudArgs {
     #[arg(long, global = true, display_order = crate::cli::help_order::API_SECRET)]
     pub api_secret: Option<String>,
 
-    /// Organization ID (else the `cloud use` pin, or your only org)
-    #[arg(long, global = true, conflicts_with = "org_name", display_order = crate::cli::help_order::ORG_ID)]
-    pub org_id: Option<String>,
-
-    /// Exact organization name
-    #[arg(long, global = true, conflicts_with = "org_id", display_order = crate::cli::help_order::ORG_NAME)]
-    pub org_name: Option<String>,
+    /// Organization ID or exact name (else the `cloud use` pin)
+    #[arg(
+        long,
+        global = true,
+        value_name = "ID_OR_NAME",
+        value_parser = clap::builder::NonEmptyStringValueParser::new(),
+        display_order = crate::cli::help_order::ORG
+    )]
+    pub org: Option<String>,
 
     /// Output as JSON
     #[arg(long, global = true, display_order = crate::cli::help_order::JSON)]
@@ -71,85 +72,11 @@ impl CloudArgs {
         }
     }
 
-    /// Reparse only access invocations without selector propagation so clap
-    /// cannot erase conflicting values supplied at different command depths.
-    #[cfg(feature = "experimental-access-negotiation")]
-    pub fn validate_access_selectors(
-        &self,
-        argv: &[std::ffi::OsString],
-    ) -> Result<(), clap::Error> {
-        if !matches!(self.command, CloudCommands::Access { .. }) {
-            return Ok(());
-        }
-        fn without_selector_globals(
-            mut command: clap::Command,
-            inherited: &[clap::Arg],
-        ) -> clap::Command {
-            for arg in inherited {
-                if !command
-                    .get_arguments()
-                    .any(|local| local.get_id() == arg.get_id())
-                {
-                    command = command.arg(arg.clone());
-                }
-            }
-            let selectors: Vec<_> = command
-                .get_arguments()
-                .filter(|arg| {
-                    ["org", "org_id", "org_name"].contains(&arg.get_id().as_str())
-                        && arg.is_global_set()
-                })
-                .cloned()
-                .collect();
-            for arg in &selectors {
-                command = command.mut_arg(arg.get_id().clone(), |arg| arg.global(false));
-            }
-            for child in command.get_subcommands_mut() {
-                *child = without_selector_globals(child.clone(), &selectors);
-            }
-            command
-        }
-        // Never mutate a built clap command: its cached parser indexes would
-        // describe the old globals. Reuse fresh derive definitions instead.
-        use clap::CommandFactory;
-        let mut validation = without_selector_globals(crate::cli::Cli::command(), &[]);
-        let matches = validation.try_get_matches_from_mut(argv)?;
-        let mut current = &matches;
-        let mut selected: Option<(&str, &str)> = None;
-        loop {
-            for id in ["org", "org_id", "org_name"] {
-                if current.try_get_one::<String>(id).ok().flatten().is_none()
-                    || current.value_source(id) != Some(clap::parser::ValueSource::CommandLine)
-                {
-                    continue;
-                }
-                let value = current.get_one::<String>(id).expect("explicit selector");
-                let kind = if id == "org_name" { "name" } else { "id" };
-                if selected.is_some_and(|previous| previous != (kind, value.as_str())) {
-                    return Err(validation.error(
-                        clap::error::ErrorKind::ArgumentConflict,
-                        "Conflicting organization selectors: use one organization ID (--org or --org-id) or one exact --org-name",
-                    ));
-                }
-                selected = Some((kind, value));
-            }
-            match current.subcommand() {
-                Some((_, child)) => current = child,
-                None => return Ok(()),
-            }
-        }
-    }
-
-    /// Clap validates conflicts before propagating globals from other depths.
-    pub fn has_organization_selector_conflict(&self) -> bool {
-        self.org_id.is_some() && self.org_name.is_some()
-    }
-
-    /// `cloud use --clear` takes no organization selector. The selectors are
-    /// global, so clap cannot see a clash given at another depth.
+    /// `cloud use --clear` takes no organization selector. `--org` is global,
+    /// so clap cannot see a clash given at another depth.
     pub fn has_use_clear_selector_conflict(&self) -> bool {
-        matches!(&self.command, CloudCommands::Use(args) if args.clear)
-            && (self.org_id.is_some() || self.org_name.is_some())
+        matches!(&self.command, CloudCommands::Use(args) if args.clear.is_some())
+            && self.org.is_some()
     }
 
     pub fn has_explicit_json_format_conflict(&self) -> bool {
@@ -165,7 +92,6 @@ impl CloudArgs {
             )
     }
 
-    /// The schema-discovery source's usage error, checked before credentials.
     pub fn clickpipe_schema_discover_validation_error(&self) -> Option<(&'static str, String)> {
         let CloudCommands::ClickPipe { command } = &self.command else {
             return None;
@@ -173,7 +99,6 @@ impl CloudArgs {
         command.clickpipe_schema_discover_validation_error()
     }
 
-    /// The create source's usage error, checked before credentials.
     pub fn clickpipe_create_validation_error(&self) -> Option<(&'static str, String)> {
         let CloudCommands::ClickPipe { command } = &self.command else {
             return None;
@@ -181,8 +106,6 @@ impl CloudArgs {
         command.clickpipe_create_validation_error()
     }
 
-    /// A `clickstack` usage error clap cannot detect, with the owning
-    /// subcommand path below `clickstack`, checked before credentials.
     pub fn clickstack_validation_error(&self) -> Option<(&'static [&'static str], String)> {
         let CloudCommands::ClickStack { command } = &self.command else {
             return None;
@@ -190,10 +113,7 @@ impl CloudArgs {
         command.validation_error()
     }
 
-    /// The `clickpipe reverse-private-endpoint create` validation message, if
-    /// the flags cannot describe the chosen `--type`. clap cannot express
-    /// "forbidden for this value of another argument", so the check runs after
-    /// parsing and is reported as a usage error against the owning command.
+    /// Post-parse check for `reverse-private-endpoint create` flags that clap cannot express per `--type`.
     pub fn reverse_private_endpoint_validation_error(&self) -> Option<String> {
         let CloudCommands::ClickPipe { command } = &self.command else {
             return None;
@@ -212,17 +132,17 @@ pub enum CloudCommands {
         command: AuthCommands,
     },
 
-    /// Pin the organization this project uses
+    /// Pin the organization and services this project uses
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Like `git switch` for orgs: `use --org-name <NAME>` or `use --org-id <ID>` pins one for this project
-    (per checkout, gitignored); later cloud commands use it unless --org-name/--org-id is passed.
-  Bare `use` shows the pin; `use --clear` removes it. A stderr note says when the pin is used.
-  A pin applies only to the API it was set against; another API ignores it with a warning.")]
+  Like `git switch`: `use --org X [--clickhouse Y] [--postgres Z]` pins IDs (names are resolved) for
+    this checkout; a command's --org/--clickhouse/--postgres flag overrides its pin.
+  A service pin needs an org pin, set first or in the same command; pinning another org clears them.
+  Bare `use` shows the pins; `use --clear [SLOT]` removes them. A stderr note says when a pin is used.
+  Destructive commands ignore service pins. Pins for another API are ignored with a warning.")]
     Use(UseArgs),
 
     /// Get write access: request a short-lived key that the user approves
-    #[cfg(feature = "experimental-access-negotiation")]
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Write access: a short-lived API key the user approves in their browser.
@@ -234,11 +154,8 @@ CONTEXT FOR AGENTS:
   `cloud auth status`: roles held, expiry. On FORBIDDEN the error lists what the key lacks: request a role covering it.
   These commands always use OAuth credentials and ignore saved API keys. OAuth is required to send access requests.
   Check `cloud auth status`: if it shows no valid OAuth login, run `cloud auth login` (needs the user).
-  Several orgs: pass --org-id.")]
+  Organization: --org <ID_OR_NAME>, else the `cloud use` pin.")]
     Access {
-        /// Organization ID (conflicts with --org-name)
-        #[arg(long, global = true, value_name = "ID", conflicts_with = "org_name")]
-        org: Option<String>,
         #[command(subcommand)]
         command: AccessCommands,
     },
@@ -246,8 +163,8 @@ CONTEXT FOR AGENTS:
     /// Manage organizations
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  `org list` is the source of the org IDs that other cloud commands take as --org-id.
-  BYOC infrastructure IDs and state are shown by `cloud org get --org-id <org-id>`.
+  `org list` is the source of the org IDs and names that other cloud commands take as --org.
+  BYOC infrastructure IDs and state are shown by `cloud org get --org <ID_OR_NAME>`.
   Next: `cloud clickhouse list`, `cloud member list`.")]
     Org {
         #[command(subcommand)]
@@ -256,30 +173,16 @@ CONTEXT FOR AGENTS:
 
     /// Manage ClickHouse services
     #[command(name = "clickhouse", visible_alias = "ch", alias = "service")]
-    #[cfg_attr(
-        feature = "experimental-access-negotiation",
-        command(after_help = "\
+    #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`.
+  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
   Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
     query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
     snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
     jwt-provider list/get.
     Other commands are writes: on OAuth, run `cloud access request` first.
-  Typical flow: `create --name X` -> `get <id>` until state is `running` -> `query <id> -q 'SELECT 1'`.")
-    )]
-    #[cfg_attr(
-        not(feature = "experimental-access-negotiation"),
-        command(after_help = "\
-CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`.
-  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
-    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
-    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
-    jwt-provider list/get.
-    Other commands need API key auth.
-  Typical flow: `create --name X` -> `get <id>` until state is `running` -> `query <id> -q 'SELECT 1'`.")
-    )]
+  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
+  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.")]
     Service {
         #[command(subcommand)]
         command: ServiceCommands,
@@ -291,11 +194,12 @@ CONTEXT FOR AGENTS:
         after_help = "\
 CONTEXT FOR AGENTS:
   Write commands need API key auth.
-  Service IDs: `cloud postgres list`.
+  Service: --postgres <ID_OR_NAME> (from `cloud postgres list`), else the `cloud use` pin.
   Credentials come only from `create` and `reset-password`; treat `get` as never returning them.
   `get` shows host/user; connections use port 5432, database postgres and TLS.
-  Role changes return after API acceptance; see each command's help for verification.
-  Typical flow: `create` -> `get <id>` until running -> `certs get <id> --output ca.pem` -> connect."
+  Async commands return on acceptance; create, restore, read-replica create, update --size, promote,
+    delete and private-endpoint create take --wait. Others: see each command's help for verification.
+  Typical flow: `create --name X --wait` -> `certs get --postgres X --output ca.pem`."
     )]
     Postgres {
         #[command(subcommand)]
@@ -305,8 +209,8 @@ CONTEXT FOR AGENTS:
     /// Manage Query API endpoints
     #[command(after_help = "CONTEXT FOR AGENTS:
   Writes require API key authentication; list/get support OAuth.
-  Service IDs: `cloud clickhouse list`; API key IDs: `cloud key list`.
-  Endpoint IDs: `cloud query-api-endpoint list <service-id>`.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin; API key IDs: `cloud key list`.
+  Endpoints: `cloud query-api-endpoint list`; --endpoint takes an ID or exact name.
   User-owned endpoints can be read but cannot be updated or deleted.
   Typical flow: create -> get -> update -> delete.")]
     QueryApiEndpoint(QueryApiEndpointArgs),
@@ -314,18 +218,18 @@ CONTEXT FOR AGENTS:
     /// Manage saved queries
     #[command(after_help = "CONTEXT FOR AGENTS:
   Writes require API key authentication; list/get support OAuth.
-  Service IDs: `cloud clickhouse list`.
-  Saved query IDs: `cloud saved-query list <service-id>`; or select by exact --name.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
+  Saved queries: `cloud saved-query list`; --saved-query takes an ID or exact name.
   Typical flow: create -> get -> update -> delete.")]
     SavedQuery(SavedQueryArgs),
 
     /// Manage service backups and backup buckets
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Service IDs come from `cloud clickhouse list`; backup IDs from `cloud backup list <service-id>`.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin; backup IDs: `cloud backup list`.
   Backup list/get and bucket get support OAuth; bucket writes require API key auth.
   Bucket create/update read strict provider JSON from `--file`, with `-` for stdin.
-  Restore a backup into a new service: `cloud clickhouse create --backup-id <backup-id>`.
+  Restore a backup into a new service: `cloud clickhouse create --backup-id <ID>`.
   Change schedule or retention with `cloud clickhouse backup-config update`, not here.")]
     Backup {
         #[command(subcommand)]
@@ -337,13 +241,13 @@ CONTEXT FOR AGENTS:
         name = "clickpipe",
         after_help = "\
 CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`. ClickPipe ID: `clickpipe list <SERVICE_ID>`.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
+  ClickPipes: `clickpipe list`; --clickpipe takes an ID or exact name.
   Everything except list/get is a write and needs API key auth, schema-discover included.
   Lifecycle requests return immediately; use `get` to observe the resulting transition.
-  Metrics: `cloud clickhouse prometheus <SERVICE_ID>`; filter samples by `clickpipe_id`.
+  Metrics: `cloud clickhouse prometheus --clickhouse <ID_OR_NAME>`; filter samples by `clickpipe_id`.
   Streaming/object-storage errors: query `system.clickpipes_log` with `cloud clickhouse query`.
-  Typical flow: `clickpipe schema-discover <source> <service-id>` -> `clickpipe create <source>`
-    -> `clickpipe get`."
+  Typical flow: `clickpipe schema-discover <source>` -> `clickpipe create <source>` -> `clickpipe get`."
     )]
     ClickPipe {
         #[command(subcommand)]
@@ -355,8 +259,8 @@ CONTEXT FOR AGENTS:
         name = "clickstack",
         after_help = "\
 CONTEXT FOR AGENTS:
-  Service ID: `clickhousectl cloud clickhouse list`.
-  Resource IDs come from their respective `list` commands.
+  Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
+  Resources take their ID (24 hex characters) or exact name, from their `list` commands.
   Everything except list/get is a write and needs API key auth.
   Create/update read complete JSON bodies from --file; `-` reads stdin.
   Updates replace the resource; supply the complete desired definition."
@@ -369,9 +273,9 @@ CONTEXT FOR AGENTS:
     /// Manage user-defined functions
     #[command(after_help = "CONTEXT FOR AGENTS:
   Writes require API key authentication; list/get support OAuth.
-  Function names: `cloud udf list`; service IDs: `cloud clickhouse list`.
+  UDFs: --udf <NAME> (from `cloud udf list`); service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
   Create uploads a ZIP archive and starts an asynchronous build.
-  Typical flow: deploy NAME --service <id>, or create -> get until ready -> attach -> attachment get.")]
+  Typical flow: deploy --udf NAME, or create -> get until ready -> attach -> attachment get.")]
     Udf(UdfArgs),
 
     /// Manage API keys
@@ -380,7 +284,7 @@ CONTEXT FOR AGENTS:
   `create` prints a generated key secret exactly once — capture stdout or create a new key.
   Role IDs come from `cloud org role list` and must be UUIDs here.
   `update` replaces --role-id and --ip-allow wholesale; omitted flags are left as-is.
-  Next: `cloud auth login --api-key <id> --api-secret <secret>` to use a new key.")]
+  Next: `cloud auth login --api-key <API_KEY> --api-secret <API_SECRET>` to use a new key.")]
     Key {
         #[command(subcommand)]
         command: KeyCommands,
@@ -389,8 +293,9 @@ CONTEXT FOR AGENTS:
     /// Manage organization members
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  User IDs come from `cloud member list`; role IDs from `cloud member list --json`
-  or `cloud org role list`. `update` replaces the member's whole role set.
+  Select a member with --user-id (from `cloud member list`) or its exact --email.
+  Role IDs come from `cloud member list --json` or `cloud org role list`.
+  `update` replaces the member's whole role set.
   `remove` takes effect immediately with no confirmation.
   Next: `cloud invitation create --email ...` to add someone who is not yet a member.")]
     Member {
@@ -414,7 +319,7 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Audit log of org and service changes. `activity list` without --from-date covers the last 7 days;
   pass an earlier --from-date for older entries.
-  Activity IDs for `activity get` come from `activity list`.")]
+  Activity IDs for `activity get --activity-id` come from `activity list`.")]
     Activity {
         #[command(subcommand)]
         command: ActivityCommands,
@@ -422,19 +327,14 @@ CONTEXT FOR AGENTS:
 }
 
 impl CloudCommands {
-    /// Returns true if this command performs a write/mutating operation.
-    /// OAuth (Bearer) auth is read-only and cannot execute write commands.
-    ///
-    /// Every variant is explicitly matched — no wildcards — so the compiler
-    /// will error when a new command is added, forcing the developer to
-    /// classify it as read or write.
+    /// Whether this command mutates Cloud state (blocked under read-only OAuth).
+    /// Exhaustively matched with no wildcard so new commands must be classified.
     pub fn is_write_command(&self) -> bool {
         match self {
             CloudCommands::Auth { command } => command.is_write(),
             // Writes only the project's own pin file, never Cloud state.
             CloudCommands::Use(_) => false,
-            #[cfg(feature = "experimental-access-negotiation")]
-            CloudCommands::Access { command, .. } => command.is_write(),
+            CloudCommands::Access { command } => command.is_write(),
             CloudCommands::Org { command } => command.is_write(),
             CloudCommands::Service { command } => command.is_write(),
             CloudCommands::Backup { command } => command.is_write(),
@@ -457,17 +357,15 @@ pub(crate) mod tests {
     use crate::cli::{Cli, Commands};
     use clap::{CommandFactory, Parser};
 
-    /// Assert the cloud-wide selector while domain helpers return only their command.
     pub(crate) fn assert_org_selector(cloud: &super::CloudArgs, args: &[&str]) {
         let expected = args
             .windows(2)
-            .filter(|pair| pair[0] == "--org-id")
+            .filter(|pair| pair[0] == "--org")
             .map(|pair| pair[1])
             .next_back();
-        assert_eq!(cloud.org_id.as_deref(), expected, "{args:?}");
+        assert_eq!(cloud.org.as_deref(), expected, "{args:?}");
     }
 
-    /// Helper to assert a command parsed from CLI args is classified correctly.
     fn assert_write(args: &[&str], expected: bool) {
         let cli = Cli::try_parse_from(args).unwrap();
         let Commands::Cloud(cloud_args) = cli.command else {
@@ -518,18 +416,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn org_id_is_global_and_visible_throughout_cloud_hierarchy() {
+    fn org_is_the_only_global_selector_and_visible_throughout_cloud_hierarchy() {
         fn walk(command: &clap::Command) {
             let selectors: Vec<_> = command
                 .get_arguments()
-                .filter(|arg| arg.get_id() == "org_id")
+                .filter(|arg| arg.get_id() == "org")
                 .collect();
             assert_eq!(selectors.len(), 1, "{}", command.get_name());
             let selector = selectors[0];
             assert!(selector.is_global_set());
             assert!(!selector.is_hide_set());
             assert!(!selector.is_required_set());
-            assert_eq!(selector.get_long(), Some("org-id"));
+            assert_eq!(selector.get_long(), Some("org"));
             for child in command
                 .get_subcommands()
                 .filter(|child| child.get_name() != "help")
@@ -537,38 +435,110 @@ pub(crate) mod tests {
                 walk(child);
             }
         }
+        /// Global selectors declared below `cloud`: a service or child selector
+        /// is local to the commands that take it.
+        fn globals_declared_below_cloud(command: &clap::Command, found: &mut Vec<String>) {
+            for child in command.get_subcommands() {
+                found.extend(
+                    child
+                        .get_arguments()
+                        .filter(|arg| arg.is_global_set() && is_selector(arg))
+                        .map(|arg| format!("{} --{}", child.get_name(), arg.get_id())),
+                );
+                globals_declared_below_cloud(child, found);
+            }
+        }
+        // Before build() propagates them: only `cloud` itself declares globals.
+        let raw = Cli::command();
+        let cloud = raw.find_subcommand("cloud").unwrap();
+        let mut declared: Vec<_> = cloud
+            .get_arguments()
+            .filter(|arg| arg.is_global_set())
+            .map(|arg| arg.get_id().as_str())
+            .collect();
+        declared.sort_unstable();
+        assert_eq!(
+            declared,
+            ["api_key", "api_secret", "debug", "json", "org", "url"]
+        );
+        let mut nested = Vec::new();
+        globals_declared_below_cloud(cloud, &mut nested);
+        assert!(nested.is_empty(), "{nested:?}");
+
         let mut command = Cli::command();
         command.build();
-        assert!(!command.get_arguments().any(|arg| arg.get_id() == "org_id"));
+        assert!(!command.get_arguments().any(|arg| arg.get_id() == "org"));
         walk(command.find_subcommand("cloud").unwrap());
-        assert!(
-            Cli::try_parse_from(["chctl", "--org-id", "org-1", "cloud", "org", "get"]).is_err()
-        );
+        assert!(Cli::try_parse_from(["chctl", "--org", "org-1", "cloud", "org", "get"]).is_err());
+    }
+
+    /// ID-only and natural-key selector flags (#1510's selector mapping). Every
+    /// `--<resource> <ID_OR_NAME>` flag is a selector too.
+    const SELECTOR_FLAGS: &[&str] = &[
+        "activity-id",
+        "backup-id",
+        "email",
+        "endpoint-id",
+        "invitation-id",
+        "jwt-provider",
+        "preview-id",
+        "query-id",
+        "quota",
+        "setting",
+        "snapshot-id",
+        "udf",
+        "user-id",
+        // A UDF version, with --udf.
+        "version",
+    ];
+
+    /// Flags spelled like a selector that take something else: `(command path, flag)`.
+    const NOT_SELECTORS: &[(&str, &str)] = &[
+        // Repeatable KEY=VALUE pairs to set, not the setting to read.
+        ("cloud clickhouse settings set", "setting"),
+        // The address to invite, not an existing invitation.
+        ("cloud invitation create", "email"),
+    ];
+
+    fn is_selector(arg: &clap::Arg) -> bool {
+        let Some(long) = arg.get_long() else {
+            return false;
+        };
+        SELECTOR_FLAGS.contains(&long)
+            || arg
+                .get_value_names()
+                .is_some_and(|names| names.iter().any(|name| name == "ID_OR_NAME"))
     }
 
     #[test]
-    fn every_cloud_positional_rejects_an_empty_value_before_any_request() {
+    fn every_cloud_selector_flag_rejects_an_empty_value_before_any_request() {
+        use clap::error::ErrorKind;
+        /// `None` when parsing `argv` fails on the empty value, else what happened.
+        fn accepted(command: &clap::Command, argv: Vec<String>) -> Option<Option<ErrorKind>> {
+            match command.clone().try_get_matches_from(argv) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::InvalidValue | ErrorKind::ValueValidation
+                    ) =>
+                {
+                    None
+                }
+                Err(error) => Some(Some(error.kind())),
+                Ok(_) => Some(None),
+            }
+        }
         fn walk(command: &clap::Command, path: &str, checked: &mut usize) {
-            // Arguments after `--` go to a native client, never into a
-            // request, and an empty one can be meaningful there.
-            for arg in command.get_positionals().filter(|arg| !arg.is_last_set()) {
-                let index = arg.get_index().unwrap();
-                let mut argv = vec![command.get_name().to_string()];
-                argv.extend((1..index).map(|_| "x".to_string()));
-                argv.push(String::new());
-                let kind = command
-                    .clone()
-                    .try_get_matches_from(argv)
-                    .map(|_| None)
-                    .unwrap_or_else(|error| Some(error.kind()));
+            let selectors = command.get_arguments().filter(|arg| {
+                is_selector(arg) && !NOT_SELECTORS.contains(&(path, arg.get_long().unwrap()))
+            });
+            for arg in selectors {
+                let flag = format!("--{}=", arg.get_long().unwrap());
+                let failure = accepted(command, vec![command.get_name().to_string(), flag]);
                 assert!(
-                    matches!(
-                        kind,
-                        Some(clap::error::ErrorKind::InvalidValue)
-                            | Some(clap::error::ErrorKind::ValueValidation)
-                    ),
-                    "{path} <{}> accepted an empty value ({kind:?})",
-                    arg.get_id()
+                    failure.is_none(),
+                    "{path} --{} accepted an empty value ({failure:?})",
+                    arg.get_long().unwrap()
                 );
                 *checked += 1;
             }
@@ -591,31 +561,98 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn org_id_reaches_cloud_args_at_every_command_and_positional_boundary() {
+    fn no_cloud_command_takes_a_positional_argument() {
+        fn walk(command: &clap::Command, path: &str, found: &mut Vec<String>) {
+            for arg in command.get_positionals() {
+                // `clickhouse client -- <NATIVE_ARGS>...` passes arguments through.
+                let trailing = path == "clickhouse client" && arg.is_last_set();
+                if !trailing {
+                    found.push(format!("cloud {path} <{}>", arg.get_id()));
+                }
+            }
+            for child in command
+                .get_subcommands()
+                .filter(|child| child.get_name() != "help")
+            {
+                let child_path = if path.is_empty() {
+                    child.get_name().to_string()
+                } else {
+                    format!("{path} {}", child.get_name())
+                };
+                walk(child, &child_path, found);
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        let mut found = Vec::new();
+        walk(command.find_subcommand("cloud").unwrap(), "", &mut found);
+        assert!(found.is_empty(), "positional arguments: {found:#?}");
+    }
+
+    #[test]
+    fn org_reaches_cloud_args_at_every_command_and_positional_boundary() {
         let cases: &[&[&str]] = &[
-            &["clickhouse", "get", "svc-1"],
-            &["clickhouse", "backup-config", "get", "svc-1"],
-            &["clickhouse", "settings", "get", "svc-1", "setting"],
-            &["member", "get", "user-1"],
-            &["invitation", "get", "invite-1"],
-            &["key", "get", "key-1"],
-            &["activity", "get", "activity-1"],
-            &["backup", "get", "svc-1", "backup-1"],
-            &["postgres", "config", "get", "pg-1"],
-            &["postgres", "backup", "list", "pg-1"],
-            &["clickstack", "dashboard", "get", "svc-1", "dashboard-1"],
+            &["clickhouse", "get", "--clickhouse", "svc-1"],
+            &[
+                "clickhouse",
+                "backup-config",
+                "get",
+                "--clickhouse",
+                "svc-1",
+            ],
+            &["clickhouse", "settings", "get", "--setting", "setting"],
+            &["member", "get", "--user-id", "user-1"],
+            &["invitation", "get", "--email", "invitee@example.com"],
+            &["key", "get", "--key", "key-1"],
+            &["activity", "get", "--activity-id", "activity-1"],
+            &[
+                "backup",
+                "get",
+                "--clickhouse",
+                "svc-1",
+                "--backup-id",
+                "b-1",
+            ],
+            &["postgres", "config", "get", "--postgres", "pg-1"],
+            &["postgres", "backup", "list", "--postgres", "pg-1"],
+            &[
+                "clickstack",
+                "dashboard",
+                "get",
+                "--clickhouse",
+                "svc-1",
+                "--dashboard",
+                "dashboard-1",
+            ],
             &[
                 "clickpipe",
                 "reverse-private-endpoint",
                 "get",
+                "--clickhouse",
                 "svc-1",
+                "--endpoint-id",
                 "endpoint-1",
             ],
-            &["udf", "version", "list", "my_udf"],
-            &["udf", "attachment", "get", "my_udf", "svc-1"],
-            &["udf", "deploy", "my_udf", "--service", "svc-1"],
-            &["query-api-endpoint", "get", "svc-1", "endpoint-1"],
-            &["saved-query", "get", "svc-1", "query-1"],
+            &["udf", "version", "list", "--udf", "my_udf"],
+            &[
+                "udf",
+                "attachment",
+                "get",
+                "--udf",
+                "my_udf",
+                "--clickhouse",
+                "svc-1",
+            ],
+            &["udf", "deploy", "--udf", "my_udf", "--clickhouse", "svc-1"],
+            &[
+                "query-api-endpoint",
+                "get",
+                "--clickhouse",
+                "svc-1",
+                "--endpoint",
+                "endpoint-1",
+            ],
+            &["saved-query", "get", "--saved-query", "query-1"],
             &["org", "get"],
             &["org", "update", "--new-name", "Renamed"],
             &[
@@ -628,13 +665,14 @@ pub(crate) mod tests {
             ],
             &["org", "prometheus"],
             &["org", "prometheus", "discovery"],
-            &["org", "role", "get", "role-1"],
+            &["org", "role", "get", "--role", "role-1"],
             &["org", "list"],
             &["auth", "status"],
             &[
                 "clickpipe",
                 "schema-discover",
                 "kafka",
+                "--clickhouse",
                 "svc-1",
                 "--brokers",
                 "broker:9092",
@@ -649,6 +687,7 @@ pub(crate) mod tests {
                 "clickpipe",
                 "schema-discover",
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--stream-name",
                 "events",
@@ -661,6 +700,7 @@ pub(crate) mod tests {
                 "clickpipe",
                 "schema-discover",
                 "object-storage",
+                "--clickhouse",
                 "svc-1",
                 "--source-url",
                 "https://bucket.example/data",
@@ -671,6 +711,7 @@ pub(crate) mod tests {
                 "clickpipe",
                 "schema-discover",
                 "pubsub",
+                "--clickhouse",
                 "svc-1",
                 "--project-id",
                 "project",
@@ -692,21 +733,21 @@ pub(crate) mod tests {
             for position in (0..=first_flag).chain(std::iter::once(case.len())) {
                 let mut args = vec!["chctl", "cloud"];
                 args.extend_from_slice(&case[..position]);
-                args.extend(["--org-id", "org-shared"]);
+                args.extend(["--org", "org-shared"]);
                 args.extend_from_slice(&case[position..]);
                 let cli =
                     Cli::try_parse_from(&args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
                 let Commands::Cloud(cloud) = cli.command else {
                     panic!("cloud")
                 };
-                assert_eq!(cloud.org_id.as_deref(), Some("org-shared"), "{args:?}");
+                assert_eq!(cloud.org.as_deref(), Some("org-shared"), "{args:?}");
             }
         }
     }
 
     #[test]
-    fn org_id_repetition_matches_other_cloud_global_value_flags() {
-        for flag in ["--org-id", "--api-key", "--url"] {
+    fn org_repetition_matches_other_cloud_global_value_flags() {
+        for flag in ["--org", "--api-key", "--url"] {
             let error = Cli::try_parse_from([
                 "chctl", "cloud", flag, "first", flag, "second", "org", "get",
             ])
@@ -728,7 +769,7 @@ pub(crate) mod tests {
                 panic!("cloud")
             };
             let value = match flag {
-                "--org-id" => cloud.org_id,
+                "--org" => cloud.org,
                 "--api-key" => cloud.api_key,
                 "--url" => cloud.url,
                 _ => unreachable!(),
@@ -737,9 +778,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The OAuth write gate (`cloud::run`) trusts this classification, so one
-    /// table covers a read and a write in every domain; each domain's own test
-    /// covers the rest of its commands.
     #[test]
     fn is_write_command_classifies_reads_and_writes_in_every_domain() {
         let cases: &[(&[&str], bool)] = &[
@@ -749,7 +787,8 @@ pub(crate) mod tests {
                 &["auth", "login", "--api-key", "k", "--api-secret", "s"],
                 false,
             ),
-            (&["use", "--org-name", "acme"], false),
+            (&["use", "--org", "acme"], false),
+            (&["use", "--clickhouse", "analytics"], false),
             (&["use", "--clear"], false),
             (&["org", "list"], false),
             (&["org", "get"], false),
@@ -758,45 +797,67 @@ pub(crate) mod tests {
             (&["org", "prometheus"], false),
             (&["org", "prometheus", "discovery"], false),
             (&["org", "quota", "list"], false),
-            (&["org", "quota", "get", "q-1"], false),
+            (&["org", "quota", "get", "--quota", "q-1"], false),
             (&["org", "role", "list"], false),
             (&["org", "update", "--new-name", "renamed"], true),
-            (&["org", "role", "delete", "role-1"], true),
-            (&["org", "byoc", "delete", "byoc-1"], true),
+            (&["org", "role", "delete", "--role", "role-1"], true),
+            (&["org", "byoc", "delete", "--byoc", "byoc-1"], true),
             (&["clickhouse", "list"], false),
+            (&["clickhouse", "query", "--query", "SELECT 1"], false),
+            (&["clickhouse", "delete", "--clickhouse", "svc-1"], true),
             (
-                &["clickhouse", "query", "svc-1", "--query", "SELECT 1"],
-                false,
-            ),
-            (&["clickhouse", "delete", "svc-1"], true),
-            (
-                &["clickhouse", "settings", "unset", "svc-1", "max_threads"],
+                &[
+                    "clickhouse",
+                    "settings",
+                    "unset",
+                    "--setting",
+                    "max_threads",
+                ],
                 true,
             ),
-            (&["backup", "list", "svc-1"], false),
-            (&["backup", "get", "svc-1", "bk-1"], false),
-            (&["backup", "bucket", "delete", "svc-1"], true),
+            (&["backup", "list"], false),
+            (&["backup", "get", "--backup-id", "bk-1"], false),
+            (
+                &["backup", "bucket", "delete", "--clickhouse", "svc-1"],
+                true,
+            ),
             (&["member", "list"], false),
-            (&["member", "update", "user-1", "--role-id", "role-1"], true),
+            (
+                &[
+                    "member",
+                    "update",
+                    "--user-id",
+                    "user-1",
+                    "--role-id",
+                    "role-1",
+                ],
+                true,
+            ),
             (&["invitation", "list"], false),
-            (&["invitation", "delete", "inv-1"], true),
+            (&["invitation", "delete", "--invitation-id", "inv-1"], true),
             (&["key", "list"], false),
-            (&["key", "get", "key-1"], false),
+            (&["key", "get", "--key", "key-1"], false),
             (&["key", "create", "--name", "k"], true),
-            (&["key", "update", "key-1", "--new-name", "new"], true),
-            (&["key", "delete", "key-1"], true),
+            (
+                &["key", "update", "--key", "key-1", "--new-name", "new"],
+                true,
+            ),
+            (&["key", "delete", "--key", "key-1"], true),
             (&["udf", "list"], false),
-            (&["udf", "delete", "my_udf"], true),
-            (&["query-api-endpoint", "list", "svc-1"], false),
-            (&["query-api-endpoint", "delete", "svc-1", "ep-1"], true),
-            (&["saved-query", "list", "svc-1"], false),
-            (&["saved-query", "delete", "svc-1", "q-1"], true),
+            (&["udf", "delete", "--udf", "my_udf"], true),
+            (&["query-api-endpoint", "list"], false),
+            (
+                &["query-api-endpoint", "delete", "--endpoint", "ep-1"],
+                true,
+            ),
+            (&["saved-query", "list"], false),
+            (&["saved-query", "delete", "--saved-query", "q-1"], true),
             (&["activity", "list"], false),
-            (&["activity", "get", "act-1"], false),
+            (&["activity", "get", "--activity-id", "act-1"], false),
             (&["postgres", "list"], false),
-            (&["postgres", "get", "pg-1"], false),
-            (&["postgres", "certs", "get", "pg-1"], false),
-            (&["postgres", "config", "get", "pg-1"], false),
+            (&["postgres", "get", "--postgres", "pg-1"], false),
+            (&["postgres", "certs", "get", "--postgres", "pg-1"], false),
+            (&["postgres", "config", "get"], false),
             // Postgres has no exhaustive classification test of its own, so
             // every write is listed here.
             (
@@ -813,34 +874,49 @@ pub(crate) mod tests {
                 true,
             ),
             (
-                &["postgres", "update", "pg-1", "--size", "c6gd.large"],
+                &[
+                    "postgres",
+                    "update",
+                    "--postgres",
+                    "pg-1",
+                    "--size",
+                    "c6gd.large",
+                ],
                 true,
             ),
-            (&["postgres", "delete", "pg-1"], true),
-            (
-                &["postgres", "config", "replace", "pg-1", "--file", "c.json"],
-                true,
-            ),
+            (&["postgres", "delete", "--postgres", "pg-1"], true),
+            (&["postgres", "config", "replace", "--file", "c.json"], true),
             (
                 &[
                     "postgres",
                     "config",
                     "patch",
+                    "--postgres",
                     "pg-1",
                     "--set",
                     "max_connections=500",
                 ],
                 true,
             ),
-            (&["postgres", "reset-password", "pg-1", "--generate"], true),
             (
-                &["postgres", "read-replica", "create", "pg-1", "--name", "r1"],
+                &[
+                    "postgres",
+                    "reset-password",
+                    "--postgres",
+                    "pg-1",
+                    "--generate",
+                ],
+                true,
+            ),
+            (
+                &["postgres", "read-replica", "create", "--name", "r1"],
                 true,
             ),
             (
                 &[
                     "postgres",
                     "restore",
+                    "--postgres",
                     "pg-1",
                     "--name",
                     "r",
@@ -849,30 +925,38 @@ pub(crate) mod tests {
                 ],
                 true,
             ),
-            (&["postgres", "restart", "pg-1"], true),
-            (&["postgres", "promote", "pg-1"], true),
-            (&["postgres", "switchover", "pg-1"], true),
-            (&["clickpipe", "list", "svc-1"], false),
-            (
-                &["clickpipe", "reverse-private-endpoint", "list", "svc-1"],
-                false,
-            ),
-            (&["clickpipe", "delete", "svc-1", "pipe-1"], true),
+            (&["postgres", "restart", "--postgres", "pg-1"], true),
+            (&["postgres", "promote", "--postgres", "pg-1"], true),
+            (&["postgres", "switchover", "--postgres", "pg-1"], true),
+            (&["clickpipe", "list"], false),
+            (&["clickpipe", "reverse-private-endpoint", "list"], false),
+            (&["clickpipe", "delete", "--clickpipe", "pipe-1"], true),
             (
                 &[
                     "clickpipe",
                     "reverse-private-endpoint",
                     "delete",
-                    "svc-1",
+                    "--endpoint-id",
                     "rpe-1",
                 ],
                 true,
             ),
-            (&["clickstack", "source", "list", "svc-1"], false),
-            (&["clickstack", "alert", "get", "svc-1", "alert-1"], false),
-            (&["clickstack", "source", "delete", "svc-1", "src-1"], true),
+            (&["clickstack", "source", "list"], false),
+            (&["clickstack", "alert", "get", "--alert", "alert-1"], false),
             (
-                &["clickstack", "webhook", "delete", "svc-1", "hook-1"],
+                &[
+                    "clickstack",
+                    "source",
+                    "delete",
+                    "--clickhouse",
+                    "svc-1",
+                    "--source",
+                    "src-1",
+                ],
+                true,
+            ),
+            (
+                &["clickstack", "webhook", "delete", "--webhook", "hook-1"],
                 true,
             ),
         ];
@@ -883,8 +967,6 @@ pub(crate) mod tests {
             assert_write(&full, *expected);
             domains.insert((args[0], *expected));
         }
-        // Every top-level domain has at least one read; every domain that can
-        // mutate has at least one write.
         let reads: std::collections::BTreeSet<_> = domains
             .iter()
             .filter(|(_, write)| !write)
@@ -932,40 +1014,27 @@ pub(crate) mod tests {
         *cloud
     }
 
-    /// `--org-name` is the name selector at any depth, `cloud use` included,
-    /// and conflicts with `--org-id`; there is no `--org` spelling (#1509).
     #[test]
-    fn org_name_selects_by_name_and_conflicts_with_org_id() {
-        let cloud = cloud_args(&["org", "get", "--org-name", "acme"]);
-        assert_eq!(cloud.org_name.as_deref(), Some("acme"));
-        let cloud = cloud_args(&["use", "--org-name", "acme"]);
-        assert_eq!(cloud.org_name.as_deref(), Some("acme"));
-        let error = Cli::try_parse_from([
-            "chctl",
-            "cloud",
-            "org",
-            "get",
-            "--org-name",
-            "acme",
-            "--org-id",
-            "org-1",
-        ])
-        .err()
-        .unwrap();
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
-        let error = Cli::try_parse_from(["chctl", "cloud", "use", "--org", "acme"])
-            .err()
-            .unwrap();
-        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+    fn org_takes_an_id_or_a_name() {
+        for value in ["acme", "11111111-2222-4333-8444-555555555555"] {
+            assert_eq!(
+                cloud_args(&["org", "get", "--org", value]).org.as_deref(),
+                Some(value)
+            );
+            assert_eq!(
+                cloud_args(&["use", "--org", value]).org.as_deref(),
+                Some(value)
+            );
+        }
     }
 
     #[test]
     fn use_clear_conflicts_with_an_organization_selector_at_any_depth() {
         assert!(!cloud_args(&["use", "--clear"]).has_use_clear_selector_conflict());
-        assert!(!cloud_args(&["use", "--org-name", "acme"]).has_use_clear_selector_conflict());
+        assert!(!cloud_args(&["use", "--org", "acme"]).has_use_clear_selector_conflict());
         for args in [
-            &["use", "--clear", "--org-name", "acme"][..],
-            &["--org-id", "org-1", "use", "--clear"],
+            &["use", "--clear", "--org", "acme"][..],
+            &["--org", "org-1", "use", "--clear", "clickhouse"],
         ] {
             assert!(
                 cloud_args(args).has_use_clear_selector_conflict(),
@@ -985,9 +1054,6 @@ pub(crate) mod tests {
         cloud.command
     }
 
-    /// Every spelling of `cloud clickhouse` (the name, the shown alias `ch`
-    /// and the hidden compatibility alias `service`) and of `cloud postgres`
-    /// (`pg`) parses to the same command, so it dispatches the same (#1499).
     #[test]
     fn clickhouse_and_postgres_spellings_parse_identically() {
         use super::CloudCommands;
@@ -1005,16 +1071,16 @@ pub(crate) mod tests {
             );
             assert!(
                 matches!(
-                    cloud_command(&[spelling, "get", "svc-1"]),
+                    cloud_command(&[spelling, "get", "--clickhouse", "svc-1"]),
                     CloudCommands::Service {
-                        command: ServiceCommands::Get { service_id }
-                    } if service_id.id.as_deref() == Some("svc-1")
+                        command: ServiceCommands::Get { service }
+                    } if service.clickhouse.as_deref() == Some("svc-1")
                 ),
                 "{spelling}"
             );
             assert!(
                 matches!(
-                    cloud_command(&[spelling, "delete", "svc-1", "--force"]),
+                    cloud_command(&[spelling, "delete", "--clickhouse", "svc-1", "--force"]),
                     CloudCommands::Service {
                         command: ServiceCommands::Delete { force: true, .. }
                     }
@@ -1094,8 +1160,6 @@ pub(crate) mod tests {
         assert!(!names.iter().any(|name| name == "service"), "{names:?}");
     }
 
-    /// The hidden alias reaches the same decorated help, permission lines
-    /// included, as the canonical name.
     #[test]
     fn service_alias_renders_the_clickhouse_help() {
         let help = |spelling: &str| {

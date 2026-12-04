@@ -120,8 +120,7 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::ClickPipeKafkaSchemaRegistryClientCredentials>,
         PhantomData::<api::models::ClickPipeKafkaSchemaRegistryClientCredentials>,
     );
-    // `ClickPipeSettings` is kept as an alias of the request type the spec now
-    // uses for create/PATCH settings, so existing callers keep compiling.
+    // `ClickPipeSettings` is a compatibility alias for `ClickPipeSettingsPutRequest`.
     assert_same_type(
         PhantomData::<api::ClickPipeSettings>,
         PhantomData::<api::models::ClickPipeSettingsPutRequest>,
@@ -263,12 +262,20 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::ByocInfrastructureEnrollmentTokenPostRequest>,
     );
     assert_same_type(
+        PhantomData::<api::ByocReportedRestrictedFacts>,
+        PhantomData::<api::models::ByocReportedRestrictedFacts>,
+    );
+    assert_same_type(
         PhantomData::<api::ByocRestrictedFacts>,
         PhantomData::<api::models::ByocRestrictedFacts>,
     );
     assert_same_type(
         PhantomData::<api::ByocRestrictedFactsResponse>,
         PhantomData::<api::models::ByocRestrictedFactsResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ByocReportedRestrictedFacts>,
+        PhantomData::<api::ByocRestrictedFactsResponse>,
     );
     assert_same_type(
         PhantomData::<api::InferenceUsageCost>,
@@ -281,6 +288,18 @@ fn extracted_models_keep_root_and_models_paths() {
     assert_same_type(
         PhantomData::<api::InferenceUsageCostRecord>,
         PhantomData::<api::models::InferenceUsageCostRecord>,
+    );
+    assert_same_type(
+        PhantomData::<api::ObservabilityUsageCost>,
+        PhantomData::<api::models::ObservabilityUsageCost>,
+    );
+    assert_same_type(
+        PhantomData::<api::ObservabilityUsageCostMetric>,
+        PhantomData::<api::models::ObservabilityUsageCostMetric>,
+    );
+    assert_same_type(
+        PhantomData::<api::ObservabilityUsageCostRecord>,
+        PhantomData::<api::models::ObservabilityUsageCostRecord>,
     );
     assert_same_type(
         PhantomData::<api::NotificationType>,
@@ -643,5 +662,57 @@ fn clickstack_alert_silencing_and_dashboard_filter_types_are_available_through_b
     assert_same_type(
         PhantomData::<api::ClickStackPromqlSourcePromqlbackend>,
         PhantomData::<api::models::ClickStackPromqlSourcePromqlbackend>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipeMongoDBPipeResyncTableMapping>,
+        PhantomData::<api::models::ClickPipeMongoDBPipeResyncTableMapping>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipeMongoDBPipeResyncTableMappingTableengine>,
+        PhantomData::<api::models::ClickPipeMongoDBPipeResyncTableMappingTableengine>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipeMongoDBResyncStructuredIngestion>,
+        PhantomData::<api::models::ClickPipeMongoDBResyncStructuredIngestion>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipePatchPostgresSourceAuthentication>,
+        PhantomData::<api::models::ClickPipePatchPostgresSourceAuthentication>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackApp>,
+        PhantomData::<api::models::ClickStackApp>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppListItem>,
+        PhantomData::<api::models::ClickStackAppListItem>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppManifest>,
+        PhantomData::<api::models::ClickStackAppManifest>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppManifestQuery>,
+        PhantomData::<api::models::ClickStackAppManifestQuery>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppInput>,
+        PhantomData::<api::models::ClickStackAppInput>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppInputResponse>,
+        PhantomData::<api::models::ClickStackAppInputResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppUpdateInput>,
+        PhantomData::<api::models::ClickStackAppUpdateInput>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppValidateResponse>,
+        PhantomData::<api::models::ClickStackAppValidateResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackAppValidateResponseErrorsItem>,
+        PhantomData::<api::models::ClickStackAppValidateResponseErrorsItem>,
     );
 }

@@ -179,8 +179,6 @@ async fn successful_inspection_distinguishes_running_stopped_and_missing() {
                 ),
                 "server_not_running",
             );
-            // Stopping an instance that is not running is an idempotent
-            // success that sends Docker nothing to change (#1231).
             let output = project.run(&host, &["local", "postgres", "stop", "default"], true);
             assert!(output.status.success(), "{output:?}");
             let body: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -195,7 +193,6 @@ async fn successful_inspection_distinguishes_running_stopped_and_missing() {
             );
             assert_error(&output, "postgres_error");
             let body: Value = serde_json::from_slice(&output.stderr).unwrap();
-            // The missing container's recovery: remove the stale instance.
             assert!(
                 body["error"]["message"]
                     .as_str()

@@ -1,13 +1,7 @@
-//! Per-source E2E stages, each operating against a single shared
-//! [`ProvisionedClickHouse`]. Stages take a `StageCtx` by value (owning their
-//! cleanup registries) and return a `StageOutcome` so the driver can run them
-//! concurrently via `tokio::join!` and merge cleanup state afterward.
-//!
-//! Add a new source by writing `stages/<source>.rs` with a
-//! `pub async fn run_<source>_stage(StageCtx) -> StageOutcome` entry point.
+//! Per-source ClickPipes E2E stages. Each takes a `StageCtx` by value
+//! (owning its cleanup registries) and returns a `StageOutcome` for parallel execution.
 
-// Per-source test binaries only pull in some of the stage re-exports below;
-// the unused ones are intentional, not dead code.
+// Per-source test binaries only use a subset of these stage re-exports.
 #![allow(dead_code, unused_imports)]
 
 use std::time::Duration;
@@ -31,13 +25,6 @@ pub use mysql::run_mysql_stage;
 pub use postgres::run_postgres_stage;
 pub use s3::run_s3_stage;
 
-// ── Shared stage types ───────────────────────────────────────────────
-
-/// Bundle of references and owned cleanup registries handed to each stage.
-/// Stages own their registries so the driver can run multiple stages
-/// concurrently via `tokio::join!` (which forbids overlapping `&mut`
-/// borrows). The driver merges each stage's registries back into the parent
-/// after the futures resolve.
 pub struct StageCtx<'a> {
     pub client: &'a Client,
     pub ctx: &'a TestContext,
@@ -51,15 +38,11 @@ pub struct StageCtx<'a> {
     pub aws_cleanup: AwsCleanupRegistry,
 }
 
-/// Returned from each stage so the driver can collect results + cleanup
-/// state without needing shared mutable refs.
 pub struct StageOutcome {
     pub result: TestResult<()>,
     pub cleanup: CleanupRegistry,
     pub aws_cleanup: AwsCleanupRegistry,
 }
-
-// ── Shared helpers used by multiple stages ───────────────────────────
 
 pub fn duration_from_env_or(name: &str, default_secs: u64) -> TestResult<Duration> {
     match std::env::var(name) {
@@ -69,9 +52,6 @@ pub fn duration_from_env_or(name: &str, default_secs: u64) -> TestResult<Duratio
     }
 }
 
-/// Canonical 3-column managed-table destination matching the seed fixtures
-/// (id Int64, name String, email String). All current stages seed the same
-/// row shape so they can share this.
 pub fn managed_destination_users(table: &str) -> ClickPipeMutateDestination {
     ClickPipeMutateDestination {
         database: "default".to_string(),
@@ -106,8 +86,6 @@ pub fn managed_destination_users(table: &str) -> ClickPipeMutateDestination {
     }
 }
 
-/// Submit the pipe-create request, register the pipe for cleanup, and poll
-/// until it reaches `Running`/`Completed` (or fail terminally).
 pub async fn create_pipe_and_wait_running(
     client: &Client,
     ctx: &TestContext,
@@ -157,9 +135,8 @@ pub async fn create_pipe_and_wait_running(
     )
     .await?;
 
-    // Round-trip the list endpoint so server-shape regressions (e.g. a Vec<T>
-    // field returned as `null` instead of `[]`) surface here instead of only
-    // affecting `chctl cloud clickpipe list` in production.
+    // Also exercise the list endpoint to catch response-shape regressions
+    // (e.g. a Vec field returned as `null` instead of `[]`).
     let pipes = client
         .click_pipe_get_list(&ctx.org_id, &ch.service_id, None, None)
         .await?
@@ -175,11 +152,6 @@ pub async fn create_pipe_and_wait_running(
     Ok(clickpipe_id)
 }
 
-/// Wait until `default.{table}` reflects at least `expected_count` rows, then
-/// spot-check a known row: `SELECT name FROM default.{table} WHERE id = {spot_id}`
-/// must return `spot_name`. Most callers use `(1, "Ada Lovelace")` — the
-/// standard first seed row — but the Postgres multi-mapping variant feeds
-/// from `pg_users_more` (ids 101+), so the spot is parameterized.
 pub async fn verify_seed_rows(
     ch: &ProvisionedClickHouse,
     table: &str,
@@ -220,9 +192,6 @@ pub async fn verify_seed_rows(
     Ok(())
 }
 
-/// Kafka topic names (and a few other identifiers) are constrained to
-/// `[a-zA-Z0-9._-]`. `run_id` already fits, but be defensive — sanitize
-/// underscores to hyphens for any identifier derived from it.
 pub fn sanitize_for_topic(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -232,9 +201,7 @@ pub fn sanitize_for_topic(s: &str) -> String {
         .collect()
 }
 
-/// Small URL-safe-ish token for SCRAM passwords / random ids. Not
-/// cryptographically rigorous — just enough entropy that two parallel test
-/// runs don't collide.
+/// Non-cryptographic alphanumeric token for ephemeral test credentials.
 pub fn random_token(len: usize) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let mut state: u64 = SystemTime::now()
@@ -253,8 +220,6 @@ pub fn random_token(len: usize) -> String {
     out
 }
 
-/// Base64-encode a string for embedding in user_data templates without
-/// escaping issues (multi-line PEMs etc.).
 pub fn b64(s: &str) -> String {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;

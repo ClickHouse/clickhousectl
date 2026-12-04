@@ -4,10 +4,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_json, setup};
 
-// ===========================================================================
-// Organizations
-// ===========================================================================
-
 #[tokio::test]
 async fn list_organizations() {
     let mock_server = MockServer::start().await;
@@ -88,7 +84,6 @@ async fn organization_assignable_roles_get_list_rejects_basic_without_catalog_fa
     ));
     assert!(server.received_requests().await.unwrap().is_empty());
 
-    // The pre-existing administrative method still uses Basic and its legacy DTO.
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org/roles"))
         .and(basic_auth("key", "secret"))
@@ -343,6 +338,56 @@ async fn get_inference_usage_cost_with_query_params() {
 }
 
 #[tokio::test]
+async fn get_observability_usage_cost_with_query_params() {
+    let (s, c) = setup().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations/org-1/observabilityUsageCost"))
+        .and(query_param("from_date", "2026-11-01"))
+        .and(query_param("to_date", "2026-11-30"))
+        .respond_with(ok_json(serde_json::json!({
+            "grandTotalCHC": 18.25,
+            "costs": [{
+                "date": "2026-11-01",
+                "entityId": "svc-clickstack-1",
+                "entityName": "Prod ClickStack",
+                "cloudProvider": "aws",
+                "totalCHC": 18.25,
+                "locked": true,
+                "metrics": [{
+                    "metric": "logs",
+                    "unit": "GB",
+                    "usage": 10.0,
+                    "unitPriceCHC": 1.825,
+                    "totalCHC": 18.25
+                }]
+            }]
+        })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let cost = c
+        .observability_usage_cost_get("org-1", "2026-11-01", "2026-11-30")
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(cost.grand_total_chc, Some(18.25));
+    let record = &cost.costs.unwrap()[0];
+    assert_eq!(record.entity_id.as_deref(), Some("svc-clickstack-1"));
+    assert_eq!(record.entity_name.as_deref(), Some("Prod ClickStack"));
+    assert_eq!(record.cloud_provider.as_deref(), Some("aws"));
+    assert_eq!(record.locked, Some(true));
+    let metric = &record.metrics.as_ref().unwrap()[0];
+    assert_eq!(metric.metric.as_deref(), Some("logs"));
+    assert_eq!(metric.unit.as_deref(), Some("GB"));
+    assert_eq!(metric.usage, Some(10.0));
+    assert_eq!(metric.unit_price_chc, Some(1.825));
+    assert_eq!(metric.total_chc, Some(18.25));
+}
+
+#[tokio::test]
 async fn get_prometheus_metrics() {
     let mock_server = MockServer::start().await;
 
@@ -481,10 +526,6 @@ async fn list_organizations_pagination_encodes_parameters_and_preserves_envelope
         ]
     );
 }
-
-// ===========================================================================
-// Organization quotas
-// ===========================================================================
 
 #[tokio::test]
 async fn list_quotas() {
@@ -642,10 +683,6 @@ async fn credit_balances_get_includes_trial_and_prepaid_balances() {
     assert_eq!(balances[0].r#type, Some(CreditBalanceType::Trial));
     assert_eq!(balances[1].r#type, Some(CreditBalanceType::Prepaid));
 }
-
-// ---------------------------------------------------------------------------
-// Notification types
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn list_notification_types() {
@@ -841,10 +878,6 @@ async fn notification_get_list_surfaces_api_errors() {
         matches!(error, clickhouse_cloud_api::Error::Api { status: 400, message } if message == "invalid cursor")
     );
 }
-
-// ===========================================================================
-// Organization public previews
-// ===========================================================================
 
 #[tokio::test]
 async fn list_organization_public_previews() {

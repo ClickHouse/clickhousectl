@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 /// `ClickStackFilter` - one of multiple variants.
 ///
 /// A dashboard filter as sent in an update request, which carries its `id`.
-/// Dispatched on the `type` field, which each variant requires with its own
-/// single wire value; see the `discriminated_union!` invocation below.
+/// Dispatched on the `type` field (`"QUERY_EXPRESSION"`, `"STATIC_LIST"`,
+/// `"PROMETHEUS_LABEL"`, `"SOURCE_FILTER"`, `"DATA_SOURCE"`, `"CONNECTION"`,
+/// `"SQL_QUERY"`, `"ADHOC"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackFilter {
@@ -128,8 +129,9 @@ impl std::fmt::Display for ClickStackFilterResponse {
 /// `ClickStackFilterInput` - one of multiple variants.
 ///
 /// A dashboard filter as sent in a create request, without an `id`.
-/// Dispatched on the `type` field, which each variant requires with its own
-/// single wire value; see the `discriminated_union!` invocation below.
+/// Dispatched on the `type` field (`"QUERY_EXPRESSION"`, `"STATIC_LIST"`,
+/// `"PROMETHEUS_LABEL"`, `"SOURCE_FILTER"`, `"DATA_SOURCE"`, `"CONNECTION"`,
+/// `"SQL_QUERY"`, `"ADHOC"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ClickStackFilterInput {

@@ -6,85 +6,35 @@ pub use crate::local::cli::LocalArgs;
 
 // Keep command options below this block; clap's generated --help uses rank 999.
 pub(crate) mod help_order {
-    pub const ORG_ID: usize = 900;
-    pub const ORG_NAME: usize = 901;
-    pub const API_KEY: usize = 902;
-    pub const API_SECRET: usize = 903;
-    pub const URL: usize = 904;
-    pub const JSON: usize = 905;
-    pub const DEBUG: usize = 906;
+    pub const ORG: usize = 900;
+    pub const API_KEY: usize = 901;
+    pub const API_SECRET: usize = 902;
+    pub const URL: usize = 903;
+    pub const JSON: usize = 904;
+    pub const DEBUG: usize = 905;
 }
 
-// The root agent context, shared by builds with and without `feedback`.
-// With access negotiation compiled in, `cloud access request` is the route to
-// write access; a default binary must not name it.
-#[cfg(all(unix, feature = "experimental-access-negotiation"))]
-macro_rules! root_agent_context {
-    () => {
-        "\
+#[cfg(unix)]
+const ROOT_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Use Postgres for transactional workloads (`local postgres`, `cloud postgres`).
   Use ClickHouse for analytical workloads (`local clickhouse`, `cloud clickhouse`).
   Cloud auth: OAuth is read-only. For writes, run `cloud access request`
   (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud access request` -> `cloud clickhouse create`
-  Find a command or flag by keyword: `clickhousectl search <words>`
-  Install the ClickHouse agent skills: `clickhousectl skills --agent claude`"
-    };
-}
-#[cfg(all(unix, not(feature = "experimental-access-negotiation")))]
-macro_rules! root_agent_context {
-    () => {
-        "\
-CONTEXT FOR AGENTS:
-  Postgres for an app's transactional data: `local postgres start` (needs Docker), `cloud postgres create`
-  Cloud auth: OAuth (`cloud auth login`) is read-only; API keys
-  (`cloud auth login --api-key X --api-secret Y`) allow writes.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login --api-key X --api-secret Y` -> `cloud clickhouse create`
-  Check state first: `clickhousectl cloud auth status --json`, `clickhousectl local status --json`
-  Find a command or flag by keyword: `clickhousectl search <words>`
-  Install the ClickHouse and Postgres agent skills: `clickhousectl skills --agent claude`"
-    };
-}
-#[cfg(all(not(unix), feature = "experimental-access-negotiation"))]
-macro_rules! root_agent_context {
-    () => {
-        "\
+  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list`
+    -> `cloud use --org <ID_OR_NAME>` -> `cloud access request`
+  Find a command or flag by keyword: `clickhousectl search <words>`";
+#[cfg(not(unix))]
+const ROOT_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Use Postgres for transactional workloads (`cloud postgres`).
   Use ClickHouse for analytical workloads (`cloud clickhouse`).
   Cloud auth: OAuth is read-only. For writes, run `cloud access request`
   (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud access request` -> `cloud clickhouse create`
-  Find a command or flag by keyword: `clickhousectl search <words>`
-  Install the ClickHouse agent skills: `clickhousectl skills --agent claude`"
-    };
-}
-#[cfg(all(not(unix), not(feature = "experimental-access-negotiation")))]
-macro_rules! root_agent_context {
-    () => {
-        "\
-CONTEXT FOR AGENTS:
-  Postgres for an app's transactional data: `cloud postgres create`
-  Cloud auth: OAuth (`cloud auth login`) is read-only; API keys
-  (`cloud auth login --api-key X --api-secret Y`) allow writes.
-  Typical cloud flow: `cloud auth signup` -> `cloud auth login --api-key X --api-secret Y` -> `cloud clickhouse create`
-  Check state first: `clickhousectl cloud auth status --json`
-  Find a command or flag by keyword: `clickhousectl search <words>`
-  Install the ClickHouse and Postgres agent skills: `clickhousectl skills --agent claude`"
-    };
-}
+  Typical cloud flow: `cloud auth signup` -> `cloud auth login` -> `cloud org list`
+    -> `cloud use --org <ID_OR_NAME>` -> `cloud access request`
+  Find a command or flag by keyword: `clickhousectl search <words>`";
 
-#[cfg(feature = "feedback")]
-const ROOT_AFTER_HELP: &str = concat!(
-    root_agent_context!(),
-    "
-  CLI lacked something you needed, or help misled you? `clickhousectl feedback \"<the gap>\"`"
-);
-#[cfg(not(feature = "feedback"))]
-const ROOT_AFTER_HELP: &str = root_agent_context!();
-
-#[cfg(feature = "experimental-access-negotiation")]
 const CLOUD_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Credentials, first wins: --api-key/--api-secret, saved API keys,
@@ -92,18 +42,8 @@ CONTEXT FOR AGENTS:
   OAuth is read-only: for writes, run `cloud access request` (the user approves it).
   delete/remove act immediately — there is no confirmation prompt.
   Exit codes: 0 success, 1 error, 2 usage error, 3 cancelled, 4 auth required.
-  Typical flow: `cloud auth login` -> `cloud clickhouse list` or `cloud postgres list`";
-#[cfg(not(feature = "experimental-access-negotiation"))]
-const CLOUD_AFTER_HELP: &str = "\
-CONTEXT FOR AGENTS:
-  Credentials, first wins: --api-key/--api-secret, saved API keys,
-  CLICKHOUSE_CLOUD_API_KEY/CLICKHOUSE_CLOUD_API_SECRET (shell then .env), OAuth.
-  API keys are read+write; OAuth is read-only and every write command fails on it.
-  `cloud auth login` and `cloud auth whoami` print who you are and your orgs.
-  `cloud auth status` shows the active source. Org: --org-id/--org-name, else the `cloud use` pin, else your only org.
-  delete/remove act immediately — there is no confirmation prompt.
-  Exit codes: 0 success, 1 error, 2 usage error, 3 cancelled, 4 auth required.
-  Typical flow: `cloud auth login --api-key X --api-secret Y` -> `cloud clickhouse list` or `cloud postgres list`";
+  Organization: --org <ID_OR_NAME> (from `cloud org list`), else the `cloud use` pin; it is never guessed.
+  Typical flow: `cloud auth login` -> `cloud org list` -> `cloud use --org <ID_OR_NAME>` -> `cloud clickhouse list`";
 
 #[cfg(unix)]
 const CLI_ABOUT: &str = "The official CLI for ClickHouse and Postgres: local and cloud";
@@ -289,12 +229,9 @@ pub enum TelemetryCommands {
     /// Show whether telemetry is enabled and why
     Status,
     /// (internal) Fire one telemetry POST from CHCTL_TELEMETRY_PAYLOAD and exit
-    //
-    // Stable cross-version interface — never remove or rename. After a
-    // self-update the parent (old version) spawns the freshly installed
-    // binary (new version) as `telemetry send` with the payload in
-    // CHCTL_TELEMETRY_PAYLOAD, so this subcommand and that env var must keep
-    // working across releases.
+    // Stable cross-version interface: after `update`, the old parent spawns the
+    // newly installed binary as `telemetry send` with `CHCTL_TELEMETRY_PAYLOAD`,
+    // so keep this subcommand name and env var compatible across releases.
     #[command(hide = true)]
     Send,
 }
@@ -398,6 +335,106 @@ mod tests {
         for child in command.get_subcommands() {
             visit_commands(child, &format!("{path} {}", child.get_name()), visit);
         }
+    }
+
+    /// Commands quoted in help (`` `cloud clickhouse get --clickhouse <ID_OR_NAME>` ``,
+    /// or `` `get --clickhouse X` `` relative to the command or to `cloud`) must name
+    /// real subcommands and flags. Placeholders become a value; a quote may leave out a
+    /// required flag, as prose often names just the command.
+    #[test]
+    fn commands_quoted_in_help_parse() {
+        use clap::error::{ContextKind, ContextValue, ErrorKind};
+        let root = Cli::command();
+        let cloud = root.find_subcommand("cloud").unwrap();
+        let mut quoted = Vec::new();
+        visit_commands(&root, "clickhousectl", &mut |command, path| {
+            let texts = command
+                .get_after_help()
+                .map(|help| help.to_string())
+                .into_iter()
+                .chain(
+                    command
+                        .get_arguments()
+                        .filter_map(|arg| arg.get_help().map(|help| help.to_string())),
+                );
+            for text in texts {
+                for span in text.split('`').skip(1).step_by(2) {
+                    let span = span.strip_prefix("clickhousectl ").unwrap_or(span);
+                    let first = span.split_whitespace().next().unwrap_or_default();
+                    let prefix = if ["cloud", "local"].contains(&first) {
+                        "clickhousectl"
+                    } else if command.find_subcommand(first).is_some() {
+                        path
+                    } else if path.starts_with("clickhousectl cloud ")
+                        && cloud.find_subcommand(first).is_some()
+                    {
+                        "clickhousectl cloud"
+                    } else {
+                        continue;
+                    };
+                    // Skip usage syntax such as `[--clickhouse Y]` and `NAME...`.
+                    if !span.contains("...") && !span.contains('[') {
+                        quoted.push((path.to_string(), format!("{prefix} {span}")));
+                    }
+                }
+            }
+        });
+        assert!(!quoted.is_empty());
+        let mut failures = Vec::new();
+        for (path, span) in quoted {
+            let mut filled = String::new();
+            let mut rest = span.as_str();
+            while let Some((before, after)) = rest.split_once('<') {
+                let (placeholder, after) = after.split_once('>').unwrap_or((after, ""));
+                filled.push_str(before);
+                filled.push_str(match placeholder {
+                    "UUID" => "00000000-0000-4000-8000-000000000001",
+                    _ => "1",
+                });
+                rest = after;
+            }
+            filled.push_str(rest);
+            // Split like a shell: quotes group words and are dropped.
+            let mut words = vec![String::new()];
+            let mut quote = None;
+            for ch in filled.chars() {
+                match (quote, ch) {
+                    (None, '\'' | '"') => quote = Some(ch),
+                    (Some(open), _) if ch == open => quote = None,
+                    (None, ch) if ch.is_whitespace() => {
+                        if !words.last().unwrap().is_empty() {
+                            words.push(String::new());
+                        }
+                    }
+                    (_, ch) => words.last_mut().unwrap().push(ch),
+                }
+            }
+            words.retain(|word| !word.is_empty());
+            // A bare trailing flag names the flag rather than an invocation.
+            let names_a_flag = words.last().is_some_and(|word| word.starts_with("--"));
+            // A placeholder may stand for a subcommand or a value with its own syntax.
+            let rejects_a_placeholder = |error: &clap::Error| {
+                [ContextKind::InvalidSubcommand, ContextKind::InvalidValue]
+                    .into_iter()
+                    .any(|kind| {
+                        matches!(error.get(kind), Some(ContextValue::String(value)) if value == "1")
+                    })
+            };
+            match Cli::try_parse_from(&words) {
+                Ok(_) => {}
+                Err(error) if names_a_flag && error.kind() == ErrorKind::InvalidValue => {}
+                Err(error) if rejects_a_placeholder(&error) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::MissingRequiredArgument
+                            | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                            | ErrorKind::MissingSubcommand
+                    ) => {}
+                Err(error) => failures.push(format!("{path}: `{span}`: {:?}", error.kind())),
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     #[test]
@@ -506,27 +543,6 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    /// The root agent context points at status commands; they must exist and take `--json`.
-    /// The access-negotiation root context names no `--json` status commands.
-    #[cfg(not(feature = "experimental-access-negotiation"))]
-    #[test]
-    fn root_agent_context_status_commands_parse() {
-        let commands: Vec<_> = ROOT_AFTER_HELP
-            .split('`')
-            .skip(1)
-            .step_by(2)
-            .filter(|span| span.starts_with("clickhousectl ") && span.ends_with(" --json"))
-            .collect();
-        assert!(
-            commands.len() >= if cfg!(unix) { 2 } else { 1 },
-            "{commands:?}"
-        );
-        for command in commands {
-            Cli::try_parse_from(command.split_whitespace())
-                .unwrap_or_else(|error| panic!("`{command}` does not parse: {error}"));
-        }
-    }
-
     /// A `--file` request body has no clap schema, so the command's agent
     /// context names the body's required fields.
     #[test]
@@ -573,6 +589,8 @@ mod tests {
             ("cloud clickstack webhook update", "name service url"),
             ("cloud clickstack dashboard create", "name tiles"),
             ("cloud clickstack dashboard update", "name tiles"),
+            ("cloud clickstack app create", "name code"),
+            ("cloud clickstack app update", "name isShared code"),
         ] {
             let command = path
                 .split(' ')
@@ -621,27 +639,27 @@ mod tests {
         assert_eq!(visible_subcommands(&root), top);
 
         let cloud = root.find_subcommand("cloud").unwrap();
-        let mut cloud_top = vec![
-            "auth",
-            "use",
-            "org",
-            "clickhouse",
-            "postgres",
-            "query-api-endpoint",
-            "saved-query",
-            "backup",
-            "clickpipe",
-            "clickstack",
-            "udf",
-            "key",
-            "member",
-            "invitation",
-            "activity",
-        ];
-        if cfg!(feature = "experimental-access-negotiation") {
-            cloud_top.insert(2, "access");
-        }
-        assert_eq!(visible_subcommands(cloud), cloud_top);
+        assert_eq!(
+            visible_subcommands(cloud),
+            [
+                "auth",
+                "use",
+                "access",
+                "org",
+                "clickhouse",
+                "postgres",
+                "query-api-endpoint",
+                "saved-query",
+                "backup",
+                "clickpipe",
+                "clickstack",
+                "udf",
+                "key",
+                "member",
+                "invitation",
+                "activity",
+            ]
+        );
 
         #[cfg(unix)]
         {
@@ -667,15 +685,7 @@ mod tests {
 
     #[test]
     fn shared_flags_have_identical_help_at_every_declaration() {
-        let shared = [
-            "api-key",
-            "api-secret",
-            "url",
-            "org-id",
-            "org-name",
-            "json",
-            "debug",
-        ];
+        let shared = ["api-key", "api-secret", "url", "org", "json", "debug"];
         let mut declarations = BTreeMap::new();
         let mut failures = Vec::new();
         // Inspect declarations before build() propagates global flags to descendants.
@@ -700,7 +710,6 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    // Read only option identities from rendered option rows, never their descriptions.
     fn rendered_options(command: &clap::Command, long: bool) -> Vec<String> {
         let mut command = command.clone();
         let help = if long {
@@ -747,8 +756,7 @@ mod tests {
     #[test]
     fn built_help_tree_keeps_shared_options_in_a_final_ordered_block() {
         let shared = [
-            "org-id",
-            "org-name",
+            "org",
             "api-key",
             "api-secret",
             "url",
@@ -758,8 +766,7 @@ mod tests {
         ];
         let mut tree = Cli::command();
         tree.build();
-        // Exercise release visibility in debug tests too. A release test run also
-        // checks the actual cfg-controlled URL declaration below.
+        // Also exercise release visibility (`--url` hidden) during debug test runs.
         for tree in [tree.clone(), with_hidden_url(tree)] {
             visit_commands(&tree, "clickhousectl", &mut |command, path| {
                 if command.is_hide_set() {
@@ -785,7 +792,7 @@ mod tests {
                         assert!(actual.iter().any(|item| item == flag), "{path}: --{flag}");
                         if !shared.contains(&flag) {
                             assert!(
-                                arg.get_display_order() < help_order::ORG_ID,
+                                arg.get_display_order() < help_order::ORG,
                                 "{path}: domain option --{flag} overlaps shared display ranks"
                             );
                         }
@@ -804,7 +811,6 @@ mod tests {
                         ),
                         "{path}, long={long}: expected final block {expected:?}, got {actual:?}"
                     );
-                    // Hidden compatibility aliases must never become option rows.
                     for arg in command.get_arguments().filter(|arg| arg.is_hide_set()) {
                         if let Some(flag) = arg.get_long() {
                             assert!(!actual.iter().any(|item| item == flag), "{path}: --{flag}");
@@ -825,15 +831,7 @@ mod tests {
                 return;
             }
             let required: &[&str] = if path.starts_with("clickhousectl cloud") {
-                &[
-                    "org-id",
-                    "org-name",
-                    "api-key",
-                    "api-secret",
-                    "url",
-                    "json",
-                    "debug",
-                ]
+                &["org", "api-key", "api-secret", "url", "json", "debug"]
             } else if cfg!(unix) && path.starts_with("clickhousectl local") {
                 &["json"]
             } else {
@@ -902,8 +900,6 @@ mod tests {
                 );
             }
         }
-        // Every client lists the same options in the same order, in short and long help,
-        // and the common ones keep the order the help standard sets (NAME is checked above).
         let common = ["host", "port", "version", "query", "queries-file"];
         let listed: Vec<&str> = orders[0]
             .iter()
@@ -1174,7 +1170,6 @@ mod tests {
         assert_eq!(args.message, ["one", "two"]);
         assert!(args.json);
 
-        // From the first message word on, flag-looking words are message text.
         for (argv, message) in [
             (
                 &["clickhousectl", "feedback", "a", "--json", "b"][..],

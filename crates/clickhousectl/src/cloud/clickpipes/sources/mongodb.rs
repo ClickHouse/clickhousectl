@@ -10,8 +10,9 @@ use crate::cloud::clickpipes::table_mapping::{
     parse_mongodb_table_mapping_parts,
 };
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::{parse_serde_enum, resolve_org_id};
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args};
 use clickhouse_cloud_api::models::{
     ClickPipeMongoDBPipeSettingsReplicationmode, ClickPipeMutateMongoDBSourceReadpreference,
@@ -25,9 +26,8 @@ use clickhouse_cloud_api::models::{
         .args(["table_mappings", "table_mappings_json"])
 ))]
 pub struct MongoDbCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -295,13 +295,21 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_mongodb(
     json: bool,
 ) -> CloudResult<()> {
     let request = build_mongodb_request(args)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
 
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.validation.wait,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -321,6 +329,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "mongodb",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -359,13 +368,13 @@ mod tests {
             "true",
             "--destination-database",
             "analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected mongodb create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.uri, "mongodb://mongo.example/source");
         assert_eq!(args.username, "user");
@@ -391,6 +400,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "mongodb",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -431,6 +441,7 @@ mod tests {
             assert_rejected(&[
                 "create",
                 "mongodb",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -460,6 +471,7 @@ mod tests {
             let error = clickpipe_parse_error(&[
                 "create",
                 "mongodb",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -484,6 +496,7 @@ mod tests {
         let base = [
             "create",
             "mongodb",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe",
@@ -537,7 +550,9 @@ mod tests {
 
     fn mongodb_builder_args() -> MongoDbCreateArgs {
         MongoDbCreateArgs {
-            service_id: "svc-1".into(),
+            service: crate::cloud::selectors::ClickHouseSelector {
+                clickhouse: Some("svc-1".into()),
+            },
             name: "pipe-1".into(),
             validation: ClickPipeCreateValidationArgs::default(),
             uri: "mongodb://mongo.example/source".into(),

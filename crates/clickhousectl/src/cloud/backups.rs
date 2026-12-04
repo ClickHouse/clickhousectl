@@ -1,49 +1,44 @@
-use super::permissions::{CONFIRM_SERVICE, Conditional, Declaration as Permission};
+use super::permissions::{
+    CLICKHOUSE_BY_NAME, CONFIRM_SERVICE, Conditional, Declaration as Permission,
+};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
-    Permission::api("backup list", &[&op::BACKUP_GET_LIST])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
-    Permission::api("backup get", &[&op::BACKUP_GET]),
-    Permission::api("backup bucket get", &[&op::BACKUP_BUCKET_GET]).when(&[CONFIRM_SERVICE]),
-    Permission::api("backup bucket create", &[&op::BACKUP_BUCKET_CREATE]).when(&[CONFIRM_SERVICE]),
-    Permission::api("backup bucket update", &[&op::BACKUP_BUCKET_UPDATE]).when(&[CONFIRM_SERVICE]),
-    Permission::api("backup bucket delete", &[&op::BACKUP_BUCKET_DELETE]).when(&[CONFIRM_SERVICE]),
+    Permission::api("backup list", &[&op::BACKUP_GET_LIST]).when(&[CLICKHOUSE_BY_NAME]),
+    Permission::api("backup get", &[&op::BACKUP_GET]).when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api("backup bucket get", &[&op::BACKUP_BUCKET_GET])
+        .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api("backup bucket create", &[&op::BACKUP_BUCKET_CREATE])
+        .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api("backup bucket update", &[&op::BACKUP_BUCKET_UPDATE])
+        .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api("backup bucket delete", &[&op::BACKUP_BUCKET_DELETE])
+        .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
     Permission::api("clickhouse snapshot list", &[&op::SNAPSHOT_GET_LIST])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse snapshot get", &[&op::SNAPSHOT_GET])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
     Permission::api(
         "clickhouse snapshot config get",
         &[&op::SNAPSHOT_CONFIGURATION_GET],
     )
-    .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
-        CONFIRM_SERVICE,
-    ]),
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
     Permission::api(
         "clickhouse snapshot config update",
         &[&op::SNAPSHOT_CONFIGURATION_UPDATE],
     )
-    .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
-        CONFIRM_SERVICE,
-    ]),
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
     Permission::api(
         "clickhouse backup-config get",
         &[&op::BACKUP_CONFIGURATION_GET],
     )
-    .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
-        CONFIRM_SERVICE,
-    ]),
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
     Permission::api(
         "clickhouse backup-config update",
         &[&op::BACKUP_CONFIGURATION_UPDATE],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         Conditional::new(
             "Start time without period",
             &[&op::BACKUP_CONFIGURATION_GET],
@@ -57,8 +52,8 @@ use crate::cloud::client::{
 };
 use crate::cloud::config::{deserialize_strict_config, read_config_value};
 use crate::cloud::output::{or_absent, print_human};
+use crate::cloud::selectors::{ClickHouseSelector, ExplicitClickHouseSelector};
 use crate::cloud::shared::resolve_org_id;
-use crate::cloud::shared::{NameSelector, NamedResource};
 use crate::cloud::types::DeleteResponse;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Subcommand};
@@ -76,14 +71,14 @@ pub enum SnapshotCommands {
     /// List service snapshots
     List {
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
     /// Get snapshot details
     Get {
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
         /// Snapshot ID (from `cloud clickhouse snapshot list`)
-        #[arg(long)]
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
         snapshot_id: String,
     },
     /// Manage snapshot configuration
@@ -105,7 +100,7 @@ pub enum SnapshotConfigCommands {
     /// Get snapshot configuration
     Get {
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
     /// Update snapshot configuration
     #[command(after_help = "CONTEXT FOR AGENTS:
@@ -113,7 +108,7 @@ pub enum SnapshotConfigCommands {
   Omitted fields stay unchanged; Cloud validates the resulting configuration.")]
     Update {
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
         #[command(flatten)]
         options: SnapshotConfigUpdateOptions,
     },
@@ -171,8 +166,8 @@ pub async fn run_snapshot(
 ) -> CloudResult<()> {
     let org = resolve_org_id(client).await?;
     match command {
-        SnapshotCommands::List { service_id } => {
-            let id = service_id.resolve(client, NamedResource::Service).await?;
+        SnapshotCommands::List { service } => {
+            let id = service.resolve(client).await?;
             let snapshots = client.list_snapshots(&org, &id).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&snapshots)?);
@@ -200,10 +195,10 @@ pub async fn run_snapshot(
             }
         }
         SnapshotCommands::Get {
-            service_id,
+            service,
             snapshot_id,
         } => {
-            let id = service_id.resolve(client, NamedResource::Service).await?;
+            let id = service.resolve(client).await?;
             let snapshot = client.get_snapshot(&org, &id, &snapshot_id).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&snapshot)?);
@@ -213,16 +208,13 @@ pub async fn run_snapshot(
         }
         SnapshotCommands::Config(command) => {
             let config = match command {
-                SnapshotConfigCommands::Get { service_id } => {
-                    let id = service_id.resolve(client, NamedResource::Service).await?;
+                SnapshotConfigCommands::Get { service } => {
+                    let id = service.resolve(client).await?;
                     client.get_snapshot_config(&org, &id).await?
                 }
-                SnapshotConfigCommands::Update {
-                    service_id,
-                    options,
-                } => {
+                SnapshotConfigCommands::Update { service, options } => {
                     let request = build_snapshot_config_update_request(&options)?;
-                    let id = service_id.resolve(client, NamedResource::Service).await?;
+                    let id = service.resolve(client).await?;
                     client.update_snapshot_config(&org, &id, &request).await?
                 }
             };
@@ -241,17 +233,16 @@ pub enum BackupCommands {
     /// List backups for a service
     List {
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Get backup details
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
-        /// Backup ID
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
+        /// Backup ID (from `cloud backup list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
         backup_id: String,
     },
 
@@ -289,17 +280,15 @@ CONTEXT FOR AGENTS:
 pub enum BackupBucketCommands {
     /// Get backup bucket details
     Get {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
     },
 
     /// Create a backup bucket
     #[command(after_help = BUCKET_CREATE_CONTEXT)]
     Create {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
         /// Provider-specific JSON file, or - to read from stdin
         #[arg(long = "file", value_name = "PATH", aliases = ["config-file", "config"])]
@@ -309,9 +298,8 @@ pub enum BackupBucketCommands {
     /// Update a backup bucket
     #[command(after_help = BUCKET_UPDATE_CONTEXT)]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ClickHouseSelector,
 
         /// Provider-specific update JSON file, or - to read from stdin
         #[arg(long = "file", value_name = "PATH", aliases = ["config-file", "config"])]
@@ -320,9 +308,8 @@ pub enum BackupBucketCommands {
 
     /// Delete a backup bucket
     Delete {
-        /// Service ID (from `cloud clickhouse list`)
-        #[arg(value_parser = NonEmptyStringValueParser::new())]
-        service_id: String,
+        #[command(flatten)]
+        service: ExplicitClickHouseSelector,
     },
 }
 
@@ -341,9 +328,8 @@ impl BackupBucketCommands {
 pub enum BackupConfigCommands {
     /// Get the backup configuration
     Get {
-        /// Service ID (from `cloud clickhouse list`)
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
     },
 
     /// Update the backup configuration
@@ -359,9 +345,8 @@ pub enum BackupConfigCommands {
             ])
     ))]
     Update {
-        /// Service ID (from `cloud clickhouse list`)
         #[command(flatten)]
-        service_id: NameSelector,
+        service: ClickHouseSelector,
 
         /// Interval in hours between backups
         ///
@@ -400,14 +385,12 @@ impl BackupConfigCommands {
 
 pub async fn run(client: &CloudClient, command: BackupCommands, json: bool) -> CloudResult<()> {
     match command {
-        BackupCommands::List { service_id } => {
-            let id = service_id.resolve(client, NamedResource::Service).await?;
-            backup_list(client, &id, json).await
+        BackupCommands::List { service } => {
+            backup_list(client, &service.resolve(client).await?, json).await
         }
-        BackupCommands::Get {
-            service_id,
-            backup_id,
-        } => backup_get(client, &service_id, &backup_id, json).await,
+        BackupCommands::Get { service, backup_id } => {
+            backup_get(client, &service.resolve(client).await?, &backup_id, json).await
+        }
         BackupCommands::Bucket(command) => run_bucket(client, command, json).await,
     }
 }
@@ -418,27 +401,27 @@ async fn run_bucket(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        BackupBucketCommands::Get { service_id } => {
-            backup_bucket_get(client, &service_id, json).await
+        BackupBucketCommands::Get { service } => {
+            backup_bucket_get(client, &service.resolve(client).await?, json).await
         }
         BackupBucketCommands::Create {
-            service_id,
+            service,
             config_file,
         } => {
             let request =
                 build_backup_bucket_create_request(read_config_value(&config_file)?, &config_file)?;
-            backup_bucket_create(client, &service_id, request, json).await
+            backup_bucket_create(client, &service.resolve(client).await?, request, json).await
         }
         BackupBucketCommands::Update {
-            service_id,
+            service,
             config_file,
         } => {
             let request =
                 build_backup_bucket_update_request(read_config_value(&config_file)?, &config_file)?;
-            backup_bucket_update(client, &service_id, request, json).await
+            backup_bucket_update(client, &service.resolve(client).await?, request, json).await
         }
-        BackupBucketCommands::Delete { service_id } => {
-            backup_bucket_delete(client, &service_id, json).await
+        BackupBucketCommands::Delete { service } => {
+            backup_bucket_delete(client, &service.resolve(client).await?, json).await
         }
     }
 }
@@ -449,16 +432,11 @@ pub async fn run_config(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        BackupConfigCommands::Get { service_id } => {
-            backup_config_get(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                json,
-            )
-            .await
+        BackupConfigCommands::Get { service } => {
+            backup_config_get(client, &service.resolve(client).await?, json).await
         }
         BackupConfigCommands::Update {
-            service_id,
+            service,
             backup_period_hours,
             backup_retention_period_hours,
             backup_start_time,
@@ -470,13 +448,7 @@ pub async fn run_config(
                 backup_start_time,
                 clear_backup_start_time,
             };
-            backup_config_update(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                options,
-                json,
-            )
-            .await
+            backup_config_update(client, &service.resolve(client).await?, options, json).await
         }
     }
 }
@@ -526,9 +498,7 @@ fn build_backup_config_update_request(
         ));
     }
 
-    // Clearing is the one way out of the 24/48 hour period restriction, so it
-    // travels as an explicit `null` and is deliberately compatible with any
-    // period in the same call: the API applies the clear first.
+    // Send explicit `null` (`Some(None)`) when clearing; the API clears start time before validating the period.
     let backup_start_time = match (&options.backup_start_time, options.clear_backup_start_time) {
         (Some(time), _) => Some(Some(time.clone())),
         (None, true) => Some(None),
@@ -542,11 +512,8 @@ fn build_backup_config_update_request(
     })
 }
 
-/// A start time sent without a period is validated by the API against the
-/// *stored* period, which it keeps rather than defaulting. If that period is
-/// not 24 or 48 the PATCH fails with an opaque `BAD_REQUEST`, so check it
-/// first and name the flag that fixes it. An absent stored period is not a
-/// guess we get to make: proceed and let the API decide.
+/// Pre-check the stored period when setting `--backup-start-time` without `--backup-period-hours`:
+/// the API validates against the stored period and returns an opaque `BAD_REQUEST` if it isn't 24 or 48.
 fn check_stored_period_allows_start_time(stored_period_hours: Option<f64>) -> CloudResult<()> {
     match stored_period_hours {
         Some(period) if period != 24.0 && period != 48.0 => Err(CloudError::new(format!(
@@ -755,9 +722,7 @@ async fn backup_config_update(
     let request = build_backup_config_update_request(&options)?;
     let org_id = resolve_org_id(client).await?;
 
-    // Only a start time being *set* is measured against the stored period.
-    // Clearing one is exactly how a service escapes an incompatible period, so
-    // it must never be blocked by that check.
+    // Only check the stored period when setting a start time, not when clearing it.
     if matches!(request.backup_start_time, Some(Some(_)))
         && request.backup_period_in_hours.is_none()
     {
@@ -810,7 +775,6 @@ fn format_backup_created(value: Option<jiff::Timestamp>) -> String {
 }
 
 impl CloudClient {
-    /// Every snapshot of the service, read across all pages.
     pub async fn list_snapshots(
         &self,
         org_id: &str,
@@ -1010,20 +974,24 @@ mod tests {
     #[test]
     fn snapshot_parsing_classifies_reads_and_updates() {
         for (args, write) in [
-            (vec!["list", "svc-1"], false),
+            (vec!["list"], false),
             (
-                vec!["get", "--name", "analytics", "--snapshot-id", "snap-1"],
+                vec![
+                    "get",
+                    "--clickhouse",
+                    "analytics",
+                    "--snapshot-id",
+                    "snap-1",
+                ],
                 false,
             ),
-            (vec!["config", "get", "svc-1"], false),
-            (
-                vec!["config", "update", "svc-1", "--enabled", "false"],
-                true,
-            ),
+            (vec!["config", "get"], false),
+            (vec!["config", "update", "--enabled", "false"], true),
             (
                 vec![
                     "config",
                     "update",
+                    "--clickhouse",
                     "svc-1",
                     "--enabled",
                     "true",
@@ -1065,7 +1033,6 @@ mod tests {
                 "snapshot",
                 "config",
                 "update",
-                "svc-1",
             ];
             full.extend(flags);
             assert_eq!(
@@ -1122,12 +1089,12 @@ mod tests {
     #[test]
     fn primary_json_file_argument_contract() {
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "backup", "bucket", "create", "svc-1"],
+            &["cloud", "backup", "bucket", "create"],
             "config_file",
             &["config-file", "config"],
         );
         crate::cloud::config::assert_primary_json_input(
-            &["cloud", "backup", "bucket", "update", "svc-1"],
+            &["cloud", "backup", "bucket", "update"],
             "config_file",
             &["config-file", "config"],
         );
@@ -1150,24 +1117,63 @@ mod tests {
     }
 
     #[test]
-    fn backup_list_selects_the_service_by_id_or_name_but_not_both() {
-        let prefix = ["clickhousectl", "cloud", "backup", "list"];
-        let BackupCommands::List { service_id } =
-            parse_backup(&[prefix.as_slice(), &["svc-1"]].concat())
+    fn the_service_flag_is_optional_except_on_bucket_delete_and_ids_are_flags() {
+        let BackupCommands::List { service } =
+            parse_backup(&["clickhousectl", "cloud", "backup", "list"])
         else {
             panic!("expected backup list");
         };
-        assert_eq!(service_id.id.as_deref(), Some("svc-1"));
-        assert!(service_id.name.is_none());
-        let BackupCommands::List { service_id } =
-            parse_backup(&[prefix.as_slice(), &["--name", "analytics"]].concat())
-        else {
-            panic!("expected backup list");
+        assert!(service.clickhouse.is_none());
+        let BackupCommands::Get { service, backup_id } = parse_backup(&[
+            "clickhousectl",
+            "cloud",
+            "backup",
+            "get",
+            "--backup-id",
+            "bk-1",
+            "--clickhouse",
+            "analytics",
+            "--org",
+            "acme",
+        ]) else {
+            panic!("expected backup get");
         };
-        assert_eq!(service_id.name.as_deref(), Some("analytics"));
-        assert!(service_id.id.is_none());
-        for suffix in [vec![], vec!["svc-1", "--name", "analytics"]] {
-            assert!(Cli::try_parse_from(prefix.into_iter().chain(suffix)).is_err());
+        assert_eq!(service.clickhouse.as_deref(), Some("analytics"));
+        assert_eq!(backup_id, "bk-1");
+        let BackupCommands::Bucket(BackupBucketCommands::Delete { service }) = parse_backup(&[
+            "clickhousectl",
+            "cloud",
+            "backup",
+            "bucket",
+            "delete",
+            "--clickhouse",
+            "svc-1",
+        ]) else {
+            panic!("expected backup bucket delete");
+        };
+        assert_eq!(service.clickhouse, "svc-1");
+        for (args, kind) in [
+            (
+                vec!["backup", "bucket", "delete"],
+                clap::error::ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec!["backup", "get"],
+                clap::error::ErrorKind::MissingRequiredArgument,
+            ),
+            (
+                vec!["clickhouse", "snapshot", "get"],
+                clap::error::ErrorKind::MissingRequiredArgument,
+            ),
+        ] {
+            let argv = ["clickhousectl", "cloud"]
+                .into_iter()
+                .chain(args.iter().copied());
+            assert_eq!(
+                Cli::try_parse_from(argv).err().unwrap().kind(),
+                kind,
+                "{args:?}"
+            );
         }
     }
 
@@ -1194,7 +1200,6 @@ mod tests {
             "clickhouse",
             "backup-config",
             "update",
-            "svc-1",
         ])
         .err()
         .expect("empty backup configuration update should be rejected");
@@ -1231,7 +1236,6 @@ mod tests {
 
     #[test]
     fn rejects_non_hourly_or_out_of_range_backup_start_times() {
-        // The rejected value and the format to use instead.
         for value in ["2:00", "02:30", "24:00", "25:00", "02:000", "aa:00"] {
             let error = parse_backup_start_time(value).unwrap_err();
             assert!(error.contains(&format!("'{value}'")), "{value}: {error}");
@@ -1244,7 +1248,6 @@ mod tests {
             "clickhouse",
             "backup-config",
             "update",
-            "svc-1",
             "--backup-start-time",
             "02:30",
         ]);
@@ -1260,72 +1263,29 @@ mod tests {
 
     #[test]
     fn backup_write_classification_is_exhaustive() {
-        assert!(!parse_backup(&["clickhousectl", "cloud", "backup", "list", "svc-1"]).is_write());
-        assert!(
-            !parse_backup(&[
-                "clickhousectl",
-                "cloud",
-                "backup",
-                "get",
-                "svc-1",
-                "backup-1",
-            ])
-            .is_write()
-        );
-        assert!(
-            !parse_backup_config(&[
-                "clickhousectl",
-                "cloud",
-                "clickhouse",
-                "backup-config",
-                "get",
-                "svc-1",
-            ])
-            .is_write()
-        );
-        assert!(
-            parse_backup_config(&[
-                "clickhousectl",
-                "cloud",
-                "clickhouse",
-                "backup-config",
-                "update",
-                "svc-1",
-                "--backup-retention-period-hours",
-                "0",
-            ])
-            .is_write()
-        );
-        assert!(
-            !parse_backup(&["clickhousectl", "cloud", "backup", "bucket", "get", "svc-1",])
-                .is_write()
-        );
+        let backup = |args: &[&str]| {
+            let argv: Vec<_> = ["clickhousectl", "cloud", "backup"]
+                .into_iter()
+                .chain(args.iter().copied())
+                .collect();
+            parse_backup(&argv).is_write()
+        };
+        let config = |args: &[&str]| {
+            let argv: Vec<_> = ["clickhousectl", "cloud", "clickhouse", "backup-config"]
+                .into_iter()
+                .chain(args.iter().copied())
+                .collect();
+            parse_backup_config(&argv).is_write()
+        };
+        assert!(!backup(&["list"]));
+        assert!(!backup(&["get", "--backup-id", "backup-1"]));
+        assert!(!config(&["get"]));
+        assert!(config(&["update", "--backup-retention-period-hours", "0"]));
+        assert!(!backup(&["bucket", "get"]));
         for action in ["create", "update"] {
-            assert!(
-                parse_backup(&[
-                    "clickhousectl",
-                    "cloud",
-                    "backup",
-                    "bucket",
-                    action,
-                    "svc-1",
-                    "--file",
-                    "bucket.json",
-                ])
-                .is_write()
-            );
+            assert!(backup(&["bucket", action, "--file", "bucket.json"]));
         }
-        assert!(
-            parse_backup(&[
-                "clickhousectl",
-                "cloud",
-                "backup",
-                "bucket",
-                "delete",
-                "svc-1",
-            ])
-            .is_write()
-        );
+        assert!(backup(&["bucket", "delete", "--clickhouse", "svc-1"]));
     }
 
     #[test]
@@ -1452,7 +1412,6 @@ mod tests {
             "test input",
         )
         .unwrap_err();
-        // The rejected provider, the field and every accepted provider.
         for identifier in ["\"S3\"", "bucketProvider", "AWS", "GCP", "AZURE"] {
             assert!(
                 unknown_provider.message.contains(identifier),
@@ -1473,11 +1432,6 @@ mod tests {
         assert!(contradictory_field.message.contains("bucketPath"));
     }
 
-    /// The exact PATCH body or error for each combination of period,
-    /// retention, start time and clear: an untouched start time is omitted,
-    /// a clear is an explicit `null` compatible with any period, and a start
-    /// time restricts an explicit period to 24 or 48. Each error names
-    /// exactly the conflicting flags.
     #[test]
     fn build_backup_config_update_request_sends_exact_bodies_or_names_the_conflict() {
         let options =
@@ -1568,7 +1522,6 @@ mod tests {
         for stored in [Some(24.0), Some(48.0), None] {
             check_stored_period_allows_start_time(stored).unwrap();
         }
-        // The stored period as stored, and both fixes as flags to pass.
         for (stored, shown) in [(12.0, " 12 "), (12.5, " 12.5 ")] {
             let error = check_stored_period_allows_start_time(Some(stored)).unwrap_err();
             for identifier in [
@@ -1590,7 +1543,6 @@ mod tests {
             "clickhouse",
             "backup-config",
             "update",
-            "svc-1",
             "--clear-backup-start-time",
             "--backup-period-hours",
             "12",
@@ -1627,7 +1579,6 @@ mod tests {
             "clickhouse",
             "backup-config",
             "update",
-            "svc-1",
             "--backup-start-time",
             "02:00",
             "--clear-backup-start-time",

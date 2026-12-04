@@ -8,7 +8,12 @@ mod roles;
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
+/// `org get`, whose `byocConfig` a `--byoc <NAME>` lookup reads.
+const BYOC_BY_NAME: Conditional = Conditional::name_lookup("byoc", &[&op::ORGANIZATION_GET]);
+/// The role list a `--role <NAME>` lookup reads.
+const ROLE_BY_NAME: Conditional =
+    Conditional::name_lookup("role", &[&op::ORGANIZATION_ROLES_GET_LIST]);
+
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("org list", &[&op::ORGANIZATION_GET_LIST]).unscoped(),
     Permission::api("org get", &[&op::ORGANIZATION_GET]),
@@ -22,6 +27,10 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("org notifications", &[&op::NOTIFICATION_GET_LIST]),
     Permission::api("org usage", &[&op::USAGE_COST_GET]),
     Permission::api("org inference-usage", &[&op::INFERENCE_USAGE_COST_GET]),
+    Permission::api(
+        "org observability-usage",
+        &[&op::OBSERVABILITY_USAGE_COST_GET],
+    ),
     Permission::api("org quota list", &[&op::ORGANIZATION_QUOTAS_GET_LIST]),
     Permission::api("org quota get", &[&op::ORGANIZATION_QUOTA_GET]),
     Permission::api(
@@ -29,22 +38,22 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::NOTIFICATION_TYPES_GET_LIST],
     ),
     Permission::api("org byoc get", &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_GET])
-        .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+        .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc progress",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_PROGRESS_GET],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc private-endpoint-config",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_PRIVATE_ENDPOINT_CONFIG_GET],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc tags",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_TAGS_GET],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc validate",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_VALIDATE],
@@ -57,40 +66,32 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         "org byoc update",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_UPDATE],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc delete",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_DELETE],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc enrollment-token",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_ENROLLMENT_TOKEN_CREATE],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc access get",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_CUSTOMER_AUTHORIZED_ACCESS_GET],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api(
         "org byoc access update",
         &[&op::ORGANIZATION_BYOC_INFRASTRUCTURE_CUSTOMER_AUTHORIZED_ACCESS_UPDATE],
     )
-    .when(&[Conditional::flag("name", &[&op::ORGANIZATION_GET])]),
+    .when(&[BYOC_BY_NAME]),
     Permission::api("org role list", &[&op::ORGANIZATION_ROLES_GET_LIST]),
-    Permission::api("org role get", &[&op::ORGANIZATION_ROLE_GET]).when(&[Conditional::flag(
-        "name",
-        &[&op::ORGANIZATION_ROLES_GET_LIST],
-    )]),
+    Permission::api("org role get", &[&op::ORGANIZATION_ROLE_GET]).when(&[ROLE_BY_NAME]),
     Permission::api("org role create", &[&op::ORGANIZATION_ROLE_POST]),
-    Permission::api("org role update", &[&op::ORGANIZATION_ROLE_PATCH]).when(&[Conditional::flag(
-        "name",
-        &[&op::ORGANIZATION_ROLES_GET_LIST],
-    )]),
-    Permission::api("org role delete", &[&op::ORGANIZATION_ROLE_DELETE]).when(&[
-        Conditional::flag("name", &[&op::ORGANIZATION_ROLES_GET_LIST]),
-    ]),
+    Permission::api("org role update", &[&op::ORGANIZATION_ROLE_PATCH]).when(&[ROLE_BY_NAME]),
+    Permission::api("org role delete", &[&op::ORGANIZATION_ROLE_DELETE]).when(&[ROLE_BY_NAME]),
     Permission::api(
         "org preview list",
         &[&op::ORGANIZATION_PUBLIC_PREVIEWS_GET_LIST],
@@ -131,7 +132,7 @@ pub use cli::{
 };
 
 use crate::cloud::client::{CloudClient, Result as CloudResult};
-use crate::cloud::shared::{NamedResource, resolve_org_id};
+use crate::cloud::shared::resolve_org_id;
 use byoc::{
     build_byoc_access_update_request, build_byoc_create_request,
     build_byoc_enrollment_token_request, build_byoc_update_request, build_byoc_validate_request,
@@ -145,8 +146,8 @@ use members::{
 };
 use org::{
     OrgUpdateOptions, org_balance, org_get, org_inference_usage, org_list, org_notification_types,
-    org_notifications, org_prometheus, org_prometheus_discovery, org_update, org_usage,
-    preview_list, preview_update, quota_get, quota_list,
+    org_notifications, org_observability_usage, org_prometheus, org_prometheus_discovery,
+    org_update, org_usage, preview_list, preview_update, quota_get, quota_list,
 };
 use roles::{
     build_role_create_request, build_role_update_request, role_create, role_delete, role_get,
@@ -177,11 +178,13 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
             name,
             remove_private_endpoint,
             enable_core_dumps,
+            is_pci_enabled,
         } => {
             let options = OrgUpdateOptions {
                 name,
                 remove_private_endpoints: remove_private_endpoint,
                 enable_core_dumps,
+                is_pci_enabled,
             };
             org_update(client, options, json).await
         }
@@ -202,82 +205,40 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
         OrgCommands::InferenceUsage { from_date, to_date } => {
             org_inference_usage(client, &from_date, &to_date, json).await
         }
+        OrgCommands::ObservabilityUsage { from_date, to_date } => {
+            org_observability_usage(client, &from_date, &to_date, json).await
+        }
     }
 }
 
 async fn run_role(client: &CloudClient, command: RoleCommands, json: bool) -> CloudResult<()> {
     match command {
         RoleCommands::List => role_list(client, json).await,
-        RoleCommands::Get { role_id } => {
-            role_get(
-                client,
-                &role_id.resolve(client, NamedResource::Role).await?,
-                json,
-            )
-            .await
-        }
+        RoleCommands::Get { role } => role_get(client, &role.resolve(client).await?, json).await,
         RoleCommands::Create { config_file } => {
             let request = build_role_create_request(&config_file)?;
             role_create(client, request, json).await
         }
-        RoleCommands::Update {
-            role_id,
-            config_file,
-        } => {
+        RoleCommands::Update { role, config_file } => {
             let request = build_role_update_request(&config_file)?;
-            role_update(
-                client,
-                &role_id.resolve(client, NamedResource::Role).await?,
-                request,
-                json,
-            )
-            .await
+            role_update(client, &role.resolve(client).await?, request, json).await
         }
-        RoleCommands::Delete { role_id } => {
-            role_delete(
-                client,
-                &role_id.resolve(client, NamedResource::Role).await?,
-                json,
-            )
-            .await
+        RoleCommands::Delete { role } => {
+            role_delete(client, &role.resolve(client).await?, json).await
         }
     }
 }
 
 async fn run_byoc(client: &CloudClient, command: ByocCommands, json: bool) -> CloudResult<()> {
     match command {
-        ByocCommands::Get { byoc_id } => {
-            byoc_get(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                json,
-            )
-            .await
+        ByocCommands::Get { byoc } => byoc_get(client, &byoc.resolve(client).await?, json).await,
+        ByocCommands::Progress { byoc } => {
+            byoc_progress(client, &byoc.resolve(client).await?, json).await
         }
-        ByocCommands::Progress { byoc_id } => {
-            byoc_progress(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                json,
-            )
-            .await
+        ByocCommands::PrivateEndpointConfig { byoc } => {
+            byoc_private_endpoint_config(client, &byoc.resolve(client).await?, json).await
         }
-        ByocCommands::PrivateEndpointConfig { byoc_id } => {
-            byoc_private_endpoint_config(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                json,
-            )
-            .await
-        }
-        ByocCommands::Tags { byoc_id } => {
-            byoc_tags(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                json,
-            )
-            .await
-        }
+        ByocCommands::Tags { byoc } => byoc_tags(client, &byoc.resolve(client).await?, json).await,
         ByocCommands::Validate { infrastructure } => {
             let request = build_byoc_validate_request(&infrastructure)?;
             byoc_validate(client, request, json).await
@@ -289,36 +250,16 @@ async fn run_byoc(client: &CloudClient, command: ByocCommands, json: bool) -> Cl
             let request = build_byoc_create_request(&infrastructure, display_name.as_deref())?;
             byoc_create(client, request, json).await
         }
-        ByocCommands::Update { byoc_id, changes } => {
+        ByocCommands::Update { byoc, changes } => {
             let request = build_byoc_update_request(&changes)?;
-            byoc_update(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                request,
-                json,
-            )
-            .await
+            byoc_update(client, &byoc.resolve(client).await?, request, json).await
         }
-        ByocCommands::Delete { byoc_id } => {
-            byoc_delete(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                json,
-            )
-            .await
+        ByocCommands::Delete { byoc } => {
+            byoc_delete(client, &byoc.resolve(client).await?, json).await
         }
-        ByocCommands::EnrollmentToken {
-            byoc_id,
-            ttl_seconds,
-        } => {
+        ByocCommands::EnrollmentToken { byoc, ttl_seconds } => {
             let request = build_byoc_enrollment_token_request(ttl_seconds);
-            byoc_enrollment_token(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                request,
-                json,
-            )
-            .await
+            byoc_enrollment_token(client, &byoc.resolve(client).await?, request, json).await
         }
         ByocCommands::Access { command } => run_byoc_access(client, command, json).await,
     }
@@ -330,24 +271,13 @@ async fn run_byoc_access(
     json: bool,
 ) -> CloudResult<()> {
     match command {
-        ByocAccessCommands::Get { byoc_id } => {
-            byoc_access_get(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                json,
-            )
-            .await
+        ByocAccessCommands::Get { byoc } => {
+            byoc_access_get(client, &byoc.resolve(client).await?, json).await
         }
-        ByocAccessCommands::Update { byoc_id, access } => {
+        ByocAccessCommands::Update { byoc, access } => {
             // Validate before any lookup, so a bad flag combination sends nothing.
             let request = build_byoc_access_update_request(&access)?;
-            byoc_access_update(
-                client,
-                &byoc_id.resolve(client, NamedResource::Byoc).await?,
-                request,
-                json,
-            )
-            .await
+            byoc_access_update(client, &byoc.resolve(client).await?, request, json).await
         }
     }
 }
@@ -355,7 +285,7 @@ async fn run_byoc_access(
 async fn run_quota(client: &CloudClient, command: QuotaCommands, json: bool) -> CloudResult<()> {
     match command {
         QuotaCommands::List => quota_list(client, json).await,
-        QuotaCommands::Get { quota_code } => quota_get(client, &quota_code, json).await,
+        QuotaCommands::Get { quota } => quota_get(client, &quota, json).await,
     }
 }
 
@@ -366,45 +296,34 @@ pub async fn run_member(
 ) -> CloudResult<()> {
     match command {
         MemberCommands::List => member_list(client, json).await,
-        MemberCommands::Get { user_id } => {
-            member_get(client, &user_id.resolve_member(client).await?, json).await
+        MemberCommands::Get { member } => {
+            member_get(client, &member.resolve(client).await?, json).await
         }
         MemberCommands::Update {
-            user_id,
+            member,
             role_id,
             clear_roles,
         } => {
             member_update(
                 client,
-                &user_id.resolve_member(client).await?,
+                &member.resolve(client).await?,
                 &role_id,
                 clear_roles,
                 json,
             )
             .await
         }
-        MemberCommands::Remove { user_id } => {
-            member_remove(client, &user_id.resolve_member(client).await?, json).await
+        MemberCommands::Remove { member } => {
+            member_remove(client, &member.resolve(client).await?, json).await
         }
         MemberCommands::NotificationSettings { command } => match command {
-            NotificationSettingsCommands::List { user_id, page } => {
-                notification_settings_list(
-                    client,
-                    &user_id.resolve_member(client).await?,
-                    page,
-                    json,
-                )
-                .await
+            NotificationSettingsCommands::List { member, page } => {
+                notification_settings_list(client, &member.resolve(client).await?, page, json).await
             }
-            NotificationSettingsCommands::Update { user_id, changes } => {
+            NotificationSettingsCommands::Update { member, changes } => {
                 let request = build_notification_settings_update_request(&changes)?;
-                notification_settings_update(
-                    client,
-                    &user_id.resolve_member(client).await?,
-                    request,
-                    json,
-                )
-                .await
+                notification_settings_update(client, &member.resolve(client).await?, request, json)
+                    .await
             }
         },
     }
@@ -420,21 +339,11 @@ pub async fn run_invitation(
         InvitationCommands::Create { email, role_id } => {
             invitation_create(client, &email, &role_id, json).await
         }
-        InvitationCommands::Get { invitation_id } => {
-            invitation_get(
-                client,
-                &invitation_id.resolve_invitation(client).await?,
-                json,
-            )
-            .await
+        InvitationCommands::Get { invitation } => {
+            invitation_get(client, &invitation.resolve(client).await?, json).await
         }
-        InvitationCommands::Delete { invitation_id } => {
-            invitation_delete(
-                client,
-                &invitation_id.resolve_invitation(client).await?,
-                json,
-            )
-            .await
+        InvitationCommands::Delete { invitation } => {
+            invitation_delete(client, &invitation.resolve(client).await?, json).await
         }
     }
 }

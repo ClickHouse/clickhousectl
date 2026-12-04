@@ -51,7 +51,7 @@ jobs:
       actions: read
       id-token: write
       attestations: write
-    uses: ClickHouse/clickhousectl/.github/workflows/macos-build.yml@45f968dc7b3630002f25021e8c3dcd6c9239853b
+    uses: ClickHouse/clickhousectl/.github/workflows/macos-build.yml@110fff647f64a69e991ce6abf1ef989a7a07e3a5
 
   build:
     name: Build and smoke test
@@ -188,7 +188,7 @@ jobs:
           subject-checksums: artifacts/SHA256SUMS
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
           aws-region: us-east-1
@@ -256,7 +256,7 @@ jobs:
           fi
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
           aws-region: us-east-1

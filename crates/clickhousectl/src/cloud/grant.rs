@@ -1,7 +1,4 @@
-//! The grant saved with a key from `cloud access request`, and the messages
-//! built from it: `auth status`, a bare `FORBIDDEN` under that key, and the
-//! empty `clickhouse list` note. Compiled only with
-//! `experimental-access-negotiation`.
+//! Saved `cloud access request` grant metadata and diagnostics derived from it.
 
 use crate::cloud::client::{AuthSource, CloudClient, CloudError};
 use crate::cloud::permissions::DeclaredNeeds;
@@ -9,18 +6,15 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
-/// What `cloud access request` was granted, saved beside the key it issued
-/// (`access_grant` in `credentials.json`). Anything else that writes the saved
-/// key drops it, so it always describes the saved key.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AccessGrant {
-    /// The saved `api_key` this grant belongs to (the key's public identifier).
+    /// Public auth key identifier (matched against saved `api_key`).
     pub api_key: String,
-    /// The key's resource id (`keyId`).
+    /// Management resource ID (`keyId`).
     pub key_id: String,
     pub organization_id: String,
     pub request_id: String,
-    /// `keyExpiresAt` as RFC 3339 UTC, when the server reported one.
+    /// RFC 3339 UTC expiry timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     pub roles: Vec<GrantedRole>,
@@ -31,28 +25,24 @@ pub struct GrantedRole {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// `None` when the role lookup failed or did not list this role, so what
-    /// the role allows is unknown (never read as "allows nothing").
+    /// `None` when role lookup failed or omitted this role (unknown, not "allows nothing").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policies: Option<Vec<GrantPolicy>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct GrantPolicy {
-    /// `ALLOW` or `DENY` (or an effect this CLI does not know).
     pub effect: String,
     pub permissions: Vec<String>,
     pub resources: Vec<String>,
 }
 
 impl GrantedRole {
-    /// The role's name, else its id.
     pub fn label(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.id)
     }
 
-    /// Whether an ALLOW policy of this role names `permission` (resource
-    /// scoping ignored); `None` when the role's policies are unknown.
+    /// Whether an ALLOW policy matches `permission` (ignores resource scoping); `None` if policies are unknown.
     fn allows(&self, permission: &str) -> Option<bool> {
         let policies = self.policies.as_ref()?;
         Some(policies.iter().any(|policy| {
@@ -65,8 +55,6 @@ impl GrantedRole {
     }
 }
 
-/// A granted permission covers `needed` when equal, or when it is a `*`
-/// wildcard whose prefix `needed` starts with.
 fn permission_matches(granted: &str, needed: &str) -> bool {
     match granted.strip_suffix('*') {
         Some(prefix) => needed.starts_with(prefix),
@@ -75,7 +63,6 @@ fn permission_matches(granted: &str, needed: &str) -> bool {
 }
 
 impl AccessGrant {
-    /// Role names (ids when unknown), comma-separated.
     pub fn role_labels(&self) -> String {
         self.roles
             .iter()
@@ -88,8 +75,7 @@ impl AccessGrant {
         self.expires_at.as_deref()?.parse().ok()
     }
 
-    /// Whether any granted role ALLOWs `permission`: `Some(true)` as soon as a
-    /// known role does, `None` when none does but some role is unknown.
+    /// Three-valued OR across granted roles: `Some(true)` if any allows, `None` if none do and any role is unknown.
     pub fn allows(&self, permission: &str) -> Option<bool> {
         let mut unknown = false;
         for role in &self.roles {
@@ -102,7 +88,6 @@ impl AccessGrant {
         (!unknown).then_some(false)
     }
 
-    /// The `role X` / `roles X, Y` phrase.
     pub fn roles_phrase(&self) -> String {
         let noun = if self.roles.len() == 1 {
             "role"
@@ -115,8 +100,6 @@ impl AccessGrant {
 
 pub use crate::cloud::auth::expiry_phrase;
 
-/// The grant saved for the active credential, when that credential is the
-/// saved API key and the grant belongs to it.
 pub fn active_grant(source: AuthSource) -> Option<AccessGrant> {
     if source != AuthSource::CredentialsFile {
         return None;
@@ -125,7 +108,6 @@ pub fn active_grant(source: AuthSource) -> Option<AccessGrant> {
     grant_of(&credentials).cloned()
 }
 
-/// The saved grant, when it belongs to the saved key pair.
 pub fn grant_of(credentials: &crate::cloud::credentials::Credentials) -> Option<&AccessGrant> {
     let (key, _) = credentials.api_credentials()?;
     credentials
@@ -134,8 +116,6 @@ pub fn grant_of(credentials: &crate::cloud::credentials::Credentials) -> Option<
         .filter(|grant| grant.api_key == key)
 }
 
-/// `auth status` Scope cell of the saved key: `<roles>, expires HH:MMZ`, or
-/// only the roles once expired (the Status cell then names the expiry).
 pub fn status_scope(grant: &AccessGrant, now: Timestamp) -> String {
     match grant.expires() {
         Some(expires) if expires > now => {
@@ -145,7 +125,6 @@ pub fn status_scope(grant: &AccessGrant, now: Timestamp) -> String {
     }
 }
 
-/// When the saved key's grant expired (`%Y-%m-%dT%H:%MZ`), once it is past.
 pub fn status_expired(grant: &AccessGrant, now: Timestamp) -> Option<String> {
     grant
         .expires()
@@ -158,7 +137,6 @@ pub fn status_expired(grant: &AccessGrant, now: Timestamp) -> Option<String> {
         })
 }
 
-/// `auth status` JSON `write_access` of the saved key.
 pub fn status_write_access(grant: &AccessGrant, now: Timestamp) -> String {
     let mut text = format!("API key from cloud access request: {}", grant.role_labels());
     if let Some(expires) = grant.expires() {
@@ -168,14 +146,12 @@ pub fn status_write_access(grant: &AccessGrant, now: Timestamp) -> String {
     text
 }
 
-/// The `cloud access request` command line every recovery hint prints.
 macro_rules! access_request {
     () => {
         "clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\""
     };
 }
 
-/// [`access_request!`] as a constant, for messages built at run time.
 pub(crate) const ACCESS_REQUEST: &str = access_request!();
 
 const FIX_STEPS: &str = concat!(
@@ -184,9 +160,6 @@ const FIX_STEPS: &str = concat!(
     "`."
 );
 
-/// The message for a command that would send the saved key after its grant
-/// expired (`expired`, `%Y-%m-%dT%H:%MZ`): it takes priority over the OAuth
-/// login, so say how to replace or clear it.
 pub fn expired_key_message(
     grant: &AccessGrant,
     expired: &str,
@@ -205,9 +178,7 @@ pub fn expired_key_message(
     lines.join("\n")
 }
 
-/// Refuse, before any request, a command authenticated with the saved key
-/// once its `cloud access request` grant has expired: the API would answer a
-/// bare 401. A saved key without a grant or an expiry is not refused here.
+/// Pre-reject commands using an expired `cloud access request` key instead of letting the API return a bare 401.
 pub async fn refuse_expired_saved_key(source: AuthSource) -> Result<(), CloudError> {
     let Some(grant) = active_grant(source) else {
         return Ok(());
@@ -215,8 +186,7 @@ pub async fn refuse_expired_saved_key(source: AuthSource) -> Result<(), CloudErr
     let Some(expired) = status_expired(&grant, Timestamp::now()) else {
         return Ok(());
     };
-    // Only now, about to refuse: whether the OAuth login is valid after a
-    // refresh, since nothing refreshes it while the saved key outranks it.
+    // Deferred until refusal: OAuth tokens aren't refreshed while a saved key outranks them.
     let oauth_valid = crate::cloud::saved_key::refreshed_oauth_login_valid().await;
     Err(CloudError::auth(expired_key_message(
         &grant,
@@ -226,13 +196,11 @@ pub async fn refuse_expired_saved_key(source: AuthSource) -> Result<(), CloudErr
     )))
 }
 
-/// `it` / `them` for a count.
 fn pronoun(count: usize) -> &'static str {
     if count == 1 { "it" } else { "them" }
 }
 
-/// The message for a bare `FORBIDDEN` from the Cloud API under an API key,
-/// for the running command `path` (without the `cloud ` prefix).
+/// Build the diagnostic for a bare `FORBIDDEN` under an API key (`path` omits the `cloud ` prefix).
 pub fn forbidden_message(
     path: &str,
     needs: &DeclaredNeeds,
@@ -341,18 +309,15 @@ pub fn forbidden_message(
             pronoun(needs.required.len() + needs.conditional.len())
         ));
     } else {
-        // Some role's policies are unknown (the role lookup failed when the
-        // key was issued), so what it lacks cannot be told.
+        // At least one role has unknown policies, so missing permissions cannot be determined.
         lines.push(format!("  {command} needs: {}", needs.render()));
         lines.push(format!("  Fix: {FIX_STEPS}"));
     }
     lines.join("\n")
 }
 
-/// Rewrite a bare `FORBIDDEN` (HTTP 403) answered while authenticated with an
-/// API key into [`forbidden_message`] for the running command. Every other
-/// error, including a 403 whose message carries its own reason, is returned
-/// unchanged; the classification and exit code are kept.
+/// Expand a bare API-key HTTP 403 `FORBIDDEN` into a permission diagnostic,
+/// leaving detailed 403s and other errors unchanged.
 pub fn explain_forbidden(client: &CloudClient, error: CloudError) -> CloudError {
     if client.is_bearer_auth()
         || error.failure.and_then(|failure| failure.http_status) != Some(403)
@@ -379,8 +344,6 @@ pub fn explain_forbidden(client: &CloudClient, error: CloudError) -> CloudError 
     }
 }
 
-/// The `clickhouse list` note for an empty list under a saved grant whose roles
-/// do not ALLOW `control-plane:service:view`.
 pub fn empty_service_list_note(grant: &AccessGrant) -> Option<&'static str> {
     (grant.allows("control-plane:service:view") == Some(false)).then_some(
         "note: this key's role lacks control-plane:service:view; an empty list may mean no access.",
@@ -576,7 +539,6 @@ mod tests {
         assert!(lines[4].starts_with("  Fix (if needed): `clickhousectl cloud access roles`"));
         assert_eq!(lines.len(), 5);
 
-        // A command with only conditional needs reports missing conditionals without claiming they are required.
         let conditional_only = forbidden_message(
             "clickhouse query",
             &needs(
@@ -696,10 +658,8 @@ mod tests {
             CloudError::new(message)
                 .with_failure(ApiFailure::with_status(FailureKind::Http4xx, 403))
         };
-        // A 403 with its own reason is kept.
         let kept = explain_forbidden(&client, refused("FORBIDDEN: quota exceeded"));
         assert_eq!(kept.message, "FORBIDDEN: quota exceeded");
-        // Other statuses are kept.
         let other = explain_forbidden(
             &client,
             CloudError::new("FORBIDDEN")

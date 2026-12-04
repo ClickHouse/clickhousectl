@@ -1,8 +1,6 @@
 use super::cli::{NotificationListArgs, NotificationSettingsListArgs};
 use super::org::CursorPage;
-use crate::cloud::client::{
-    CloudClient, CloudError, ResourceKind, ResourceLookup, Result as CloudResult,
-};
+use crate::cloud::client::{CloudClient, ResourceKind, ResourceLookup, Result as CloudResult};
 use crate::cloud::types::DeleteResponse;
 use clickhouse_cloud_api::models::{
     ByocCustomerAuthorizedAccess, ByocCustomerAuthorizedAccessPatchRequest,
@@ -12,13 +10,12 @@ use clickhouse_cloud_api::models::{
     ByocInfrastructureProgress, ByocInfrastructureTagsResponse,
     ByocInfrastructureValidatePostRequest, ByocInfrastructureValidation, InvitationPostRequest,
     MemberNotificationSettingsPatchRequest, MemberNotificationSettingsPatchResponse,
-    MemberPatchRequest, Notification, NotificationSetting, NotificationType, Organization,
+    MemberPatchRequest, Notification, NotificationSetting, NotificationType,
     OrganizationPatchRequest, PublicPreview, PublicPreviewPatchRequest, RoleCreateRequest,
     RoleUpdateRequest,
 };
 
 impl CloudClient {
-    /// Every organization available to the caller, read across all pages.
     pub async fn list_organizations(
         &self,
     ) -> crate::cloud::client::Result<Vec<clickhouse_cloud_api::models::Organization>> {
@@ -36,8 +33,6 @@ impl CloudClient {
         org_id: &str,
     ) -> crate::cloud::client::Result<clickhouse_cloud_api::models::Organization> {
         let response = self.api().organization_get(org_id).await.map_err(|error| {
-            // A read by identifier: a 400 over a well-formed UUID is a
-            // missing organization, not a bad request (#666).
             self.convert_error_for_lookup(error, ResourceLookup::organization(org_id))
         })?;
         Self::unwrap_response(response)
@@ -433,7 +428,22 @@ impl CloudClient {
         Self::unwrap_response(response)
     }
 
-    /// Read every page of the organization's roles, for listing and name lookup.
+    pub async fn get_org_observability_usage(
+        &self,
+        org_id: &str,
+        from_date: &str,
+        to_date: &str,
+    ) -> CloudResult<clickhouse_cloud_api::models::ObservabilityUsageCost> {
+        let response = self
+            .api()
+            .observability_usage_cost_get(org_id, from_date, to_date)
+            .await
+            .map_err(|error| {
+                self.convert_error_for_resource(error, ResourceLookup::organization(org_id))
+            })?;
+        Self::unwrap_response(response)
+    }
+
     pub async fn list_organization_roles(
         &self,
         org_id: &str,
@@ -702,37 +712,4 @@ impl CloudClient {
             request_id: response.request_id,
         })
     }
-
-    pub async fn get_default_org_id(&self) -> crate::cloud::client::Result<String> {
-        let organizations = self.list_organizations().await?;
-        match organizations.len() {
-            0 => Err(CloudError::new("No organization found for this API key")),
-            1 => organizations[0]
-                .id
-                .map(|id| id.to_string())
-                .ok_or_else(|| CloudError::new("Organization response is missing its id")),
-            // The caller left out a required selector: a usage error that
-            // names every candidate, since they are already fetched.
-            _ => Err(CloudError::usage(multiple_organizations_message(
-                &organizations,
-            ))),
-        }
-    }
-}
-
-fn multiple_organizations_message(organizations: &[Organization]) -> String {
-    let mut message = String::from(
-        "these credentials can see more than one organization; \
-         choose one with --org-id <ID> or --org-name <NAME>, or pin one for \
-         this project with `clickhousectl cloud use --org-name <NAME>`:",
-    );
-    for organization in organizations {
-        let id = organization
-            .id
-            .map(|id| id.to_string())
-            .unwrap_or_else(|| "(no id)".to_string());
-        let name = organization.name.as_deref().unwrap_or("(no name)");
-        message.push_str(&format!("\n  {id}  {name}"));
-    }
-    message
 }

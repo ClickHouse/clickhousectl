@@ -8,8 +8,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
 
-// ── Backup configuration validation (issue #425) ────────────────────────────
-
 #[tokio::test]
 async fn backup_list_uses_utc_created_times_only_in_human_output() {
     let mock = MockServer::start().await;
@@ -22,7 +20,7 @@ async fn backup_list_uses_utc_created_times_only_in_human_output() {
         {}
     ]);
     Mock::given(method("GET"))
-        .and(path("/v1/organizations/org-1/services/svc-1/backups"))
+        .and(path("/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/backups"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "result": result,
             "status": 200,
@@ -32,7 +30,14 @@ async fn backup_list_uses_utc_created_times_only_in_human_output() {
         .mount(&mock)
         .await;
 
-    let args = ["backup", "list", "svc-1", "--org-id", "org-1"];
+    let args = [
+        "backup",
+        "list",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
+    ];
     let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
     assert_success(&human);
     let stdout = String::from_utf8_lossy(&human.stdout);
@@ -61,9 +66,7 @@ async fn backup_list_uses_utc_created_times_only_in_human_output() {
     );
 }
 
-// ── Bring-your-own backup buckets (issue #576) ─────────────────────────────
-
-const BACKUP_BUCKET_PATH: &str = "/v1/organizations/org-1/services/svc-1/backupBucket";
+const BACKUP_BUCKET_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/backupBucket";
 
 #[tokio::test]
 async fn backup_bucket_get_uses_oauth_and_preserves_sparse_output() {
@@ -99,9 +102,10 @@ async fn backup_bucket_get_uses_oauth_and_preserves_sparse_output() {
             "backup",
             "bucket",
             "get",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
         ])
         .output()
         .expect("run backup bucket get");
@@ -118,8 +122,6 @@ async fn backup_bucket_get_uses_oauth_and_preserves_sparse_output() {
 
 #[tokio::test]
 async fn backup_bucket_create_reads_secret_from_stdin_and_sends_exact_gcp_body() {
-    // The --config-file and --config aliases are clap's; see
-    // `primary_json_file_argument_contract` in `cloud::backups`.
     backup_bucket_create_reads_secret_from_stdin_and_sends_exact_gcp_body_with_file_flag("--file")
         .await;
 }
@@ -153,7 +155,15 @@ async fn backup_bucket_create_reads_secret_from_stdin_and_sends_exact_gcp_body_w
     let body = invoke_cli_capture_body_with_stdin(
         &mock,
         &[
-            "backup", "bucket", "create", "svc-1", "--org-id", "org-1", file_flag, "-",
+            "backup",
+            "bucket",
+            "create",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+            file_flag,
+            "-",
         ],
         serde_json::to_string(&expected).unwrap().as_bytes(),
     )
@@ -209,9 +219,10 @@ async fn backup_bucket_update_reads_file_and_delete_use_the_service_resource_pat
             "backup",
             "bucket",
             "update",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             file_flag,
             config.to_str().unwrap(),
         ],
@@ -224,7 +235,15 @@ async fn backup_bucket_update_reads_file_and_delete_use_the_service_resource_pat
 
     let output = invoke_cli_with_cloud_credentials(
         &mock,
-        &["backup", "bucket", "delete", "svc-1", "--org-id", "org-1"],
+        &[
+            "backup",
+            "bucket",
+            "delete",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
     );
     assert_success(&output);
     assert_eq!(
@@ -237,12 +256,9 @@ async fn backup_bucket_update_reads_file_and_delete_use_the_service_resource_pat
     assert!(requests.iter().all(|request| request.url.query().is_none()));
 }
 
-// ── Backup start time against the stored period (issue #642) ────────────────
-
-/// The API keeps the stored period when a start-time update omits one, and
-/// rejects the PATCH if that period is not 24 or 48. The CLI reads the
-/// configuration first so the user gets a message naming the flag to pass.
-const BACKUP_CONFIG_PATH: &str = "/v1/organizations/org-1/services/svc-1/backupConfiguration";
+// Setting `--backup-start-time` without `--backup-period-hours` reads the stored config first,
+// because the API rejects start-time PATCHes when the stored period is not 24 or 48 hours.
+const BACKUP_CONFIG_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/services/b0000000-0000-4000-8000-00000000000b/backupConfiguration";
 
 async fn mount_stored_backup_config(mock: &MockServer, period_hours: f64) {
     Mock::given(method("GET"))
@@ -280,9 +296,10 @@ fn backup_config_update_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
         "clickhouse",
         "backup-config",
         "update",
-        "svc-1",
-        "--org-id",
-        "org-1",
+        "--clickhouse",
+        "b0000000-0000-4000-8000-00000000000b",
+        "--org",
+        "a0000000-0000-4000-8000-000000000001",
         "--backup-start-time",
         "02:00",
     ];
@@ -300,7 +317,6 @@ async fn backup_config_start_time_refuses_an_incompatible_stored_period() {
     assert_eq!(output.status.code(), Some(1));
     let error = cloud_runtime_error(&output);
     assert_eq!(error["code"], "other");
-    // Names the stored period, the flag it blocks and the flag that fixes it.
     let message = error["message"].as_str().unwrap();
     for identifier in ["12", "--backup-start-time", "--backup-period-hours 24"] {
         assert!(message.contains(identifier), "{identifier}: {message}");
@@ -356,13 +372,8 @@ async fn backup_config_start_time_with_an_explicit_period_skips_the_read() {
     assert_eq!(body["backupPeriodInHours"], 48.0);
 }
 
-// ── Clearing the backup start time (issue #564) ─────────────────────────────
-
-/// The Cloud API clears a stored start time only on an explicit JSON `null`
-/// (an empty string is rejected as an invalid time), and clearing is the only
-/// way back to a backup period other than 24 or 48 hours. The flag therefore
-/// has to put the key in the body with a null value, and must not be talked
-/// out of it by the stored-period read.
+// The Cloud API clears a stored start time only on an explicit JSON `null`
+// (empty string is rejected), and clearing must skip the stored-period GET.
 async fn mount_cleared_backup_config_patch(mock: &MockServer) {
     Mock::given(method("PATCH"))
         .and(path(BACKUP_CONFIG_PATH))
@@ -389,9 +400,10 @@ async fn backup_config_clear_start_time_sends_an_explicit_null() {
             "clickhouse",
             "backup-config",
             "update",
-            "svc-1",
-            "--org-id",
-            "org-1",
+            "--clickhouse",
+            "b0000000-0000-4000-8000-00000000000b",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
             "--clear-backup-start-time",
         ],
     );

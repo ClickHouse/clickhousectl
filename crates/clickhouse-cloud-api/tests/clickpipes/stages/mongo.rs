@@ -1,13 +1,7 @@
 #![allow(dead_code)]
 
-//! MongoDB ClickPipe stage: per-test EC2 + Basic auth + CDC (snapshot + change
-//! streams). Mirrors `mysql.rs` — an EC2 in the test AWS account hosts a
-//! single-node MongoDB replica set, with TLS terminated against a self-signed
-//! cert whose SAN matches the pre-allocated EIP that ClickPipes connects to.
-//!
-//! Mongo CDC requires a replica set (change streams don't exist on
-//! standalone mongod), so the user_data runs `rs.initiate()` and waits for
-//! PRIMARY before creating users and seeding data.
+//! MongoDB ClickPipe stage (EC2 single-node replica set, Basic auth, CDC).
+//! Change streams require a replica set, so `user_data` runs `rs.initiate()`.
 
 use std::time::Duration;
 
@@ -31,8 +25,6 @@ const MONGO_BOOT_TIMEOUT_SECS: u64 = 600;
 const DEFAULT_MONGO_CLICKPIPE_READY_TIMEOUT_SECS: u64 = 900;
 const DEFAULT_MONGO_INGEST_TIMEOUT_SECS: u64 = 600;
 
-/// Pre-allocate the EIP, generate the server cert with the EIP as SAN, launch
-/// the EC2 with `user_data`, associate the EIP, and return `(public_ip, certs)`.
 async fn launch_mongo(
     ec2: &aws_sdk_ec2::Client,
     ctx: &TestContext,
@@ -45,8 +37,6 @@ async fn launch_mongo(
     aws_cleanup.register_ec2_elastic_ip(allocation_id.clone());
     eprintln!("  allocated eip {eip_address}");
 
-    // The cert generator is generic — the "client_cn" arg is unused by Mongo
-    // (we authenticate with username + password), so pass a placeholder.
     let certs = generate_redpanda_certs(&eip_address, "mongo-unused")?;
 
     log_phase("Mongo stage: launch MongoDB EC2");
@@ -85,8 +75,6 @@ async fn launch_mongo(
     Ok((eip_address, certs))
 }
 
-/// MongoDB Basic auth ClickPipe stage. Snapshot + CDC against the seeded
-/// `users` collection in `e2e_{run_id}`.
 pub async fn run_mongo_stage(sctx: StageCtx<'_>) -> StageOutcome {
     let StageCtx {
         client,
@@ -125,7 +113,6 @@ async fn run_inner(
         DEFAULT_MONGO_INGEST_TIMEOUT_SECS,
     )?;
 
-    // Mongo database names accept `_`; sanitize underscores defensively.
     let db_name = format!("e2e_{}", ctx.run_id.replace('-', "_"));
     let admin_user = format!("admin_{}", ctx.run_id.replace('-', "_"));
     let admin_pass = random_token(32);
@@ -148,11 +135,8 @@ async fn run_inner(
     let (host_ip, certs) = launch_mongo(ec2, ctx, aws_cleanup, render_ud).await?;
 
     log_phase("Mongo stage: wait for MongoDB to be reachable");
-    // mongod restarts mid-bootstrap (auth enable). A single-success TCP probe
-    // would race that restart and let ClickPipes hit it during the brief
-    // down window. Require 12 consecutive TCP successes ~5 s apart (~60 s of
-    // continuous availability), which spans both restarts and gives the
-    // bootstrap script time to seed data + create the clickpipe user.
+    // mongod restarts mid-bootstrap to enable auth; require 12 consecutive probes
+    // (~60s) so we don't race the restart or post-restart user/seed setup.
     wait_for_stable_tcp_port(
         &host_ip,
         27017,
@@ -170,8 +154,7 @@ async fn run_inner(
 
     let pipe_request = ClickPipePostRequest {
         name: pipe_name,
-        // MongoDB is a "database pipe" — only `database` is valid at the top
-        // level. The per-mapping `targetTable` carries the destination table.
+        // Database pipes only accept `database` at the top level; per-mapping `targetTable` sets the table.
         destination: ClickPipeMutateDestination {
             database: "default".to_string(),
             columns: None,
@@ -229,12 +212,8 @@ async fn run_inner(
     )
     .await?;
 
-    // Mongo destination tables don't have the standard `id/name/email`
-    // columns the other stages do — ClickPipes maps Mongo docs into a
-    // schema with `_id` + a JSON blob of the document. So we can't reuse
-    // `verify_seed_rows` (which spot-checks `WHERE id = 1`). Verify row
-    // count only; field-level integrity could be added later by extracting
-    // from the JSON column once we know the column name.
+    // ClickPipes maps Mongo docs into `_id` + a JSON column rather than `id/name/email`,
+    // so verify row count instead of calling `verify_seed_rows`.
     poll_until(
         "seeded row count in ClickHouse",
         ingest_timeout,

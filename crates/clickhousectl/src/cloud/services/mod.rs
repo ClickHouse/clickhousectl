@@ -11,44 +11,45 @@ mod scaling_schedule;
 mod settings;
 mod upgrade_window;
 
-use super::permissions::{CONFIRM_SERVICE, Conditional, Declaration as Permission};
+use super::permissions::{
+    CLICKHOUSE_BY_NAME, CONFIRM_SERVICE, Conditional, Declaration as Permission,
+};
 use clickhouse_cloud_api::meta::operations as op;
 
-// Declare every API call made by these workflows, including optional lookups.
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("clickhouse list", &[&op::INSTANCE_GET_LIST]),
     Permission::api("clickhouse get", &[&op::INSTANCE_GET])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse dotenv", &[&op::INSTANCE_GET])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse profile list", &[&op::SERVICE_PROFILES_LIST]),
     Permission::api(
         "clickhouse settings list",
         &[&op::SERVICE_CLICKHOUSE_SETTINGS_LIST_GET],
     )
-    .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickhouse settings get",
         &[&op::SERVICE_CLICKHOUSE_SETTING_GET],
     )
-    .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickhouse settings schema",
         &[&op::SERVICE_CLICKHOUSE_SETTINGS_SCHEMA_GET],
     )
-    .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickhouse settings set",
         &[&op::SERVICE_CLICKHOUSE_SETTINGS_UPDATE],
     )
-    .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickhouse settings unset",
         &[&op::SERVICE_CLICKHOUSE_SETTING_DELETE],
     )
-    .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse scaling-schedule get", &[&op::SCALING_SCHEDULE_GET]).when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
@@ -56,7 +57,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::SCALING_SCHEDULE_UPSERT],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
@@ -64,25 +65,31 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::SCALING_SCHEDULE_DELETE],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
-    Permission::api("clickhouse start", &[&op::INSTANCE_STATE_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
-    Permission::api("clickhouse wake", &[&op::INSTANCE_STATE_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
-    Permission::api("clickhouse stop", &[&op::INSTANCE_STATE_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+    Permission::api("clickhouse start", &[&op::INSTANCE_STATE_UPDATE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
+    ]),
+    Permission::api("clickhouse wake", &[&op::INSTANCE_STATE_UPDATE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
+    ]),
+    Permission::api("clickhouse stop", &[&op::INSTANCE_STATE_UPDATE]).when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
+    ]),
     Permission::api("clickhouse scale", &[&op::INSTANCE_REPLICA_SCALING_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse reset-password", &[&op::INSTANCE_PASSWORD_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickhouse query-endpoint get",
         &[&op::INSTANCE_QUERY_ENDPOINT_GET],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
@@ -93,7 +100,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         ],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
@@ -101,28 +108,28 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::INSTANCE_QUERY_ENDPOINT_DELETE],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
         "clickhouse private-endpoint create",
         &[&op::INSTANCE_PRIVATE_ENDPOINT_CREATE],
     )
-    .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+    .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api(
         "clickhouse private-endpoint get-config",
         &[&op::INSTANCE_PRIVATE_ENDPOINT_CONFIG_GET],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api("clickhouse upgrade-window get", &[&op::UPGRADE_WINDOW_GET]).when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api("clickhouse upgrade-window set", &[&op::UPGRADE_WINDOW_UPDATE]).when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
@@ -130,7 +137,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::UPGRADE_WINDOW_DELETE],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
@@ -138,7 +145,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::REPLICA_AWARE_ROUTING_GET],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api(
@@ -146,38 +153,39 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::REPLICA_AWARE_ROUTING_UPDATE],
     )
     .when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         CONFIRM_SERVICE,
     ]),
     Permission::api("clickhouse jwt-provider list", &[&op::JWT_PROVIDER_GET_LIST])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse jwt-provider get", &[&op::JWT_PROVIDER_GET])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse jwt-provider create", &[&op::JWT_PROVIDER_CREATE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse jwt-provider update", &[&op::JWT_PROVIDER_UPDATE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse jwt-provider delete", &[&op::JWT_PROVIDER_DELETE])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse prometheus", &[&op::INSTANCE_PROMETHEUS_GET])
-        .when(&[Conditional::flag("name", &[&op::INSTANCE_GET_LIST])]),
+        .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse create", &[&op::INSTANCE_CREATE])
-        .when(&[Conditional::new(
-            "Dynamic BYOC profile",
-            &[&op::SERVICE_PROFILES_LIST],
-        )])
+        .when(&[
+            Conditional::new("Dynamic BYOC profile", &[&op::SERVICE_PROFILES_LIST]),
+            Conditional::flag("wait", &[&op::INSTANCE_GET]),
+        ])
         .authorization(
             "--deletion-protection also needs control-plane:service:delete on every service in \
              the organization.",
         ),
     Permission::api("clickhouse delete", &[&op::INSTANCE_DELETE]).when(&[
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         Conditional::flag("force", &[&op::INSTANCE_GET, &op::INSTANCE_STATE_UPDATE]),
+        Conditional::flag("wait", &[&op::INSTANCE_GET]),
         Conditional::new("Diagnosing a rejected delete", &[&op::INSTANCE_GET]),
     ]),
     Permission::api("clickhouse update", &[&op::INSTANCE_UPDATE])
         .when(&[
-            Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+            CLICKHOUSE_BY_NAME,
             Conditional::new("Removing IPs/endpoints/tags", &[&op::INSTANCE_GET]),
         ])
         .authorization(
@@ -188,39 +196,17 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("clickhouse client", &[])
         .when(&[
             Conditional::new("service ID", &[&op::INSTANCE_GET]),
-            Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+            CLICKHOUSE_BY_NAME,
         ])
         .authorization("SQL runs as the Cloud user who signs in through the browser."),
 ];
 
-#[cfg(not(feature = "experimental-access-negotiation"))]
+// `OPENAPI_KEY_GET` is tolerated rather than required because failed key lookups
+// simply retain existing bindings instead of blocking first-use binding.
 const SERVICE_QUERY: Permission = Permission::api("clickhouse query", &[])
     .when(&[
         Conditional::new("service ID", &[&op::INSTANCE_GET]),
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
-        Conditional::new(
-            "auto-enable",
-            &[
-                &op::WHOAMI_GET,
-                &op::OPENAPI_KEY_GET,
-                &op::INSTANCE_QUERY_ENDPOINT_GET,
-                &op::INSTANCE_QUERY_ENDPOINT_UPSERT,
-            ],
-        ),
-    ])
-    .authorization("SQL uses database privileges; OAuth permits read-only SELECT.");
-
-// First use identifies the caller's key with `whoami` (no named permission),
-// reads the endpoint (a refusal there fails the bind) and upserts it. The
-// per-key lookup only prunes bindings of deleted keys and keeps a binding
-// whenever it fails, so `view-api-keys` is not a need: checked against real
-// ClickHouse Cloud on 2026-11-19, a Service Admin key whose `key get`/`key
-// list` answer FORBIDDEN still bound itself and ran SQL.
-#[cfg(feature = "experimental-access-negotiation")]
-const SERVICE_QUERY: Permission = Permission::api("clickhouse query", &[])
-    .when(&[
-        Conditional::new("service ID", &[&op::INSTANCE_GET]),
-        Conditional::flag("name", &[&op::INSTANCE_GET_LIST]),
+        CLICKHOUSE_BY_NAME,
         Conditional::new(
             "first use",
             &[
@@ -259,7 +245,6 @@ pub use cli::{
 };
 
 use crate::cloud::client::{CloudClient, Result as CloudResult};
-use crate::cloud::shared::NamedResource;
 use endpoints::{
     QueryEndpointCreateOptions, private_endpoint_create, private_endpoint_get_config,
     query_endpoint_create, query_endpoint_delete, query_endpoint_get,
@@ -288,22 +273,11 @@ use upgrade_window::{
 pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> CloudResult<()> {
     match command {
         ServiceCommands::List { filter } => service_list(client, &filter, json).await,
-        ServiceCommands::Get { service_id } => {
-            service_get(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                json,
-            )
-            .await
+        ServiceCommands::Get { service } => {
+            service_get(client, &service.resolve(client).await?, json).await
         }
-        ServiceCommands::Dotenv { service_id, local } => {
-            service_dotenv(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                local,
-                json,
-            )
-            .await
+        ServiceCommands::Dotenv { service, local } => {
+            service_dotenv(client, &service.resolve(client).await?, local, json).await
         }
         ServiceCommands::Profile { command } => match command {
             ServiceProfileCommands::List { region, byoc_id } => {
@@ -311,89 +285,50 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
             }
         },
         ServiceCommands::Settings { command } => match command {
-            ServiceSettingsCommands::List { service_id } => {
-                service_settings_list(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            ServiceSettingsCommands::List { service } => {
+                service_settings_list(client, &service.resolve(client).await?, json).await
             }
-            ServiceSettingsCommands::Get { target } => {
-                let (selector, setting_name) = target.parts();
-                service_setting_get(
-                    client,
-                    &selector.resolve(client, NamedResource::Service).await?,
-                    setting_name,
-                    json,
-                )
-                .await
+            ServiceSettingsCommands::Get { service, setting } => {
+                service_setting_get(client, &service.resolve(client).await?, &setting, json).await
             }
-            ServiceSettingsCommands::Schema { service_id } => {
-                service_settings_schema(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            ServiceSettingsCommands::Schema { service } => {
+                service_settings_schema(client, &service.resolve(client).await?, json).await
             }
             ServiceSettingsCommands::Set {
-                service_id,
+                service,
                 setting,
                 settings_file,
+                reset,
             } => {
                 service_settings_set(
                     client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
+                    &service.resolve(client).await?,
                     &setting,
                     settings_file.as_deref(),
+                    &reset,
                     json,
                 )
                 .await
             }
-            ServiceSettingsCommands::Unset { target } => {
-                let (selector, setting_name) = target.parts();
-                service_setting_unset(
-                    client,
-                    &selector.resolve(client, NamedResource::Service).await?,
-                    setting_name,
-                    json,
-                )
-                .await
+            ServiceSettingsCommands::Unset { service, setting } => {
+                service_setting_unset(client, &service.resolve(client).await?, &setting, json).await
             }
         },
         ServiceCommands::ScalingSchedule { command } => match command {
-            ScalingScheduleCommands::Get { service_id } => {
-                scaling_schedule_get(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            ScalingScheduleCommands::Get { service } => {
+                scaling_schedule_get(client, &service.resolve(client).await?, json).await
             }
-            ScalingScheduleCommands::Set { service_id, file } => {
-                scaling_schedule_set(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    &file,
-                    json,
-                )
-                .await
+            ScalingScheduleCommands::Set { service, file } => {
+                scaling_schedule_set(client, &service.resolve(client).await?, &file, json).await
             }
-            ScalingScheduleCommands::Delete { service_id } => {
-                scaling_schedule_delete(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            ScalingScheduleCommands::Delete { service } => {
+                scaling_schedule_delete(client, &service.resolve(client).await?, json).await
             }
         },
         ServiceCommands::Create {
             name,
             provider,
             region,
-            custom_region,
             min_replica_memory_gb,
             max_replica_memory_gb,
             num_replicas,
@@ -419,12 +354,12 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
             enable_core_dumps,
             deletion_protection,
             dotenv,
+            wait,
         } => {
             let options = CreateServiceOptions {
                 name,
                 provider,
                 region,
-                custom_region,
                 min_replica_memory_gb,
                 max_replica_memory_gb,
                 num_replicas,
@@ -453,43 +388,24 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 enable_core_dumps,
                 deletion_protection,
             };
-            service_create(client, options, dotenv.as_deref(), json).await
+            service_create(client, options, dotenv.as_deref(), wait, json).await
         }
-        ServiceCommands::Delete { service_id, force } => {
-            service_delete(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                force,
-                json,
-            )
-            .await
+        ServiceCommands::Delete {
+            service,
+            force,
+            wait,
+        } => service_delete(client, &service.resolve(client).await?, force, wait, json).await,
+        ServiceCommands::Start { service, wait } => {
+            service_start(client, &service.resolve(client).await?, wait, json).await
         }
-        ServiceCommands::Start { service_id } => {
-            service_start(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                json,
-            )
-            .await
+        ServiceCommands::Wake { service, wait } => {
+            service_wake(client, &service.resolve(client).await?, wait, json).await
         }
-        ServiceCommands::Wake { service_id } => {
-            service_wake(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                json,
-            )
-            .await
-        }
-        ServiceCommands::Stop { service_id } => {
-            service_stop(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                json,
-            )
-            .await
+        ServiceCommands::Stop { service, wait } => {
+            service_stop(client, &service.resolve(client).await?, wait, json).await
         }
         ServiceCommands::Update {
-            service_id,
+            service,
             name,
             add_ip_allow,
             remove_ip_allow,
@@ -519,16 +435,10 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 enable_core_dumps,
                 deletion_protection,
             };
-            service_update(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                options,
-                json,
-            )
-            .await
+            service_update(client, &service.resolve(client).await?, options, json).await
         }
         ServiceCommands::Scale {
-            service_id,
+            service,
             min_replica_memory_gb,
             max_replica_memory_gb,
             num_replicas,
@@ -541,7 +451,7 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
         } => {
             service_scale(
                 client,
-                &service_id.resolve(client, NamedResource::Service).await?,
+                &service.resolve(client).await?,
                 ServiceScaleOptions {
                     min_replica_memory_gb,
                     max_replica_memory_gb,
@@ -558,7 +468,7 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
             .await
         }
         ServiceCommands::ResetPassword {
-            service_id,
+            service,
             new_password_hash,
             new_double_sha1_hash,
         } => {
@@ -566,25 +476,14 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 new_password_hash,
                 new_double_sha1_hash,
             };
-            service_reset_password(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                options,
-                json,
-            )
-            .await
+            service_reset_password(client, &service.resolve(client).await?, options, json).await
         }
         ServiceCommands::QueryEndpoint { command } => match command {
-            QueryEndpointCommands::Get { service_id } => {
-                query_endpoint_get(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            QueryEndpointCommands::Get { service } => {
+                query_endpoint_get(client, &service.resolve(client).await?, json).await
             }
             QueryEndpointCommands::Create {
-                service_id,
+                service,
                 role,
                 open_api_key,
                 replace_open_api_keys,
@@ -596,45 +495,29 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                     replace_open_api_keys,
                     allowed_origins,
                 };
-                query_endpoint_create(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    options,
-                    json,
-                )
-                .await
+                query_endpoint_create(client, &service.resolve(client).await?, options, json).await
             }
-            QueryEndpointCommands::Delete { service_id } => {
-                query_endpoint_delete(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            QueryEndpointCommands::Delete { service } => {
+                query_endpoint_delete(client, &service.resolve(client).await?, json).await
             }
         },
         ServiceCommands::PrivateEndpoint { command } => match command {
             PrivateEndpointCommands::Create {
-                service_id,
+                service,
                 endpoint_id,
                 description,
             } => {
                 private_endpoint_create(
                     client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
+                    &service.resolve(client).await?,
                     &endpoint_id,
                     description.as_deref(),
                     json,
                 )
                 .await
             }
-            PrivateEndpointCommands::GetConfig { service_id } => {
-                private_endpoint_get_config(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            PrivateEndpointCommands::GetConfig { service } => {
+                private_endpoint_get_config(client, &service.resolve(client).await?, json).await
             }
         },
         ServiceCommands::Snapshot { command } => {
@@ -644,54 +527,39 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
             crate::cloud::backups::run_config(client, command, json).await
         }
         ServiceCommands::UpgradeWindow { command } => match command {
-            UpgradeWindowCommands::Get { service_id } => {
-                upgrade_window_get(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            UpgradeWindowCommands::Get { service } => {
+                upgrade_window_get(client, &service.resolve(client).await?, json).await
             }
             UpgradeWindowCommands::Set {
-                service_id,
+                service,
                 weekday,
                 start_hour,
             } => {
                 upgrade_window_set(
                     client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
+                    &service.resolve(client).await?,
                     weekday,
                     &start_hour,
                     json,
                 )
                 .await
             }
-            UpgradeWindowCommands::Delete { service_id } => {
-                upgrade_window_delete(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            UpgradeWindowCommands::Delete { service } => {
+                upgrade_window_delete(client, &service.resolve(client).await?, json).await
             }
         },
         ServiceCommands::ReplicaAwareRouting { command } => match command {
-            ReplicaAwareRoutingCommands::Get { service_id } => {
-                replica_aware_routing_get(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            ReplicaAwareRoutingCommands::Get { service } => {
+                replica_aware_routing_get(client, &service.resolve(client).await?, json).await
             }
             ReplicaAwareRoutingCommands::Update {
-                service_id,
+                service,
                 http_enabled,
                 native_enabled,
             } => {
                 replica_aware_routing_update(
                     client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
+                    &service.resolve(client).await?,
                     build_replica_aware_routing_request(http_enabled, native_enabled),
                     json,
                 )
@@ -699,36 +567,30 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
             }
         },
         ServiceCommands::JwtProvider { command } => match command {
-            JwtProviderCommands::List { service_id } => {
-                jwt_provider_list(
-                    client,
-                    &service_id.resolve(client, NamedResource::Service).await?,
-                    json,
-                )
-                .await
+            JwtProviderCommands::List { service } => {
+                jwt_provider_list(client, &service.resolve(client).await?, json).await
             }
             JwtProviderCommands::Get { target } => {
-                let (selector, provider_name) = target.parts()?;
                 jwt_provider_get(
                     client,
-                    &selector.resolve(client, NamedResource::Service).await?,
-                    provider_name,
+                    &target.service.resolve(client).await?,
+                    &target.jwt_provider,
                     json,
                 )
                 .await
             }
             JwtProviderCommands::Create {
-                target,
+                service,
+                name,
                 issuer,
                 audience,
                 jwks_url,
                 roles_claim,
             } => {
-                let (selector, provider_name) = target.parts()?;
                 jwt_provider_create(
                     client,
-                    &selector.resolve(client, NamedResource::Service).await?,
-                    provider_name,
+                    &service.resolve(client).await?,
+                    &name,
                     JwtProviderConfig {
                         issuer,
                         audience,
@@ -746,11 +608,10 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 jwks_url,
                 roles_claim,
             } => {
-                let (selector, provider_name) = target.parts()?;
                 jwt_provider_update(
                     client,
-                    &selector.resolve(client, NamedResource::Service).await?,
-                    provider_name,
+                    &target.service.resolve(client).await?,
+                    &target.jwt_provider,
                     JwtProviderConfig {
                         issuer,
                         audience,
@@ -762,31 +623,21 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 .await
             }
             JwtProviderCommands::Delete { target } => {
-                let (selector, provider_name) = target.parts()?;
                 jwt_provider_delete(
                     client,
-                    &selector.resolve(client, NamedResource::Service).await?,
-                    provider_name,
+                    &target.service.resolve(client).await?,
+                    &target.jwt_provider,
                     json,
                 )
                 .await
             }
         },
         ServiceCommands::Prometheus {
-            service_id,
+            service,
             filtered_metrics,
-        } => {
-            service_prometheus(
-                client,
-                &service_id.resolve(client, NamedResource::Service).await?,
-                filtered_metrics,
-            )
-            .await
-        }
+        } => service_prometheus(client, &service.resolve(client).await?, filtered_metrics).await,
         ServiceCommands::Query {
-            service_id,
-            name,
-            id,
+            service,
             query,
             queries_file,
             database,
@@ -794,8 +645,7 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
             no_auto_enable,
         } => {
             let options = ServiceQueryOptions {
-                name,
-                id: service_id.or(id),
+                service,
                 query,
                 queries_file,
                 database,

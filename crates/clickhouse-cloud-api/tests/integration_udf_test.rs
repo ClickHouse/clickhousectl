@@ -93,7 +93,6 @@ async fn cloud_udf_list_lifecycle() -> TestResult<()> {
     let test_result: TestResult<()> = async {
         let client = &client;
         log_run_header("cloud_udf_list_lifecycle", &ctx);
-        // Verify read-only decoding before creating anything.
         pages(|cursor| async move { client.udf_list(org, cursor.as_deref(), Some(1)).await }).await?;
         for _ in 0..2 {
             let name = format!("chctl_uat01_{}", uuid::Uuid::new_v4().simple());
@@ -101,8 +100,7 @@ async fn cloud_udf_list_lifecycle() -> TestResult<()> {
                 Err(Error::Api { status:404, .. }) => {}
                 _ => return Err("disposable UDF name is not available".into()),
             }
-            // Register the known-unused name before sending the create, so
-            // teardown also handles a successful write with a lost response.
+            // Register the unused name before create so teardown handles a lost response.
             names.push(name.clone());
             let request: UdfCreateRequest = serde_json::from_value(serde_json::json!({
                 "functionName":name, "type":"executable", "runtime":"python3.11",
@@ -204,7 +202,6 @@ async fn cloud_udf_list_lifecycle() -> TestResult<()> {
         Ok(())
     }.await;
 
-    // Always run every cleanup, including after a failed assertion/request.
     let mut cleanup_errors = Vec::new();
     if let Some((name, id)) = &attachment_target {
         match client.udf_detach(org, name, id).await {

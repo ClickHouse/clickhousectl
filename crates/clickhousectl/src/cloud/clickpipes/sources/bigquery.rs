@@ -14,8 +14,9 @@ use crate::cloud::clickpipes::table_mapping::{
     parse_bigquery_table_mapping_parts,
 };
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args};
 use clickhouse_cloud_api::models::ClickPipeBigQueryPipeSettingsReplicationmode;
 
@@ -57,9 +58,8 @@ pub(in crate::cloud::clickpipes) fn parse_supported_bigquery_auth(
         .args(["table_mappings", "table_mappings_json"])
 ))]
 pub struct BigQueryCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -442,13 +442,21 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_bigquery(
     json: bool,
 ) -> CloudResult<()> {
     let request = build_bigquery_request(args)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
 
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.validation.wait,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -468,6 +476,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "bigquery",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -493,13 +502,13 @@ mod tests {
             "3",
             "--destination-database",
             "analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected bigquery create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.auth, "SERVICE_ACCOUNT");
         assert_eq!(
@@ -522,6 +531,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "bigquery",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -550,6 +560,7 @@ mod tests {
         let error = clickpipe_parse_error(&[
             "create",
             "bigquery",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -577,6 +588,7 @@ mod tests {
             let error = clickpipe_parse_error(&[
                 "create",
                 "bigquery",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -609,6 +621,7 @@ mod tests {
                 let error = clickpipe_parse_error(&[
                     "create",
                     "bigquery",
+                    "--clickhouse",
                     "svc-1",
                     "--name",
                     "pipe-1",
@@ -629,7 +642,9 @@ mod tests {
 
     fn bigquery_builder_args(service_account_file: String) -> BigQueryCreateArgs {
         BigQueryCreateArgs {
-            service_id: "svc-1".into(),
+            service: crate::cloud::selectors::ClickHouseSelector {
+                clickhouse: Some("svc-1".into()),
+            },
             name: "pipe-1".into(),
             validation: ClickPipeCreateValidationArgs::default(),
             auth: "SERVICE_ACCOUNT".into(),
@@ -786,7 +801,6 @@ mod tests {
 
             let error = build_bigquery_request(&args).unwrap_err().to_string();
 
-            // Validation runs before the (missing) key file is read.
             assert_names(&error, &[flag]);
         }
     }
@@ -845,6 +859,7 @@ mod tests {
         let base = [
             "create",
             "bigquery",
+            "--clickhouse",
             "svc-1",
             "--name",
             "cdc",
@@ -914,6 +929,7 @@ mod tests {
         let base = [
             "create",
             "bigquery",
+            "--clickhouse",
             "svc-1",
             "--name",
             "cdc",
@@ -958,6 +974,7 @@ mod tests {
         let base = [
             "create",
             "bigquery",
+            "--clickhouse",
             "svc-1",
             "--name",
             "snap",
@@ -1112,8 +1129,6 @@ mod tests {
                 "--sync-delay-seconds" => args.sync_delay_seconds = Some(minimum - 1),
                 _ => args.pull_window_size_seconds = Some(minimum - 1),
             }
-            // The minimum, not the snapshot-mode rejection the same value
-            // would also hit.
             let error = build_bigquery_request(&args).unwrap_err();
             assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
             assert_names(&error.message, &[flag]);

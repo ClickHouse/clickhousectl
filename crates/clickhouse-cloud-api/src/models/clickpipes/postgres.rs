@@ -231,26 +231,19 @@ impl std::fmt::Display for ClickPipePostgresSourceType {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickPipeMutatePostgresSource {
     pub authentication: ClickPipeMutatePostgresSourceAuthentication,
-    // caCertificate is `undefinedOr(isValidPEMCertificate)` server-side — sending
-    // `""` (the bare-String default) fails PEM validation. Modeled as
-    // `Option<String>` so callers can omit it.
+    // Server rejects `""` with PEM validation; `Option<String>` lets callers omit it.
     #[serde(rename = "caCertificate", skip_serializing_if = "Option::is_none")]
     pub ca_certificate: Option<String>,
-    // credentials is the basic-auth username/password pair. The schema carries
-    // no `required[]`, so requiredness resolves from the description heuristic
-    // and the field reads as required, but IAM_ROLE authentication has no
-    // username or password: the role ARN in `iamRole` is the whole credential.
-    // Modeled as `Option<PLAIN>` so an IAM_ROLE request can omit the object
-    // entirely instead of sending an empty `{"username":"","password":""}`.
+    // Basic-auth credentials; omitted for `IAM_ROLE` auth (which uses `iamRole`).
+    // Spec has no `required[]`, so modeled as `Option<PLAIN>` to avoid sending
+    // empty credentials on IAM_ROLE requests.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credentials: Option<PLAIN>,
     pub database: String,
     #[serde(rename = "disableTls")]
     pub disable_tls: bool,
     pub host: String,
-    // iamRole only applies to RDS-style Postgres + IAM_ROLE auth. Spec marks
-    // it required but the server rejects "" for Basic-auth Postgres. Modeled
-    // as Option<String> so callers can omit it; same pattern as ca_certificate.
+    // RDS-style `IAM_ROLE` auth only; server rejects `""` for Basic-auth Postgres.
     #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
     pub iam_role: Option<String>,
     pub port: i64,
@@ -296,9 +289,36 @@ pub struct ClickPipePatchPostgresPipeSettings {
     pub sync_interval_seconds: Option<i64>,
 }
 
+/// Inline enum for `ClickPipePatchPostgresSource.authentication`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum ClickPipePatchPostgresSourceAuthentication {
+    #[serde(rename = "basic")]
+    #[default]
+    Basic,
+    IAM_ROLE,
+    #[serde(rename = "SERVICE_ACCOUNT_WORKLOAD_IDENTITY")]
+    ServiceAccountWorkloadIdentity,
+    /// Catch-all for unknown or newly-added values.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl std::fmt::Display for ClickPipePatchPostgresSourceAuthentication {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Basic => write!(f, "basic"),
+            Self::IAM_ROLE => write!(f, "IAM_ROLE"),
+            Self::ServiceAccountWorkloadIdentity => write!(f, "SERVICE_ACCOUNT_WORKLOAD_IDENTITY"),
+            Self::Unknown(s) => write!(f, "{s}"),
+        }
+    }
+}
+
 /// `ClickPipePatchPostgresSource` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClickPipePatchPostgresSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<ClickPipePatchPostgresSourceAuthentication>,
     #[serde(rename = "caCertificate", skip_serializing_if = "Option::is_none")]
     pub ca_certificate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,6 +329,8 @@ pub struct ClickPipePatchPostgresSource {
     pub disable_tls: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
+    pub iam_role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -325,6 +347,11 @@ pub struct ClickPipePatchPostgresSource {
         skip_serializing_if = "Option::is_none"
     )]
     pub table_mappings_to_remove: Option<Vec<ClickPipePatchPostgresPipeRemoveTableMapping>>,
+    #[serde(
+        rename = "tableMappingsToResync",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub table_mappings_to_resync: Option<Vec<ClickPipePostgresPipeTableMapping>>,
     #[serde(rename = "tlsHost", skip_serializing_if = "Option::is_none")]
     pub tls_host: Option<String>,
 }

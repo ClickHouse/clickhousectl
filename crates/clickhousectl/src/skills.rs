@@ -247,10 +247,7 @@ fn install_skill_files(
     Ok(())
 }
 
-/// Bounds the whole archive download, including the body. The archive is small,
-/// so this only cuts off a stalled connection.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
-/// Bounds establishing the connection, within [`DOWNLOAD_TIMEOUT`].
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn download_agent_skills_archive() -> Result<NamedTempFile> {
@@ -769,8 +766,6 @@ fn read_key() -> Result<Key> {
     }
 }
 
-/// The picker action for a key press; `None` for releases, repeats of
-/// non-navigation keys, and keys the picker ignores.
 fn key_from_event(event: KeyEvent) -> Option<Key> {
     if event.kind == KeyEventKind::Release {
         return None;
@@ -786,7 +781,6 @@ fn key_from_event(event: KeyEvent) -> Option<Key> {
     }
 }
 
-/// Raw mode and the alternate screen for the duration of a picker.
 struct TerminalUi {
     json: bool,
 }

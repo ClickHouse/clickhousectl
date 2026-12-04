@@ -14,8 +14,9 @@ use crate::cloud::clickpipes::table_mapping::{
     parse_postgres_table_mapping_parts,
 };
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult, read_flag_file};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Args};
 use clickhouse_cloud_api::models::{
     ClickPipePostgresPipeTableMapping, ClickPipePostgresPipeTableMappingTableengine,
@@ -45,9 +46,8 @@ pub(in crate::cloud::clickpipes) const POSTGRES_TYPES: &[&str] = &[
         .args(["table_mappings", "table_mappings_json"])
 ))]
 pub struct PostgresCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -201,8 +201,6 @@ pub struct PostgresCreateArgs {
     pub destination_roles: DestinationRoleArgs,
 }
 
-/// Validate the cross-flag rules and resolve every table mapping, from both
-/// `--table-mapping` and `--table-mapping-json`, before any request is made.
 pub(in crate::cloud::clickpipes) fn validate_postgres_create_args(
     args: &PostgresCreateArgs,
 ) -> CloudResult<Vec<ClickPipePostgresPipeTableMapping>> {
@@ -242,9 +240,8 @@ pub(in crate::cloud::clickpipes) fn validate_postgres_create_args(
         ));
     }
 
-    // The simple mappings are sent first, then the JSON ones, each in the
-    // order given: clap's derive API does not expose argv indices, so
-    // interleaving the two flags is not observable here.
+    // Clap derive does not expose argv positions across separate fields, so
+    // `--table-mapping` entries precede `--table-mapping-json` entries.
     let mut mappings =
         Vec::with_capacity(args.table_mappings.len() + args.table_mappings_json.len());
     for mapping in &args.table_mappings {
@@ -269,18 +266,8 @@ pub(in crate::cloud::clickpipes) fn validate_postgres_create_args(
     Ok(mappings)
 }
 
-/// Build the Postgres pipe settings sent at create time.
-///
-/// Every field the API models is wired here, because the settings are
-/// create-time decisions: `ClickPipePatchPostgresPipeSettings` can only patch
-/// `syncIntervalSeconds` and `pullBatchSize`, so anything else not set now can
-/// never be applied to the pipe.
-///
-/// `allowNullableColumns`, `deleteOnMerge` and `enableFailoverSlots` are
-/// required by the schema and therefore always serialized: absence is not
-/// representable on the wire, so an omitted flag sends `false` — the request
-/// shape the CLI has always sent. Every other setting is omitted when its flag
-/// is omitted, via `skip_serializing_if`.
+/// `allowNullableColumns`, `deleteOnMerge`, and `enableFailoverSlots` are
+/// schema-required booleans, so omitted flags default to `false` on the wire.
 fn build_postgres_pipe_settings(
     args: &PostgresCreateArgs,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostgresPipeSettings> {
@@ -317,19 +304,14 @@ fn build_postgres_request(
         .as_deref()
         .map(|path| read_flag_file("--ca-certificate", path))
         .transpose()?;
-    // Match the parsed authentication mode, not the raw `--auth` string, so a
-    // new mode added to the library enum is a compile error here rather than a
-    // silent credential-less create.
+    // Match the enum exhaustively so new auth modes require explicit handling.
     let authentication: ClickPipeMutatePostgresSourceAuthentication = parse_enum(&args.auth)?;
     let credentials = match &authentication {
         ClickPipeMutatePostgresSourceAuthentication::Basic => {
             basic_auth_credentials(args.username.as_deref(), args.password.as_deref())
         }
-        // The role ARN is the whole credential: the `credentials` object must
-        // stay off the wire entirely.
         ClickPipeMutatePostgresSourceAuthentication::IAM_ROLE => None,
-        // Unreachable for parsed input, since --auth is restricted to
-        // DB_AUTHS; these modes have no credential shape to send.
+        // Not exposed in DB_AUTHS; no credentials object applies.
         ClickPipeMutatePostgresSourceAuthentication::ServiceAccountWorkloadIdentity
         | ClickPipeMutatePostgresSourceAuthentication::Unknown(_) => None,
     };
@@ -415,14 +397,22 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_postgres(
     json: bool,
 ) -> CloudResult<()> {
     let request = build_postgres_request(args)?;
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
 
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await
         .map_err(add_postgres_tls_error_hint)?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.validation.wait,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -441,6 +431,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -477,13 +468,13 @@ mod tests {
             "slot",
             "--destination-database",
             "analytics",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected postgres create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.host, "postgres.example");
         assert_eq!(args.port, 5433);
@@ -508,6 +499,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -584,8 +576,6 @@ mod tests {
         assert_eq!(args.initial_load_parallelism, Some(4));
         assert_eq!(args.snapshot_rows_per_partition, Some(1_000_000));
         assert_eq!(args.snapshot_parallel_tables, Some(3));
-        // Tri-state booleans: an explicit `false` is distinguishable from an
-        // omitted flag at the clap layer.
         assert_eq!(args.allow_nullable_columns, Some(true));
         assert_eq!(args.enable_failover_slots, Some(false));
         assert_eq!(args.delete_on_merge, Some(true));
@@ -684,8 +674,6 @@ mod tests {
         );
         assert!(error.to_string().contains("--table-mapping"));
 
-        // Each malformed part fails on its own input; the error names the
-        // flag, the rejected value and, for a shape error, the expected syntax.
         for (mapping, syntax) in [
             ("public.events", Some("schema.table:target_table")),
             ("events:target", Some("schema.table:target_table")),
@@ -713,7 +701,6 @@ mod tests {
         let second =
             r#"{"sourceSchemaName":"audit","sourceTable":"events","targetTable":"audit_events"}"#;
 
-        // JSON only: the simple form is not required when the JSON form is given.
         let mut cli_args = postgres_cli_args(None);
         cli_args.extend([
             "--table-mapping-json",
@@ -733,7 +720,6 @@ mod tests {
             [MAXIMAL_TABLE_MAPPING_JSON, second]
         );
 
-        // Both forms together: each flag keeps its own values, verbatim.
         let mut cli_args = postgres_cli_args(Some("public.events:events"));
         cli_args.extend(["--table-mapping-json", second]);
         let ClickPipeCommands::Create {
@@ -745,7 +731,6 @@ mod tests {
         assert_eq!(args.table_mappings, ["public.events:events"]);
         assert_eq!(args.table_mappings_json, [second]);
 
-        // Simple form only: the JSON list stays empty.
         let ClickPipeCommands::Create {
             command: ClickPipeCreateCommands::Postgres(args),
         } = parse_clickpipe(&postgres_cli_args(Some("public.events:events")))
@@ -769,8 +754,6 @@ mod tests {
 
     #[test]
     fn postgres_table_mapping_json_is_not_parsed_by_clap() {
-        // Content validation belongs to `validate_postgres_create_args`, which
-        // runs before any request; clap only collects the raw strings.
         let mut cli_args = postgres_cli_args(None);
         cli_args.extend(["--table-mapping-json", "{ not json"]);
         let ClickPipeCommands::Create {
@@ -811,11 +794,10 @@ mod tests {
 
     #[test]
     fn postgres_iam_role_auth_does_not_require_username_or_password() {
-        // IAM_ROLE authentication has no username or password: the role ARN is
-        // the whole credential, so clap must not demand the pair.
         let mut args = vec![
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -840,8 +822,6 @@ mod tests {
         assert_eq!(parsed.password, None);
         assert_eq!(parsed.auth, "IAM_ROLE");
 
-        // The pair is rejected rather than silently dropped, the same way
-        // basic auth rejects --iam-role.
         args.extend(["--username", "user", "--password", "password"]);
         let command = parse_clickpipe(&args);
         assert_names(
@@ -857,13 +837,10 @@ mod tests {
 
     #[test]
     fn postgres_iam_role_only_error_names_the_role_flag_and_not_the_pair() {
-        // --username/--password used to be `required_unless_present =
-        // "iam_role"`, so `--auth IAM_ROLE` on its own made clap demand all
-        // three flags, and following that advice landed on the "cannot be
-        // used with --auth IAM_ROLE" rejection. Only --iam-role is missing.
         let args = vec![
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -889,12 +866,10 @@ mod tests {
 
     #[test]
     fn postgres_basic_auth_without_any_credentials_is_a_validation_error() {
-        // clap only pairs the two flags now, so neither being present parses
-        // cleanly and `validate_postgres_create_args` owns the basic-auth
-        // rule: it depends on --auth's value, which clap cannot express.
         let args = vec![
             "create",
             "postgres",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -930,13 +905,11 @@ mod tests {
 
     #[test]
     fn postgres_basic_auth_still_requires_username_and_password() {
-        // The two flags are joined with clap `requires`, the same pairing the
-        // Kafka credential flags use (issue #606), so half a pair is a usage
-        // error naming the missing half rather than the whole set.
         for omitted in ["--username", "--password"] {
             let args: Vec<&str> = [
                 "create",
                 "postgres",
+                "--clickhouse",
                 "svc-1",
                 "--name",
                 "pipe-1",
@@ -1036,7 +1009,9 @@ mod tests {
 
     fn postgres_builder_args() -> PostgresCreateArgs {
         PostgresCreateArgs {
-            service_id: "svc-1".into(),
+            service: crate::cloud::selectors::ClickHouseSelector {
+                clickhouse: Some("svc-1".into()),
+            },
             name: "pipe-1".into(),
             validation: ClickPipeCreateValidationArgs::default(),
             host: "postgres.example".into(),
@@ -1115,7 +1090,6 @@ mod tests {
         assert!(!source.settings.allow_nullable_columns);
         assert!(!source.settings.delete_on_merge);
         assert!(!source.settings.enable_failover_slots);
-        // Unset stays omitted, so organizations without the feature never send it.
         assert_eq!(source.settings.use_json_native_format, None);
         assert_eq!(source.settings.initial_load_parallelism, None);
         assert_eq!(source.settings.pull_batch_size, None);
@@ -1144,8 +1118,6 @@ mod tests {
         args.host = "rds.example".into();
         args.port = 65535;
         args.pg_database = "production".into();
-        // IAM_ROLE auth has no username or password: the role ARN is the whole
-        // credential, so the `credentials` object is omitted entirely.
         args.username = None;
         args.password = None;
         args.table_mappings = vec![
@@ -1266,8 +1238,6 @@ mod tests {
         assert_eq!(settings.snapshot_num_rows_per_partition, None);
         assert_eq!(settings.snapshot_number_of_parallel_tables, None);
 
-        // The three schema-required booleans always serialize; every other
-        // unset setting is omitted rather than sent as a zero value.
         let value = serde_json::to_value(&settings).unwrap();
         let mut keys: Vec<&str> = value
             .as_object()
@@ -1323,7 +1293,6 @@ mod tests {
         let request = build_postgres_request(&args).unwrap();
         let source = request.source.postgres.as_ref().expect("postgres source");
 
-        // The simple mappings come first, then the JSON ones in order.
         assert_eq!(source.table_mappings.len(), 3);
         assert_eq!(
             source.table_mappings[0],
@@ -1389,9 +1358,6 @@ mod tests {
         }
     }
 
-    /// Every `--postgres-type` value maps to a named library variant rather
-    /// than falling through to `Unknown`, and serializes back to the same
-    /// string, so the server routes the connection to the type the user chose.
     #[test]
     fn build_postgres_request_maps_every_postgres_type_to_a_known_variant() {
         use clickhouse_cloud_api::models::ClickPipeMutatePostgresSourceType;
@@ -1485,7 +1451,6 @@ mod tests {
             },
         ];
 
-        // Each case breaks one rule; the error names the flags involved.
         for (args, names) in cases {
             let error = build_postgres_request(&args).unwrap_err();
             assert_names(&error.message, names);

@@ -1,9 +1,5 @@
-//! End-to-end coverage for the project-local ClickHouse server state machine.
-//!
-//! The fake servers are compiled stand-ins (see `support/fake_clickhouse.rs`)
-//! that native process discovery finds like real ones. Discovery also sees the
-//! other scenarios' fixtures running in parallel, so every global lookup here
-//! is filtered by this fixture's project.
+//! End-to-end coverage for the project-local ClickHouse server state machine (`support/fake_clickhouse.rs`).
+//! Global listings are filtered by project because process discovery sees parallel test fixtures.
 
 #![cfg(unix)]
 
@@ -52,8 +48,7 @@ impl Fixture {
         std::fs::write(home.join(".clickhouse/default"), VERSION)
             .expect("select fake latest version");
 
-        // No /usr/local/bin or /opt/homebrew/bin, so a developer's `docker`
-        // is unreachable and recovery never takes its Postgres leg.
+        // Exclude Homebrew/local bin paths so host `docker` is unreachable during recovery.
         let path = "/usr/bin:/bin:/usr/sbin:/sbin".to_string();
 
         Self {
@@ -74,7 +69,6 @@ impl Fixture {
         command
             .env_clear()
             .env("DO_NOT_TRACK", "1")
-            // No update-check network request.
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
             .env("HOME", &self.home)
             .env("PATH", &self.path)
@@ -378,9 +372,6 @@ struct CommandCase {
     expected: ExpectedOutput,
 }
 
-/// JSON is compared field by field with every `message` reduced to "is a
-/// string"; human text by the values and commands it must name. Wording is
-/// unit-tested beside the output types.
 enum ExpectedOutput {
     JsonSuccess(Value),
     JsonFailure(Value),
@@ -526,7 +517,6 @@ fn wait_for_process(pid: u32, alive: bool) {
     }
 }
 
-/// An expected error envelope; its `message` is compared only as a string.
 fn error(code: &str, command: Option<&str>) -> Value {
     let mut detail = serde_json::Map::new();
     detail.insert("code".into(), code.into());
@@ -537,8 +527,6 @@ fn error(code: &str, command: Option<&str>) -> Value {
     json!({ "error": detail })
 }
 
-/// Whether `project` holds a `.clickhouse/` marker, which decides its scope
-/// kind and guidance. Read when the expectation is built.
 fn is_marked(project: &Path) -> bool {
     project.join(".clickhouse").is_dir()
 }
@@ -550,7 +538,6 @@ fn project_scope(project: &Path) -> Value {
     })
 }
 
-/// Changing directory is advised only when no project was found.
 fn scope_guidance(project: &Path, include_global_stop: bool) -> Value {
     let mut guidance = Vec::new();
     if !is_marked(project) {
@@ -607,7 +594,6 @@ fn human_project_not_found(project: &Path, name: &str, command: &str) -> Vec<Str
     fragments
 }
 
-/// Inside a project an empty list only points at other projects.
 fn empty_server_list(project: &Path) -> Value {
     let guidance = if is_marked(project) {
         json!([{
@@ -674,8 +660,6 @@ fn fresh_project(fixture: &Fixture) {
             label: "fresh omitted stop".into(),
             cwd: TestCwd::Root,
             args: strings(&["local", "--json", "server", "stop"]),
-            // The fresh list above created no `.clickhouse/` (#1077), so the
-            // project still has no state and the no-op explains its scope.
             expected: ExpectedOutput::JsonSuccess(json!({
                 "stopped": false,
                 "selection": "implicit",
@@ -1067,8 +1051,6 @@ fn omitted_and_explicit_selection(fixture: &Fixture) {
     fixture.assert_list(TestCwd::Root, &[]);
 }
 
-/// A subdirectory acts on the enclosing project; `--global --project` still
-/// selects a project explicitly from anywhere.
 fn child_cwd_and_explicit_project(fixture: &Fixture) {
     let scoped = fixture.start(Some("scoped"));
     fixture.write_marker("scoped", "scoped-data");
@@ -1148,8 +1130,6 @@ fn child_cwd_and_explicit_project(fixture: &Fixture) {
     fixture.assert_no_server_instances(&fixture.child);
 }
 
-/// Run one scenario in its own fixture, then check the invariants every
-/// scenario must leave behind.
 fn run_scenario(name: &str, run: fn(&Fixture)) {
     let fixture = Fixture::new(name);
     run(&fixture);

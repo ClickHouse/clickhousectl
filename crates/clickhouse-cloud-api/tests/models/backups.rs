@@ -258,9 +258,7 @@ fn serialize_backup_configuration_patch_request() {
     assert_eq!(json["backupStartTime"], "03:00");
 }
 
-/// The three states of `backupStartTime` are what let a caller both set and
-/// unset the start time: only an explicit `null` clears the stored value, and
-/// omitting the key must leave it untouched.
+/// `backupStartTime` is tri-state: omitted leaves it unchanged, `null` clears it.
 #[test]
 fn serialize_backup_configuration_patch_request_omits_an_untouched_start_time() {
     let req = BackupConfigurationPatchRequest {
@@ -378,8 +376,6 @@ fn deserialize_backup_bucket_dispatches_azure() {
 
 #[test]
 fn deserialize_backup_bucket_unknown_provider() {
-    // The Unknown payload round-trips losslessly as the original object, not a
-    // JSON string.
     let json = r#"{
         "bucketProvider": "NEW_PROVIDER",
         "somefield": "somevalue",
@@ -428,6 +424,5 @@ fn backup_bucket_unknown_display_emits_compact_json() {
     let json = r#"{"bucketProvider":"NEW_PROVIDER","somefield":"somevalue"}"#;
     let b: BackupBucket = serde_json::from_str(json).unwrap();
     let value: serde_json::Value = serde_json::from_str(json).unwrap();
-    // Display emits the raw compact-JSON payload carried by the Unknown variant.
     assert_eq!(b.to_string(), value.to_string());
 }

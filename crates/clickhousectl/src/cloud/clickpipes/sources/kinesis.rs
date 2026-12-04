@@ -5,9 +5,10 @@ use crate::cloud::clickpipes::create::{
 use crate::cloud::clickpipes::sources::read_protobuf_schema_file;
 use crate::cloud::clickpipes::{ClickPipeSourceKind, parse_enum};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::selectors::ClickHouseSelector;
 use crate::cloud::shared::resolve_org_id;
 use clap::Args;
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
+use clap::builder::PossibleValuesParser;
 
 pub(in crate::cloud::clickpipes) const KINESIS_FORMATS: &[&str] =
     &["JSONEachRow", "Avro", "AvroConfluent", "Protobuf"];
@@ -17,9 +18,8 @@ pub(in crate::cloud::clickpipes) const KINESIS_ITERATOR_TYPES: &[&str] =
 
 #[derive(Args)]
 pub struct KinesisSchemaDiscoverArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     #[command(flatten)]
     pub source: KinesisSourceFields,
@@ -89,9 +89,8 @@ pub struct KinesisSourceFields {
 
 #[derive(Args, Debug)]
 pub struct KinesisCreateArgs {
-    /// Service ID
-    #[arg(value_parser = NonEmptyStringValueParser::new())]
-    pub service_id: String,
+    #[command(flatten)]
+    pub service: ClickHouseSelector,
 
     /// ClickPipe name
     #[arg(long)]
@@ -107,7 +106,6 @@ pub struct KinesisCreateArgs {
     pub destination: StreamingDestinationArgs,
 }
 
-/// Resolve authentication without reading credentials or contacting Cloud.
 fn resolve_kinesis_auth(args: &KinesisSourceFields) -> CloudResult<&str> {
     let has_keys = args.access_key_id.is_some() || args.secret_key.is_some();
     if args.auth.as_deref() == Some("IAM_ROLE") && has_keys {
@@ -152,9 +150,6 @@ pub(in crate::cloud::clickpipes) fn validate_kinesis_source_args(
     resolve_kinesis_auth(args)
 }
 
-/// Build a `ClickPipePostKinesisSource` from the CLI args. Shared by the
-/// `clickpipe create kinesis` and `clickpipe schema-discover kinesis <SERVICE_ID>`
-/// handlers.
 pub(in crate::cloud::clickpipes) fn build_kinesis_source(
     args: &KinesisSourceFields,
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostKinesisSource> {
@@ -231,12 +226,20 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_kinesis(
     };
     apply_create_request_args(&mut request, request_args);
 
+    let service_id = args.service.resolve(client).await?;
     let org_id = resolve_org_id(client).await?;
     let clickpipe = client
-        .create_clickpipe(&org_id, &args.service_id, &request)
+        .create_clickpipe(&org_id, &service_id, &request)
         .await?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.request.validation.wait,
+        json,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -256,6 +259,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -284,13 +288,13 @@ mod tests {
             "id:UInt64",
             "--column",
             "name:String",
-            "--org-id",
+            "--org",
             "org-1",
         ])
         else {
             panic!("expected kinesis create");
         };
-        assert_eq!(args.service_id, "svc-1");
+        assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.source.stream_name, "stream-1");
         assert_eq!(args.source.region, "us-east-1");
@@ -311,6 +315,7 @@ mod tests {
         } = parse_clickpipe(&[
             "create",
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--name",
             "pipe-1",
@@ -377,6 +382,7 @@ mod tests {
             let mut args = vec![
                 operation,
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--stream-name",
                 "stream",
@@ -425,6 +431,7 @@ mod tests {
             let mut args = vec![
                 operation,
                 "kinesis",
+                "--clickhouse",
                 "svc-1",
                 "--stream-name",
                 "stream",
@@ -490,6 +497,7 @@ mod tests {
         let mut args = vec![
             operation,
             "kinesis",
+            "--clickhouse",
             "svc-1",
             "--stream-name",
             "stream",

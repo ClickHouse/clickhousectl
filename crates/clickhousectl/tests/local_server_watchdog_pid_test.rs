@@ -1,20 +1,6 @@
-//! Subprocess coverage for the watchdog PID: the project-scoped and the
-//! `--global` server list must agree on it, and stopping it must take the
-//! server it supervises with it (issue #664).
-//!
-//! ClickHouse spawns a watchdog that owns the lifetime of the server process,
-//! so the process `clickhouse start` records is the watchdog while discovery
-//! finds the server it supervises by its own `argv[0]`. Both views
-//! must report the PID that stops the server for good, and `stop` must leave
-//! neither process behind: the watchdog forwards SIGTERM, but a SIGKILL it
-//! cannot catch would otherwise strand the server.
-//!
-//! Strategy: an isolated `HOME` and a compiled fake ClickHouse (see
-//! `support/fake_clickhouse.rs`) that really forks a child under a watchdog
-//! whose `argv[0]` is rewritten, so there is a genuine parent/child pair for
-//! native process discovery to resolve and for `stop` to kill. Discovery also
-//! sees the other tests' fixtures running in parallel, so global listings are
-//! filtered by this fixture's project.
+//! Subprocess coverage for ClickHouse watchdog/server PID reporting and stop escalation.
+//! Uses `support/fake_clickhouse.rs` to fork a real watchdog/server pair for native process discovery;
+//! global listings are filtered by project to isolate parallel test fixtures.
 
 #![cfg(unix)]
 
@@ -31,9 +17,7 @@ const HTTP_PORT_BASE: u16 = 18900;
 const TCP_PORT_BASE: u16 = 19900;
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Ports for a fixture, derived from its label so two of these tests running in
-/// parallel never claim the same pair. Nothing binds them (the fake binary only
-/// sleeps), but a shared pair would make two fixtures indistinguishable.
+/// Unique ports per fixture so parallel tests remain distinguishable in process discovery.
 fn ports_for(label: &str) -> (u16, u16) {
     let mut hash: u32 = 2166136261;
     for byte in label.bytes() {
@@ -48,19 +32,13 @@ fn clickhousectl_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_clickhousectl"))
 }
 
-/// Whether the fake ClickHouse forks a supervised child, as the real watchdog
-/// does, or runs the "server" in the process the CLI spawned.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Supervision {
-    /// A watchdog that forwards SIGTERM to the server and exits with it, like
-    /// ClickHouse's own.
+    /// Forwards SIGTERM to the supervised server and exits with it.
     Watchdog,
-    /// A watchdog started with `CLICKHOUSE_WATCHDOG_NO_FORWARD=1`: it neither
-    /// handles SIGTERM nor passes it on, so `stop` has to escalate to SIGKILL,
-    /// which the watchdog cannot forward either.
+    /// Ignores SIGTERM so `stop` must escalate to SIGKILL.
     WatchdogIgnoringSigterm,
-    /// `CLICKHOUSE_WATCHDOG_ENABLE=0`: the process the CLI spawned is the
-    /// server, with no supervising parent.
+    /// No watchdog (like `CLICKHOUSE_WATCHDOG_ENABLE=0`): spawned process is the server.
     None,
 }
 
@@ -105,9 +83,7 @@ impl Fixture {
         std::fs::write(home.join(".clickhouse/default"), VERSION)
             .expect("select the fake version as latest");
 
-        // `PATH` deliberately omits /usr/local/bin and /opt/homebrew/bin so a
-        // `docker` on the developer's machine is unreachable: orphan recovery
-        // must not take its Postgres leg during these tests.
+        // Exclude Homebrew/local bin paths so host `docker` is unreachable during recovery.
         let path = "/usr/bin:/bin:/usr/sbin:/sbin".to_string();
 
         Self {
@@ -128,11 +104,9 @@ impl Fixture {
     fn run(&self, args: &[&str]) -> Output {
         let mut command = Command::new(clickhousectl_binary());
         command
-            // `env_clear` keeps coding-agent detection from switching the
-            // subprocess to JSON when a human-output assertion is made.
+            // Clear env so coding-agent detection does not switch output to JSON.
             .env_clear()
             .env("DO_NOT_TRACK", "1")
-            // No update-check network request.
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
             .env("HOME", &self.home)
             .env("PATH", &self.path)
@@ -156,15 +130,12 @@ impl Fixture {
             .current_dir(&self.project)
             .args(args);
         if self.supervision.ignores_sigterm() {
-            // The SIGTERM is ignored, so `stop` always escalates; do not wait
-            // out the shipped grace period first.
+            // Shorten grace period since SIGTERM is ignored and `stop` always escalates.
             command.env("CHCTL_TERM_TIMEOUT_MS", "200");
         }
         command.output().expect("run shipped clickhousectl binary")
     }
 
-    /// Start the fake server and return the PID `start` reported, which is the
-    /// PID it recorded in the server's metadata.
     fn start(&self, name: &str) -> u32 {
         let output = self.run(&[
             "local",
@@ -186,9 +157,7 @@ impl Fixture {
         );
         let body: Value = serde_json::from_slice(&output.stdout).expect("parse start JSON");
         let pid = body["pid"].as_u64().expect("start PID") as u32;
-        // Wait until the fake has started, and recorded, every process it
-        // owns: the watchdog records its server once it would forward a
-        // SIGTERM to it.
+        // Wait until the watchdog has installed its handler and recorded its server child.
         let expected_records = if self.supervision.forks_a_child() {
             2
         } else {
@@ -198,7 +167,6 @@ impl Fixture {
         pid
     }
 
-    /// The PID recorded under `role`, from the fake binary's own records.
     fn recorded_pid(&self, role: &str) -> u32 {
         let records = fake_clickhouse::records(&self.pid_file);
         records
@@ -208,8 +176,6 @@ impl Fixture {
             .unwrap_or_else(|| panic!("no {role} record in {records:?}"))
     }
 
-    /// The PID of this fixture's one server in a list. A global list also
-    /// carries the other tests' fixtures, so it is narrowed to this project.
     fn listed_pid(&self, args: &[&str]) -> u32 {
         let output = self.run(args);
         assert_eq!(
@@ -261,10 +227,8 @@ fn is_alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 
-/// Poll for `pid` to be gone. Only the fake watchdog's own ordering needs the
-/// timeout: it forwards the signal and exits without waiting for the child to
-/// die. The CLI's SIGKILL path verifies both processes itself, so tests of it
-/// assert directly.
+/// Polls for `pid` to exit (needed when the fake watchdog forwards SIGTERM and exits
+/// before the child dies; SIGKILL escalation verifies both processes synchronously).
 fn wait_for_exit(pid: u32) -> bool {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     while Instant::now() < deadline {
@@ -310,8 +274,6 @@ fn orphan_recovery_records_the_watchdog_pid() {
     fixture.start("pidcheck");
     let watchdog = fixture.recorded_pid("watchdog");
 
-    // Lose the metadata file, so the next command has to rebuild it from
-    // process discovery alone.
     std::fs::remove_file(fixture.metadata_path("pidcheck")).expect("remove server metadata");
 
     let project_pid = fixture.listed_pid(PROJECT_LIST);
@@ -325,8 +287,6 @@ fn orphan_recovery_records_the_watchdog_pid() {
 
 #[test]
 fn a_server_without_a_watchdog_reports_its_own_pid() {
-    // CLICKHOUSE_WATCHDOG_ENABLE=0: the process the CLI spawned *is* the
-    // server, so there is no parent to promote.
     let fixture = Fixture::new("no-watchdog", Supervision::None);
     let started = fixture.start("pidcheck");
     let server = fixture.recorded_pid("server");
@@ -376,10 +336,6 @@ fn stop_terminates_the_watchdog_and_the_server_it_supervises() {
 
 #[test]
 fn stop_escalating_to_sigkill_takes_the_supervised_server_with_it() {
-    // The watchdog ignores SIGTERM, so `stop` has to escalate. A SIGKILL is
-    // not forwarded either, which used to leave the server running, reparented
-    // to init and still holding the ports and the data directory, while the
-    // command reported success.
     let fixture = Fixture::new("escalate", Supervision::WatchdogIgnoringSigterm);
     fixture.start("pidcheck");
     let watchdog = fixture.recorded_pid("watchdog");

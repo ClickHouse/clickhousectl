@@ -265,6 +265,79 @@ pub struct ClickPipeMongoDBPipeSettingsResponse {
     pub use_json_native_format: Option<bool>,
 }
 
+/// Inline enum for `ClickPipeMongoDBPipeResyncTableMapping.tableEngine`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum ClickPipeMongoDBPipeResyncTableMappingTableengine {
+    #[default]
+    MergeTree,
+    ReplacingMergeTree,
+    Null,
+    /// Catch-all for unknown or newly-added values.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl ClickPipeMongoDBPipeResyncTableMappingTableengine {
+    /// Wire values accepted by the API, excluding the catch-all.
+    pub const VALUES: &'static [&'static str] = &["MergeTree", "ReplacingMergeTree", "Null"];
+}
+
+impl std::fmt::Display for ClickPipeMongoDBPipeResyncTableMappingTableengine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MergeTree => write!(f, "MergeTree"),
+            Self::ReplacingMergeTree => write!(f, "ReplacingMergeTree"),
+            Self::Null => write!(f, "Null"),
+            Self::Unknown(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+/// `ClickPipeMongoDBPipeResyncTableMapping` from the ClickHouse Cloud API.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClickPipeMongoDBPipeResyncTableMapping {
+    #[serde(rename = "mongoConfig", skip_serializing_if = "Option::is_none")]
+    pub mongo_config: Option<ClickPipeMongoDBTableConfig>,
+    #[serde(rename = "sourceCollection")]
+    pub source_collection: String,
+    #[serde(rename = "sourceDatabaseName")]
+    pub source_database_name: String,
+    #[serde(
+        rename = "structuredIngestion",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub structured_ingestion: Option<ClickPipeMongoDBResyncStructuredIngestion>,
+    #[serde(rename = "tableEngine", skip_serializing_if = "Option::is_none")]
+    pub table_engine: Option<ClickPipeMongoDBPipeResyncTableMappingTableengine>,
+    #[serde(rename = "targetTable")]
+    pub target_table: String,
+}
+
+/// `ClickPipeMongoDBResyncStructuredIngestion` from the ClickHouse Cloud API.
+///
+/// Structured ingestion configuration when resyncing a MongoDB collection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClickPipeMongoDBResyncStructuredIngestion {
+    #[serde(rename = "columns", skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<ClickPipeMongoDBPipeColumn>>,
+    #[serde(
+        rename = "dropUnexpectedValues",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub drop_unexpected_values: Option<bool>,
+    #[serde(rename = "enabled")]
+    pub enabled: bool,
+    #[serde(rename = "excludedColumns", skip_serializing_if = "Option::is_none")]
+    pub excluded_columns: Option<Vec<String>>,
+    #[serde(rename = "partitionByExpr", skip_serializing_if = "Option::is_none")]
+    pub partition_by_expr: Option<String>,
+    /// Infer columns again from a sample of collection documents instead of providing `columns`.
+    #[serde(rename = "reinferColumns", skip_serializing_if = "Option::is_none")]
+    pub reinfer_columns: Option<bool>,
+    #[serde(rename = "sortingKeys", skip_serializing_if = "Option::is_none")]
+    pub sorting_keys: Option<Vec<String>>,
+}
+
 /// `ClickPipeMongoDBPipeTableMapping` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickPipeMongoDBPipeTableMapping {
@@ -506,6 +579,11 @@ pub struct ClickPipePatchMongoDBSource {
         skip_serializing_if = "Option::is_none"
     )]
     pub table_mappings_to_remove: Option<Vec<ClickPipePatchMongoDBPipeRemoveTableMapping>>,
+    #[serde(
+        rename = "tableMappingsToResync",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub table_mappings_to_resync: Option<Vec<ClickPipeMongoDBPipeResyncTableMapping>>,
     #[serde(rename = "tlsHost", skip_serializing_if = "Option::is_none")]
     pub tls_host: Option<String>,
     pub uri: Option<String>,

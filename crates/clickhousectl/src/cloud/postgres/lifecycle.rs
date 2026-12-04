@@ -1,9 +1,11 @@
 use super::config::{load_json_file, load_pg_config_file};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::output::{
-    ABSENT, NextStep, cloud_command, eprint_background_change, json_with_next, or_absent, yes_no,
+    ABSENT, CloudErrorCode, NextStep, cloud_command, eprint_background_change, json_with_next,
+    or_absent, yes_no,
 };
 use crate::cloud::shared::{parse_ip_or_cidr, parse_serde_enum, parse_tags, resolve_org_id};
+use crate::cloud::wait::{Completion, Subject, WaitArgs, Waiter};
 use clickhouse_cloud_api::models::{
     PgBouncerConfig, PgHaType, PgIdProperty, PgProvider, PgSize, PgStandbyCount, PgStateProperty,
     PgVersion, PostgresIpAccessListEntry, PostgresIpAccessListPatch,
@@ -19,12 +21,8 @@ fn parse_pg_size(value: &str) -> CloudResult<clickhouse_cloud_api::models::PgSiz
         .map_err(|e| CloudError::usage(format!("invalid size '{}': {}", value, e)))
 }
 
-/// Parse an access rule in `IP_OR_CIDR:PORTS[=DESCRIPTION]` form.
-///
-/// Postgres access rules are IPv4 only, so the first `:` always ends the
-/// source. The description follows the first `=` and is kept byte-for-byte,
-/// including an explicitly empty value, matching the ClickHouse service
-/// `IP_OR_CIDR[=DESCRIPTION]` parser: a trailing `=` sends `"description": ""`.
+/// Parse `IP_OR_CIDR:PORTS[=DESCRIPTION]`. Safe to split on the first `:` because
+/// Postgres rules are IPv4-only; a trailing `=` intentionally sends `Some("")`.
 pub(super) fn parse_postgres_ip_access_entry(
     value: &str,
 ) -> Result<PostgresIpAccessListEntry, String> {
@@ -52,8 +50,7 @@ pub(super) fn parse_postgres_ip_access_entry(
     })
 }
 
-/// Validate `PORT` or `START..END` (inclusive, 1-65535) and render it in the
-/// API's canonical form, so `+5432` or `05432` never reach the wire.
+/// Canonicalizes `PORT` or `START..END` (1-65535) so forms like `+5432` or `05432` never reach the wire.
 fn parse_postgres_port_range(ports: &str) -> Option<String> {
     let port = |value: &str| {
         if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
@@ -79,8 +76,6 @@ pub(super) fn postgres_create_ip_access_list(
     (block_public_access || !ip_allow.is_empty()).then(|| ip_allow.to_vec())
 }
 
-/// `ipAccessList` patch for update, or `None` when no rule flag was passed.
-/// The patch carries both lists, so the unused side is sent empty.
 fn build_postgres_ip_access_list_patch(
     add: &[PostgresIpAccessListEntry],
     remove: &[String],
@@ -95,8 +90,7 @@ fn build_postgres_ip_access_list_patch(
 }
 
 fn generate_compliant_password() -> String {
-    // Two UUIDv4s give 64 cryptographically-random hex chars (lowercase + digits).
-    // Prefix "A1" ensures uppercase + digit presence; overall length 66, min-12 satisfied.
+    // Prefix "A1" guarantees uppercase and digit presence alongside the lowercase hex UUIDs.
     let u1 = uuid::Uuid::new_v4().simple().to_string();
     let u2 = uuid::Uuid::new_v4().simple().to_string();
     format!("A1{}{}", u1, u2)
@@ -138,36 +132,24 @@ fn write_pem_file(path: &Path, pem: &str) -> CloudResult<()> {
     Ok(())
 }
 
-/// A parsed, validated `cloud postgres list --filter KEY=VALUE` predicate.
-///
-/// `--filter` is applied client-side over the list response, so an unsupported
-/// key cannot be rejected by the API. Parsing into this closed set at clap time
-/// is what makes an unknown key a usage error (exit 2) instead of a silently
-/// unfiltered full listing (issue #603).
+/// Client-side `cloud postgres list --filter KEY=VALUE` predicate, validated at
+/// clap parse time so unknown keys fail as usage errors rather than matching everything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PostgresListFilter {
-    /// Matched case-insensitively against the `state` wire value.
     State(String),
-    /// Matched exactly against the region ID the API returned.
     Region(String),
-    /// Matched exactly: service names are case-sensitive.
     Name(String),
-    /// Matched case-insensitively against the `provider` wire value.
     Provider(String),
-    /// Matched against the `isPrimary` boolean shown in the `Primary` column.
     IsPrimary(bool),
 }
 
-/// The supported filter keys, in the order they are listed to the user. Spelled
-/// as the API's wire field names, which is what `--json` output shows.
+/// Supported filter keys, matching the API's `--json` wire field names.
 const POSTGRES_LIST_FILTER_KEYS: [&str; 5] = ["state", "region", "name", "provider", "isPrimary"];
 
 fn postgres_list_filter_keys() -> String {
     POSTGRES_LIST_FILTER_KEYS.join(", ")
 }
 
-/// Parses one `KEY=VALUE` filter. Every rejection is a clap `value_parser`
-/// error, so the process exits 2 with the valid keys listed.
 pub(super) fn parse_postgres_list_filter(
     raw: &str,
 ) -> std::result::Result<PostgresListFilter, String> {
@@ -179,8 +161,6 @@ pub(super) fn parse_postgres_list_filter(
     };
     let key = key.trim();
     let value = value.trim();
-    // Keys are matched case-insensitively so `isprimary` works alongside the
-    // documented `isPrimary`; values keep their case for the per-key rules.
     let canonical = POSTGRES_LIST_FILTER_KEYS
         .into_iter()
         .find(|candidate| candidate.eq_ignore_ascii_case(key))
@@ -217,7 +197,6 @@ fn parse_filter_bool(key: &str, value: &str) -> std::result::Result<bool, String
 }
 
 fn apply_filter(item: &PostgresServiceListItem, filters: &[PostgresListFilter]) -> bool {
-    // A response field the API omitted matches no filter value.
     filters.iter().all(|filter| match filter {
         // Compared against the serde wire value (`Display`), not the Rust
         // Debug form: the latter never matches an `Unknown(..)` state.
@@ -295,9 +274,6 @@ pub(super) fn render_postgres_service(svc: &PostgresService) {
     }
 }
 
-/// The restore point and IPv4 access rules, each shown only when the response
-/// carries it: the API omits the rules from most updates and the restore point
-/// until a primary's first backup completes.
 fn postgres_restore_and_access_lines(svc: &PostgresService) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(at) = svc.earliest_restore_time {
@@ -329,12 +305,8 @@ fn postgres_restore_and_access_lines(svc: &PostgresService) -> Vec<String> {
     lines
 }
 
-/// Print a short connection handoff without putting a password in argv or a URI.
-///
-/// The API does not expose port or database fields. They are stable service
-/// defaults documented by ClickHouse Managed Postgres. Sparse asynchronous
-/// responses can also omit host and username, so those fields retain explicit
-/// placeholders until `get` supplies them.
+/// Prints a password-free connection handoff. Port 5432 and database `postgres`
+/// are hardcoded because the API does not expose them.
 pub(super) fn render_postgres_connection_guidance(svc: &PostgresService) {
     let postgres_id = svc
         .id
@@ -355,10 +327,10 @@ pub(super) fn render_postgres_connection_guidance(svc: &PostgresService) {
     println!();
     println!("Connection: host={host} port=5432 database=postgres user={username}");
     println!(
-        "Next: clickhousectl cloud postgres get {postgres_id} (wait for state=running and fill any placeholders)"
+        "Next: clickhousectl cloud postgres get --postgres {postgres_id} (wait for state=running and fill any placeholders)"
     );
     println!(
-        "Verified TLS: clickhousectl cloud postgres certs get {postgres_id} --output ca.pem; see README for psql"
+        "Verified TLS: clickhousectl cloud postgres certs get --postgres {postgres_id} --output ca.pem; see README for psql"
     );
 }
 
@@ -379,13 +351,8 @@ fn merge_tags(
     merged
 }
 
-/// Preserves or merges the tag list a GET returned before every update.
-///
-/// An omitted `tags` in the response is indistinguishable from a field the API
-/// dropped, so a read-modify-write must not proceed on it: `tags` is replaced
-/// wholesale by the PATCH, so merging against an assumed empty set would delete
-/// every tag the service still has. A returned tag without a key cannot be sent
-/// back either, so say so rather than dropping it from the merged set.
+/// Merges tag edits onto a GET response's tag list; fails if `tags` was omitted
+/// or malformed, because PATCH replaces the entire tag set.
 pub(super) fn merge_response_tags(
     current: Option<Vec<ResourceTagsV1Response>>,
     add: &[ResourceTagsV1],
@@ -503,34 +470,120 @@ pub async fn postgres_list(
     Ok(())
 }
 
-/// Poll `postgres get` for `field` (#1162).
 fn postgres_poll(org_id: &str, postgres_id: &str, field: &'static str) -> NextStep {
-    NextStep::poll(&["postgres", "get", postgres_id], org_id, field)
+    NextStep::poll(
+        &["postgres", "get", "--postgres", postgres_id],
+        org_id,
+        field,
+    )
 }
 
-/// `next` for a Postgres service that a create, restore or read-replica
-/// create just started: poll the new service until it is running. `None` when
-/// the response carried no ID to poll.
 pub(super) fn postgres_provisioning_next(org_id: &str, svc: &PostgresService) -> Option<NextStep> {
     let id = svc.id.as_ref()?.to_string();
     Some(
         postgres_poll(org_id, &id, "state")
             .until(&[PgStateProperty::Running])
-            .fail_on(&[PgStateProperty::Deleting]),
+            // `stopped` (paused for non-payment) never becomes `running`;
+            // `unavailable` may be transient, so it stays pending.
+            .fail_on(&[PgStateProperty::Deleting, PgStateProperty::Stopped]),
     )
 }
 
-/// `next` for an accepted promotion: poll the replica until it is a primary.
 pub(super) fn postgres_promote_next(org_id: &str, postgres_id: &str) -> NextStep {
     postgres_poll(org_id, postgres_id, "isPrimary").until(&[true])
 }
 
-/// `next` for `postgres update --size`, whose resize applies in the
-/// background while `size` still shows the old value. `None` whenever
-/// `--ha-type` or `--standby-count` is given (`changes_standbys`): `haType`
-/// and `standbyCount` show the new value as soon as the change is accepted,
-/// long before the standbys exist, so no field confirms it. `None` for any
-/// other update, which applies at once.
+/// A deleted service is gone from `postgres get`; `deleting` is pending here,
+/// although it fails a provisioning wait.
+fn postgres_delete_next(org_id: &str, postgres_id: &str) -> NextStep {
+    postgres_poll(org_id, postgres_id, "state").until_error_code(CloudErrorCode::ResourceNotFound)
+}
+
+/// The Postgres service a `--wait` on `operation` follows; `change` names it,
+/// e.g. "the creation".
+pub(super) fn postgres_subject(
+    postgres_id: &str,
+    operation: &'static str,
+    change: &str,
+) -> Subject {
+    Subject::new(
+        "postgres",
+        postgres_id,
+        operation,
+        format!("{change} of Postgres service {postgres_id}"),
+    )
+}
+
+/// Settles `create`, `restore` and `read-replica create` on the provisioning of
+/// the NEW service `svc` and prints it. The final polled service keeps the
+/// accepted response's one-time `password` and `connectionString`. Human mode
+/// prints the accepted service before calling this. `operation` and `change`
+/// name the command for progress, as in [`postgres_subject`].
+pub(super) async fn settle_new_postgres_service(
+    client: &CloudClient,
+    org_id: &str,
+    waiter: &Waiter,
+    svc: PostgresService,
+    (operation, change): (&'static str, &str),
+    json: bool,
+) -> CloudResult<()> {
+    let (Some(id), Some(next)) = (
+        svc.id.as_ref().map(ToString::to_string),
+        postgres_provisioning_next(org_id, &svc),
+    ) else {
+        if json {
+            println!("{}", json_with_next(&svc, None)?);
+        }
+        if waiter.requested() {
+            return Err(CloudError::new(
+                "the service was created, but the API response omitted its ID, so --wait cannot \
+                 follow it; find it with `clickhousectl cloud postgres list`",
+            ));
+        }
+        return Ok(());
+    };
+    let subject = postgres_subject(&id, operation, change);
+    let completion = Completion::new(subject, next, || client.get_postgres_service(org_id, &id));
+    waiter
+        .settle_with(svc, completion, keep_one_time_credentials)
+        .await
+        .print(|svc, next| {
+            if json {
+                println!("{}", json_with_next(&svc, next)?);
+            } else if next.is_none() {
+                println!();
+                println!(
+                    "{}",
+                    postgres_now(&svc, "state", &state_label(svc.state.as_ref()))
+                );
+            }
+            Ok(())
+        })
+}
+
+/// Replaces the accepted service with the final polled one, keeping the
+/// credentials only the accepted response carries.
+fn keep_one_time_credentials(accepted: &mut PostgresService, polled: PostgresService) {
+    let password = accepted.password.take();
+    let connection_string = accepted.connection_string.take();
+    *accepted = PostgresService {
+        password: password.or(polled.password),
+        connection_string: connection_string.or(polled.connection_string),
+        ..polled
+    };
+}
+
+/// "Postgres service <NAME> is now <FIELD> <VALUE>", after a wait that completed.
+pub(super) fn postgres_now(svc: &PostgresService, field: &str, value: &str) -> String {
+    format!(
+        "Postgres service {} is now {field} {value}",
+        or_absent(svc.name.as_deref())
+    )
+}
+
+/// Emits a `size` poll hint only for resizes without HA/standby changes:
+/// `haType` and `standbyCount` flip immediately on acceptance before standbys
+/// exist, so no `postgres get` field confirms completion.
 fn postgres_update_next(
     org_id: &str,
     postgres_id: &str,
@@ -554,27 +607,16 @@ pub async fn postgres_get(client: &CloudClient, postgres_id: &str, json: bool) -
     if json {
         println!("{}", serde_json::to_string_pretty(&svc)?);
     } else {
-        // No connection string here: the get endpoint no longer returns
-        // credentials; they are only available from `postgres create` and
-        // `postgres reset-password`.
+        // `get` does not return credentials (only `create` and `reset-password` do).
         render_postgres_service(&svc);
         render_postgres_connection_guidance(&svc);
     }
     Ok(())
 }
 
-/// The post-create credentials block, or the warning that replaces it.
-///
-/// The password is returned once, so a placeholder in its place would be read
-/// as the credential itself. An absent password therefore gets the omission
-/// plus the command that mints a usable one; the create succeeded and the
-/// password is recoverable, so this is a warning rather than an error. An empty
-/// string is a password the API sent.
-///
-/// `connection_string` is the non-empty connection string the same response
-/// carried, if any: the spec says it embeds the service password, so when it is
-/// present the credential is not actually lost and telling the user to reset
-/// would rotate a working password for nothing.
+/// Formats one-time post-create credentials, or a warning if `password` was omitted.
+/// Never substitutes a placeholder (which looks like a real password), and skips
+/// reset advice when `connection_string` is present because it embeds the password.
 fn postgres_credentials_block(
     username: Option<&str>,
     password: Option<&str>,
@@ -594,22 +636,17 @@ fn postgres_credentials_block(
         (None, None, Some(id)) => format!(
             "WARNING: the API response omitted the one-time password, so it cannot be shown.\n\
              The service was created; reset the password to get a usable credential:\n  \
-             clickhousectl cloud postgres reset-password {} --generate",
+             clickhousectl cloud postgres reset-password --postgres {} --generate",
             id
         ),
         (None, None, None) => "WARNING: the API response omitted the one-time password, so it \
                                cannot be shown.\nThe service was created; once you have its id, \
                                reset the password with `clickhousectl cloud postgres \
-                               reset-password <postgres-id> --generate` to get a usable credential."
+                               reset-password --postgres <ID_OR_NAME> --generate` to get a usable credential."
             .to_string(),
     }
 }
 
-/// Checks `--standby-count` against `--ha-type` when both are given and
-/// converts it to the API type. The API accepts 0 for `none`, 1 for `async`
-/// and 1 or 2 for `sync`; an HA type this CLI does not know is left to the
-/// server. Without `--ha-type` the server checks the count against the
-/// service's HA type.
 fn parse_standby_count(
     standby_count: Option<i64>,
     ha_type: Option<&PgHaType>,
@@ -635,7 +672,6 @@ fn parse_standby_count(
     Ok(Some(PgStandbyCount::from(count)))
 }
 
-/// Builds the `postgres create` POST body, reading any config files.
 fn build_postgres_create_request(
     opts: &PostgresCreateOptions<'_>,
 ) -> CloudResult<PostgresServicePostRequest> {
@@ -675,17 +711,18 @@ fn build_postgres_create_request(
 pub async fn postgres_create(
     client: &CloudClient,
     opts: PostgresCreateOptions<'_>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
+    let waiter = wait.waiter(json);
     let req = build_postgres_create_request(&opts)?;
 
     let org_id = resolve_org_id(client).await?;
     let svc = client.create_postgres_service(&org_id, &req).await?;
 
-    if json {
-        let next = postgres_provisioning_next(&org_id, &svc);
-        println!("{}", json_with_next(&svc, next)?);
-    } else {
+    // Human mode shows the one-time password before any wait begins; JSON
+    // keeps it in the one object printed when the wait ends.
+    if !json {
         println!("Postgres service created");
         println!();
         render_postgres_service(&svc);
@@ -707,14 +744,17 @@ pub async fn postgres_create(
             println!("  Connection string: {}", conn);
         }
     }
-    Ok(())
+    settle_new_postgres_service(
+        client,
+        &org_id,
+        &waiter,
+        svc,
+        ("create", "the creation"),
+        json,
+    )
+    .await
 }
 
-/// Builds the `postgres update` PATCH body from the already-parsed pieces
-/// (name, size, HA type, standby count, deletion protection, merged tags,
-/// access-rule patch).
-/// Kept separate from `postgres_update` so the shape sent on the wire is
-/// unit-testable without a mock server.
 pub(super) fn build_postgres_update_request(
     name: Option<&str>,
     size: Option<PgSize>,
@@ -739,8 +779,10 @@ pub async fn postgres_update(
     client: &CloudClient,
     postgres_id: &str,
     opts: PostgresUpdateOptions<'_>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
+    let waiter = wait.waiter(json);
     let size = opts.size.map(parse_pg_size).transpose()?;
     let ha_type = opts
         .ha_type
@@ -780,32 +822,57 @@ pub async fn postgres_update(
         .patch_postgres_service(&org_id, postgres_id, &req)
         .await?;
 
-    if json {
-        println!("{}", json_with_next(&svc, next)?);
-    } else if resizes || changes_standbys {
-        println!("Postgres service update accepted");
-        println!();
-        render_postgres_service(&svc);
-        if resizes {
-            eprint_background_change(
-                "The resize",
-                &cloud_command(&["postgres", "get", postgres_id], &org_id),
-            );
+    let print_accepted = |svc: &PostgresService, next: Option<NextStep>| -> CloudResult<()> {
+        if json {
+            println!("{}", json_with_next(svc, next)?);
+        } else if resizes || changes_standbys {
+            println!("Postgres service update accepted");
+            println!();
+            render_postgres_service(svc);
+            if resizes {
+                eprint_background_change(
+                    "The resize",
+                    &cloud_command(&["postgres", "get", "--postgres", postgres_id], &org_id),
+                );
+            }
+            if changes_standbys {
+                eprintln!("{HA_CHANGE_NOTE}");
+            }
+        } else {
+            println!("Postgres service updated");
+            println!();
+            render_postgres_service(svc);
         }
-        if changes_standbys {
-            eprintln!("{HA_CHANGE_NOTE}");
-        }
-    } else {
-        println!("Postgres service updated");
-        println!();
-        render_postgres_service(&svc);
-    }
-    Ok(())
+        Ok(())
+    };
+    // Only a resize without HA changes has a `next` (clap refuses --wait with
+    // --ha-type and --standby-count); every other update applies at once, so
+    // --wait has nothing to wait for.
+    let Some(next) = next else {
+        return print_accepted(&svc, None);
+    };
+    let completion = Completion::new(
+        postgres_subject(postgres_id, "update", "the resize"),
+        next,
+        || client.get_postgres_service(&org_id, postgres_id),
+    );
+    waiter
+        .settle(svc, completion)
+        .await
+        .print(|svc, next| match next {
+            None if !json => {
+                println!(
+                    "{}",
+                    postgres_now(&svc, "size", &enum_label(svc.size.as_ref()))
+                );
+                println!();
+                render_postgres_service(&svc);
+                Ok(())
+            }
+            next => print_accepted(&svc, next),
+        })
 }
 
-/// Human-mode note for an accepted `--ha-type` or `--standby-count` change
-/// (#1241). Unlike a resize, `haType` and `standbyCount` show the new value at
-/// once, so no `get` confirms it.
 const HA_CHANGE_NOTE: &str = "The HA type and standby count already show the new values, but \
      standbys are still being added or removed in the background, which can take several minutes. \
      Check `pg_stat_replication` on the primary through psql: an added standby is ready once it is \
@@ -814,25 +881,38 @@ const HA_CHANGE_NOTE: &str = "The HA type and standby count already show the new
 pub async fn postgres_delete(
     client: &CloudClient,
     postgres_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
 
-    // The delete endpoint itself only ever returns the raw API envelope
-    // (`ApiResponse<serde_json::Value>`, no resource in `result`), so fetch the
-    // resource before deleting it and render that instead: `--json` output must
-    // stay consistent with every other `cloud postgres` subcommand, which emits
-    // the resource object rather than `{"status":...,"requestId":...}` (#614).
+    // The delete endpoint returns no resource; fetch beforehand so `--json`
+    // emits the service object consistently with other `cloud postgres` commands.
     let svc = client.get_postgres_service(&org_id, postgres_id).await?;
 
     client.delete_postgres_service(&org_id, postgres_id).await?;
 
-    if json {
-        println!("{}", serde_json::to_string_pretty(&svc)?);
-    } else {
-        println!("Postgres service {} deletion initiated", postgres_id);
-    }
-    Ok(())
+    let completion = Completion::new(
+        postgres_subject(postgres_id, "delete", "the deletion"),
+        postgres_delete_next(&org_id, postgres_id),
+        || client.get_postgres_service(&org_id, postgres_id),
+    );
+    // Stdout stays the service read before the delete: a deleted service has
+    // no final state.
+    waiter
+        .settle_with(svc, completion, |_, _: PostgresService| ())
+        .await
+        .print(|svc, next| {
+            if json {
+                println!("{}", json_with_next(&svc, next)?);
+            } else if next.is_none() {
+                println!("Postgres service {} deleted", postgres_id);
+            } else {
+                println!("Postgres service {} deletion initiated", postgres_id);
+            }
+            Ok(())
+        })
 }
 
 pub async fn postgres_certs_get(
@@ -902,8 +982,6 @@ pub async fn postgres_reset_password(
     let out = client
         .set_postgres_service_password(&org_id, postgres_id, &req)
         .await?;
-    // Emit what the user now needs to use: the API echoes the password back, but
-    // fall back to the one we sent if the response omits it.
     let password = out.password.unwrap_or(pw);
 
     if json {
@@ -921,12 +999,11 @@ pub async fn postgres_reset_password(
             println!("  {}", password);
         }
         println!();
-        println!("Connection details: clickhousectl cloud postgres get {postgres_id}");
+        println!("Connection details: clickhousectl cloud postgres get --postgres {postgres_id}");
     }
     Ok(())
 }
 
-/// Issues a state command that does not need operation-specific guidance.
 pub async fn postgres_state_change(
     client: &CloudClient,
     postgres_id: &str,
@@ -952,10 +1029,6 @@ pub async fn postgres_state_change(
 pub(super) mod tests {
     use super::*;
 
-    /// A resize is confirmed by `size`, the field name `postgres get --json`
-    /// prints. An HA or standby-count change, alone or with a resize, gets no
-    /// hint because `haType` and `standbyCount` flip on acceptance; neither
-    /// does an update changing neither.
     #[test]
     fn postgres_update_next_polls_size_only() {
         let size = parse_pg_size("c6gd.large").unwrap();
@@ -967,7 +1040,7 @@ pub(super) mod tests {
         let next = postgres_update_next("org-1", "pg-1", Some(&size), false).unwrap();
         assert_eq!(
             next.command,
-            "clickhousectl cloud postgres get pg-1 --org-id org-1 --json"
+            "clickhousectl cloud postgres get --postgres pg-1 --org org-1 --json"
         );
         assert_eq!(next.field, "size");
         assert_eq!(next.until, [svc[next.field].clone()]);
@@ -1023,8 +1096,6 @@ pub(super) mod tests {
         }
     }
 
-    /// Without `--ha-type`, or with one this CLI does not know, the server
-    /// checks the count against the HA type it applies.
     #[test]
     fn parse_standby_count_leaves_other_ha_types_to_the_server() {
         for ha_type in [None, Some(PgHaType::Unknown("quorum".into()))] {
@@ -1045,6 +1116,105 @@ pub(super) mod tests {
         );
     }
 
+    fn service_field(svc: PostgresService, field: &str) -> serde_json::Value {
+        serde_json::to_value(svc).unwrap()[field].clone()
+    }
+
+    #[test]
+    fn postgres_provisioning_next_follows_the_new_service_until_running() {
+        let svc = PostgresService {
+            id: Some(pg_test_id()),
+            ..PostgresService::default()
+        };
+        let next = postgres_provisioning_next("org-1", &svc).unwrap();
+        assert_eq!(
+            next.command,
+            format!(
+                "clickhousectl cloud postgres get --postgres {} --org org-1 --json",
+                pg_test_id()
+            )
+        );
+        let state = |state| {
+            service_field(
+                PostgresService {
+                    state: Some(state),
+                    ..PostgresService::default()
+                },
+                next.field,
+            )
+        };
+        assert_eq!(next.until, [state(PgStateProperty::Running)]);
+        assert_eq!(
+            next.fail_on,
+            [
+                state(PgStateProperty::Deleting),
+                state(PgStateProperty::Stopped)
+            ]
+        );
+    }
+
+    #[test]
+    fn postgres_promote_next_polls_is_primary_until_true() {
+        let next = postgres_promote_next("org-1", "pg-1");
+        let primary = service_field(
+            PostgresService {
+                is_primary: Some(true),
+                ..PostgresService::default()
+            },
+            next.field,
+        );
+        assert_eq!(next.until, [primary]);
+        assert!(next.fail_on.is_empty());
+    }
+
+    #[test]
+    fn postgres_delete_next_is_done_only_when_the_service_is_gone() {
+        let next = postgres_delete_next("org-1", "pg-1");
+        assert_eq!(
+            next.command,
+            "clickhousectl cloud postgres get --postgres pg-1 --org org-1 --json"
+        );
+        // `deleting` is pending, not a failure, while a delete runs.
+        assert!(next.until.is_empty() && next.fail_on.is_empty());
+        assert_eq!(
+            next.until_error_code,
+            Some(CloudErrorCode::ResourceNotFound)
+        );
+        let deleting = service_field(
+            PostgresService {
+                state: Some(PgStateProperty::Deleting),
+                ..PostgresService::default()
+            },
+            next.field,
+        );
+        assert_eq!(deleting, "deleting");
+    }
+
+    #[test]
+    fn a_waited_service_keeps_the_one_time_credentials_of_the_accepted_one() {
+        let mut accepted = PostgresService {
+            id: Some(pg_test_id()),
+            state: Some(PgStateProperty::Creating),
+            password: Some("one-time".into()),
+            connection_string: Some("postgres://u:one-time@h".into()),
+            ..PostgresService::default()
+        };
+        let polled = PostgresService {
+            id: Some(pg_test_id()),
+            state: Some(PgStateProperty::Running),
+            hostname: Some("h".into()),
+            ..PostgresService::default()
+        };
+        keep_one_time_credentials(&mut accepted, polled);
+        assert_eq!(accepted.state, Some(PgStateProperty::Running));
+        assert_eq!(accepted.hostname.as_deref(), Some("h"));
+        assert_eq!(accepted.password.as_deref(), Some("one-time"));
+        assert_eq!(
+            accepted.connection_string.as_deref(),
+            Some("postgres://u:one-time@h")
+        );
+    }
+
     #[test]
     fn parses_postgres_list_filter_keys_case_insensitively() {
         assert_eq!(
@@ -1055,7 +1225,6 @@ pub(super) mod tests {
             parse_postgres_list_filter(" state = running "),
             Ok(PostgresListFilter::State("running".to_string()))
         );
-        // `no`/`false` both read as false, matching the `Primary` column.
         assert_eq!(
             parse_postgres_list_filter("isPrimary=no"),
             Ok(PostgresListFilter::IsPrimary(false))
@@ -1068,7 +1237,6 @@ pub(super) mod tests {
 
     #[test]
     fn rejects_malformed_postgres_list_filters() {
-        // Each error quotes what was wrong and the form or values to use.
         for (raw, expected) in [
             ("bogus=1", &["'bogus'"][..]),
             ("state=", &["'state'", "state=VALUE"][..]),
@@ -1084,7 +1252,6 @@ pub(super) mod tests {
                 assert!(error.contains(identifier), "{raw}: {error}");
             }
         }
-        // A bad key or a missing `=` lists every valid key.
         for raw in ["bogus=1", "state"] {
             let error = parse_postgres_list_filter(raw).unwrap_err();
             assert!(
@@ -1098,8 +1265,8 @@ pub(super) mod tests {
     fn validate_password_rules() {
         for weak in [
             "Short1",
-            "alllowercase12345", // no upper
-            "ALLUPPERCASE12345", // no lower
+            "alllowercase12345",
+            "ALLUPPERCASE12345",
             "NoDigitsHereAtAll",
         ] {
             let error = validate_password(weak).unwrap_err();
@@ -1155,7 +1322,6 @@ pub(super) mod tests {
 
     #[test]
     fn merge_response_tags_merges_an_empty_tag_list() {
-        // `Some(vec![])` is the API saying "no tags", which is safe to merge on.
         let add = vec![ResourceTagsV1 {
             key: "env".into(),
             value: Some("prod".into()),
@@ -1513,13 +1679,8 @@ pub(super) mod tests {
         PgIdProperty::parse_str("a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6").unwrap()
     }
 
-    /// A sent password (even an empty one) is shown; otherwise the connection
-    /// string, the service ID, or neither decides how the warning says to
-    /// recover. A recoverable password is never reset, and an absent one never
-    /// renders a placeholder credential.
     #[test]
     fn postgres_credentials_block_shows_a_sent_password_or_how_to_recover_it() {
-        // A header line, then the username and password under their labels.
         let lines = |block: String| -> Vec<String> {
             let lines: Vec<String> = block.lines().map(str::to_owned).collect();
             assert_eq!(lines.len(), 3, "{block}");
@@ -1542,18 +1703,17 @@ pub(super) mod tests {
 
         let connection_string = Some("postgresql://pg_user:s3cret@host:5432/postgres");
         for (connection_string, id, needle) in [
-            // The omitted field is named; no reset is suggested.
             (connection_string, Some(&id), "`password`"),
             (
                 None,
                 Some(&id),
-                "clickhousectl cloud postgres reset-password \
+                "clickhousectl cloud postgres reset-password --postgres \
                  a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6 --generate",
             ),
             (
                 None,
                 None,
-                "clickhousectl cloud postgres reset-password <postgres-id> --generate",
+                "clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate",
             ),
         ] {
             let block = postgres_credentials_block(Some("pg_user"), None, connection_string, id);
@@ -1617,17 +1777,12 @@ pub(super) mod tests {
                 "isPrimary=true",
             ])
         ));
-        // Every filter must hold: one mismatch drops the item.
         assert!(!apply_filter(
             &present,
             &filters(&["region=us-east-1", "isPrimary=false"])
         ));
     }
 
-    /// States and providers compare by wire value, case-insensitively, and
-    /// match the `Unknown` catch-all by its text. Multi-word wire values and
-    /// `Unknown` both matched nothing while the comparison used
-    /// `format!("{:?}")` (issue #603). No filters keep every item.
     #[test]
     fn apply_filter_compares_enums_by_wire_value() {
         use clickhouse_cloud_api::models::{PgProvider, PgStateProperty};

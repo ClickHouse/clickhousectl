@@ -1,10 +1,6 @@
-//! `cloud clickhouse client`: hand the terminal to the local `clickhouse client`,
-//! connected to the service's native TLS endpoint and signed in with the
-//! client's own `--login` browser flow (#1154).
-//!
-//! The CLI only looks the endpoint up. The client owns the sign-in and the
-//! token, so no password or token ever passes through clickhousectl or its
-//! argv.
+//! `cloud clickhouse client`: execs the local `clickhouse client` against a
+//! service's native TLS endpoint using its built-in `--login` browser flow.
+//! No password or token ever passes through `clickhousectl` or its argv.
 
 use super::cli::ServiceClientArgs;
 use super::query::{NativeEndpoint, native_secure_endpoint, resolve_service};
@@ -17,9 +13,7 @@ use crate::failure::FailureStage;
 use crate::local::{exec_clickhouse_client, resolve_installed_client};
 use crate::version_manager::list::compare_versions;
 
-/// The first release whose client has `--login`: ClickHouse/ClickHouse#89261
-/// merged before the 25.12 branch (first stable: v25.12.1.649) and is absent
-/// from 25.11.
+/// First ClickHouse release whose `clickhouse client` supports `--login`.
 const LOGIN_MIN_VERSION: &str = "25.12";
 
 pub(crate) async fn service_client(client: &CloudClient, args: ServiceClientArgs) -> Result<()> {
@@ -27,7 +21,7 @@ pub(crate) async fn service_client(client: &CloudClient, args: ServiceClientArgs
     let (version, binary) = resolve_installed_client(args.version)?;
     ensure_login_supported(&version)?;
 
-    let endpoint = resolve_native_endpoint(client, &args.service_id)
+    let endpoint = resolve_native_endpoint(client, &args.service)
         .await
         .map_err(cloud_error_to_top_level)?;
     let client_args = native_client_args(&endpoint, &args.query, &args.args);
@@ -46,19 +40,18 @@ fn ensure_login_supported(version: &str) -> Result<()> {
 
 async fn resolve_native_endpoint(
     client: &CloudClient,
-    selector: &crate::cloud::shared::NameSelector,
+    selector: &crate::cloud::selectors::ClickHouseSelector,
 ) -> crate::cloud::client::Result<NativeEndpoint> {
+    // A missing selection is a usage error before any request.
+    let selection = selector
+        .selection(client)
+        .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let org_id = resolve_org_id(client)
         .await
         .map_err(|error| error.at_stage(FailureStage::OrgResolution))?;
-    let service = resolve_service(
-        client,
-        &org_id,
-        selector.name.as_deref(),
-        selector.id.as_deref(),
-    )
-    .await
-    .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
+    let (_, service) = resolve_service(client, &org_id, selection)
+        .await
+        .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let service_name = or_absent(service.name.as_deref());
     let endpoint = native_secure_endpoint(service.endpoints.as_deref()).ok_or_else(|| {
         CloudError::new(format!(
@@ -70,9 +63,8 @@ async fn resolve_native_endpoint(
     Ok(endpoint)
 }
 
-/// The host and port go into another program's argv, so accept only a plain
-/// DNS name and a real port: a value the API returned that the client could
-/// read as an option, or that is not a hostname at all, is refused.
+/// Require a plain DNS hostname and valid port before passing API-returned
+/// values into `clickhouse client` argv (prevents option injection).
 fn validate_endpoint(endpoint: &NativeEndpoint) -> crate::cloud::client::Result<()> {
     let host = endpoint.host.as_str();
     let valid_host = !host.is_empty()
@@ -89,8 +81,6 @@ fn validate_endpoint(endpoint: &NativeEndpoint) -> crate::cloud::client::Result<
     Ok(())
 }
 
-/// The native client's argv after `client`: the CLI's own connection flags
-/// first, then the queries, then the user's passthrough arguments last.
 fn native_client_args(
     endpoint: &NativeEndpoint,
     queries: &[String],
@@ -114,6 +104,18 @@ fn native_client_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_selected_service_is_a_usage_error_before_any_request() {
+        let server = wiremock::MockServer::start().await;
+        let client = CloudClient::for_tests(&server.uri(), None);
+        let error = resolve_native_endpoint(&client, &Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
+        assert!(error.message.contains("--clickhouse"), "{error}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 
     fn endpoint(host: &str, port: i64) -> NativeEndpoint {
         NativeEndpoint {
@@ -166,7 +168,6 @@ mod tests {
                 "--host",
             ]
         );
-        // No query and no passthrough: only the connection flags.
         assert_eq!(
             native_client_args(&endpoint("h.example", 9440), &[], &[]),
             [
@@ -178,7 +179,6 @@ mod tests {
                 "--login"
             ]
         );
-        // The CLI never puts a credential on the command line.
         for arg in native_client_args(&endpoint("h.example", 9440), &[], &[]) {
             assert!(!arg.starts_with("--password") && !arg.starts_with("--jwt"));
             assert!(!arg.starts_with("--user"));

@@ -6,7 +6,6 @@ use serde_json::Value;
 use std::io::Read as _;
 use std::path::Path;
 
-/// User-facing label for a file-or-stdin configuration source.
 pub(crate) fn config_source_label(config_file: &str) -> &str {
     if config_file == "-" {
         "stdin"
@@ -15,17 +14,12 @@ pub(crate) fn config_source_label(config_file: &str) -> &str {
     }
 }
 
-/// Read a command's primary JSON request body, the `--file` document that
-/// [`assert_primary_json_input`] pins, from a file or stdin.
-///
-/// A file that cannot be read is a runtime I/O failure (exit 1, code `io`);
-/// a body that is not JSON is invalid input (a usage error, exit 2).
+/// Read a `--file` JSON body (file path or `-` for stdin).
+/// Read failures are runtime I/O errors; invalid JSON is a usage error.
 pub(crate) fn read_config_value(config_file: &str) -> CloudResult<Value> {
     read_flag_config_value("--file", config_file)
 }
 
-/// Read the JSON document `flag` names from a file or stdin; see
-/// [`read_config_value`] for how each failure is reported.
 pub(crate) fn read_flag_config_value(flag: &str, config_file: &str) -> CloudResult<Value> {
     let contents = read_flag_text(flag, Path::new(config_file))?;
 
@@ -37,8 +31,6 @@ pub(crate) fn read_flag_config_value(flag: &str, config_file: &str) -> CloudResu
     })
 }
 
-/// Read the text `flag` names, from stdin when `source` is `-` and from that
-/// file otherwise. Either read failure is a runtime I/O failure naming `flag`.
 pub(crate) fn read_flag_text(flag: &str, source: &Path) -> CloudResult<String> {
     if source != Path::new("-") {
         return read_flag_file(flag, source);
@@ -53,8 +45,6 @@ pub(crate) fn read_flag_text(flag: &str, source: &Path) -> CloudResult<String> {
     Ok(contents)
 }
 
-/// Append one object key to a JSON path, in the `tiles[0].config` form the
-/// CLI uses for request-body locations.
 fn push_path_key(path: &mut String, key: &str) {
     if !path.is_empty() {
         path.push('.');
@@ -104,10 +94,7 @@ fn error_path(path: &serde_path_to_error::Path) -> String {
     rendered
 }
 
-/// The JSON value a Rust number type accepts, for serde's primitive visitors,
-/// which describe themselves by the bare type name (`f64`, `u32`, ...).
-/// Fixed-width types small enough to overflow in practice keep their range,
-/// so an out-of-range value still says what fits.
+/// Map serde primitive number names to JSON descriptions, keeping explicit ranges for small integer types.
 fn json_number_shape(primitive: &str) -> Option<&'static str> {
     Some(match primitive {
         "f32" | "f64" => "a number",
@@ -123,9 +110,6 @@ fn json_number_shape(primitive: &str) -> Option<&'static str> {
     })
 }
 
-/// Rewrite an "expected ..." clause that starts with a primitive number
-/// type (or serde's `a nonzero u32` form), returning the JSON wording and the
-/// text after the type name.
 fn json_primitive_shape(expected: &str) -> Option<(&'static str, &str)> {
     let (nonzero, expected) = match expected.strip_prefix("a nonzero ") {
         Some(rest) => (true, rest),
@@ -144,13 +128,10 @@ fn json_primitive_shape(expected: &str) -> Option<(&'static str, &str)> {
     Some((shape, rest))
 }
 
-/// serde's data-model names for JSON arrays and objects, as it prints them
-/// for the value it got (`invalid type: map, ...`) and the JSON word for each.
 const SERDE_CONTAINERS: &[(&str, &str)] = &[("sequence", "array"), ("map", "object")];
 
-/// Name the JSON container where serde names its own, on the side of the
-/// message that describes the user's value. A string value is always quoted,
-/// so the bare word can never be text the user wrote.
+/// Replace serde's container names (`sequence`/`map`) in the "got" prefix;
+/// user string values are quoted so bare names cannot collide.
 fn with_json_value_names(reason: &str) -> String {
     for (serde_name, json_name) in SERDE_CONTAINERS {
         let prefix = format!("invalid type: {serde_name}, ");
@@ -161,8 +142,6 @@ fn with_json_value_names(reason: &str) -> String {
     reason.to_string()
 }
 
-/// The JSON shape for the "expected ..." clause of serde's sequence and map
-/// visitors (`Vec`, `BTreeMap`, ...), which say `a sequence` and `a map`.
 fn json_container_shape(expected: &str) -> Option<&'static str> {
     match expected {
         "a sequence" => Some("an array"),
@@ -171,16 +150,8 @@ fn json_container_shape(expected: &str) -> Option<&'static str> {
     }
 }
 
-/// Replace the Rust type name serde's visitors put in an "expected ..."
-/// clause with the JSON shape the user has to supply.
-///
-/// Derived visitors describe themselves as `struct RoleCreateRequest`,
-/// `enum Kind` and so on, number visitors as `f64` or `u32`, and collection
-/// visitors as `a sequence` or `a map`. Those names belong to the library or
-/// to serde's data model, not to the request body the user wrote, so they
-/// never reach a message. Only the text after the last `expected ` is
-/// rewritten, apart from serde's bare name for the value it got: anything
-/// else can quote the user's own value.
+/// Replace serde/Rust type names in deserialization errors with JSON shapes.
+/// Rewrites only after the last `expected ` (plus the leading container type) so quoted user values are never altered.
 fn without_rust_type_names(reason: &str) -> String {
     let reason = with_json_value_names(reason);
     let reason = reason.as_str();
@@ -229,13 +200,8 @@ fn without_rust_type_names(reason: &str) -> String {
     format!("{head}expected {shape}{rest}")
 }
 
-/// Strictly deserialize a raw request body into a library request type.
-///
-/// Published response models intentionally ignore unknown fields. CLI request
-/// input needs the opposite policy, so this wrapper reports every field serde
-/// ignored, including nested fields, without changing the library's models.
-/// The value is deserialized directly rather than re-encoded, so no message
-/// carries a line or column that would point into text the user never wrote.
+/// Deserialize a JSON `Value` strictly, rejecting unknown fields (which library models ignore).
+/// Deserializes `Value` directly so errors never report synthetic line/column numbers.
 pub(crate) fn deserialize_strict_config<T>(value: Value, source: &str) -> CloudResult<T>
 where
     T: DeserializeOwned,
@@ -280,16 +246,9 @@ fn unknown_fields(paths: &[String]) -> String {
     )
 }
 
-/// Read a `--file` body strictly, as [`read_typed_config`] does, and also
-/// reject any key the typed request would not send.
-///
-/// A library union (`discriminated_union!` or `#[serde(untagged)]`) buffers
-/// its part of the body and deserializes the chosen variant from that copy,
-/// out of the strict check's sight, so a key the variant lacks would be
-/// dropped silently. Serializing the request back and comparing keys with the
-/// body finds those structurally. Values are not checked: a value a union or
-/// open enum does not know is kept as written, for the API to accept or
-/// reject. A `null` the request omits is not reported; it reads as absent.
+/// Strict `--file` reader that also catches keys silently dropped inside buffered unions
+/// (`discriminated_union!` / `#[serde(untagged)]`, which hide fields from `serde_ignored`)
+/// by round-tripping to `Value` and diffing non-null keys. Unknown values pass through untouched.
 pub(crate) fn read_lossless_config<T>(config_file: &str) -> CloudResult<T>
 where
     T: DeserializeOwned + Serialize,
@@ -297,7 +256,6 @@ where
     deserialize_lossless_config(read_config_value(config_file)?, config_file)
 }
 
-/// The check behind [`read_lossless_config`], for an already-parsed body.
 pub(crate) fn deserialize_lossless_config<T>(value: Value, source: &str) -> CloudResult<T>
 where
     T: DeserializeOwned + Serialize,
@@ -320,7 +278,6 @@ where
     }
 }
 
-/// Push the path of every non-null key in `written` that `sent` lacks.
 fn collect_dropped_keys(
     written: &Value,
     sent: &Value,
@@ -358,7 +315,6 @@ where
     deserialize_strict_config(read_config_value(config_file)?, config_file)
 }
 
-/// Check the shared primary document argument contract for a concrete command.
 #[cfg(test)]
 pub(crate) fn assert_primary_json_input(args: &[&str], id: &str, aliases: &[&str]) {
     use crate::cli::Cli;
@@ -477,7 +433,6 @@ mod tests {
             assert_eq!(error.kind, CloudErrorKind::Usage);
             let message = &error.message;
             assert!(message.contains(path), "{path} missing from {message}");
-            // No Rust type name, and no position in a re-encoding of the body.
             for absent in ["Distinctive", "line", "column"] {
                 assert!(!message.contains(absent), "{absent} in {message}");
             }
@@ -565,13 +520,11 @@ mod tests {
             assert_eq!(error.kind, CloudErrorKind::Usage);
             let message = &error.message;
             assert!(message.contains(&format!("`{field}`")), "{message}");
-            // serde's data-model words, on either side of the message.
             for absent in ["sequence", "map"] {
                 assert!(!message.contains(absent), "{absent} in {message}");
             }
         }
 
-        // An array too short for a struct is reported as a length, not a type.
         let error =
             deserialize_strict_config::<Containers>(serde_json::json!([]), "test").unwrap_err();
         assert!(!error.message.contains("sequence"), "{error}");
@@ -609,8 +562,6 @@ mod tests {
         assert!(error.message.contains("`items[0].extra`"), "{error}");
     }
 
-    /// A union the way the library models one: the variant deserializes from
-    /// a buffered copy, so serde_ignored never sees its fields.
     #[derive(Debug, Deserialize, Serialize)]
     #[serde(untagged)]
     enum Buffered {
@@ -644,7 +595,6 @@ mod tests {
             assert!(error.message.contains(dropped), "{error}");
         }
 
-        // A null reads as absent, and a body no variant fits is sent as written.
         deserialize_lossless_config::<WithUnion>(
             body(serde_json::json!({"labels": [], "extra": null})),
             "test",
@@ -654,7 +604,6 @@ mod tests {
         let request = deserialize_lossless_config::<WithUnion>(unfit.clone(), "test").unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), unfit);
 
-        // Keys outside any union still fail the strict check first.
         let error = deserialize_lossless_config::<WithUnion>(
             serde_json::json!({"name": "n", "items": [], "itemz": []}),
             "test",
@@ -683,7 +632,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing.json");
         let missing = missing.to_str().unwrap();
-        // Each failure names the file and carries the underlying error's text.
         let error = read_config_value(missing).unwrap_err();
         assert!(error.message.contains("--file"), "{error}");
         let io_error = std::fs::read_to_string(missing).unwrap_err().to_string();
@@ -691,7 +639,6 @@ mod tests {
             error.message.contains(missing) && error.message.ends_with(&io_error),
             "{error}"
         );
-        // A file that cannot be read is a runtime failure, not a usage error.
         assert_eq!(error.kind, CloudErrorKind::Generic);
         assert_eq!(
             error.failure.map(|failure| failure.kind),

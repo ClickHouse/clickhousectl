@@ -12,8 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// A free host port for a stored fixture instance. Resume refuses a stored
-/// port another process holds (#1227), so each fixture reserves its own.
+/// Reserves an unused host port so resume does not reject a fixture's stored port as in-use.
 fn reserve_port() -> u16 {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
@@ -67,7 +66,6 @@ struct FakeDocker {
 }
 
 impl FakeDocker {
-    /// `published_port` is the host port the started container publishes.
     fn start(socket_path: &Path, published_port: u16) -> Self {
         let listener = UnixListener::bind(socket_path).expect("bind fake Docker socket");
         listener
@@ -249,9 +247,7 @@ fn run_resume(
         .expect("run clickhousectl")
 }
 
-/// Clap's value parsers reject the other invalid inputs before dispatch
-/// (unit-tested in `local/cli.rs`); the cross-flag env checks run in
-/// `validate_post_parse` instead, so one of them proves that wiring.
+/// Exercises `validate_post_parse` cross-flag env checks before Docker or state access.
 #[test]
 fn post_parse_env_conflicts_are_usage_errors_before_docker_or_project_state() {
     let (output, requests, project_state_created) = run_invalid_start(&[
@@ -351,7 +347,6 @@ fn password_env_override_reports_stored_settings_on_resume() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // The resume note names the command that starts over instead.
     let stderr = String::from_utf8(output.stderr).expect("stderr is UTF-8");
     assert!(
         stderr.contains("`local postgres remove default`"),
@@ -379,7 +374,6 @@ fn postgres_lifecycle_and_dotenv_name_forms_select_the_same_instance() {
         let socket_path = home.path().join("docker.sock");
         let _docker = FakeDocker::start(&socket_path, stored_port);
 
-        // Without --version, either name syntax resumes the sole stored major.
         let output = run_resume(project.path(), home.path(), &socket_path, true, selector);
         assert!(output.status.success(), "{selector:?}: {output:?}");
         let body: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -387,7 +381,6 @@ fn postgres_lifecycle_and_dotenv_name_forms_select_the_same_instance() {
         assert_eq!(body["container_id"], "existing-container");
         assert_eq!(body["port"], stored_port);
 
-        // A second major must remain untouched when --version disambiguates.
         let decoy = servers.join(format!("{name}-pg17.json"));
         metadata["name"] = json!(format!("{name}-pg17"));
         metadata["version"] = json!("postgres:17");
@@ -424,7 +417,6 @@ fn postgres_lifecycle_and_dotenv_name_forms_select_the_same_instance() {
         assert!(!selected.exists());
         assert!(!selected_data.exists());
     };
-    // Each row has its own project, home and fake daemon, so they run at once.
     std::thread::scope(|scope| {
         for (name, selector) in [
             ("default", &[][..]),

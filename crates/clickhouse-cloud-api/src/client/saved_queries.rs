@@ -4,7 +4,7 @@ use crate::meta::operations;
 use crate::models::*;
 
 impl Client {
-    /// Create a saved query (Beta).
+    /// Create a saved query.
     ///
     /// A saved query with the same name in the service is rejected with 409.
     pub async fn saved_query_create(
@@ -20,21 +20,11 @@ impl Client {
             )?
             .json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
-    /// Get a saved query (Beta).
+    /// Get a saved query.
     pub async fn saved_query_get(
         &self,
         organization_id: &str,
@@ -46,21 +36,11 @@ impl Client {
             &[organization_id, service_id, query_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
-    /// List saved queries (Beta).
+    /// List saved queries.
     ///
     /// Pagination metadata is on the envelope: pass the previous page's
     /// `ApiResponse::next_cursor` as `cursor` to retrieve the next page.
@@ -83,21 +63,11 @@ impl Client {
             req = req.query(&[("limit", limit)]);
         }
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
-    /// Update a saved query (Beta).
+    /// Update a saved query.
     ///
     /// Replaces the whole saved query. Saved queries that cannot be managed
     /// through this API, or a name already in use, are rejected with 409.
@@ -115,21 +85,11 @@ impl Client {
             )?
             .json(body);
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 
-    /// Delete a saved query (Beta).
+    /// Delete a saved query.
     ///
     /// Saved queries that cannot be managed through this API are rejected with 409.
     pub async fn saved_query_delete(
@@ -143,17 +103,7 @@ impl Client {
             &[organization_id, service_id, query_id],
         )?;
         let resp = req.send().await?;
-        let status = resp.status();
-        let body_text = resp.text().await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                status: status.as_u16(),
-                message: serde_json::from_str::<ApiResponse<serde_json::Value>>(&body_text)
-                    .ok()
-                    .and_then(|r| r.error)
-                    .unwrap_or(body_text.clone()),
-            });
-        }
+        let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
 }

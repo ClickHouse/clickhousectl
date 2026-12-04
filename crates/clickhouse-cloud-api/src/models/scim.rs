@@ -24,15 +24,13 @@ impl std::fmt::Display for ScimPatchOperationOp {
     }
 }
 
-// The `Scim*` family below is strict in both directions, deliberately. The spec
-// defines the SCIM schemas but declares no SCIM path, so no `Client` method
-// sends or returns one: the family is reachable from neither a request root nor
-// a response root, and the analyzer resolves such operation-unreferenced schemas
-// in request position. Making the SCIM list/response envelopes all-`Option`
-// would therefore report `FieldOptionalityMismatch` drift while protecting no
-// actual response. `scim_models_are_outside_the_response_tree` in
-// `tests/spec_coverage_test.rs` pins that premise: if SCIM operations are ever
-// added to `client.rs`, the envelopes they return must be split first.
+// The `Scim*` family below is strict in both directions: the spec declares no
+// SCIM paths, so no `Client` method sends or returns them, and the coverage
+// analyzer evaluates unreferenced schemas in request position. Making these
+// envelopes all-`Option` would trigger `FieldOptionalityMismatch` without
+// protecting any real response. `scim_models_are_outside_the_response_tree` in
+// `tests/spec_coverage_test.rs` pins this premise; split the response
+// envelopes before adding SCIM operations to `Client`.
 
 /// `ScimEnterpriseManager` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,8 +168,7 @@ pub struct ScimPatchOp {
 /// `ScimPatchOp.meta` - one of multiple variants.
 ///
 /// The spec's `oneOf` arms are structurally identical, so this dispatches on
-/// the SCIM `resourceType` (RFC 7643 §3.1); see the `discriminated_union!`
-/// invocation below for the wire values.
+/// the SCIM `resourceType` (RFC 7643 §3.1: `"User"`, `"Group"`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ScimPatchOpMeta {

@@ -1,8 +1,7 @@
-//! Structured output types for local commands.
+//! Structured JSON and human-readable output types for local commands.
 //!
-//! Successful output types support both JSON serialization and human-readable
-//! display. Runtime failures use the stable envelope below, which keeps
-//! foreign text out of `message` and in `details`.
+//! Runtime failures serialize through a stable envelope that keeps foreign error
+//! text out of `message` and in `details`.
 
 use crate::error::{
     Error, ManagedClientError, ManagedClientErrorKind, ManagedClientSelection, NO_PROJECT_FOUND,
@@ -22,11 +21,10 @@ fn or_absent<T: fmt::Display>(value: Option<T>) -> String {
         .unwrap_or_else(|| ABSENT.to_string())
 }
 
-/// Stable codes for local runtime failures. New codes may be added, but
-/// existing spellings and meanings are part of the machine-output contract.
+/// Stable machine-output error codes for local commands.
 ///
-/// [`Self::as_str`] is the only spelling: the JSON envelope serializes through
-/// it and telemetry records it as `failure_kind`, so the two cannot drift.
+/// Existing spellings are part of the JSON contract and are also recorded by
+/// telemetry as `failure_kind` via [`Self::as_str`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalErrorCode {
     ManagedClientServerNotFound,
@@ -44,37 +42,18 @@ pub(crate) enum LocalErrorCode {
     UdfSourceInvalid,
     UdfNotFound,
     UdfInterpreterNotFound,
-    /// The local server answered a UDF statement with an error. The message
-    /// is a fixed summary; the server's text is in `details`.
     UdfQueryFailed,
-    /// Native UDFs are Linux amd64/arm64 binaries; this host cannot run them.
     UdfRuntimeUnsupported,
-    /// A running server accepted a deployment but never loaded the function;
-    /// the message names the server log.
     UdfNotLoaded,
-    /// The running server rejected a deployed definition on reload; the
-    /// files stay deployed and block every reload until fixed or removed.
     UdfRejected,
-    /// The local server's HTTP port did not answer a UDF statement. The HTTP
-    /// client's text is in `details`.
     UdfServerUnreachable,
-    /// A function reload by `remove` (after deleting the files) or `reload`
-    /// was rejected because a deployed function is broken; it blocks every
-    /// reload on the server until fixed or removed.
     UdfReloadBlocked,
     InvalidVersion,
-    /// The version is not installed locally. Distinct from
-    /// [`Self::VersionUnavailable`], which means it could not be resolved or
-    /// downloaded: `local list --remote` is no help for a local miss.
+    /// Missing locally (distinct from [`Self::VersionUnavailable`], a remote resolution/download failure).
     VersionNotInstalled,
-    /// The build is installed but cannot be launched: not a regular file, or
-    /// carrying no execute bit. Distinct from [`Self::VersionNotInstalled`],
-    /// which `local install` fixes by fetching a missing build.
     BinaryNotLaunchable,
     VersionSelectionRequired,
     VersionAlreadyInstalled,
-    /// `local install --binary` was given a file that does not run as
-    /// ClickHouse or report a ClickHouse version.
     NotAClickHouseBinary,
     VersionUnavailable,
     VersionIsDefault,
@@ -87,28 +66,18 @@ pub(crate) enum LocalErrorCode {
     NetworkError,
     DockerUnavailable,
     DockerError,
-    /// The container name is held by a container clickhousectl does not
-    /// manage. Distinct from [`Self::DockerError`], which covers daemon
-    /// failures whose text is not rendered.
     ContainerNameConflict,
-    /// A Postgres validation or state error whose text (and recovery
-    /// guidance) clickhousectl composes itself, rendered verbatim.
     PostgresError,
     SqlInputOpenFailed,
     SqlInputReadFailed,
-    /// A managed server metadata file contains invalid JSON. The structured
-    /// body names the file and gives conservative recovery guidance without
-    /// exposing serde's source text.
     ServerMetadataInvalid,
-    /// `CLICKHOUSECTL_PROJECT_DIR` names no usable project root.
     InvalidProjectDir,
     IoError,
     LocalError,
 }
 
 impl LocalErrorCode {
-    /// The wire value. Literal strings only, so neither the JSON envelope nor
-    /// telemetry can carry user data through this field.
+    /// Wire value (static literals only so telemetry never carries user data).
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::ManagedClientServerNotFound => "managed_client_server_not_found",
@@ -175,16 +144,11 @@ struct LocalErrorDetail {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     command: Option<String>,
-    /// The foreign text (ClickHouse's response, a managed server's stderr or
-    /// log tail, the Docker daemon's, the HTTP client's, the OS's or serde's
-    /// error) behind a failure whose `message` is this crate's own summary.
-    /// Only the variants that opt in via [`Mapping::details`] carry it.
+    /// Foreign error text (subprocess, Docker, HTTP, OS, serde) kept separate from `message`.
     #[serde(skip_serializing_if = "Option::is_none")]
     details: Option<String>,
 }
 
-/// Removing the broken function unblocks a server's reloads; with no culprit
-/// identified, `list` shows which deployed functions are not loaded.
 fn udf_culprit_command(culprit: Option<&String>, server: &str) -> String {
     match culprit {
         Some(culprit) => format!("clickhousectl local udf remove {culprit} --server {server}"),
@@ -192,22 +156,14 @@ fn udf_culprit_command(culprit: Option<&String>, server: &str) -> String {
     }
 }
 
-/// How one [`Error`] variant renders into a [`LocalErrorDetail`].
-///
-/// Built with either [`Mapping::parity`] — the JSON message is the error's own
-/// human text, verbatim — or [`Mapping::redacted`], which substitutes a curated
-/// summary for errors that interpolate foreign text.
 struct Mapping {
     code: LocalErrorCode,
     command: Option<String>,
-    /// Curated replacement for the human text; `None` renders `Display`.
     redacted: Option<String>,
     details: Option<String>,
 }
 
 impl Mapping {
-    /// The JSON message is the error's `Display` text, so machine output
-    /// carries exactly the detail and remediation human output prints.
     fn parity(code: LocalErrorCode) -> Self {
         Self {
             code,
@@ -217,8 +173,6 @@ impl Mapping {
         }
     }
 
-    /// The JSON message is `message`, not the error's `Display` text. For
-    /// errors whose text interpolates foreign output.
     fn redacted(code: LocalErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -228,15 +182,11 @@ impl Mapping {
         }
     }
 
-    /// A safe, runnable recovery command for this failure.
     fn command(mut self, command: impl Into<String>) -> Self {
         self.command = Some(command.into());
         self
     }
 
-    /// Carry the foreign text the summary left out in a separate `details`
-    /// field: it is the actionable part (what ClickHouse, Docker, the OS or
-    /// serde objected to). Never reaches telemetry: only this DTO holds it.
     fn details(mut self, details: impl Into<String>) -> Self {
         self.details = Some(details.into());
         self
@@ -252,23 +202,16 @@ impl Mapping {
     }
 }
 
-/// The I/O group: one fixed summary, with the OS's or serde's text in
-/// `details`.
 fn io_mapping(source: &dyn std::error::Error) -> Mapping {
     Mapping::redacted(LocalErrorCode::IoError, "Local I/O operation failed")
         .details(source.to_string())
 }
 
-/// How the project in `project_scope.path` was selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LocalProjectScopeKind {
-    /// A `.clickhouse/` directory marks `path` as the project root: the
-    /// current directory's own, or the nearest one in a parent directory.
     ProjectRoot,
-    /// No project was found, so the current directory was used.
     CurrentDirectory,
-    /// `CLICKHOUSECTL_PROJECT_DIR` named `path`; discovery did not run.
     EnvOverride,
 }
 
@@ -311,9 +254,8 @@ struct ServerMetadataParseErrorDetail {
     guidance: Vec<LocalGuidance>,
 }
 
-/// What one `guidance[]` step does: a stable, closed vocabulary that lets an
-/// agent act on a step without reading its `message`. New actions may be
-/// added; existing spellings are part of the machine-output contract.
+/// Closed vocabulary of machine-readable recovery actions for `guidance[]`
+/// (existing spellings are part of the JSON contract).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum LocalGuidanceAction {
@@ -329,8 +271,6 @@ enum LocalGuidanceAction {
     VerifyPostgresContainer,
 }
 
-/// One recovery step. Every local error and list output that carries
-/// `guidance` uses this one shape, so `action` is always present.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct LocalGuidance {
     action: LocalGuidanceAction,
@@ -391,31 +331,16 @@ impl LocalErrorBody {
         }
     }
 
-    /// Classify one local runtime failure.
+    /// Classify a local runtime error into its JSON envelope.
     ///
-    /// Two rules govern the `message` field, and every arm below picks one
-    /// deliberately:
+    /// - [`Mapping::parity`]: renders `Display` verbatim for self-composed errors.
+    /// - [`Mapping::redacted`]: substitutes a curated summary when the error contains
+    ///   foreign text (subprocess, Docker, HTTP, OS, serde), attaching raw text via
+    ///   [`Mapping::details`] unless intentionally withheld (telemetry records only `code`).
     ///
-    /// * **Parity** ([`Mapping::parity`]) — the error's own human text is
-    ///   rendered verbatim, so a JSON consumer gets exactly the detail and
-    ///   remediation human mode prints. This is the default: these messages are
-    ///   composed by this crate from its own fields.
-    /// * **Summary** ([`Mapping::redacted`]) — a curated summary replaces
-    ///   text that interpolates foreign output (subprocess stderr, Docker
-    ///   daemon or OS/serde source strings, download bodies), so `message`
-    ///   stays this crate's own text. The foreign text is what a consumer
-    ///   acts on, and human mode prints it to the same stderr, so these arms
-    ///   also opt into [`Mapping::details`], which carries it in the
-    ///   envelope's `details` field (#1072). Telemetry never sees it: it
-    ///   records only the code. A variant that must withhold its foreign
-    ///   text says why at its arm.
-    ///
-    /// The match is exhaustive on purpose: a new [`Error`] variant must be
-    /// classified here rather than silently collapsing to
-    /// `local_error`/"Local command failed".
+    /// Kept exhaustive so new [`Error`] variants are classified explicitly.
     fn from_error(error: &Error) -> Self {
         let mapping = match error {
-            // ── structured bodies (their own DTOs, not code/message/command) ─
             Error::ManagedClient(managed) => {
                 return Self::ManagedClient(ManagedClientErrorDetail::from_error(managed));
             }
@@ -430,16 +355,11 @@ impl LocalErrorBody {
             Error::ServerMetadataParse { path, .. } => {
                 return Self::ServerMetadataParse(ServerMetadataParseErrorDetail::from_path(path));
             }
-            // The rollback note is a cleanup detail on top of the failure that
-            // actually stopped the command; classify by that primary failure.
             Error::PostgresStartupRollback { primary, .. } => {
                 return Self::from_error(primary);
             }
 
-            // ── servers ─────────────────────────────────────────────────────
-            // Name-only variants are raised for Postgres instances too, and an
-            // engine's own list cannot show the other engine: `local status`
-            // covers both.
+            // Name-only server errors can be either engine, so point to `local status`.
             Error::ServerNotFound(_) => Mapping::parity(LocalErrorCode::ServerNotFound)
                 .command("clickhousectl local status"),
             Error::ServerSelectionRequired { engine, .. } => {
@@ -454,48 +374,34 @@ impl LocalErrorBody {
                 Mapping::parity(LocalErrorCode::ServerSelectionRequired)
                     .command("clickhousectl local clickhouse list")
             }
-            // The same ambiguity across projects: the global list shows which
-            // project root to pass to `--project`.
             Error::ServerInMultipleProjects { .. } => {
                 Mapping::parity(LocalErrorCode::ServerSelectionRequired)
                     .command("clickhousectl local clickhouse list --global")
             }
-            // Deliberately the status list, not a `start` command: this variant
-            // is also raised for Postgres servers and for global PID lookups,
-            // where the name is not a `clickhouse start` argument.
             Error::ServerNotRunning(_) => Mapping::parity(LocalErrorCode::ServerNotRunning)
                 .command("clickhousectl local status"),
             Error::ServerAlreadyRunning(_) => {
                 Mapping::parity(LocalErrorCode::ServerRunning).command("clickhousectl local status")
             }
-            // Stopping *this* server is the recovery; `clickhouse list` only
-            // restates what the error already says.
             Error::ServerRunningCannotRemove { command, .. } => {
                 Mapping::parity(LocalErrorCode::ServerRunning).command(command.clone())
             }
             Error::InvalidServerName(_) => Mapping::parity(LocalErrorCode::InvalidServerName)
                 .command("clickhousectl local status"),
 
-            // ── server configs ──────────────────────────────────────────────
             Error::ConfigNotFound(_) => Mapping::parity(LocalErrorCode::ConfigNotFound)
                 .command("clickhousectl local clickhouse configs"),
             Error::InvalidConfigName(_) => Mapping::parity(LocalErrorCode::InvalidConfigName)
                 .command("clickhousectl local clickhouse configs"),
 
-            // ── local UDFs ──────────────────────────────────────────────────
             Error::UdfDefinitionParse { path, source } => Mapping::redacted(
                 LocalErrorCode::UdfDefinitionInvalid,
                 crate::error::udf_definition_parse_message(path, source),
             )
-            // No help screen documents the `udf.json` schema, and `init` keeps
-            // an existing `udf.json`, so neither is a runnable remedy: the
-            // message and `details` say what to fix.
             .details(source.to_string()),
             Error::UdfDefinitionInvalid { .. } => {
                 Mapping::parity(LocalErrorCode::UdfDefinitionInvalid)
             }
-            // Missing entrypoints, binaries, and symbolic links are fixed in
-            // the source directory itself; the message names what is wrong.
             Error::UdfSourceInvalid { .. } => Mapping::parity(LocalErrorCode::UdfSourceInvalid),
             Error::UdfSourceMissing {
                 name,
@@ -520,13 +426,10 @@ impl LocalErrorBody {
             },
             Error::UdfNotFound { server, .. } => Mapping::parity(LocalErrorCode::UdfNotFound)
                 .command(format!("clickhousectl local udf list --server {server}")),
-            // `deploy --help` documents `--python`, the remedy.
             Error::UdfInterpreterNotFound(_) => {
                 Mapping::parity(LocalErrorCode::UdfInterpreterNotFound)
                     .command("clickhousectl local udf deploy --help")
             }
-            // The server is up and answering; ClickHouse's text in `details`
-            // is the only lead, and no command would add to it.
             Error::UdfQueryFailed { server, details } => Mapping::redacted(
                 LocalErrorCode::UdfQueryFailed,
                 format!("ClickHouse server '{server}' rejected the query"),
@@ -542,10 +445,7 @@ impl LocalErrorBody {
             )
             .details(details.clone())
             .command("clickhousectl local clickhouse list"),
-            // Same code as a missing server elsewhere; the remedy differs
-            // because `local udf` never creates one. Outside any project,
-            // `clickhouse start` would begin a new one here, so the global list
-            // (which finds running servers in other projects) is the lead.
+            // Outside a project, suggest global list instead of starting a new server here.
             Error::UdfServerNotFound {
                 name,
                 project_has_state,
@@ -557,7 +457,6 @@ impl LocalErrorBody {
             }),
             Error::UdfServerNotRunning(name) => Mapping::parity(LocalErrorCode::ServerNotRunning)
                 .command(format!("clickhousectl local clickhouse start {name}")),
-            // `deploy --help` states the Linux amd64/arm64 limit.
             Error::UdfRuntimeUnsupported(_) => {
                 Mapping::parity(LocalErrorCode::UdfRuntimeUnsupported)
                     .command("clickhousectl local udf deploy --help")
@@ -590,11 +489,8 @@ impl LocalErrorBody {
             .details(details.clone())
             .command(udf_culprit_command(blocking.first(), server)),
 
-            // ── versions ────────────────────────────────────────────────────
             Error::InvalidVersion(_) => Mapping::parity(LocalErrorCode::InvalidVersion)
                 .command("clickhousectl local install --help"),
-            // Not installed locally: the installed list, not the remote one, is
-            // what resolves these.
             Error::VersionNotFound(_) | Error::StaleDefaultVersion(_) => {
                 Mapping::parity(LocalErrorCode::VersionNotInstalled)
                     .command("clickhousectl local list")
@@ -606,10 +502,6 @@ impl LocalErrorBody {
                 Mapping::parity(LocalErrorCode::VersionNotInstalled)
                     .command(format!("clickhousectl local install {version}"))
             }
-            // Installed but unusable: the message is entirely self-composed
-            // (path plus a closed-vocabulary problem), so it renders at parity
-            // and names the repair (#471), which depends on the problem: see
-            // `BinaryLaunchProblem::repair_command`.
             Error::BinaryNotLaunchable {
                 version, problem, ..
             } => Mapping::parity(LocalErrorCode::BinaryNotLaunchable)
@@ -622,8 +514,6 @@ impl LocalErrorBody {
                 Mapping::parity(LocalErrorCode::VersionAlreadyInstalled)
                     .command("clickhousectl local list")
             }
-            // The reason can quote the file's own output, so it goes in
-            // `details` beside a fixed summary.
             Error::NotAClickHouseBinary { reason, .. } => Mapping::redacted(
                 LocalErrorCode::NotAClickHouseBinary,
                 "The --binary file is not a usable ClickHouse binary; nothing was installed",
@@ -636,9 +526,6 @@ impl LocalErrorBody {
                 Mapping::parity(LocalErrorCode::UnsupportedClientVersion)
                     .command("clickhousectl local install latest")
             }
-            // The blocking servers are named — including their project root —
-            // because they may live outside the current project, where neither
-            // `clickhouse list` nor the caller's own state can find them.
             Error::VersionInUse { .. } => Mapping::parity(LocalErrorCode::ServerRunning)
                 .command("clickhousectl local clickhouse list --global"),
             Error::VersionIsDefault {
@@ -646,8 +533,6 @@ impl LocalErrorBody {
             } => {
                 Mapping::parity(LocalErrorCode::VersionIsDefault).command(recovery_command.clone())
             }
-            // Could not be resolved or downloaded, so the remote list is the
-            // next step.
             Error::NoMatchingVersion(_)
             | Error::ExactVersionUnavailable { .. }
             | Error::UnknownVersionChannel(_)
@@ -659,20 +544,15 @@ impl LocalErrorBody {
                 Mapping::parity(LocalErrorCode::UnsupportedPlatform)
             }
 
-            // ── ports and startup ───────────────────────────────────────────
             Error::PortInUse { kind, .. } | Error::PortUnavailable(kind) => {
                 Mapping::parity(LocalErrorCode::PortInUse).command(match kind {
                     PortKind::Postgres => "clickhousectl local postgres start --help",
                     PortKind::Http | PortKind::Tcp => "clickhousectl local clickhouse start --help",
                 })
             }
-            // No CLI command frees a port another process holds; the message
-            // names the port to free.
             Error::PostgresResumePortInUse { .. } | Error::PostgresPortNotPublished { .. } => {
                 Mapping::parity(LocalErrorCode::PortInUse)
             }
-            // `details` is the human text, including the managed server's own
-            // stderr or log tail; the message is a one-line summary.
             Error::StartupExit {
                 kind,
                 name,
@@ -695,7 +575,6 @@ impl LocalErrorBody {
             .details(details.clone())
             .command(startup_list_command(*kind)),
 
-            // ── network, downloads and extraction ───────────────────────────
             Error::Network(failure)
                 if matches!(
                     failure.stage,
@@ -706,11 +585,9 @@ impl LocalErrorBody {
             {
                 Mapping::parity(LocalErrorCode::DownloadFailed)
             }
-            // Version resolution probes: the remote list is the next step.
+            // Remaining network stages are version-resolution probes.
             Error::Network(_) => Mapping::parity(LocalErrorCode::VersionUnavailable)
                 .command("clickhousectl local list --remote"),
-            // The HTTP client's, downloader's or extractor's text goes in
-            // `details`.
             Error::Http(source) => {
                 Mapping::redacted(LocalErrorCode::NetworkError, "HTTP request failed")
                     .details(source.to_string())
@@ -728,25 +605,16 @@ impl LocalErrorBody {
                     .details(source.to_string())
             }
 
-            // ── Docker ──────────────────────────────────────────────────────
-            // The unavailability text is built from a classified failure kind
-            // and platform guidance; the daemon's own message is used for
-            // classification only and never rendered (see `local::docker`).
+            // Pre-classified without raw daemon text in `local::docker`, so safe at parity.
             Error::DockerNotAvailable(_) => Mapping::parity(LocalErrorCode::DockerUnavailable),
-            // The daemon's text for any other failed operation goes in
-            // `details`.
             Error::DockerError(details) => {
                 Mapping::redacted(LocalErrorCode::DockerError, "Docker operation failed")
                     .details(details.clone())
             }
-            // Self-composed name-conflict guidance, unlike the daemon text
-            // above.
             Error::ContainerNameConflict(_) => {
                 Mapping::parity(LocalErrorCode::ContainerNameConflict)
             }
 
-            // ── filesystem and metadata ─────────────────────────────────────
-            // The OS's or serde's text goes in `details`; the paths stay out.
             Error::Io(source) | Error::ProcessScan(source) => io_mapping(source),
             Error::InvalidProjectDir(_) => Mapping::parity(LocalErrorCode::InvalidProjectDir),
             Error::Json(source) => io_mapping(source),
@@ -757,11 +625,7 @@ impl LocalErrorBody {
             | Error::ServerLock { source, .. } => io_mapping(source),
             Error::ServerMetadataUtf8 { source, .. } => io_mapping(source),
 
-            // ── postgres ────────────────────────────────────────────────────
-            // Self-composed validation and state guidance; the foreign-text
-            // sibling `Error::Postgres` stays in the fallback below.
             Error::PostgresUsage(_) => Mapping::parity(LocalErrorCode::PostgresError),
-            // The OS cause goes in `details`; the path stays out.
             Error::SqlInputOpen { source, .. } => Mapping::redacted(
                 LocalErrorCode::SqlInputOpenFailed,
                 "Could not open SQL input file; check that --queries-file exists and is readable",
@@ -773,16 +637,12 @@ impl LocalErrorBody {
             )
             .details(source.to_string()),
 
-            // ── bounded fallback ────────────────────────────────────────────
-            // Subprocess text and `Postgres` (OS text from a failed psql
-            // exec) are foreign output, carried in `details`.
             Error::Exec(details) | Error::Postgres(details) => {
                 Mapping::redacted(LocalErrorCode::LocalError, "Local command failed")
                     .details(details.clone())
             }
-            // These belong to other command surfaces and are never printed
-            // through this envelope; `ChildExit` passes the child's status
-            // through without an error object at all.
+            // Non-local command errors (and `ChildExit`, which exits directly without
+            // an envelope) are not expected here.
             Error::CloudDetailed(_)
             | Error::AuthRequired(_)
             | Error::Usage(_)
@@ -954,8 +814,6 @@ pub(crate) fn server_project_scope(project: &ProjectRoot) -> ServerProjectScope 
     }
 }
 
-/// Changing directory helps only when no project was found: inside one, the
-/// project's own list is the next step.
 pub(crate) fn project_list_guidance(
     kind: ProjectRootKind,
     list: &'static str,
@@ -1018,19 +876,13 @@ fn start_guidance(selection: ManagedClientSelection) -> LocalGuidance {
     }
 }
 
-/// The code [`print_error`] would emit for this failure, which telemetry
-/// records as `failure_kind` (#1063). Derived from the same classification, so
-/// an event and the command's `--json` error always agree.
+/// Error code for `error`, shared between JSON envelopes and telemetry `failure_kind`.
 pub(crate) fn error_code(error: &Error) -> LocalErrorCode {
     LocalErrorBody::from_error(error).code()
 }
 
-/// The code and recovery command this module reports for a failure to select
-/// or launch an installed ClickHouse client, or `None` for any other error.
-/// `cloud clickhouse client` runs the same pre-flight as `local client`, and
-/// reuses this classification so the two report a broken local install
-/// alike (#1443). Every variant here maps at parity: the message is the
-/// error's own text.
+/// Return `(code, command)` for local installed-client resolution/launch errors
+/// so `cloud clickhouse client` shares `local client`'s error classification.
 pub(crate) fn installed_client_error(error: &Error) -> Option<(LocalErrorCode, Option<String>)> {
     if !matches!(
         error,
@@ -1052,17 +904,12 @@ pub(crate) fn installed_client_error(error: &Error) -> Option<(LocalErrorCode, O
     }
 }
 
-/// Write exactly one local runtime error object to stderr, and return its
-/// code so telemetry reuses this classification instead of building it again.
-/// The serialized DTO is allowlisted above; foreign text appears only in
-/// `details`, for the variants that opt in.
+/// Emit the JSON error envelope to stderr and return its code for telemetry.
 pub(crate) fn print_error(error: &Error) -> LocalErrorCode {
     let body = LocalErrorBody::from_error(error);
     crate::stdout::eprint_error_envelope(&body);
     body.code()
 }
-
-// ── list (installed) ────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InstalledVersion {
@@ -1106,8 +953,6 @@ impl fmt::Display for ListInstalledOutput {
         write!(f, "{table}")
     }
 }
-
-// ── list --remote ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AvailableVersion {
@@ -1157,8 +1002,6 @@ impl fmt::Display for ListAvailableOutput {
     }
 }
 
-// ── which ───────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct WhichOutput {
     pub version: String,
@@ -1170,8 +1013,6 @@ impl fmt::Display for WhichOutput {
         write!(f, "{} ({})", self.version, self.binary_path)
     }
 }
-
-// ── install ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InstallOutput {
@@ -1189,8 +1030,6 @@ impl fmt::Display for InstallOutput {
     }
 }
 
-// ── use ─────────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct UseOutput {
     pub version: String,
@@ -1202,16 +1041,10 @@ impl fmt::Display for UseOutput {
     }
 }
 
-// ── remove ──────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct RemoveOutput {
     pub version: String,
-    /// `true` when the removed version was the one named by
-    /// `~/.clickhouse/default`: that marker was deleted, and the global
-    /// `~/.local/bin/clickhouse` symlink was removed if it still pointed into
-    /// this version. Only reachable with `--force`; see
-    /// [`crate::error::Error::VersionIsDefault`].
+    /// `true` when the removed version was the default (only reachable with `--force`).
     pub was_default: bool,
 }
 
@@ -1230,24 +1063,15 @@ impl fmt::Display for RemoveOutput {
     }
 }
 
-// ── init ────────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct InitOutput {
-    /// Every project-local path this invocation created, e.g. `.clickhouse/`,
-    /// `.clickhouse/.gitignore`, `clickhouse/`, or `postgres/`.
     pub paths: Vec<String>,
-    /// Human-output detail only: the project dir already existed before this
-    /// run. This affects human wording only, so it is not serialized.
     #[serde(skip)]
     pub already_initialized: bool,
-    /// The project this directory was nested inside: it had no `.clickhouse/`
-    /// and an ancestor project was found, so commands run here acted on that
-    /// one before this run and act on this new project after it.
+    /// Ancestor project that owned this directory before nested init.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enclosing_project: Option<String>,
-    /// The directory initialized, which `paths` are relative to, when
-    /// `CLICKHOUSECTL_PROJECT_DIR` named it instead of the current directory.
+    /// Set when `CLICKHOUSECTL_PROJECT_DIR` overrode the target directory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_dir: Option<String>,
 }
@@ -1289,21 +1113,15 @@ impl fmt::Display for InitOutput {
     }
 }
 
-// ── udf ─────────────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct UdfInitOutput {
     pub name: String,
-    /// The UDF directory, e.g. `clickhouse/udfs/my_fn`.
     pub dir: String,
-    /// Files and directories (with a trailing `/`) relative to `dir` this
-    /// invocation created; empty when everything existed.
+    /// Relative paths created (directories end with `/`); empty if all existed.
     pub created: Vec<String>,
-    /// What the user must still do before the UDF can run, if anything.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
-    /// Limits of the scaffolded UDF on this host, e.g. a `native` UDF that
-    /// only a Linux host can deploy locally. Human mode prints them to stderr.
+    /// Non-fatal host limitations (printed to stderr in human mode).
     pub warnings: Vec<String>,
 }
 
@@ -1330,23 +1148,14 @@ pub struct UdfDeployOutput {
     pub server: String,
     pub r#type: String,
     pub runtime: String,
-    /// Whether the server was running, so deploy reloaded its functions; a
-    /// stopped server loads them on its next start.
     pub reloaded: bool,
-    /// `Some(true)` once a running server reports the function; `None` when
-    /// the server is not running. A running server that does not load it is
-    /// an error, never `Some(false)`.
+    /// `Some(true)` on running servers, `None` when stopped (load failure is an error).
     pub loaded: Option<bool>,
-    /// Absolute interpreter baked into the command for runtime python3.11.
     pub interpreter: Option<String>,
-    /// Cloud-only definition fields that have no local equivalent.
+    /// Cloud-only definition fields ignored locally.
     pub ignored_fields: Vec<String>,
-    /// Source files the local server does nothing with: `requirements.txt`
-    /// (copied, not installed) or, for `native`, the other architecture's
-    /// directory, such as `arm64/` (not copied).
+    /// Source files ignored locally (e.g. `requirements.txt` or other-arch native dirs).
     pub ignored_files: Vec<String>,
-    /// Differences from Cloud worth knowing, e.g. an interpreter that is not
-    /// Python 3.11. Human mode prints them to stderr.
     pub warnings: Vec<String>,
     pub function_config: String,
     pub scripts_dir: String,
@@ -1393,8 +1202,7 @@ pub struct UdfListEntry {
     pub runtime: Option<String>,
     /// `None` when the server is not running.
     pub loaded: Option<bool>,
-    /// The running server rejected the last deploy of these files, so a
-    /// loaded function still runs an earlier definition.
+    /// Last deploy was rejected by the running server (loaded function may be stale).
     pub last_deploy_rejected: bool,
 }
 
@@ -1472,7 +1280,6 @@ impl fmt::Display for UdfRemoveOutput {
 #[derive(Debug, Clone, Serialize)]
 pub struct UdfReloadOutput {
     pub server: String,
-    /// Executable UDFs the server reports as loaded after the reload.
     pub loaded: Vec<String>,
 }
 
@@ -1487,10 +1294,6 @@ impl fmt::Display for UdfReloadOutput {
     }
 }
 
-// ── server configs ──────────────────────────────────────────────────────────
-
-/// One always-applied `config.d` layer: its directory and the files it
-/// contributes, in merge order.
 #[derive(Debug, Clone, Serialize)]
 pub struct ConfigLayerOutput {
     pub dir: String,
@@ -1499,12 +1302,9 @@ pub struct ConfigLayerOutput {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerConfigsOutput {
-    /// The named-config store `--config` selects from.
     pub dir: String,
     pub configs: Vec<String>,
-    /// Applied to every server on this machine, first.
     pub global_config_d: ConfigLayerOutput,
-    /// Applied to every server in this project, after the global layer.
     pub project_config_d: ConfigLayerOutput,
 }
 
@@ -1550,8 +1350,6 @@ impl fmt::Display for ServerConfigsOutput {
     }
 }
 
-// ── server start ────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerStartOutput {
     pub name: String,
@@ -1574,8 +1372,6 @@ impl fmt::Display for ServerStartOutput {
     }
 }
 
-// ── server list ─────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerListEntry {
     pub name: String,
@@ -1590,7 +1386,6 @@ pub struct ServerListEntry {
     pub tcp_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// "clickhouse" or "postgres".
     pub engine: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container_id: Option<String>,
@@ -1605,22 +1400,16 @@ pub struct ServerListOutput {
     pub(crate) project_scope: Option<ServerProjectScope>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) guidance: Vec<LocalGuidance>,
-    /// The command that produced this list; selects the table and the
-    /// empty-list hint.
     #[serde(skip)]
     pub(crate) list: ServerList,
 }
 
-/// Which list a [`ServerListOutput`] holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerList {
-    /// One project's servers.
     Project(ProjectList),
-    /// Running ClickHouse servers discovered across projects (`--global`).
     Global,
 }
 
-/// A project-scoped list command: one engine's `list`, or `local status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectList {
     Clickhouse,
@@ -1643,7 +1432,6 @@ impl ProjectList {
     }
 }
 
-/// The list that shows the server a startup failure names.
 fn startup_list_command(kind: crate::error::StartupKind) -> &'static str {
     match kind {
         crate::error::StartupKind::ClickHouse => ProjectList::Clickhouse.command(),
@@ -1651,10 +1439,8 @@ fn startup_list_command(kind: crate::error::StartupKind) -> &'static str {
     }
 }
 
-/// Hints for an empty project-scoped list.
 pub(crate) fn empty_list_guidance(list: ProjectList, kind: ProjectRootKind) -> Vec<LocalGuidance> {
-    // Inside a project an empty list is accurate: there is nowhere to change
-    // to, only other projects to look in.
+    // Inside a project there is no directory to change to; only global discovery applies.
     let mut guidance = match kind {
         ProjectRootKind::Marked | ProjectRootKind::Override => Vec::new(),
         ProjectRootKind::Unmarked => project_list_guidance(kind, list.command()),
@@ -1778,8 +1564,6 @@ impl fmt::Display for ServerListOutput {
                 });
                 Table::new(rows)
             }
-            // Lists that can hold Postgres combine the ClickHouse PID and the
-            // Postgres container short ID into one "ID" column.
             ServerList::Project(ProjectList::Postgres | ProjectList::Status) => {
                 let rows = self.servers.iter().map(|e| {
                     let id = if e.engine == "postgres" {
@@ -1815,8 +1599,6 @@ impl fmt::Display for ServerListOutput {
     }
 }
 
-// ── postgres start ──────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct PostgresStartOutput {
     pub name: String,
@@ -1845,8 +1627,6 @@ impl fmt::Display for PostgresStartOutput {
     }
 }
 
-// ── server stop ─────────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerSelection {
@@ -1857,7 +1637,6 @@ pub enum ServerSelection {
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerStopOutput {
     pub name: String,
-    /// True when the server existed but was already stopped (idempotent noop).
     pub already_stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<ServerSelection>,
@@ -1879,7 +1658,7 @@ impl fmt::Display for ServerStopOutput {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerStopNoopOutput {
-    /// Which engine had nothing to stop; `reason` says it to JSON consumers.
+    /// Human output only (`reason` carries the engine in JSON).
     #[serde(skip)]
     pub engine: crate::local::server::Engine,
     pub stopped: bool,
@@ -1917,14 +1696,11 @@ impl fmt::Display for ServerStopNoopOutput {
     }
 }
 
-// ── server stop-all ─────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerStopEntry {
     pub name: String,
-    /// "clickhouse" or "postgres".
     pub engine: String,
-    /// Postgres image version, used to distinguish same-name major versions.
+    /// Postgres image version (distinguishes same-name major versions).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     pub stopped: bool,
@@ -1932,14 +1708,11 @@ pub struct ServerStopEntry {
     pub error: Option<String>,
 }
 
-/// JSON only: human mode prints each server's progress line as it stops, so
-/// this has no `Display`; print it with [`print_json`].
+/// JSON only (human mode streams per-server stop progress directly).
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerStopAllOutput {
     pub servers: Vec<ServerStopEntry>,
 }
-
-// ── server remove ───────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerRemoveOutput {
@@ -1958,14 +1731,11 @@ impl fmt::Display for ServerRemoveOutput {
     }
 }
 
-// ── dotenv (ClickHouse and Postgres) ───────────────────────────────────────
-
 #[derive(Debug, Clone, Serialize)]
 pub struct DotenvOutput {
     pub file: String,
     pub server: String,
     pub vars: Vec<DotenvVar>,
-    /// Which `dotenv` wrote the file; selects the human label only.
     #[serde(skip)]
     pub engine: crate::local::server::Engine,
 }
@@ -1990,9 +1760,6 @@ impl fmt::Display for DotenvOutput {
     }
 }
 
-// ── helper ──────────────────────────────────────────────────────────────────
-
-/// Print output as JSON or human-readable text.
 pub fn print_output(output: &(impl Serialize + fmt::Display), json: bool) {
     if json {
         print_json(output);
@@ -2001,7 +1768,6 @@ pub fn print_output(output: &(impl Serialize + fmt::Display), json: bool) {
     }
 }
 
-/// Print output that only has a JSON form.
 pub fn print_json(output: &impl Serialize) {
     println!(
         "{}",
@@ -2013,7 +1779,6 @@ pub fn print_json(output: &impl Serialize) {
 mod tests {
     use super::*;
 
-    /// The project `/project`, found (`Marked`) or standing in (`Unmarked`).
     fn project(kind: ProjectRootKind) -> ProjectRoot {
         ProjectRoot {
             dir: "/project".into(),
@@ -2027,15 +1792,11 @@ mod tests {
         serde_json::to_value(crate::stdout::ErrorEnvelope { error: &body }).unwrap()
     }
 
-    /// Whether `text` names `word` as a whole token (an identifier, not part
-    /// of a longer one), so tests can check identifiers without pinning the
-    /// sentence around them.
     fn names(text: &str, word: &str) -> bool {
         text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'))
             .any(|token| token == word)
     }
 
-    /// The numbers in `text`, in order.
     fn numbers(text: &str) -> Vec<&str> {
         text.split(|c: char| !c.is_ascii_digit())
             .filter(|token| !token.is_empty())
@@ -2410,13 +2171,10 @@ mod tests {
 
         for (error, expected) in cases {
             assert_eq!(error_json(&error)["error"]["code"], expected);
-            // Telemetry's `failure_kind` reads the same classification.
             assert_eq!(error_code(&error).as_str(), expected);
         }
     }
 
-    /// Every structured body shares one `project_scope` shape (`kind` always
-    /// present) and one `guidance[]` shape (`action` always present) (#1314).
     #[test]
     fn structured_error_bodies_always_carry_scope_kind_and_guidance_action() {
         let managed = |kind: ManagedClientErrorKind, root, selection| {
@@ -2490,8 +2248,6 @@ mod tests {
             );
         }
 
-        // Managed-client scope and actions follow the project lookup and the
-        // failure, like the project-server errors.
         let actions = |error: &Error| -> (serde_json::Value, Vec<String>) {
             let json = error_json(error);
             let actions = json["error"]["guidance"]
@@ -2562,7 +2318,6 @@ mod tests {
             own["command"],
             "clickhousectl local udf remove rev --server dev"
         );
-        // The other broken function is named too.
         assert!(names(own["message"].as_str().unwrap(), "bad"));
         let other = rejected(&["bad"]);
         assert_eq!(
@@ -2616,8 +2371,6 @@ mod tests {
         assert!(columns.windows(2).all(|pair| pair[0] == pair[1]), "{text}");
     }
 
-    /// A deploy to a stopped server ends differently from a reloaded one and
-    /// names the server that loads the function later.
     #[test]
     fn udf_deploy_human_last_line_follows_the_reload() {
         let last_line = |reloaded| {
@@ -2644,8 +2397,6 @@ mod tests {
         assert!(deferred.contains("'dev'"), "{deferred}");
     }
 
-    /// Each local UDF failure's recovery command is one that helps: none
-    /// where no command adds to the message.
     #[test]
     fn udf_error_hints_name_a_command_that_helps() {
         let command = |error: Error| error_json(&error)["error"]["command"].clone();
@@ -2725,8 +2476,6 @@ mod tests {
 
     #[test]
     fn udf_errors_carry_foreign_text_in_details_and_keep_self_composed_messages() {
-        // The message names the file and, when serde knows it, the position;
-        // serde's own text goes to `details`.
         let source = serde_json::from_str::<serde_json::Value>("{\n  nope").unwrap_err();
         let serde_text = source.to_string();
         let parse = error_json(&Error::UdfDefinitionParse {
@@ -2865,7 +2614,6 @@ mod tests {
             "clickhousectl local udf list --server dev"
         );
 
-        // `reload` has no target: nothing was removed and no one is blamed.
         let reload_blocked = error_json(&Error::UdfReloadBlocked {
             removed: None,
             server: "dev".into(),
@@ -2906,7 +2654,6 @@ mod tests {
             "clickhousectl local udf remove bad --server dev"
         );
 
-        // An unquotable path is reported under the code of what it belongs to.
         let mut unquotable_messages = Vec::new();
         for (role, code, command) in [
             (
@@ -2930,11 +2677,8 @@ mod tests {
             assert!(message.contains("'/work/it's/main.py'"), "{message}");
             unquotable_messages.push(message.to_owned());
         }
-        // Each role names which path it is.
         assert_ne!(unquotable_messages[0], unquotable_messages[1]);
 
-        // The validator composes the reason; the message carries it after
-        // the path.
         let reason = "is missing main.py, the entrypoint required by runtime python3.11";
         let source = error_json(&Error::UdfSourceInvalid {
             path: "clickhouse/udfs/my_fn".into(),
@@ -2946,8 +2690,6 @@ mod tests {
         assert!(source["error"].get("details").is_none());
     }
 
-    /// An installed-but-unlaunchable build is a different failure from a
-    /// missing one, and its recovery is the reinstall of *that* version (#471).
     #[test]
     fn unlaunchable_binary_json_error_names_the_problem_and_the_reinstall() {
         let json = error_json(&Error::BinaryNotLaunchable {
@@ -2970,9 +2712,6 @@ mod tests {
         );
     }
 
-    /// A directory at the binary path cannot be fixed by `install --force`
-    /// (renaming over a directory fails with EISDIR), so the recovery command
-    /// goes through `local remove` first.
     #[test]
     fn directory_at_binary_path_json_error_recommends_remove_then_install() {
         let json = error_json(&Error::BinaryNotLaunchable {
@@ -3017,8 +2756,6 @@ mod tests {
         );
     }
 
-    /// The fallback keeps its summary as `message` and carries the subprocess
-    /// or OS text in `details` (#1072).
     #[test]
     fn fallback_and_wrapped_errors_carry_foreign_text_in_details() {
         let foreign = "No such file or directory (os error 2)";
@@ -3040,7 +2777,6 @@ mod tests {
             }),
             cleanup: cleanup.into(),
         };
-        // Classified by the primary failure; the cleanup note is dropped.
         let wrapped = error_json(&wrapped);
         assert_eq!(wrapped["error"]["code"], "startup_exit");
         assert_eq!(
@@ -3053,8 +2789,6 @@ mod tests {
         assert!(!wrapped.to_string().contains(cleanup));
     }
 
-    /// Name-only errors are raised for either engine, so they point at the
-    /// combined list; startup failures know their engine and point at its list.
     #[test]
     fn server_json_errors_point_at_a_list_that_shows_the_server() {
         let command = |error: Error| error_json(&error)["error"]["command"].clone();
@@ -3145,7 +2879,6 @@ mod tests {
         assert!(message.contains("25.12.9.61"), "{message}");
         assert_eq!(missing["error"].as_object().unwrap().len(), 3);
 
-        // A version that cannot be resolved remotely keeps the remote hint.
         let unresolvable = error_json(&Error::NoMatchingVersion("99.99".into()));
         assert_eq!(unresolvable["error"]["code"], "version_unavailable");
         assert_eq!(
@@ -3154,8 +2887,6 @@ mod tests {
         );
     }
 
-    /// Errors this crate composes itself render their human text verbatim, so
-    /// `--json` never carries less than the `Error: ...` line does.
     #[test]
     fn self_composed_errors_serialize_their_human_message_verbatim() {
         let cases = [
@@ -3238,8 +2969,6 @@ mod tests {
                 "multiple postgres instances named 'dev' (17, 18); pass --version to select one"
                     .into(),
             ),
-            // The missing-`psql` pre-flight (#471): its text is composed by
-            // this CLI, so the install hint must survive into JSON.
             Error::PostgresUsage(
                 "could not execute psql: not found on PATH (install the PostgreSQL client tools)"
                     .into(),
@@ -3277,15 +3006,11 @@ mod tests {
             assert_eq!(json["error"]["code"], code);
             assert_eq!(json["error"]["details"], cause);
             assert!(!json.to_string().contains(path));
-            // A curated summary, not the human text.
             assert_ne!(json["error"]["message"], error.to_string());
             assert_eq!(error.exit_code(), 1);
         }
     }
 
-    /// The complement of the parity rule: text that interpolates foreign output
-    /// (subprocess, Docker daemon, OS/serde sources) keeps a summary as
-    /// `message`, and the foreign text goes in `details` (#1072).
     #[test]
     fn errors_carrying_foreign_output_put_it_in_details_beside_a_summary() {
         let foreign = "foreign-text-token";
@@ -3293,8 +3018,6 @@ mod tests {
         let json_source = serde_json::from_str::<serde_json::Value>("{")
             .expect_err("invalid fixture must fail to parse");
         let utf8_source = String::from_utf8(vec![0xff]).expect_err("invalid UTF-8 fixture");
-        // Each summary is fixed per code, so the identifiers it must carry are
-        // listed instead of its wording.
         let cases: Vec<(Error, String, &[&str])> = vec![
             (Error::Exec(foreign.into()), foreign.into(), &[]),
             (Error::DockerError(foreign.into()), foreign.into(), &[]),
@@ -3409,8 +3132,7 @@ mod tests {
             let details = json["error"]["details"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{error:?} must carry details"));
-            // The serde fixtures' text is serde's own, so only its presence
-            // in the human line is asserted.
+            // Empty sentinel: serde/UTF-8 fixtures only assert `details` appears in `Display`.
             if expected_details.is_empty() {
                 assert!(error.to_string().contains(details), "{error:?}: {details}");
             } else {
@@ -3419,8 +3141,6 @@ mod tests {
             assert!(!details.contains(path), "{error:?}: {details}");
         }
     }
-
-    // ── JSON serialization tests ────────────────────────────────────────
 
     #[test]
     fn list_installed_json_with_versions() {
@@ -3544,7 +3264,6 @@ mod tests {
             was_default: true,
         }
         .to_string();
-        // The same first line, then the warning.
         assert_eq!(cleared.lines().next(), Some(plain.as_str()), "{cleared}");
         assert!(cleared.lines().count() > 1, "{cleared}");
         for required in [
@@ -3578,7 +3297,6 @@ mod tests {
             json["paths"],
             serde_json::json!([".clickhouse/", "clickhouse/", "postgres/"])
         );
-        // Human-only detail must stay out of the JSON payload.
         assert!(json.get("already_initialized").is_none());
     }
 
@@ -3657,7 +3375,6 @@ mod tests {
         assert_eq!(json["servers"][0]["pid"], 12345);
         assert_eq!(json["servers"][1]["name"], "test");
         assert_eq!(json["servers"][1]["running"], false);
-        // Stopped server should not have pid/version/ports in JSON
         assert!(json["servers"][1].get("pid").is_none());
         assert!(json["servers"][1].get("version").is_none());
         assert_eq!(json["total_servers"], 2);
@@ -3787,9 +3504,6 @@ mod tests {
         assert_eq!(json["selection"], "explicit");
     }
 
-    // ── Display (human-readable) tests ──────────────────────────────────
-
-    /// The trimmed cells of the table row whose first cell is `first`.
     fn table_row(text: &str, first: &str) -> Vec<String> {
         let row = text
             .lines()
@@ -3863,7 +3577,6 @@ mod tests {
         let Commands::Local(local) = Cli::try_parse_from(&argv).unwrap().command else {
             panic!("expected a local command: {argv:?}");
         };
-        // Docs and suggestions use `latest`, never `stable`.
         assert!(
             matches!(
                 local.command,
@@ -3890,7 +3603,6 @@ mod tests {
             }
             .to_string()
         };
-        // One headline per run kind.
         let existing = render(&[], true);
         let restored = render(&[".clickhouse/.gitignore"], true);
         let fresh = render(&[".clickhouse/"], false);
@@ -3904,7 +3616,6 @@ mod tests {
         assert_ne!(existing, fresh);
         assert_ne!(restored, fresh);
 
-        // Then one line per scaffold outside `.clickhouse/`, in order.
         for (paths, already_initialized, headline, scaffolds) in [
             (&["postgres/"][..], true, &existing, &["postgres/"][..]),
             (
@@ -3990,7 +3701,6 @@ mod tests {
         let distinct: std::collections::HashSet<_> = loaded_cells.iter().collect();
         assert_eq!(distinct.len(), states.len(), "{loaded_cells:?}");
 
-        // Stopped: the same table, then one trailing note naming the server.
         let stopped = list(false, udfs());
         let note = stopped.strip_prefix(&running).expect("table first");
         assert_eq!(note.lines().filter(|line| !line.is_empty()).count(), 1);
@@ -4134,7 +3844,6 @@ mod tests {
             }
         }
 
-        // Empty lists say so instead of printing a header-only table.
         for empty in [
             ListAvailableOutput { versions: vec![] }.to_string(),
             ServerListOutput {
@@ -4260,7 +3969,6 @@ mod tests {
                 ""
             ]
         );
-        // The engine-aware table ends with the same totals line.
         let summary = postgres.lines().last().unwrap();
         assert!(!summary.contains('|'), "{postgres}");
         assert_eq!(numbers(summary), ["3", "1"], "{postgres}");
@@ -4305,8 +4013,6 @@ mod tests {
         );
     }
 
-    /// Without a project the hint is to change to one and list there; inside
-    /// one only the cross-project list remains. Postgres has no global list.
     #[test]
     fn empty_engine_lists_point_at_their_own_command() {
         for (list, command, global) in [

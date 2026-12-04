@@ -1,17 +1,6 @@
-//! Coverage for the `config.d` files a local server start stages: the
-//! always-applied global and project layers (issue #1062), and the managed
-//! file that carries the server's data path and ports (issue #1066).
-//!
-//! The ports used to be command-line overrides, which ClickHouse 26.1 and
-//! earlier drop on the first config reload, rebinding to 8123/9000. They now
-//! live in `config.d/zz-chctl-managed.xml`, which merges after every other file
-//! there and survives reloads.
-//!
-//! The fake-binary test runs everywhere. The live test needs a real ClickHouse
-//! (ideally ≤ 26.1, where the bug reproduced) and is ignored by default:
-//! `CLICKHOUSECTL_LIVE_CLICKHOUSE_VERSION=26.1.13.2 cargo test -p clickhousectl
-//! --test local_server_managed_config_test -- --ignored` uses
-//! `~/.clickhouse/versions/<version>/clickhouse`.
+//! Coverage for `config.d` staging (global/project layers and `config.d/zz-chctl-managed.xml`).
+//! Managed ports live in `zz-chctl-managed.xml` so ClickHouse preserves them across config reloads.
+//! Live test: `CLICKHOUSECTL_LIVE_CLICKHOUSE_VERSION=<ver> cargo test -p clickhousectl --test local_server_managed_config_test -- --ignored`
 
 #![cfg(unix)]
 
@@ -92,8 +81,7 @@ fn unused_port() -> u16 {
     listener.local_addr().unwrap().port()
 }
 
-/// Stops a real server through the CLI, so a failed assertion does not strand
-/// the server process its watchdog supervises.
+/// Stops the server via the CLI on drop so its watchdog does not strand it.
 struct StopGuard<'a> {
     project: &'a Path,
     home: &'a Path,
@@ -160,7 +148,6 @@ fn start_writes_ports_to_a_config_file_that_merges_after_the_user_overlay() {
     let body: Value = serde_json::from_slice(&output.stdout).expect("parse start JSON");
     let _process = ProcessGuard(body["pid"].as_u64().expect("start PID") as u32);
 
-    // No managed setting travels on the command line; pass-through args still do.
     let args = read_file_eventually(&home.path().join("clickhouse-args.txt"));
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(args, ["server", "--", "--logger.level=trace"]);
@@ -179,9 +166,6 @@ fn start_writes_ports_to_a_config_file_that_merges_after_the_user_overlay() {
         "got: {managed}"
     );
 
-    // Both config.d layers, the named config and the UDF overlay are staged,
-    // and ClickHouse merges them in this order, so the assigned ports win
-    // over the ones they set.
     let mut staged: Vec<String> = std::fs::read_dir(&config_d)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -198,7 +182,6 @@ fn start_writes_ports_to_a_config_file_that_merges_after_the_user_overlay() {
         ]
     );
 
-    // Server metadata records the same assigned ports.
     assert_eq!(body["http_port"].as_u64().unwrap().to_string(), http);
     assert_eq!(body["tcp_port"].as_u64().unwrap().to_string(), tcp);
 }
@@ -207,8 +190,6 @@ fn start_writes_ports_to_a_config_file_that_merges_after_the_user_overlay() {
 fn configs_json_lists_both_config_d_layers_and_creates_the_global_layout() {
     let home = tempfile::tempdir().expect("create home tempdir");
     let project = tempfile::tempdir().expect("create project tempdir");
-    // A marked project, run from a subdirectory: the project layer is the
-    // project root's, not the current directory's.
     std::fs::create_dir(project.path().join(".clickhouse")).unwrap();
     let project_layer = project.path().join("clickhouse/config.d");
     std::fs::create_dir_all(&project_layer).unwrap();
@@ -246,7 +227,6 @@ fn configs_json_lists_both_config_d_layers_and_creates_the_global_layout() {
     );
 }
 
-/// The ports a real ClickHouse logged it is listening on over HTTP.
 fn http_listen_ports(log: &str) -> Vec<u16> {
     log.lines()
         .filter_map(|line| line.split("Listening for http://").nth(1))

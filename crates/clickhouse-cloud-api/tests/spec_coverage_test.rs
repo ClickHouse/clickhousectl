@@ -39,21 +39,14 @@ fn vendored_openapi_snapshot_matches_rust_api() {
     );
 }
 
-/// Fields deliberately kept non-`Option` in response-tree types, as
-/// `(RustTypeName, specFieldName)` pairs. The tolerant-response policy admits
-/// no exceptions today: a strict response field is a latent outage point the
-/// moment the API stops sending it, so adding an entry here requires the same
-/// bar as an analyzer exemption — verified runtime behavior and a comment
-/// saying why absence genuinely cannot happen.
+/// `(RustTypeName, specFieldName)` pairs deliberately kept non-`Option` in
+/// response-tree types. Adding an entry requires verified runtime behavior
+/// proving the API never omits or nulls the field.
 const ALL_OPTION_EXCEPTIONS: &[(&str, &str)] = &[];
 
-/// Every type the library deserializes API responses into is tolerant by
-/// construction: a field the server drops or sends as `null` lands as `None`
-/// instead of failing the response. The response tree is computed by the
-/// analyzer from `client.rs` return types, so newly wired operations are
-/// covered automatically. Types outside the tree (request bodies, orphan
-/// schemas like `Scim*`) stay strict — scoping this to "every model type"
-/// would itself create `FieldOptionalityMismatch` drift.
+/// Response-reachable types (computed from client return types) must keep all
+/// fields `Option<T>` so dropped or `null` server fields don't fail decoding.
+/// Request bodies and unreferenced schemas stay strict to avoid `FieldOptionalityMismatch`.
 #[test]
 fn every_response_tree_field_is_option() {
     let tree = response_tree(Path::new(RUST_SOURCE_ROOT)).unwrap();
@@ -77,10 +70,8 @@ fn every_response_tree_field_is_option() {
     );
 }
 
-/// Pins the serialization half of the policy: an absent response field is
-/// OMITTED from serialized output (`--json`, `print_human`), never emitted as
-/// `null` — so every `Option` field in the response tree must carry
-/// `#[serde(skip_serializing_if = "Option::is_none")]`.
+/// Every `Option` field in the response tree must carry
+/// `#[serde(skip_serializing_if = "Option::is_none")]` so absent fields aren't emitted as `null`.
 #[test]
 fn every_response_tree_option_field_omits_none_when_serialized() {
     let tree = response_tree(Path::new(RUST_SOURCE_ROOT)).unwrap();
@@ -96,10 +87,8 @@ fn every_response_tree_option_field_omits_none_when_serialized() {
     );
 }
 
-/// Integer-valued fields must use the repository-standard signed integer type
-/// rather than `f64`; otherwise serde changes API integers such as `3` into
-/// `3.0` when the CLI renders a model as JSON. The analyzer derives this set
-/// from the vendored schema and request/response model mapping.
+/// OpenAPI integer fields must use `i64`, not `f64`, so JSON serialization
+/// preserves `3` instead of formatting `3.0`.
 #[test]
 fn integer_schema_fields_are_not_typed_as_float() {
     let offenders = integer_model_fields_typed_as_float(
@@ -114,12 +103,9 @@ fn integer_schema_fields_are_not_typed_as_float() {
     );
 }
 
-/// `#[serde(default)]` is banned in the model module tree. On a required request
-/// field it fabricates a value (`""`/`0`/`false`) indistinguishable from a genuine
-/// server-sent one — a consumer doing get → tweak → post would silently persist
-/// it (the write-back hazard that sank the superseded issue-312 policy). On
-/// response fields it is dead weight: every response-tree field is `Option<T>`
-/// (enforced above), where a missing key already deserializes to `None`.
+/// `#[serde(default)]` is banned in models: on required request fields it
+/// fabricates default values (`""`/`0`/`false`) that read-modify-write callers
+/// would silently persist, and on `Option<T>` response fields it is redundant.
 #[test]
 fn models_carry_no_serde_default() {
     let offenders = model_fields_with_serde_default(Path::new(RUST_SOURCE_ROOT)).unwrap();
@@ -129,17 +115,12 @@ fn models_carry_no_serde_default() {
     );
 }
 
-/// Structs outside the response tree deliberately allowed to implement
-/// `Default` despite a non-`Option` field. Empty: an entry needs the same bar as
-/// an analyzer exemption.
+/// Strict non-response structs deliberately allowed to implement `Default`.
 const REQUIRED_FIELD_DEFAULT_EXCEPTIONS: &[&str] = &[];
 
-/// A request struct with a required field must not implement `Default`. The
-/// required field is the compiler's guard that a caller supplies a value;
-/// `..Default::default()` would fill a newly added one with `""`, `0`, `false`
-/// or the first enum variant and still compile — the fabrication the
-/// `#[serde(default)]` ban prevents, moved to the constructor. All-`Option`
-/// request structs and response types keep `Default`.
+/// Request structs with required fields must not implement `Default`, so callers
+/// cannot bypass required fields via `..Default::default()` when new fields are
+/// added. All-`Option` request structs and response types keep `Default`.
 #[test]
 fn strict_models_do_not_implement_default() {
     let defaults =
@@ -166,11 +147,9 @@ fn strict_models_do_not_implement_default() {
     );
 }
 
-/// A strict struct (no `Default`) with a `#[cfg(feature = "deprecated-fields")]`
-/// field can otherwise only be built from an exhaustive literal, which stops
-/// compiling when any crate in the dependency graph enables `deprecated-fields`.
-/// Each one defines `pub fn new` taking only its required fields, so the
-/// feature stays additive.
+/// Strict structs (no `Default`) with `#[cfg(feature = "deprecated-fields")]`
+/// fields must expose `pub fn new(<required fields>) -> Self` so enabling the
+/// feature remains additive for callers.
 #[test]
 fn strict_models_with_deprecated_fields_define_new() {
     let constructors =
@@ -196,14 +175,10 @@ fn strict_models_with_deprecated_fields_define_new() {
     );
 }
 
-/// The SCIM models stay strict because they are in neither direction's tree: the
-/// spec defines 40 `Scim*` schemas but no SCIM path, so no `Client` method sends
-/// or returns one. Operation-unreferenced schemas resolve in request position, so
-/// making a SCIM list/response envelope all-`Option` reports
-/// `FieldOptionalityMismatch` drift while protecting no actual response.
-///
-/// If this fails, SCIM operations were added to `client.rs`: split the envelopes
-/// they return into all-`Option` `{Name}Response` variants before wiring them up.
+/// `Scim*` schemas have no paths in the spec, so no `Client` method references
+/// them and the analyzer resolves them in request position (strict). If this
+/// fails, SCIM operations were added to the client: split returned envelopes
+/// into all-`Option` `{Name}Response` variants before wiring them up.
 #[test]
 fn scim_models_are_outside_the_response_tree() {
     let model_types = model_types(Path::new(RUST_SOURCE_ROOT)).unwrap();

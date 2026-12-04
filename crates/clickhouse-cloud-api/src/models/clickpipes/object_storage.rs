@@ -11,6 +11,7 @@ pub enum ClickPipeObjectStorageSourceAuthentication {
     SERVICE_ACCOUNT,
     #[serde(rename = "SERVICE_ACCOUNT_WORKLOAD_IDENTITY")]
     ServiceAccountWorkloadIdentity,
+    PUBLIC,
     /// Catch-all for unknown or newly-added values.
     #[serde(untagged)]
     Unknown(String),
@@ -24,6 +25,7 @@ impl std::fmt::Display for ClickPipeObjectStorageSourceAuthentication {
             Self::CONNECTION_STRING => write!(f, "CONNECTION_STRING"),
             Self::SERVICE_ACCOUNT => write!(f, "SERVICE_ACCOUNT"),
             Self::ServiceAccountWorkloadIdentity => write!(f, "SERVICE_ACCOUNT_WORKLOAD_IDENTITY"),
+            Self::PUBLIC => write!(f, "PUBLIC"),
             Self::Unknown(s) => write!(f, "{s}"),
         }
     }
@@ -150,6 +152,7 @@ pub enum ClickPipePatchObjectStorageSourceAuthentication {
     SERVICE_ACCOUNT,
     #[serde(rename = "SERVICE_ACCOUNT_WORKLOAD_IDENTITY")]
     ServiceAccountWorkloadIdentity,
+    PUBLIC,
     /// Catch-all for unknown or newly-added values.
     #[serde(untagged)]
     Unknown(String),
@@ -163,6 +166,7 @@ impl std::fmt::Display for ClickPipePatchObjectStorageSourceAuthentication {
             Self::CONNECTION_STRING => write!(f, "CONNECTION_STRING"),
             Self::SERVICE_ACCOUNT => write!(f, "SERVICE_ACCOUNT"),
             Self::ServiceAccountWorkloadIdentity => write!(f, "SERVICE_ACCOUNT_WORKLOAD_IDENTITY"),
+            Self::PUBLIC => write!(f, "PUBLIC"),
             Self::Unknown(s) => write!(f, "{s}"),
         }
     }
@@ -178,6 +182,7 @@ pub enum ClickPipePostObjectStorageSourceAuthentication {
     SERVICE_ACCOUNT,
     #[serde(rename = "SERVICE_ACCOUNT_WORKLOAD_IDENTITY")]
     ServiceAccountWorkloadIdentity,
+    PUBLIC,
     /// Catch-all for unknown or newly-added values.
     #[serde(untagged)]
     Unknown(String),
@@ -191,6 +196,7 @@ impl std::fmt::Display for ClickPipePostObjectStorageSourceAuthentication {
             Self::CONNECTION_STRING => write!(f, "CONNECTION_STRING"),
             Self::SERVICE_ACCOUNT => write!(f, "SERVICE_ACCOUNT"),
             Self::ServiceAccountWorkloadIdentity => write!(f, "SERVICE_ACCOUNT_WORKLOAD_IDENTITY"),
+            Self::PUBLIC => write!(f, "PUBLIC"),
             Self::Unknown(s) => write!(f, "{s}"),
         }
     }

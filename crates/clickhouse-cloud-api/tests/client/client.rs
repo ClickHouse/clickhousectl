@@ -1,12 +1,10 @@
+use std::time::Duration;
+
 use clickhouse_cloud_api::{Client, models::*};
 use wiremock::matchers::{basic_auth, bearer_token, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_json, setup};
-
-// ===========================================================================
-// Authentication
-// ===========================================================================
 
 #[tokio::test]
 async fn bearer_auth_sends_token() {
@@ -65,8 +63,7 @@ async fn with_http_client_basic_auth() {
         .mount(&mock_server)
         .await;
 
-    // Built through the crate's re-export, so the caller's `reqwest` always
-    // matches the version `Client` takes.
+    // Use the crate's `reqwest` re-export so callers do not need a matching direct dep.
     let http = clickhouse_cloud_api::reqwest::Client::new();
     let client = Client::with_http_client(http, mock_server.uri(), "custom-key", "custom-secret");
     let resp = client.organization_get_list(None, None).await.unwrap();
@@ -99,10 +96,6 @@ fn set_bearer_token_errors_on_basic_auth() {
         "unexpected error: {err}"
     );
 }
-
-// ===========================================================================
-// Error handling
-// ===========================================================================
 
 #[tokio::test]
 async fn api_error_response() {
@@ -248,7 +241,6 @@ async fn api_error_non_json_body() {
     match err {
         clickhouse_cloud_api::Error::Api { status, message } => {
             assert_eq!(status, 502);
-            // Falls back to raw body text when JSON parsing fails
             assert_eq!(message, "Bad Gateway");
         }
         other => panic!("Expected Api error, got: {:?}", other),
@@ -306,10 +298,6 @@ async fn api_error_on_postgres_certs_endpoint() {
     }
 }
 
-// ===========================================================================
-// Malformed responses (Error::Json coverage)
-// ===========================================================================
-
 #[tokio::test]
 async fn malformed_json_success_response() {
     let (s, c) = setup().await;
@@ -322,7 +310,7 @@ async fn malformed_json_success_response() {
 
     let err = c.organization_get_list(None, None).await.unwrap_err();
     match err {
-        clickhouse_cloud_api::Error::Json(_) => {} // expected
+        clickhouse_cloud_api::Error::Json(_) => {}
         other => panic!("Expected Json error, got: {:?}", other),
     }
 }
@@ -339,36 +327,155 @@ async fn truncated_json_success_response() {
 
     let err = c.organization_get_list(None, None).await.unwrap_err();
     match err {
-        clickhouse_cloud_api::Error::Json(_) => {} // expected
+        clickhouse_cloud_api::Error::Json(_) => {}
         other => panic!("Expected Json error, got: {:?}", other),
     }
 }
 
-// ===========================================================================
-// Additional HTTP status codes
-// ===========================================================================
+/// Mounts a 429 on the organization list, with `retry_after` as its
+/// `Retry-After` header when given, and returns the error the client reports.
+async fn rate_limited_error(retry_after: Option<&str>) -> clickhouse_cloud_api::Error {
+    let (s, c) = setup().await;
+    let mut response = ResponseTemplate::new(429).set_body_json(serde_json::json!({
+        "status": 429,
+        "error": "Rate limit exceeded"
+    }));
+    if let Some(value) = retry_after {
+        response = response.insert_header("Retry-After", value);
+    }
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations"))
+        .respond_with(response)
+        .mount(&s)
+        .await;
+    c.organization_get_list(None, None).await.unwrap_err()
+}
 
 #[tokio::test]
-async fn api_error_429_rate_limited() {
+async fn api_error_429_is_rate_limited_with_delay_seconds() {
+    let err = rate_limited_error(Some("30")).await;
+    // A 429 prints what it printed as `Error::Api`.
+    assert_eq!(
+        err.to_string(),
+        "API error (status 429): Rate limit exceeded"
+    );
+    match err {
+        clickhouse_cloud_api::Error::RateLimited {
+            message,
+            retry_after,
+        } => {
+            assert_eq!(message, "Rate limit exceeded");
+            assert_eq!(retry_after, Some(Duration::from_secs(30)));
+        }
+        other => panic!("Expected RateLimited error, got: {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn api_error_429_is_rate_limited_with_http_date() {
+    let date = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
+    let header = jiff::fmt::rfc2822::DateTimePrinter::new()
+        .timestamp_to_rfc9110_string(&date)
+        .unwrap();
+    match rate_limited_error(Some(&header)).await {
+        clickhouse_cloud_api::Error::RateLimited {
+            retry_after: Some(delay),
+            ..
+        } => {
+            // The date has whole-second precision and the clock moves on
+            // while the request runs.
+            assert!(
+                delay > Duration::from_secs(100) && delay <= Duration::from_secs(120),
+                "{delay:?}"
+            );
+        }
+        other => panic!("Expected RateLimited with a delay, got: {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn api_error_429_without_retry_after_has_no_delay() {
+    let err = rate_limited_error(None).await;
+    assert!(
+        matches!(
+            err,
+            clickhouse_cloud_api::Error::RateLimited {
+                retry_after: None,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn api_error_429_with_unreadable_retry_after_has_no_delay() {
+    for value in ["soon", "-5", "1.5", "Tue, 31 Feb 2026 25:00:00 GMT"] {
+        let err = rate_limited_error(Some(value)).await;
+        assert!(
+            matches!(
+                err,
+                clickhouse_cloud_api::Error::RateLimited {
+                    retry_after: None,
+                    ..
+                }
+            ),
+            "Retry-After {value:?}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn non_429_error_with_retry_after_stays_api_error() {
     let (s, c) = setup().await;
 
     Mock::given(method("GET"))
         .and(path("/v1/organizations"))
-        .respond_with(ResponseTemplate::new(429).set_body_json(serde_json::json!({
-            "status": 429,
-            "error": "Rate limit exceeded"
-        })))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header("Retry-After", "30")
+                .set_body_json(serde_json::json!({
+                    "status": 503,
+                    "error": "Service unavailable"
+                })),
+        )
         .mount(&s)
         .await;
 
     let err = c.organization_get_list(None, None).await.unwrap_err();
-    match err {
-        clickhouse_cloud_api::Error::Api { status, message } => {
-            assert_eq!(status, 429);
-            assert_eq!(message, "Rate limit exceeded");
-        }
-        other => panic!("Expected Api error, got: {:?}", other),
-    }
+    assert!(
+        matches!(
+            err,
+            clickhouse_cloud_api::Error::Api { status: 503, ref message } if message == "Service unavailable"
+        ),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn api_error_429_on_text_endpoint_is_rate_limited() {
+    let (s, c) = setup().await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations/org-1/prometheus"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "7"))
+        .mount(&s)
+        .await;
+
+    let err = c
+        .organization_prometheus_get("org-1", None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            clickhouse_cloud_api::Error::RateLimited {
+                retry_after: Some(delay),
+                ..
+            } if delay == Duration::from_secs(7)
+        ),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]
@@ -430,10 +537,6 @@ async fn api_error_422_validation() {
     }
 }
 
-// ===========================================================================
-// Base URL handling
-// ===========================================================================
-
 #[tokio::test]
 async fn base_url_trailing_slash_stripped() {
     let mock_server = MockServer::start().await;
@@ -452,8 +555,7 @@ async fn base_url_trailing_slash_stripped() {
 
 #[tokio::test]
 async fn default_base_url_is_production() {
-    // Client::new() uses https://api.clickhouse.cloud -- we can't hit it,
-    // but we can verify the client is constructable without panicking.
+    // Smoke-test construction only; `Client::new` targets production.
     let _client = Client::new("key", "secret");
 }
 

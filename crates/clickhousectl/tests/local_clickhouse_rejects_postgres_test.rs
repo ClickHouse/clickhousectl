@@ -1,8 +1,4 @@
-//! `local clickhouse start` and `remove` refuse a local Postgres instance key
-//! (#1296). Both engines share `.clickhouse/servers/`, so without the check
-//! `remove dev-pg17` deleted PGDATA and `start dev-pg17` wrote ClickHouse
-//! config into it. A stopped Postgres instance is seeded on disk; no Docker
-//! or ClickHouse binary is needed because the refusal comes first.
+//! `local clickhouse start|remove` must reject local Postgres instance keys (both engines share `.clickhouse/servers/`).
 
 #![cfg(unix)]
 
@@ -19,8 +15,6 @@ impl Env {
         self.project.path().join(".clickhouse/servers")
     }
 
-    /// A stopped `dev` Postgres 17: metadata plus a data directory holding a
-    /// stand-in PGDATA file.
     fn with_stopped_postgres() -> Self {
         let env = Self {
             project: tempfile::tempdir().expect("create project"),

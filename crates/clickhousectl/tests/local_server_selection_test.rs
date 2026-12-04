@@ -43,8 +43,6 @@ fn body(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("parse JSON output")
 }
 
-/// Reduces every `message` to "is a string", so JSON is compared by its
-/// codes, actions and commands rather than its wording.
 fn without_messages(mut value: Value) -> Value {
     fn walk(value: &mut Value) {
         match value {
@@ -65,7 +63,6 @@ fn without_messages(mut value: Value) -> Value {
     value
 }
 
-/// The digits in `text`: a message's only number is the candidate count.
 fn digits(text: &str) -> String {
     text.chars().filter(char::is_ascii_digit).collect()
 }
@@ -92,7 +89,6 @@ fn create_stopped_server(project: &Path, name: &str) -> PathBuf {
     directory
 }
 
-/// A stopped Postgres instance's metadata, with no container to inspect.
 fn create_stopped_postgres(project: &Path, name: &str, major: &str) {
     let servers = project.join(".clickhouse/servers");
     let key = format!("{name}-pg{major}");
@@ -374,7 +370,6 @@ fn omitted_names_select_the_only_server_for_client_udf_and_postgres() {
     let home = tempfile::tempdir().expect("create home");
     create_stopped_server(project.path(), "dev");
 
-    // Without Postgres instances, an omitted Postgres stop does nothing.
     let noop = run(
         project.path(),
         home.path(),
@@ -390,7 +385,6 @@ fn omitted_names_select_the_only_server_for_client_udf_and_postgres() {
         })
     );
 
-    // The managed client selects `dev`, then reports it stopped.
     let client = run(project.path(), home.path(), &["local", "--json", "client"]);
     assert_eq!(client.status.code(), Some(1));
     let error = &serde_json::from_slice::<Value>(&client.stderr).unwrap()["error"];
@@ -427,7 +421,6 @@ fn omitted_names_select_the_only_server_for_client_udf_and_postgres() {
         json!({"name": "app", "already_stopped": true, "selection": "implicit"})
     );
 
-    // Two instance names and no `default`: the error lists both.
     create_stopped_postgres(project.path(), "web", "17");
     let ambiguous = run(
         project.path(),
@@ -465,8 +458,6 @@ fn omitted_stop_requires_a_name_for_many_non_default_servers() {
         error["error"]["command"],
         "clickhousectl local clickhouse list"
     );
-    // The message lists the candidates and the command to pass one, in
-    // either output mode.
     let human = run(project.path(), home.path(), &["local", "server", "stop"]);
     assert_eq!(human.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&human.stderr);

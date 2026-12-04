@@ -3,12 +3,13 @@ use super::config::{load_json_file, load_pg_config_file};
 use super::lifecycle::postgres_state_change;
 use super::lifecycle::{
     build_postgres_update_request, merge_response_tags, postgres_create_ip_access_list,
-    postgres_promote_next, postgres_provisioning_next, render_postgres_connection_guidance,
-    render_postgres_service,
+    postgres_now, postgres_promote_next, postgres_subject, render_postgres_connection_guidance,
+    render_postgres_service, settle_new_postgres_service,
 };
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
-use crate::cloud::output::json_with_next;
+use crate::cloud::output::{json_with_next, or_absent};
 use crate::cloud::shared::{parse_tags, resolve_org_id};
+use crate::cloud::wait::{Completion, WaitArgs};
 use clickhouse_cloud_api::models::{
     PgBouncerConfig, PostgresIpAccessListEntry, PostgresIpAccessListEntryResponse,
     PostgresIpAccessListPatch, PostgresIpAccessListRuleReference, PostgresService,
@@ -17,9 +18,8 @@ use clickhouse_cloud_api::models::{
 };
 use std::path::Path;
 
-/// Copy a source service's access rules as create entries, without their IDs.
-/// `None` when the source omitted its rule list or a rule's address or ports,
-/// since copying a partial list would silently drop restrictions.
+/// Returns `None` if the source omitted its rule list or any rule's address/ports,
+/// because copying a partial list would silently weaken access restrictions.
 fn postgres_entries_from_rules(
     rules: Option<&[PostgresIpAccessListEntryResponse]>,
 ) -> Option<Vec<PostgresIpAccessListEntry>> {
@@ -36,10 +36,6 @@ fn postgres_entries_from_rules(
         .collect()
 }
 
-/// The `ipAccessList` patch that turns a restored service's `current` rules
-/// into `desired`: remove each current rule with no exact match, add each
-/// desired rule with none. `None` when they already match. A rule matches on
-/// address, ports and description; an absent and an empty description match.
 fn plan_postgres_restored_access_rules(
     current: &[PostgresIpAccessListEntryResponse],
     desired: &[PostgresIpAccessListEntry],
@@ -107,8 +103,10 @@ pub async fn postgres_read_replica_create(
     client: &CloudClient,
     postgres_id: &str,
     opts: PostgresReadReplicaOptions<'_>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
+    let waiter = wait.waiter(json);
     let tags = parse_tags(opts.tags)?;
     let pg_config = opts.pg_config_file.map(load_pg_config_file).transpose()?;
     let pg_bouncer_config = opts
@@ -128,24 +126,31 @@ pub async fn postgres_read_replica_create(
         .create_postgres_read_replica(&org_id, postgres_id, &req)
         .await?;
 
-    if json {
-        let next = postgres_provisioning_next(&org_id, &svc);
-        println!("{}", json_with_next(&svc, next)?);
-    } else {
+    if !json {
         println!("Read replica created");
         println!();
         render_postgres_service(&svc);
         render_postgres_connection_guidance(&svc);
     }
-    Ok(())
+    settle_new_postgres_service(
+        client,
+        &org_id,
+        &waiter,
+        svc,
+        ("read-replica create", "the creation"),
+        json,
+    )
+    .await
 }
 
 pub async fn postgres_restore(
     client: &CloudClient,
     postgres_id: &str,
     opts: PostgresRestoreOptions<'_>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
+    let waiter = wait.waiter(json);
     let tags = parse_tags(opts.tags)?;
     let pg_config = opts.pg_config_file.map(load_pg_config_file).transpose()?;
     let pg_bouncer_config = opts
@@ -187,21 +192,23 @@ pub async fn postgres_restore(
 
     let svc = apply_restored_access_rules(client, &org_id, svc, &desired, tags).await?;
 
-    if json {
-        let next = postgres_provisioning_next(&org_id, &svc);
-        println!("{}", json_with_next(&svc, next)?);
-    } else {
+    if !json {
         println!("Postgres service restore initiated");
         println!();
         render_postgres_service(&svc);
         render_postgres_connection_guidance(&svc);
     }
-    Ok(())
+    settle_new_postgres_service(
+        client,
+        &org_id,
+        &waiter,
+        svc,
+        ("restore", "the restore"),
+        json,
+    )
+    .await
 }
 
-/// Replace the rules a restore created with `desired`, returning the service
-/// to show. Any failure names the restored service, which then still exists
-/// with rules that may allow all addresses.
 async fn apply_restored_access_rules(
     client: &CloudClient,
     org_id: &str,
@@ -220,8 +227,8 @@ async fn apply_restored_access_rules(
         message: format!(
             "restored service {restored_id} was created, but its access rules were not fully \
              applied and it may allow all addresses on 5432 and 6432: {}. Read its rules with \
-             `cloud postgres get {restored_id}` and fix them with \
-             `cloud postgres update {restored_id} --remove-ip-allow <rule-id>`",
+             `cloud postgres get --postgres {restored_id}` and fix them with \
+             `cloud postgres update --postgres {restored_id} --remove-ip-allow <RULE_ID>`",
             error.message
         ),
         ..error
@@ -264,21 +271,13 @@ async fn apply_restored_access_rules(
         .map_err(|error| CloudError {
             message: format!(
                 "access rules were applied to restored service {restored_id}, but reading it \
-                 back failed: {}. Check it with `cloud postgres get {restored_id}`",
+                 back failed: {}. Check it with `cloud postgres get --postgres {restored_id}`",
                 error.message
             ),
             ..error
         })
 }
 
-// ---------------------------------------------------------------------------
-// Role changes: promote / switchover
-// ---------------------------------------------------------------------------
-
-/// The `cloud postgres` commands that initiate primary-role operations.
-///
-/// `restart` is not one of them: it keeps going through
-/// [`postgres_state_change`], which needs no role bookkeeping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostgresRoleCommand {
     Promote,
@@ -301,13 +300,12 @@ impl PostgresRoleCommand {
     }
 }
 
-/// stderr notes for a role change, in print order.
 fn role_change_notes(cmd: PostgresRoleCommand, postgres_id: &str) -> Vec<String> {
     match cmd {
         PostgresRoleCommand::Promote => vec![format!(
             "Promotion is asynchronous. Postgres service {postgres_id} becomes an independent \
              primary and its source remains primary; poll `clickhousectl cloud postgres get \
-             {postgres_id} --json` until isPrimary is true."
+             --postgres {postgres_id} --json` until isPrimary is true."
         )],
         PostgresRoleCommand::Switchover => vec![format!(
             "Switchover is asynchronous and may wait for the maintenance window. Postgres service \
@@ -318,37 +316,59 @@ fn role_change_notes(cmd: PostgresRoleCommand, postgres_id: &str) -> Vec<String>
     }
 }
 
-/// Handles `cloud postgres promote` and `cloud postgres switchover`.
-///
-/// The command is issued as-is and returns the API acknowledgment. Completion
-/// is asynchronous and must be verified according to the operation.
 pub async fn postgres_role_change(
     client: &CloudClient,
     postgres_id: &str,
     cmd: PostgresRoleCommand,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
     let svc = client
         .set_postgres_service_state(&org_id, postgres_id, cmd.api_command())
         .await?;
 
-    for note in role_change_notes(cmd, postgres_id) {
-        eprintln!("{note}");
+    // With --wait the promote note's poll is run, not printed.
+    if !waiter.requested() {
+        for note in role_change_notes(cmd, postgres_id) {
+            eprintln!("{note}");
+        }
     }
 
-    if json {
-        // Switchover gets no `next`: nothing `postgres get` returns confirms
-        // it (see `role_change_notes`).
-        let next = (cmd == PostgresRoleCommand::Promote)
-            .then(|| postgres_promote_next(&org_id, postgres_id));
-        println!("{}", json_with_next(&svc, next)?);
-    } else {
-        println!("{} accepted", cmd.label());
-        println!();
-        render_postgres_service(&svc);
+    let print = |svc: PostgresService, next| -> CloudResult<()> {
+        if json {
+            println!("{}", json_with_next(&svc, next)?);
+        } else {
+            println!("{} accepted", cmd.label());
+            println!();
+            render_postgres_service(&svc);
+        }
+        Ok(())
+    };
+    // Switchover gets no `next` (and no --wait): nothing `postgres get`
+    // returns confirms it (see `role_change_notes`).
+    if cmd == PostgresRoleCommand::Switchover {
+        return print(svc, None);
     }
-    Ok(())
+    let completion = Completion::new(
+        postgres_subject(postgres_id, "promote", "the promotion"),
+        postgres_promote_next(&org_id, postgres_id),
+        || client.get_postgres_service(&org_id, postgres_id),
+    );
+    waiter
+        .settle(svc, completion)
+        .await
+        .print(|svc, next| match next {
+            None if !json => {
+                let primary = or_absent(svc.is_primary);
+                println!("{}", postgres_now(&svc, "isPrimary", &primary));
+                println!();
+                render_postgres_service(&svc);
+                Ok(())
+            }
+            next => print(svc, next),
+        })
 }
 
 #[cfg(test)]
@@ -450,7 +470,6 @@ mod tests {
     #[test]
     fn plan_postgres_restored_access_rules_refuses_a_rule_without_an_id() {
         let current = vec![response_rule(None, Some("0.0.0.0/0"), Some("5432"), None)];
-        // The only error the planner returns: it cannot reference the rule.
         assert!(plan_postgres_restored_access_rules(&current, &[]).is_err());
     }
 }

@@ -52,7 +52,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Detect OS
 OS="$(uname -s)"
 case "$OS" in
   Linux)  OS_TARGET="unknown-linux-musl" ;;
@@ -63,7 +62,6 @@ case "$OS" in
     ;;
 esac
 
-# Detect architecture
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64|amd64)  ARCH_TARGET="x86_64" ;;
@@ -209,7 +207,6 @@ tar -xzf "${TMPDIR}/${ARCHIVE_NAME}" -C "$TMPDIR"
 mv "${TMPDIR}/clickhousectl-${TARGET}-${TAG}/${BINARY_NAME}" "${INSTALL_DIR}/${BINARY_NAME}"
 chmod +x "${INSTALL_DIR}/${BINARY_NAME}"
 
-# Create chctl alias (symlink)
 ln -sf "${INSTALL_DIR}/${BINARY_NAME}" "${INSTALL_DIR}/chctl"
 
 echo "Installed experimental ${BINARY_NAME} (${TAG}) to ${INSTALL_DIR}/${BINARY_NAME}"
@@ -219,7 +216,6 @@ echo "NOTE: This is an experimental build. Self-update ('clickhousectl update') 
 echo "To return to the latest stable release, run:"
 echo "  curl -fsSL https://clickhouse.com/cli | sh"
 
-# Check if install dir is in PATH
 case ":$PATH:" in
   *":${INSTALL_DIR}:"*) ;;
   *)

@@ -1,6 +1,6 @@
 [package]
 name = "clickhousectl"
-version = "0.6.1"
+version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "The CLI for ClickHouse and Postgres: local and cloud."
@@ -49,13 +49,7 @@ debug-log = []
 # version containing `experimental` in `--version`, `User-Agent`, telemetry,
 # and feedback, and make `clickhousectl update` and background update checks
 # inert so testers are never silently downgraded to a stable release.
-experimental = ["experimental-access-negotiation"]
-# Compiles in the experimental `cloud access` flow (assignable-role discovery
-# and the scoped-API-key PKCE approval handshake). Off by default so the
-# published binary carries none of it; opt in locally with
-# `--features experimental-access-negotiation`
-# (or the `experimental` umbrella).
-experimental-access-negotiation = []
+experimental = []
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
@@ -72,7 +66,7 @@ tar = "0.4.45"
 open = "5.3.3"
 url = "2.5.8"
 tabled = "0.22"
-clickhouse-cloud-api = { version = "0.6.1", path = "../clickhouse-cloud-api" }
+clickhouse-cloud-api = { version = "1.0.0", path = "../clickhouse-cloud-api" }
 uuid = { version = "1.23.0", features = ["serde", "v4"] }
 is-ai-agent = "0.7.0"
 base64 = "0.23"

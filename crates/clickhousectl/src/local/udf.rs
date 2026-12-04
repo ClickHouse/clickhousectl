@@ -1,11 +1,8 @@
 //! `local udf`: executable UDFs for project-local ClickHouse servers.
 //!
-//! A UDF lives in a directory (`clickhouse/udfs/<name>/`) holding
-//! `udf.json`, the same definition `cloud udf` accepts, next to its files.
-//! `deploy` renders that definition into ClickHouse's `<function>` XML under
-//! the server's data directory, copies the sources next to it, and points the
-//! server at both through a managed `config.d` overlay. The server picks new
-//! files up on its own; when it is running we also ask it to reload at once.
+//! Reads `clickhouse/udfs/<name>/udf.json` (shared with `cloud udf`), renders
+//! ClickHouse `<function>` XML + scripts under the server's data dir, and wires
+//! them in via a managed `config.d` overlay.
 
 use crate::error::{Error, Result, UdfCommandPath, UdfRejection};
 use crate::local::cli::{UdfCommands, UdfRuntimeArg, UdfTypeArg};
@@ -27,28 +24,21 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Managed `config.d` overlay that points the server at the directories below.
 pub(crate) const OVERLAY_FILE: &str = "chctl-udf.xml";
-/// Rendered `<function>` files, matched by the overlay's glob.
 const FUNCTIONS_DIR: &str = "user_defined_functions";
-/// Copied sources; ClickHouse resolves direct commands inside this directory.
 const SCRIPTS_DIR: &str = "user_scripts";
 const FUNCTION_FILE_SUFFIX: &str = "_function.xml";
 /// The longest file name a local UDF name is embedded in is `stage_scripts`'s
 /// `.<name>.staging-<pid>` (a `u32` pid has at most 10 digits).
 const LONGEST_NAME_OVERHEAD: usize = ".".len() + ".staging-".len() + 10;
-/// Neither ClickHouse nor the Cloud API documents a function name limit, but
-/// every local file named after the function must fit in a 255-byte file
-/// name (`NAME_MAX` on Linux and macOS).
+/// Bounded by 255-byte `NAME_MAX` on Linux/macOS across all generated filenames.
 pub(crate) const MAX_LOCAL_NAME_LEN: usize = 255 - LONGEST_NAME_OVERHEAD;
 /// Present next to a function's files while the running server rejected
 /// their last deploy, so whatever is loaded is an earlier definition.
 const REJECTED_MARKER_SUFFIX: &str = ".rejected";
 const DEFAULT_FORMAT: &str = "TabSeparated";
 const PYTHON_CANDIDATES: [&str; 2] = ["python3.11", "python3"];
-/// The Python version Cloud runs `python3.11` UDFs with.
 const CLOUD_PYTHON_VERSION: &str = "3.11";
-/// How long the interpreter may take to report its version.
 const PYTHON_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
-/// Copied but not installed: a local server runs the interpreter as is.
 const REQUIREMENTS_FILE: &str = "requirements.txt";
 const REQUIREMENTS_NOTICE: &str = "requirements.txt is not installed locally; install its packages \
      into the interpreter you deploy with (e.g. a virtualenv passed with --python).";
@@ -56,23 +46,19 @@ const NATIVE_UNSUPPORTED: &str = "native UDFs run only on local servers on Linux
      arm64; deploy from a Linux host, or to Cloud with `cloud udf deploy`";
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long `deploy` keeps asking a running server to reload before giving
-/// up on the function. Covers the server's own config-reload period.
+/// Covers ClickHouse's periodic config-reload interval when waiting for a new overlay.
 const LOAD_POLL_TIMEOUT: Duration = Duration::from_secs(10);
 const LOAD_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const RELOAD_FUNCTIONS_SQL: &str = "SYSTEM RELOAD FUNCTIONS";
 const LOADED_FUNCTIONS_SQL: &str = "SELECT name FROM system.functions \
      WHERE origin = 'ExecutableUserDefined' ORDER BY name FORMAT TabSeparated";
-/// Per-function load status, ClickHouse 26.2 and later. A function that
-/// loaded before keeps `load_status = 'Success'` (it still runs that earlier
-/// definition) when its changed file is rejected, but the rejection is in
-/// `loading_error_message`. Older servers fail this query.
+/// ClickHouse 26.2+ per-function load status (fails on older servers).
+/// A previously loaded UDF keeps `load_status = 'Success'` when a changed file
+/// is rejected, reporting the failure only in `loading_error_message`.
 const FAILED_FUNCTIONS_SQL: &str = "SELECT name FROM system.user_defined_functions \
      WHERE load_status = 'Failed' OR loading_error_message != '' ORDER BY name \
      FORMAT TabSeparated";
 
-/// A `local udf` NAME: the shared function-name rule, and short enough for
-/// every file the CLI names after it. Names are ASCII, so bytes are chars.
 pub(crate) fn validate_local_function_name(name: &str) -> std::result::Result<(), String> {
     udf::validate_function_name(name)?;
     if name.len() > MAX_LOCAL_NAME_LEN {
@@ -112,10 +98,6 @@ pub async fn run(cmd: UdfCommands, json: bool) -> Result<()> {
     }
 }
 
-// ── definition ──────────────────────────────────────────────────────────────
-
-/// The `udf.json` shape, typed. Field names are the Cloud API's; unknown
-/// fields are rejected so a typo never silently falls back to a default.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LocalUdfDefinition {
@@ -141,21 +123,18 @@ pub(crate) struct LocalUdfDefinition {
     pub send_chunk_header: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deterministic: Option<bool>,
-    /// Cloud-only; accepted and reported as ignored.
+    // Cloud-only fields; accepted for parity with `udf.json` and reported as ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_limit_mib: Option<u64>,
-    /// Cloud-only; accepted and reported as ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_type: Option<String>,
-    /// Cloud-only; accepted and reported as ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_version: Option<String>,
 }
 
 impl LocalUdfDefinition {
-    /// Fields present in the definition that the local XML leaves out, in
-    /// the API's spelling: the Cloud-only ones, and the pool settings on a
-    /// plain `executable`, which ClickHouse reads only for `executable_pool`.
+    /// Definition fields omitted from local XML: Cloud-only fields, plus pool
+    /// settings on plain `executable` (ClickHouse reads them only for `executable_pool`).
     fn ignored_fields(&self) -> Vec<String> {
         let executable = self.kind == LocalUdfType::Executable;
         [
@@ -217,9 +196,6 @@ pub(crate) struct LocalUdfArgument {
     pub kind: String,
 }
 
-/// Load and validate `dir/udf.json` the same way `cloud udf create` does,
-/// check that it names `name`, then type it. Returns the definition and the
-/// fields the local XML leaves out.
 fn load_local_definition(dir: &Path, name: &str) -> Result<(LocalUdfDefinition, Vec<String>)> {
     let value = udf::load_definition_from_dir(dir).map_err(input_error)?;
     let path = dir.join(DEFINITION_FILE);
@@ -255,8 +231,6 @@ fn input_error(error: UdfInputError) -> Error {
         },
     }
 }
-
-// ── init ────────────────────────────────────────────────────────────────────
 
 fn init_udf(name: &str, runtime: UdfRuntimeArg, kind: UdfTypeArg, json: bool) -> Result<()> {
     let parent = udf::default_udf_parent()?;
@@ -298,8 +272,7 @@ fn init_udf(name: &str, runtime: UdfRuntimeArg, kind: UdfTypeArg, json: bool) ->
                     std::fs::create_dir_all(&arch_dir)?;
                     created.push(format!("{arch}/"));
                 }
-                // `.gitkeep` only keeps the empty directory in version control;
-                // the directory is what gets reported.
+                // Keep empty arch dirs in git without reporting `.gitkeep` in `created`.
                 write_if_absent(
                     &target,
                     &format!("{arch}/.gitkeep"),
@@ -336,9 +309,8 @@ fn init_udf(name: &str, runtime: UdfRuntimeArg, kind: UdfTypeArg, json: bool) ->
     Ok(())
 }
 
-/// An existing UDF directory under `parent` whose name equals `name` except
-/// for case. Case-insensitive filesystems (the macOS default) would resolve
-/// `name` to that directory, whose `functionName` then no longer matches.
+/// Find an existing entry under `parent` differing from `name` only in case,
+/// which would collide on case-insensitive filesystems (macOS default).
 fn case_only_clash(parent: &Path, name: &str) -> Result<Option<String>> {
     let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
@@ -354,7 +326,6 @@ fn case_only_clash(parent: &Path, name: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// What a `native` scaffold still needs before it can run.
 fn native_next_step() -> String {
     format!(
         "Build linux/amd64 and linux/arm64 binaries into amd64/{NATIVE_ENTRYPOINT} and \
@@ -364,9 +335,6 @@ fn native_next_step() -> String {
 
 const NATIVE_DOCS_URL: &str = "https://clickhouse.com/docs/products/cloud/features/sql-console-features/user-defined-functions";
 
-/// Create `dir/relative` with `contents` unless it already exists, recording
-/// `relative` in `created`. Existing files are kept untouched so re-running
-/// `init` never discards edits.
 fn write_if_absent(
     dir: &Path,
     relative: &str,
@@ -390,8 +358,6 @@ fn write_if_absent(
     }
 }
 
-/// The scaffolded `udf.json`: a one-argument String function in the Cloud
-/// API's field names, valid for both `local udf deploy` and `cloud udf create`.
 pub(crate) fn definition_template(name: &str, runtime: UdfRuntimeArg, kind: UdfTypeArg) -> String {
     let value = serde_json::json!({
         "functionName": name,
@@ -434,8 +400,6 @@ fn python_template(name: &str) -> String {
     )
 }
 
-// ── deploy ──────────────────────────────────────────────────────────────────
-
 async fn deploy(
     name: &str,
     dir_arg: &udf::UdfDirArg,
@@ -443,8 +407,6 @@ async fn deploy(
     python: Option<&Path>,
     json: bool,
 ) -> Result<()> {
-    // Everything that can be wrong with the input fails here, before the
-    // server is even looked up and long before anything is written.
     let parent = dir_arg.parent()?;
     let dir = udf::resolve_source_dir(&parent, name).map_err(|error| match error {
         UdfInputError::Missing { path } => Error::UdfSourceMissing {
@@ -497,9 +459,8 @@ async fn deploy(
         let version = python_version(interpreter).await;
         warnings.extend(python_version_warning(interpreter, version.as_deref()));
     }
-    // A name ClickHouse already knows makes every later reload fail (or is
-    // never callable), so it is refused before anything is written. Only a
-    // running server can say; the lock is not held across the round trip.
+    // Reject names ClickHouse already owns before writing anything (otherwise
+    // every later reload fails). Drop the metadata lock across the HTTP query.
     let mut was_loaded = false;
     if let Some(info) = &target.running {
         drop(lock);
@@ -529,7 +490,6 @@ async fn deploy(
     let mut sidecar = serde_json::to_string_pretty(&definition)?;
     sidecar.push('\n');
     write_atomic(&sidecar_path(&target.data_dir, name), &sidecar)?;
-    // These files have not been rejected yet; a rejection below marks them.
     remove_if_present(&rejected_marker_path(&target.data_dir, name))?;
     // A rewritten overlay takes effect only once the server rereads its
     // config, so until then the server may not see any function file.
@@ -608,8 +568,6 @@ async fn deploy(
     Ok(())
 }
 
-/// The command that reruns this deployment, naming `--dir` only when the user
-/// gave one, spelled as they gave it.
 fn deploy_command(name: &str, dir: &udf::UdfDirArg, server: &str) -> String {
     match &dir.dir {
         None => format!("clickhousectl local udf deploy {name} --server {server}"),
@@ -620,9 +578,6 @@ fn deploy_command(name: &str, dir: &udf::UdfDirArg, server: &str) -> String {
     }
 }
 
-/// Source files the local server does nothing with: `requirements.txt`
-/// (copied, not installed) and, for `native`, the other architecture's
-/// directory (not copied; Cloud uses it). Directories end in `/`.
 fn ignored_files(
     dir: &Path,
     entries: &[SourceEntry],
@@ -644,8 +599,6 @@ fn ignored_files(
     }
 }
 
-/// The architecture directory a native UDF runs from on this host. Native
-/// UDFs are Linux binaries, so only a Linux amd64/arm64 host qualifies.
 fn native_host_arch() -> Result<&'static str> {
     native_arch_for(std::env::consts::OS, std::env::consts::ARCH)
 }
@@ -665,12 +618,9 @@ fn native_arch_for(os: &str, arch: &str) -> Result<&'static str> {
     }
 }
 
-/// The `<command>` and `<execute_direct>` pair for a definition.
-///
-/// `python3.11` runs through `sh -c` with an absolute interpreter and script
-/// path, so no shebang or execute bit is needed, matching Cloud. `native`
-/// runs directly: ClickHouse resolves the first token inside
-/// `user_scripts_path`, where the sources were copied.
+/// `<command>` and `<execute_direct>` pair for ClickHouse `<function>` XML.
+/// `python3.11` runs via `sh -c` (no shebang/exec bit required, matching Cloud);
+/// `native` runs directly from `user_scripts_path`.
 struct ResolvedCommand {
     command: String,
     execute_direct: bool,
@@ -702,8 +652,6 @@ fn python_command(
     ))
 }
 
-/// `--python` wins; otherwise the first of `python3.11`, `python3` on PATH.
-/// A bare `--python NAME` is also looked up on PATH.
 fn resolve_python(explicit: Option<&Path>, path_var: &OsStr) -> Result<PathBuf> {
     if let Some(path) = explicit {
         let found = if path.components().count() == 1 {
@@ -743,9 +691,8 @@ fn is_executable_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Absolute and lexically normalised (`.` and `..` folded away), so the
-/// command carries `/home/me/py3`, never `proj/../py3`. Symbolic links are
-/// kept: a virtualenv's `bin/python` must stay the link it is.
+/// Lexically normalize `.` and `..` onto an absolute path without resolving
+/// symlinks, so a virtualenv's `bin/python` symlink stays intact.
 fn absolute(path: PathBuf) -> Result<PathBuf> {
     let mut normalised = PathBuf::new();
     for component in std::path::absolute(path)?.components() {
@@ -760,8 +707,6 @@ fn absolute(path: PathBuf) -> Result<PathBuf> {
     Ok(normalised)
 }
 
-/// The `major.minor` version an interpreter reports, or `None` when it
-/// cannot be run, fails, prints something else or takes too long.
 async fn python_version(interpreter: &Path) -> Option<String> {
     let mut command = tokio::process::Command::new(interpreter);
     command
@@ -784,8 +729,6 @@ async fn python_version(interpreter: &Path) -> Option<String> {
     (numeric(major) && numeric(minor)).then(|| version.to_owned())
 }
 
-/// Cloud runs python3.11; say so when the local interpreter differs or its
-/// version could not be determined.
 fn python_version_warning(interpreter: &Path, version: Option<&str>) -> Option<String> {
     match version {
         Some(CLOUD_PYTHON_VERSION) => None,
@@ -802,8 +745,6 @@ fn python_version_warning(interpreter: &Path, version: Option<&str>) -> Option<S
     }
 }
 
-/// Single-quote a path for `sh -c`, which ClickHouse uses when
-/// `execute_direct` is off. Single quotes inside the path cannot be carried.
 fn shell_quote(path: &Path, role: UdfCommandPath) -> Result<String> {
     let text = path
         .to_str()
@@ -815,9 +756,6 @@ fn shell_quote(path: &Path, role: UdfCommandPath) -> Result<String> {
     Ok(format!("'{text}'"))
 }
 
-/// Copy the sources into `target`, replacing any previous copy atomically:
-/// build a sibling staging directory, then swap it in. `executables` are
-/// made runnable after the copy.
 fn stage_scripts(entries: &[SourceEntry], target: &Path, executables: &[PathBuf]) -> Result<()> {
     let parent = target
         .parent()
@@ -857,8 +795,6 @@ fn stage_scripts(entries: &[SourceEntry], target: &Path, executables: &[PathBuf]
     }
     Ok(())
 }
-
-// ── XML ─────────────────────────────────────────────────────────────────────
 
 fn render_function_xml(definition: &LocalUdfDefinition, command: &ResolvedCommand) -> String {
     let mut xml = String::from("<clickhouse>\n    <function>\n");
@@ -949,14 +885,9 @@ fn xml_escape(text: &str) -> String {
     escaped
 }
 
-// ── layout ──────────────────────────────────────────────────────────────────
-
-/// Write the managed overlay that points the embedded server config at this
-/// server's UDF directories. Idempotent; called by `clickhouse start` as well.
-///
-/// An unchanged overlay is left untouched: a new mtime makes ClickHouse
-/// reload its main config, which on 26.1 and earlier drops the command-line
-/// port overrides and rebinds the server to the default ports (#1066).
+/// Write the managed `config.d` overlay pointing ClickHouse at this server's
+/// UDF directories. Skips rewriting when unchanged: bumping the mtime triggers
+/// a main-config reload, which on ClickHouse <= 26.1 drops CLI port overrides.
 pub(crate) fn write_overlay(data_dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(data_dir)?;
     let data_dir_abs = data_dir.canonicalize()?;
@@ -970,7 +901,6 @@ pub(crate) fn write_overlay(data_dir: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Whether the overlay [`write_overlay`] would write is already in place.
 fn overlay_is_current(data_dir: &Path) -> Result<bool> {
     let path = data_dir.join("config.d").join(OVERLAY_FILE);
     let rendered = render_overlay_xml(&data_dir.canonicalize()?);
@@ -1009,9 +939,8 @@ fn clear_rejected_markers(data_dir: &Path, loaded: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Whether the running server rejected the last deploy of `name`'s files.
-/// A server started after that deploy loaded the current files, so a
-/// function it has loaded is no longer stale.
+/// True if the running server rejected `name`'s last deploy; a server started
+/// after that deploy has already loaded the current files.
 fn last_deploy_rejected(
     data_dir: &Path,
     name: &str,
@@ -1032,10 +961,8 @@ fn modified_at(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
-/// ClickHouse notices a changed function file by its modification time at
-/// one-second resolution, so a redeploy within the same second as the
-/// previous one would be served from the old definition and still look
-/// loaded. Push the new file's mtime past the previous one.
+/// Advance `path`'s mtime past `previous` because ClickHouse detects changed
+/// function XML files at 1-second resolution.
 fn bump_mtime_past(path: &Path, previous: Option<SystemTime>) -> Result<()> {
     let Some(previous) = previous else {
         return Ok(());
@@ -1076,7 +1003,6 @@ struct StagedUdf {
     runtime: Option<String>,
 }
 
-/// Every rendered function file, with type and runtime from its sidecar.
 fn staged_udfs(data_dir: &Path) -> Result<Vec<StagedUdf>> {
     let functions_dir = data_dir.join(FUNCTIONS_DIR);
     let mut staged = Vec::new();
@@ -1111,10 +1037,7 @@ fn staged_udfs(data_dir: &Path) -> Result<Vec<StagedUdf>> {
     Ok(staged)
 }
 
-/// `path` relative to the current directory when it is beneath it, else in
-/// full. Server paths are under the canonical project root, so the current
-/// directory is canonicalized to match; from a subdirectory of the project
-/// they print in full.
+/// Render `path` relative to the canonical cwd (matching canonical server paths) when underneath it.
 fn display_path(path: &Path) -> String {
     std::env::current_dir()
         .and_then(|cwd| cwd.canonicalize())
@@ -1125,27 +1048,17 @@ fn display_path(path: &Path) -> String {
         .to_string()
 }
 
-// ── server ──────────────────────────────────────────────────────────────────
-
 struct ServerTarget {
     data_dir: PathBuf,
-    /// Metadata of the running server, when it is running.
     running: Option<ServerInfo>,
 }
 
-/// Resolve an existing local server, running or stopped, and return its name.
-/// `--server` is optional: without it the shared rule picks `default`, else
-/// the project's only ClickHouse server (#1064); `usage` is the command to
-/// suggest when several leave it ambiguous. `local udf` never creates a
-/// server: a name with neither metadata nor a data directory is an error
-/// before anything is written. The metadata lock is returned so callers can
-/// hold it across their file writes and release it before any HTTP round trip.
+/// Resolve an existing ClickHouse server (running or stopped) without creating
+/// one. Returns the metadata lock so callers hold it across writes and drop it before HTTP.
 fn server_target(
     explicit: Option<&str>,
     usage: &'static str,
 ) -> Result<(String, ServerTarget, MetadataLock)> {
-    // Without server state or an orphan there is no server to target, and
-    // nothing is created to find that out.
     let lock = server::lock_recovered_metadata()?;
     let names = match (explicit, &lock) {
         (None, Some(lock)) => server::list_clickhouse_server_names_locked(lock)?,
@@ -1185,9 +1098,7 @@ fn server_not_found(name: &str) -> Result<Error> {
     })
 }
 
-/// Whether starting the server in `project` is the remedy: a project was found,
-/// or the directory holds the `clickhouse/` scaffold (a fresh clone, whose
-/// git-ignored `.clickhouse/` is not there yet).
+/// True if marked as a project or holding a `clickhouse/` scaffold (e.g. a fresh clone).
 fn is_project(project: &crate::init::ProjectRoot) -> bool {
     project.is_marked() || project.dir.join("clickhouse").is_dir()
 }
@@ -1199,8 +1110,6 @@ fn require_running<'a>(target: &'a ServerTarget, name: &str) -> Result<&'a Serve
         .ok_or_else(|| Error::UdfServerNotRunning(name.to_owned()))
 }
 
-/// Why a statement failed: the server could not be reached, or it answered
-/// with an error. Deploy tells a rejected definition apart from the rest.
 enum QueryError {
     Client(reqwest::Error),
     Unreachable(String),
@@ -1224,7 +1133,6 @@ impl QueryError {
     }
 }
 
-/// Run one statement over the server's HTTP interface as the default user.
 async fn send_query(info: &ServerInfo, sql: &str) -> std::result::Result<String, QueryError> {
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -1247,9 +1155,7 @@ async fn send_query(info: &ServerInfo, sql: &str) -> std::result::Result<String,
     Ok(body)
 }
 
-/// An error's text followed by each of its sources', so a timeout and a
-/// refused connection read differently: reqwest's own text only names the
-/// URL.
+/// Format an error with its source chain (reqwest's top-level text only names the URL).
 fn error_chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
@@ -1281,33 +1187,24 @@ async fn loaded_function_names(info: &ServerInfo, server: &str) -> Result<Vec<St
 }
 
 enum LoadOutcome {
-    /// The function is loaded; carries every loaded function's name.
     Loaded(Vec<String>),
-    /// The function loaded its new definition, but the reload was rejected
-    /// because other deployed functions are broken. ClickHouse loads each
-    /// function file on its own, so only those stay unloaded (or keep an
-    /// earlier definition), and every later reload on the server fails until
-    /// they are fixed or removed.
+    /// The new UDF loaded, but `SYSTEM RELOAD FUNCTIONS` returned an error because
+    /// other staged UDFs are broken (ClickHouse loads each file independently).
     LoadedDespite {
         /// Loaded functions known to run their current files.
         current: Vec<String>,
-        /// The broken staged functions; empty when the server cannot tell.
+        /// Broken staged functions; empty when the server cannot identify them.
         broken: Vec<String>,
-        /// ClickHouse's response text.
         details: String,
     },
     NotLoaded,
-    /// A reload was rejected and the function's new definition is broken,
-    /// or could not be confirmed to have loaded.
     Rejected {
-        /// ClickHouse's response text.
         details: String,
-        /// The broken staged functions; empty when the server cannot tell.
+        /// Broken staged functions; empty when the server cannot identify them.
         blocking: Vec<String>,
     },
 }
 
-/// What `deploy` knows about the function it is waiting for.
 struct LoadProbe<'a> {
     name: &'a str,
     data_dir: &'a Path,
@@ -1319,10 +1216,8 @@ struct LoadProbe<'a> {
     overlay_fresh: bool,
 }
 
-/// Reload, then give the server time to notice a freshly written overlay
-/// (its config reloader runs periodically) before concluding the function
-/// did not load. A function that has never loaded can pass the first reload
-/// and only be rejected by a retry, so every attempt is handled alike.
+/// Poll `SYSTEM RELOAD FUNCTIONS` until the function loads or the timeout expires,
+/// allowing time for a newly written overlay to be picked up by ClickHouse's config reloader.
 async fn reload_until_loaded(
     info: &ServerInfo,
     server: &str,
@@ -1365,8 +1260,7 @@ async fn reload_until_loaded(
     }
 }
 
-/// What a rejected reload means for the function being deployed, or `None`
-/// while the server may simply not see its file yet.
+/// Classify a rejected reload for `probe`, or return `None` if the server may not see its file yet.
 fn rejected_outcome(
     probe: &LoadProbe<'_>,
     report: &RejectionReport,
@@ -1411,8 +1305,6 @@ fn rejected_outcome(
     None
 }
 
-/// The warning a deploy carries when its function loaded but the reload
-/// was rejected because of other functions.
 fn reload_still_fails_warning(server: &str, broken: &[String], details: &str) -> String {
     match broken {
         [] => format!(
@@ -1434,7 +1326,6 @@ fn reload_still_fails_warning(server: &str, broken: &[String], details: &str) ->
     }
 }
 
-/// One `system.functions` row whose name equals a UDF name but for case.
 #[derive(Debug, Clone, PartialEq)]
 struct KnownFunction {
     name: String,
@@ -1443,8 +1334,6 @@ struct KnownFunction {
     case_insensitive: bool,
 }
 
-/// The `system.functions` rows whose name equals `name` but for case, as
-/// `name`, `origin`, `alias_to` and `case_insensitive` columns.
 fn functions_named_sql(name: &str) -> String {
     // `name` passed `validate_function_name`, so it is `[A-Za-z0-9_]+` and
     // safe inside a string literal.
@@ -1468,12 +1357,9 @@ fn parse_known_functions(body: &str) -> Vec<KnownFunction> {
         .collect()
 }
 
-/// The function a UDF named `name` would clash with. ClickHouse refuses an
-/// executable UDF whose exact name is taken by a built-in (an alias such as
-/// `lcase` has its own row), and a SQL function of the same name shadows it.
-/// A differently cased name of a case-insensitive built-in (`LOWER`) loads,
-/// but then takes over every query spelling that function in that case, so
-/// it counts too. Executable UDFs are ours to replace.
+/// Return a non-executable-UDF function that `name` would clash with: exact
+/// matches (built-ins, aliases, SQL UDFs) or differently-cased matches against
+/// case-insensitive built-ins (which would hijack queries using that casing).
 fn name_clash<'a>(name: &str, functions: &'a [KnownFunction]) -> Option<&'a KnownFunction> {
     let clashes = |function: &&KnownFunction| {
         function.origin != "ExecutableUserDefined"
@@ -1519,8 +1405,7 @@ fn name_clash_message(name: &str, server: &str, clash: &KnownFunction) -> String
     )
 }
 
-/// Refuse a UDF name the running server already uses for something other
-/// than an executable UDF. Returns whether `name` is a loaded executable UDF.
+/// Reject `name` if taken by a non-executable-UDF; returns whether it is already a loaded executable UDF.
 async fn check_name_is_free(info: &ServerInfo, server: &str, name: &str) -> Result<bool> {
     let functions =
         parse_known_functions(&http_query(info, server, &functions_named_sql(name)).await?);
@@ -1535,9 +1420,7 @@ async fn check_name_is_free(info: &ServerInfo, server: &str, name: &str) -> Resu
     }
 }
 
-/// What a rejected reload says about the functions staged on this server.
-/// Only staged functions count, so every name maps back to files `remove`
-/// can delete.
+/// Diagnosis of a rejected reload, restricted to staged functions so every name is removable.
 #[derive(Debug, Default)]
 struct RejectionReport {
     /// Staged functions known to be broken; empty when none is identified.
@@ -1551,11 +1434,6 @@ struct RejectionReport {
     directory_active: bool,
 }
 
-/// Identify the broken functions behind a rejected reload. ClickHouse loads
-/// each function file on its own, so the rest still load. 26.2 and later
-/// report each function's load status. Older servers name a function only in
-/// some error texts, so a staged function the server does not list is taken
-/// as broken once the server evidently reads the function directory.
 async fn inspect_rejection(
     info: &ServerInfo,
     data_dir: &Path,
@@ -1571,9 +1449,6 @@ async fn inspect_rejection(
     rejection_report(&staged, status.as_deref(), details, loaded)
 }
 
-/// [`inspect_rejection`]'s logic, given the staged names, the per-function
-/// status query's answer (`None` when the server lacks the table), the
-/// reload's error text and the loaded names.
 fn rejection_report(
     staged: &[String],
     status: Option<&str>,
@@ -1607,9 +1482,8 @@ fn rejection_report(
     }
 }
 
-/// The broken functions behind a rejected `reload` or `remove` reload. The
-/// server already had the chance to read the function directory, so on an
-/// older server every staged function it does not list counts.
+/// Staged functions blocking a `reload` or `remove` (unlike `deploy`, the
+/// directory is already active so unlisted staged functions count on older servers).
 async fn blocking_functions(info: &ServerInfo, data_dir: &Path, details: &str) -> Vec<String> {
     let loaded: Option<Vec<String>> =
         send_query(info, LOADED_FUNCTIONS_SQL)
@@ -1636,9 +1510,8 @@ async fn blocking_functions(info: &ServerInfo, data_dir: &Path, details: &str) -
     }
 }
 
-/// Function names a rejected reload's error text identifies. Only a name
-/// clash names its function (`The function 'lower' already exists`); other
-/// rejections, such as an unknown type, name neither function nor file.
+/// Extract function names from ClickHouse reload errors (only name-clash errors
+/// include the function name; other rejections omit both function and file).
 fn culprits_in_error_text(details: &str) -> Vec<String> {
     const PREFIXES: [&str; 2] = ["The function '", "The aggregate function '"];
     const SUFFIX: &str = "' already exists";
@@ -1656,8 +1529,6 @@ fn culprits_in_error_text(details: &str) -> Vec<String> {
     }
     names
 }
-
-// ── list / remove / reload ──────────────────────────────────────────────────
 
 async fn list(server: Option<&str>, json: bool) -> Result<()> {
     let (server_name, target, lock) =
@@ -1923,7 +1794,6 @@ mod tests {
     #[test]
     fn local_definition_matches_the_library_request_schema_in_both_directions() {
         use clickhouse_cloud_api::models::*;
-        // Every field the library can send must be known locally.
         let maximal = UdfCreateRequestV2 {
             deterministic: Some(true),
             memory_limit_mib: Some(256),
@@ -1947,8 +1817,7 @@ mod tests {
         };
         let mut value = serde_json::to_value(&maximal).unwrap();
         value.as_object_mut().unwrap().remove("uploadId");
-        // Cloud no longer accepts sandboxVersion, but local definitions still
-        // carry it (and report it as ignored).
+        // Cloud dropped sandboxVersion, but local definitions still accept and ignore it.
         value["sandboxVersion"] = json!("v3");
         let local: LocalUdfDefinition = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(local.pool_size, Some(4));
@@ -1957,8 +1826,6 @@ mod tests {
             local.ignored_fields(),
             vec!["memoryLimitMib", "sandboxType", "sandboxVersion"]
         );
-        // And every field the local type carries must be accepted strictly by
-        // the library request, so a local definition always deploys to Cloud.
         let mut round_trip = serde_json::to_value(&local).unwrap();
         round_trip["uploadId"] = json!("upload");
         // The one exception: `cloud udf` drops sandboxVersion with a warning.
@@ -1988,7 +1855,6 @@ mod tests {
         let longest = "a".repeat(MAX_LOCAL_NAME_LEN);
         assert!(validate_local_function_name(&longest).is_ok());
         let too_long = "a".repeat(MAX_LOCAL_NAME_LEN + 1);
-        // The limit and the offending length, in that order.
         let error = validate_local_function_name(&too_long).unwrap_err();
         let numbers: Vec<&str> = error
             .split(|c: char| !c.is_ascii_digit())
@@ -2002,10 +1868,8 @@ mod tests {
             ],
             "{error}"
         );
-        // The shared pattern still applies first.
         assert!(validate_local_function_name("1abc").is_err());
 
-        // Every file the CLI names after a maximal function can be created.
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path();
         std::fs::create_dir_all(data_dir.join(FUNCTIONS_DIR)).unwrap();
@@ -2024,7 +1888,6 @@ mod tests {
             is_dir: false,
             mode: 0o644,
         }];
-        // Stages through `.<name>.staging-<pid>`; the worst case is a 10-digit pid.
         let scripts = data_dir.join(SCRIPTS_DIR).join(&longest);
         stage_scripts(&entries, &scripts, &[]).unwrap();
         assert!(scripts.join(PYTHON_ENTRYPOINT).is_file());
@@ -2103,7 +1966,6 @@ mod tests {
             assert!(xml.contains(expected), "{expected} missing in {xml}");
         }
 
-        // Pool-only fields are dropped for plain executables.
         def.kind = LocalUdfType::Executable;
         let xml = render_function_xml(&def, &python_command_fixture());
         assert!(!xml.contains("pool_size"));
@@ -2275,7 +2137,6 @@ mod tests {
         std::fs::write(&python, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::create_dir_all(tmp.path().join("proj")).unwrap();
-        // A path relative to the cwd that walks through `proj/..`.
         let relative = up_to_root(&cwd).join(tmp.path().strip_prefix("/").unwrap());
         let explicit = relative.join("proj/../py3");
         let resolved = resolve_python(Some(&explicit), OsStr::new("")).unwrap();
@@ -2288,7 +2149,6 @@ mod tests {
         );
     }
 
-    /// `../..` up from `dir` to the filesystem root.
     fn up_to_root(dir: &Path) -> PathBuf {
         dir.components()
             .skip(1)
@@ -2354,7 +2214,6 @@ mod tests {
         let python311 = make(&other, "python3.11");
         assert_eq!(resolve_python(None, &path_var).unwrap(), python311);
 
-        // A non-executable candidate is skipped.
         std::fs::set_permissions(&python311, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(resolve_python(None, &path_var).unwrap(), python3);
 
@@ -2479,18 +2338,15 @@ mod tests {
                 .as_secs()
         };
 
-        // Same second: the rewrite is pushed one second past the old file.
         write_atomic(&path, "<clickhouse></clickhouse>").unwrap();
         bump_mtime_past(&path, Some(previous)).unwrap();
         assert!(whole_seconds(modified_at(&path).unwrap()) > whole_seconds(previous));
 
-        // Already newer: left alone.
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let before = modified_at(&path).unwrap();
         bump_mtime_past(&path, Some(old)).unwrap();
         assert_eq!(modified_at(&path).unwrap(), before);
 
-        // First write: nothing to compare against.
         bump_mtime_past(&path, None).unwrap();
         bump_mtime_past(&tmp.path().join("missing"), Some(previous)).unwrap();
     }
@@ -2532,7 +2388,6 @@ mod tests {
 
     #[test]
     fn culprits_in_error_text_finds_only_a_clashing_function_name() {
-        // Texts returned by `SYSTEM RELOAD FUNCTIONS` on ClickHouse 25.12 and 26.9.
         let clash = "Code: 609. DB::Exception: The function 'lower' already exists. \
                      (FUNCTION_ALREADY_EXISTS) (version 25.12.10.7 (official build))";
         assert_eq!(culprits_in_error_text(clash), vec!["lower".to_owned()]);
@@ -2591,7 +2446,6 @@ mod tests {
         assert_eq!(clash("SQL_FN"), None);
         assert_eq!(clash("my_fn"), None);
         assert_eq!(clash("rev"), None);
-        // An exact match wins over a case-insensitive one.
         let both = [
             known("Abc", "System", "", true),
             known("abc", "System", "", false),
@@ -2605,13 +2459,10 @@ mod tests {
                 .map(str::to_owned)
                 .collect()
         };
-        // An alias names what it aliases.
         let alias = words(&message("lcase", &functions[1]));
         for identifier in ["lcase", "lower", "default"] {
             assert!(alias.iter().any(|word| word == identifier), "{alias:?}");
         }
-        // A case-only clash names both spellings, and is not just the exact
-        // clash message with the other spelling.
         let case = message("LOWER", &functions[0]);
         for identifier in ["LOWER", "lower", "default"] {
             assert!(words(&case).iter().any(|word| word == identifier), "{case}");
@@ -2731,26 +2582,21 @@ mod tests {
     fn rejection_report_prefers_per_function_status_and_falls_back_to_unlisted_staged_names() {
         let staged = names(&["bad", "old", "rev"]);
         let loaded = names(&["old", "rev", "unmanaged"]);
-        // 26.2+: the status query names the broken ones, staged ones only.
         let report = rejection_report(&staged, Some("bad\nhandmade\n"), UNKNOWN_TYPE, &loaded);
         assert!(report.per_function_status);
         assert_eq!(report.failed, names(&["bad"]));
         assert_eq!(report.failed_assuming_active, names(&["bad"]));
 
-        // Older servers: staged but not listed means broken, once some
-        // staged function shows the directory is read.
         let report = rejection_report(&staged, None, UNKNOWN_TYPE, &loaded);
         assert!(!report.per_function_status);
         assert!(report.directory_active);
         assert_eq!(report.failed, names(&["bad"]));
 
-        // Nothing staged is listed: the directory may not be read yet.
         let report = rejection_report(&staged, None, UNKNOWN_TYPE, &names(&["unmanaged"]));
         assert!(!report.directory_active);
         assert!(report.failed.is_empty());
         assert_eq!(report.failed_assuming_active, staged);
 
-        // A name clash in the error text names a function on any version.
         let clash = "Code: 609. DB::Exception: The function 'old' already exists.";
         let report = rejection_report(&staged, None, clash, &names(&["unmanaged"]));
         assert_eq!(report.failed, names(&["old"]));
@@ -2777,8 +2623,6 @@ mod tests {
     #[test]
     fn a_function_that_loaded_despite_another_broken_one_is_deployed() {
         let loaded = names(&["bad_old", "rev"]);
-        // 26.2+: loaded and not failed means the new definition loaded,
-        // whether or not it was loaded before.
         for was_loaded in [false, true] {
             let outcome = rejected_outcome(
                 &probe(was_loaded, false),
@@ -2793,8 +2637,6 @@ mod tests {
                 "{was_loaded}"
             );
         }
-        // Older servers: a function that was not loaded before must run
-        // the new definition.
         let outcome = rejected_outcome(
             &probe(false, false),
             &report(&["bad"], false, true),
@@ -2810,7 +2652,6 @@ mod tests {
     #[test]
     fn a_broken_or_unconfirmed_function_is_rejected() {
         let loaded = names(&["rev"]);
-        // Reported broken: blamed, even while an earlier definition is loaded.
         for per_function_status in [false, true] {
             let outcome = rejected_outcome(
                 &probe(true, false),
@@ -2823,7 +2664,6 @@ mod tests {
                 if blocking == &names(&["bad", "rev"]))
             );
         }
-        // Older servers cannot confirm a redeploy of a loaded function.
         let outcome = rejected_outcome(
             &probe(true, false),
             &report(&["bad"], false, true),
@@ -2834,7 +2674,6 @@ mod tests {
             matches!(&outcome, Some(LoadOutcome::Rejected { blocking, .. })
             if blocking == &names(&["bad"]))
         );
-        // Not listed on an older server that reads the directory: broken.
         let unlisted = RejectionReport {
             failed: names(&["bad"]),
             failed_assuming_active: names(&["bad", "rev"]),
@@ -2850,10 +2689,8 @@ mod tests {
 
     #[test]
     fn an_unseen_function_is_pending_while_the_server_may_not_read_its_file() {
-        // A freshly written overlay on an older server with no evidence yet.
         let unseen = report(&[], false, false);
         assert!(rejected_outcome(&probe(false, true), &unseen, &[], UNKNOWN_TYPE.into()).is_none());
-        // 26.2+ lists every function file it read, so absence is pending.
         let unseen = report(&["bad"], true, true);
         assert!(
             rejected_outcome(&probe(false, false), &unseen, &[], UNKNOWN_TYPE.into()).is_none()

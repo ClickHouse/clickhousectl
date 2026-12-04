@@ -24,9 +24,7 @@ SOURCE_PATH_SUITES = {
     "crates/clickhousectl/src/cloud/query_api_endpoints.rs": NO_SUITES,
     "crates/clickhousectl/src/cloud/saved_queries.rs": NO_SUITES,
     "crates/clickhousectl/src/cloud/services/jwt_provider.rs": NO_SUITES,
-    # `live_clickpipe_postgres_cdc_test` drives `cloud clickpipe create
-    # postgres` live: the Postgres source, its shared auth helpers, and the
-    # create, destination and table-mapping builders that request uses.
+    # Exercised live by `live_clickpipe_postgres_cdc_test` (`cloud clickpipe create postgres`).
     "crates/clickhousectl/src/cloud/clickpipes/create.rs": frozenset({"clickpipes"}),
     "crates/clickhousectl/src/cloud/clickpipes/destination.rs": frozenset(
         {"clickpipes"}
@@ -44,7 +42,6 @@ SOURCE_PATH_SUITES = {
     "crates/clickhousectl/src/cloud/services/query.rs": frozenset({"service"}),
     "crates/clickhousectl/src/cloud/services/query_key.rs": frozenset({"service"}),
     "crates/clickhousectl/src/cloud/udfs.rs": frozenset({"service"}),
-    # Release version check: runs offline, reaches no Cloud API.
     "scripts/check-release-versions.py": NO_SUITES,
     "scripts/tests/test_check_release_versions.py": NO_SUITES,
     "crates/clickhouse-cloud-api/src/client.rs": ALL_SUITES,
@@ -147,6 +144,7 @@ SOURCE_PATH_SUITES = {
     ),
     "crates/clickhouse-cloud-api/src/models/clickstack.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/alerts.rs": NO_SUITES,
+    "crates/clickhouse-cloud-api/src/models/clickstack/apps.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/dashboards.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/enums.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/mod.rs": NO_SUITES,
@@ -201,7 +199,6 @@ TEST_PATH_SUITES = {
     "crates/clickhousectl/tests/local_client_output_contract_test.rs": NO_SUITES,
     "crates/clickhousectl/tests/local_postgres_client_input_test.rs": NO_SUITES,
     "crates/clickhousectl/tests/local_readonly_no_project_state_test.rs": NO_SUITES,
-    # Live CLI-driven tests, moved here from the API library's tests (#1347).
     "crates/clickhousectl/tests/live_clickpipe_postgres_cdc_test.rs": frozenset(
         {"clickpipes"}
     ),
