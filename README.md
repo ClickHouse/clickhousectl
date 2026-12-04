@@ -17,16 +17,15 @@
 
 `clickhousectl` (`chctl`) is the official CLI for ClickHouse and Postgres, from local development to ClickHouse Cloud.
 
-
 ## What can the CLI do?
 
-- **[ClickHouse](https://clickhouse.com/clickhouse)** is the open-source, column-oriented SQL database for analytics. Install and switch local versions, run isolated servers, and execute SQL.
-- **[ClickHouse Cloud](https://clickhouse.com/cloud)** runs ClickHouse as a managed service on AWS, GCP, and Azure. Create, configure, scale, back up, and query services from the terminal.
-- **[ClickHouse Managed Postgres](https://clickhouse.com/cloud/postgres)** runs PostgreSQL for transactional applications, with ClickHouse integration for analytics. Use Docker-backed Postgres locally, then create, monitor, configure, and restore managed services in Cloud.
-- **[ClickPipes](https://clickhouse.com/cloud/clickpipes)** ingests data into ClickHouse Cloud from object storage, streams, and databases through change data capture. Create, inspect, update, scale, and troubleshoot pipelines.
-- **[ClickStack](https://clickhouse.com/clickstack)** combines ClickHouse, OpenTelemetry, and the HyperDX UI for observability. Manage sources, roles, saved searches, dashboards, alerts, and webhooks for an existing [Managed ClickStack](https://clickhouse.com/cloud/clickstack) service.
+- **[ClickHouse](https://clickhouse.com/clickhouse)**: install and switch local versions, run isolated servers, deploy local UDFs, and execute SQL.
+- **[ClickHouse Cloud](https://clickhouse.com/cloud)**: create, configure, scale, back up, and query managed services on AWS, GCP, and Azure.
+- **[ClickHouse Managed Postgres](https://clickhouse.com/cloud/postgres)**: run Docker-backed Postgres locally, then create, monitor, configure, and restore managed services in Cloud.
+- **[ClickPipes](https://clickhouse.com/cloud/clickpipes)**: ingest data into ClickHouse Cloud from object storage, streams, and databases through change data capture.
+- **[ClickStack](https://clickhouse.com/clickstack)**: manage sources, roles, saved searches, dashboards, alerts, and webhooks for an existing [Managed ClickStack](https://clickhouse.com/cloud/clickstack) service.
 
-The CLI also manages organization access and installs official ClickHouse skills for coding agents.
+The CLI also manages organization access, BYOC infrastructure, activity logs, and official ClickHouse skills for coding agents.
 
 ## Install
 
@@ -49,6 +48,8 @@ Other installation options:
 | cargo-binstall | `cargo binstall clickhousectl` |
 | Cargo, from source (Rust 1.94.1+) | `cargo install clickhousectl` |
 
+The `chctl` alias is created by the install script and npm; PyPI and Cargo installs provide `clickhousectl` only.
+
 Check for or install a CLI update:
 
 ```bash
@@ -56,13 +57,13 @@ clickhousectl update --check
 clickhousectl update
 ```
 
-`update` replaces binaries installed by the script, a download, or Cargo; npm, uv, pipx, and pip installs are upgraded with their package manager, and `update` prints that command.
+`update` replaces binaries installed by the script, a download, or Cargo; npm, uv, pipx, and pip installs are upgraded with their package manager, and `update` prints that command. The install script and `update` verify each downloaded archive against the release `SHA256SUMS`; see [Release verification](docs/reference/install-verification.md) to verify a download or build attestation yourself.
 
-The install script and `update` check each downloaded archive against the release's `SHA256SUMS`. See [Release verification](docs/reference/install-verification.md) to check a download or its build attestation yourself.
+### Shell completions and command search
 
-### Shell completions
+Find any command or flag by keyword with `clickhousectl search <words>`, and run `<command> --help` for full flags and Cloud permission requirements.
 
-To complete commands, flags, and local server names and installed versions with Tab, add one line to your shell startup file. It registers both `clickhousectl` and `chctl`:
+To complete commands, flags, local server names, and installed versions with Tab (registers both `clickhousectl` and `chctl`):
 
 ```bash
 eval "$(clickhousectl completions bash)"   # ~/.bashrc
@@ -70,7 +71,7 @@ eval "$(clickhousectl completions zsh)"    # ~/.zshrc, after compinit
 clickhousectl completions fish | source    # ~/.config/fish/config.fish
 ```
 
-Completion runs the installed CLI on each Tab press, so it stays current after `update`. It works offline and records no telemetry.
+Completion runs the installed CLI offline on each Tab press, stays current after `update`, and records no telemetry.
 
 ## Start locally
 
@@ -83,7 +84,7 @@ clickhousectl local client dev --query "SELECT version()"
 clickhousectl local clickhouse stop dev
 ```
 
-`local init` marks the directory as a project; later commands work from it or any subdirectory, as Git does. Each named server has isolated data under the project's `.clickhouse/`; stopping preserves it for the next start.
+`local init` marks the directory as a project; later commands work from it or any subdirectory, as Git does. Each named server keeps isolated data under `.clickhouse/`; stopping preserves it for the next start.
 
 For local Postgres, start Docker first:
 
@@ -93,140 +94,77 @@ clickhousectl local postgres client dev --query "SELECT version()"
 clickhousectl local postgres stop dev
 ```
 
-Continue with [local development](docs/guides/local-development.md) for SQL files, version selection, configuration, and cleanup.
+Continue with [local development](docs/guides/local-development.md) for SQL files, version management, custom configs, and cleanup.
 
 ## Connect to ClickHouse Cloud
 
-Create a [ClickHouse Cloud](https://clickhouse.com/cloud) account if needed to get $300 in free trial credits, then sign in:
+Create a [ClickHouse Cloud](https://clickhouse.com/cloud) account if needed ($300 in free trial credits), then sign in:
 
 ```bash
 clickhousectl cloud auth signup
 clickhousectl cloud auth login
 ```
 
-Browser OAuth is **read-only**. Creating or changing resources requires an [API key](https://clickhouse.com/docs/cloud/manage/openapi?referrer=clickhousectl) with the appropriate roles. Use either an interactive prompt or a `.env` file to supply your API key.
+Browser OAuth is **read-only**. Creating or changing resources requires an API key with the appropriate roles:
 
-To save the key interactively without putting its secret in shell history:
+- **Short-lived scoped key (interactive):** run `clickhousectl cloud access roles` to inspect assignable roles, then request browser approval for a scoped key saved to `.clickhouse/credentials.json`:
+  ```bash
+  clickhousectl cloud access request --purpose "Create analytics service"
+  ```
+- **Existing API key (interactive):** run `clickhousectl cloud auth login --interactive` to save a key without placing its secret in shell history.
+- **CI or `.env`:** set `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` in your environment (or a git-ignored `.env` file in the project root).
 
-```bash
-clickhousectl cloud auth login --interactive
-```
-
-Alternatively, create a `.env` file in your project with your keys:
-
-```dotenv
-CLICKHOUSE_CLOUD_API_KEY=your-api-key
-CLICKHOUSE_CLOUD_API_SECRET=your-api-secret
-```
-
-Keep `.env` out of version control by adding it to `.gitignore`.
-
-OAuth tokens are global (`~/.clickhouse/tokens.json`); saved API keys belong to the project (`.clickhouse/credentials.json` in its root). For CI, inject `CLICKHOUSE_CLOUD_API_KEY` and `CLICKHOUSE_CLOUD_API_SECRET` through your secret manager. See [authentication and permissions](docs/reference/authentication.md) for precedence, organization selection, and logout.
+OAuth tokens are global (`~/.clickhouse/tokens.json`); saved API keys and organization pins (`clickhousectl cloud use --org-name <name>`) belong to the project (`.clickhouse/`). See [authentication and access](docs/reference/authentication.md) for precedence, organization selection, and logout.
 
 ### Create and query ClickHouse
 
-Create a ClickHouse Cloud service. Save the initial password shown at creation; it is only returned once.
+Provision a ClickHouse Cloud service, run SQL directly over the Query API, or open an interactive `clickhouse client` session:
 
 ```bash
-# Output will contain the service ID
-clickhousectl cloud clickhouse create --name analytics \
-  --provider aws --region us-east-1
+clickhousectl cloud clickhouse create --name analytics --provider aws --region us-east-1
+clickhousectl cloud clickhouse get <service-id>
+clickhousectl cloud clickhouse query <service-id> --query "SELECT version()"
+clickhousectl cloud clickhouse client <service-id>
 ```
 
-
-Creation returns before provisioning finishes. Queries use OAuth for read-only SQL or an API key for permitted reads and writes. On first use, API-key queries can bind the caller's key to the service's Query API endpoint; use `--no-auto-enable` to require an existing binding.
-
-The Query API may time out while SQL continues running. Check the outcome before retrying a write. Use a native client for long queries and bulk loads. Named endpoint lists return one page; pass `pagination.nextCursor` from JSON output to `query-api-endpoint list --cursor` to continue. See [create and operate a Cloud service](docs/guides/cloud-service.md) and [SQL and Query API behavior](docs/reference/query-api.md).
+From there you can scale replicas and profiles, tune settings, manage IP allowlists and backups, or write connection details to `.env` with `cloud clickhouse dotenv`. See [Cloud services](docs/guides/cloud-service.md) and [SQL and Query API behavior](docs/reference/query-api.md).
 
 ### Create ClickHouse Managed Postgres
+
+Provision a managed Postgres service, download its CA certificate for `psql`, or run read-only SQL directly from the CLI:
 
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18
 clickhousectl cloud postgres get <postgres-id>
 clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
+clickhousectl cloud postgres query <postgres-id> --query "SELECT version()"
 ```
 
-Save any initial password and connection string, wait for `state=running`, then connect with `psql` using verified TLS. The [ClickHouse Managed Postgres guide](docs/guides/managed-postgres.md) covers that flow, configuration changes, read-only OAuth queries, and recovery.
+Manage network access, AWS PrivateLink, Postgres/PgBouncer config, HA standbys, read replicas, logs, metrics, and point-in-time recovery. See the [ClickHouse Managed Postgres guide](docs/guides/managed-postgres.md).
 
 ### Ingest with ClickPipes
 
-Use ClickPipes to replicate database changes or load files into ClickHouse Cloud. Both examples require API-key authentication and a running ClickHouse destination.
-
-#### Replicate ClickHouse Managed Postgres into ClickHouse
-
-Start with the `analytics` ClickHouse service and `app-db` ClickHouse Managed Postgres service created above. Use their returned IDs below, and wait until both report `state=running`:
+Ingest from object storage, streams (Kafka, Kinesis, Pub/Sub), or databases (Postgres, MySQL, MongoDB, BigQuery) using API-key authentication and a running ClickHouse destination:
 
 ```bash
-clickhousectl cloud clickhouse get <service-id>
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
-```
-
-Set `POSTGRES_HOST`, `POSTGRES_USERNAME`, and `POSTGRES_PASSWORD` from the ClickHouse Managed Postgres connection details saved at creation. Use the direct Postgres endpoint, not PgBouncer. For this quickstart, use the initial database user; [ClickHouse Managed Postgres already has logical replication enabled](https://clickhouse.com/docs/integrations/clickpipes/postgres/source/managed-postgres).
-
-Create a sample table and a publication using `psql`. The `cloud postgres query` command only supports read-only SQL through OAuth, so it cannot run these setup statements:
-
-```bash
-PGPASSWORD="$POSTGRES_PASSWORD" psql \
-  "host=$POSTGRES_HOST port=5432 dbname=postgres user=$POSTGRES_USERNAME sslmode=verify-full sslrootcert=ca.pem" \
-  -v ON_ERROR_STOP=1 <<'SQL'
-CREATE TABLE public.orders (id bigint PRIMARY KEY, status text NOT NULL);
-INSERT INTO public.orders VALUES (1, 'new');
-CREATE PUBLICATION clickpipes_demo FOR TABLE public.orders;
-SQL
-```
-
-Create a ClickPipe to copy the existing rows and continuously replicate inserts, updates, and deletes. The CA file keeps certificate verification enabled:
-
-```bash
-clickhousectl cloud clickpipe create postgres <service-id> \
-  --name orders-cdc --host "$POSTGRES_HOST" --pg-database postgres \
-  --username "$POSTGRES_USERNAME" --password "$POSTGRES_PASSWORD" \
-  --ca-certificate ca.pem --publication-name clickpipes_demo \
-  --replication-mode cdc --destination-database default \
-  --table-mapping public.orders:orders
-```
-
-Use the returned ClickPipe ID to check its state, then query the current rows in ClickHouse after the initial load:
-
-```bash
-clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
-clickhousectl cloud clickhouse query <service-id> \
-  --query "SELECT id, status FROM default.orders FINAL WHERE _peerdb_is_deleted = 0"
-```
-
-To check ongoing CDC, run `UPDATE public.orders SET status = 'paid' WHERE id = 1;` in Postgres and repeat the ClickHouse query. Replication is asynchronous, so allow time for the change to arrive.
-
-#### Load files from S3
-
-For a private bucket, set `S3_IAM_ROLE_ARN` to a role configured to let ClickPipes read your objects. Replace the example URL, discover the schema, then choose the columns to ingest. This example expects `event_id` and `event_type` fields in JSONEachRow files:
-
-```bash
-S3_URL='https://example-bucket.s3.amazonaws.com/events/**'
+S3_URL="https://example-bucket.s3.amazonaws.com/events/**"
 clickhousectl cloud clickpipe schema-discover object-storage <service-id> \
   --storage-type s3 --source-url "$S3_URL" --format JSONEachRow \
-  --iam-role "$S3_IAM_ROLE_ARN"
+  --iam-role "$S3_IAM_ROLE_ARN" --json > discovery.json
 
 clickhousectl cloud clickpipe create object-storage <service-id> \
   --name s3-events --storage-type s3 --source-url "$S3_URL" \
   --format JSONEachRow --iam-role "$S3_IAM_ROLE_ARN" \
-  --database default --table s3_events \
-  --column 'event_id:Int64' --column 'event_type:String'
-```
-
-This starts a one-time load of the matching objects. Check the returned ClickPipe ID and verify the loaded data:
-
-```bash
+  --database default --table s3_events --columns-from discovery.json
 clickhousectl cloud clickpipe get <service-id> <clickpipe-id>
-clickhousectl cloud clickhouse query <service-id> --query "SELECT count() FROM default.s3_events"
 ```
 
-See the [ClickPipes guide](docs/guides/clickpipes.md) for source permissions and networking, other sources, continuous S3 ingestion, monitoring, and safe updates.
+See the [ClickPipes guide](docs/guides/clickpipes.md) for Managed Postgres CDC setup, monitoring, and safe updates, and [ClickPipe configuration](docs/reference/clickpipe-configuration.md) for mappings, credentials, scaling, and private connectivity.
 
 ### Configure ClickStack
 
-Use an existing Managed ClickStack service and a complete dashboard definition:
+Manage sources, roles, saved searches, dashboards, alerts, and webhooks for an existing Managed ClickStack service:
 
 ```bash
 clickhousectl cloud clickstack source list <service-id>
@@ -234,7 +172,7 @@ clickhousectl cloud clickstack dashboard validate <service-id> --file dashboard.
 clickhousectl cloud clickstack dashboard create <service-id> --file dashboard.json
 ```
 
-All ClickStack updates replace the complete resource. The [ClickStack guide](docs/guides/clickstack.md) includes a dashboard definition and a review-before-replace workflow.
+See the [ClickStack guide](docs/guides/clickstack.md) for JSON templates, webhooks, alerting, silencing, and safe updates.
 
 ## Use with coding agents and scripts
 
@@ -246,41 +184,33 @@ clickhousectl skills --agent claude --agent codex
 
 The common `.agents/skills/` directory is always included. Run `skills` without flags for interactive selection; unattended installs require `--agent`, `--all`, or `--detected-only`.
 
-Structured commands support `--json` and select it automatically for detected coding agents. SQL and native clients retain command-specific formats. Always check the exit status and distinguish an accepted request from a completed operation. See [automation and output contracts](docs/reference/automation.md).
+Structured commands support `--json` and select it automatically for detected coding agents (`CLICKHOUSECTL_AUTO_JSON=0` opts out). SQL and native clients retain command-specific formats. Check exit codes and distinguish an accepted async request from completion; see [automation and output contracts](docs/reference/automation.md).
 
 ## Documentation
+
+Browse the full [documentation index](docs/README.md), or jump directly to a guide or reference:
 
 | Documentation | Covers |
 | --- | --- |
 | [Local development](docs/guides/local-development.md) | Local ClickHouse and Postgres, versions, configuration, and cleanup |
-| [ClickHouse Cloud services](docs/guides/cloud-service.md) | Create, query, scale, back up, and remove services |
-| [ClickHouse Managed Postgres](docs/guides/managed-postgres.md) | Connect, query, configure, and recover services |
-| [ClickPipes](docs/guides/clickpipes.md) | Load files, replicate databases, verify ingestion, and update pipelines |
-| [ClickStack](docs/guides/clickstack.md) | Sources, dashboards, alerts, and safe resource updates |
-| [User-defined functions](docs/guides/user-defined-functions.md) | Test executable UDFs locally, then deploy and update them in Cloud |
-| [Authentication and access](docs/reference/authentication.md) | OAuth, API keys, credential precedence, roles, and logout |
-| [SQL and Query API](docs/reference/query-api.md) | Key binding, SQL input, output, timeouts, and named endpoints |
-| [ClickPipe configuration](docs/reference/clickpipe-configuration.md) | Partial updates, table mappings, source credentials, and private connectivity |
-| [Automation and output contracts](docs/reference/automation.md) | JSON output, exit codes, asynchronous operations, and retries |
-| [Telemetry](docs/reference/telemetry.md) | Recorded fields, opt-out, and local inspection |
-| [Feedback](docs/reference/feedback.md) | What `feedback` sends, the length limit, and errors |
-| [Contributing](CONTRIBUTING.md) | Build, checks, and documentation placement |
-| [Development](docs/development.md) | Code layout, tests, live integration suites, and debugging |
-| [Rust API library](crates/clickhouse-cloud-api/README.md) | Typed Cloud API client, usage examples, and [changelog](crates/clickhouse-cloud-api/CHANGELOG.md) |
+| [ClickHouse Cloud services](docs/guides/cloud-service.md) | Create, query, scale, configure, back up, and remove services |
+| [ClickHouse Managed Postgres](docs/guides/managed-postgres.md) | Connect, restrict access, query, configure, monitor, and recover |
+| [ClickPipes](docs/guides/clickpipes.md) | Load object storage, replicate Postgres CDC, monitor, and update pipelines |
+| [ClickStack](docs/guides/clickstack.md) | Sources, dashboards, webhooks, alerts, silencing, and safe updates |
+| [User-defined functions](docs/guides/user-defined-functions.md) | Scaffold and test executable UDFs locally, then deploy to Cloud |
+| [Authentication and access](docs/reference/authentication.md) | OAuth, `cloud access`, API keys, precedence, org pins, roles, and logout |
+| [Organization, BYOC, and activity](docs/reference/organization.md) | Org settings, quotas, billing, notifications, activity log, and BYOC |
+| [SQL and Query API](docs/reference/query-api.md) | Key binding, SQL input/output, timeouts, named endpoints, and saved queries |
+| [ClickPipe configuration](docs/reference/clickpipe-configuration.md) | Source auth, mappings, scaling, partial updates, and private connectivity |
+| [Automation and output contracts](docs/reference/automation.md) | JSON shapes, exit codes, error codes, async `next` polling, and update checks |
+| [Release verification](docs/reference/install-verification.md) | Install-path checks, `SHA256SUMS`, and GitHub build attestations |
+| [Telemetry](docs/reference/telemetry.md) | Recorded fields, opt-out, and local payload inspection |
+| [Feedback](docs/reference/feedback.md) | What `feedback` sends, length limit, and errors |
+| [Contributing](CONTRIBUTING.md) & [Development](docs/development.md) | Build, test gates, code layout, live integration suites, and [release signing](docs/release-signing.md) |
+| [Rust API library](crates/clickhouse-cloud-api/README.md) | Typed Cloud API client, examples, and [changelog](crates/clickhouse-cloud-api/CHANGELOG.md) |
 
-## Telemetry
+## Telemetry and feedback
 
-The CLI collects anonymous command usage and bounded failure categories, never argument values, SQL, credentials, or an installation/device ID. The first-run notice sends nothing; collection starts on a following run unless disabled.
+The CLI collects anonymous command usage and bounded failure categories, never argument values, SQL, credentials, or an installation/device ID. The first-run notice sends nothing; collection starts on a following run unless disabled (`clickhousectl telemetry disable` or `DO_NOT_TRACK=1`). See [telemetry details](docs/reference/telemetry.md).
 
-```bash
-clickhousectl telemetry disable
-clickhousectl telemetry status
-```
-
-`DO_NOT_TRACK=1` also disables collection. See [telemetry details and controls](docs/reference/telemetry.md).
-
-Tell the team what the CLI could not do with `clickhousectl feedback "<message>"`; see [what feedback sends](docs/reference/feedback.md).
-
-## Contribute
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and documentation placement, and the [development guide](docs/development.md) for the code layout and test workflows.
+Report gaps or unexpected CLI behavior with `clickhousectl feedback "<message>"`; see [what feedback sends](docs/reference/feedback.md).
