@@ -740,6 +740,7 @@ impl CleanupRegistry {
         // Restore service settings, schedules, and upgrade windows before deleting the service (404 tolerated).
         while let Some(restore) = self.clickhouse_setting_restores.pop() {
             let body = ServiceClickhouseSettingsPatchRequest {
+                reset_settings: None,
                 settings: Some(std::collections::BTreeMap::from([(
                     restore.setting_name.clone(),
                     serde_json::json!(restore.original_value),

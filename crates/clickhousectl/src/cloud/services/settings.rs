@@ -125,6 +125,7 @@ fn build_service_settings_patch_request(
         return Err(CloudError::usage("provide at least one ClickHouse setting"));
     }
     Ok(ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(settings.clone()),
     })
 }

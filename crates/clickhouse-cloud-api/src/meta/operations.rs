@@ -273,6 +273,15 @@ pub const CLICK_STACK_CREATE_ALERT: OperationMetadata = OperationMetadata {
     required_permissions: &["control-plane:service:manage-clickstack-api"],
 };
 
+/// `POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps` (`clickStackCreateApp`).
+pub const CLICK_STACK_CREATE_APP: OperationMetadata = OperationMetadata {
+    operation_id: "clickStackCreateApp",
+    rust_method: "click_stack_create_app",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
+    required_permissions: &["control-plane:service:manage-clickstack-api"],
+};
+
 /// `POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards` (`clickStackCreateDashboard`).
 pub const CLICK_STACK_CREATE_DASHBOARD: OperationMetadata = OperationMetadata {
     operation_id: "clickStackCreateDashboard",
@@ -324,6 +333,15 @@ pub const CLICK_STACK_DELETE_ALERT: OperationMetadata = OperationMetadata {
     rust_method: "click_stack_delete_alert",
     method: "DELETE",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts/{clickStackAlertId}",
+    required_permissions: &["control-plane:service:manage-clickstack-api"],
+};
+
+/// `DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}` (`clickStackDeleteApp`).
+pub const CLICK_STACK_DELETE_APP: OperationMetadata = OperationMetadata {
+    operation_id: "clickStackDeleteApp",
+    rust_method: "click_stack_delete_app",
+    method: "DELETE",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
     required_permissions: &["control-plane:service:manage-clickstack-api"],
 };
 
@@ -381,6 +399,15 @@ pub const CLICK_STACK_GET_ALERT: OperationMetadata = OperationMetadata {
     required_permissions: &["control-plane:service:manage-clickstack-api"],
 };
 
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}` (`clickStackGetApp`).
+pub const CLICK_STACK_GET_APP: OperationMetadata = OperationMetadata {
+    operation_id: "clickStackGetApp",
+    rust_method: "click_stack_get_app",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+    required_permissions: &["control-plane:service:manage-clickstack-api"],
+};
+
 /// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/{clickStackDashboardId}` (`clickStackGetDashboard`).
 pub const CLICK_STACK_GET_DASHBOARD: OperationMetadata = OperationMetadata {
     operation_id: "clickStackGetDashboard",
@@ -423,6 +450,15 @@ pub const CLICK_STACK_LIST_ALERTS: OperationMetadata = OperationMetadata {
     rust_method: "click_stack_list_alerts",
     method: "GET",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/alerts",
+    required_permissions: &["control-plane:service:manage-clickstack-api"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps` (`clickStackListApps`).
+pub const CLICK_STACK_LIST_APPS: OperationMetadata = OperationMetadata {
+    operation_id: "clickStackListApps",
+    rust_method: "click_stack_list_apps",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps",
     required_permissions: &["control-plane:service:manage-clickstack-api"],
 };
 
@@ -498,6 +534,15 @@ pub const CLICK_STACK_UPDATE_ALERT: OperationMetadata = OperationMetadata {
     required_permissions: &["control-plane:service:manage-clickstack-api"],
 };
 
+/// `PUT /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}` (`clickStackUpdateApp`).
+pub const CLICK_STACK_UPDATE_APP: OperationMetadata = OperationMetadata {
+    operation_id: "clickStackUpdateApp",
+    rust_method: "click_stack_update_app",
+    method: "PUT",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/{clickStackAppId}",
+    required_permissions: &["control-plane:service:manage-clickstack-api"],
+};
+
 /// `PUT /v1/organizations/{organizationId}/services/{serviceId}/clickstack/dashboards/{clickStackDashboardId}` (`clickStackUpdateDashboard`).
 pub const CLICK_STACK_UPDATE_DASHBOARD: OperationMetadata = OperationMetadata {
     operation_id: "clickStackUpdateDashboard",
@@ -540,6 +585,15 @@ pub const CLICK_STACK_UPDATE_WEBHOOK: OperationMetadata = OperationMetadata {
     rust_method: "click_stack_update_webhook",
     method: "PUT",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/webhooks/{clickStackWebhookId}",
+    required_permissions: &["control-plane:service:manage-clickstack-api"],
+};
+
+/// `POST /v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/validate` (`clickStackValidateApp`).
+pub const CLICK_STACK_VALIDATE_APP: OperationMetadata = OperationMetadata {
+    operation_id: "clickStackValidateApp",
+    rust_method: "click_stack_validate_app",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps/validate",
     required_permissions: &["control-plane:service:manage-clickstack-api"],
 };
 
@@ -868,6 +922,15 @@ pub const NOTIFICATION_TYPES_GET_LIST: OperationMetadata = OperationMetadata {
     method: "GET",
     path: "/v1/organizations/{organizationId}/notificationTypes",
     required_permissions: &["control-plane:organization:view"],
+};
+
+/// `GET /v1/organizations/{organizationId}/observabilityUsageCost` (`observabilityUsageCostGet`).
+pub const OBSERVABILITY_USAGE_COST_GET: OperationMetadata = OperationMetadata {
+    operation_id: "observabilityUsageCostGet",
+    rust_method: "observability_usage_cost_get",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/observabilityUsageCost",
+    required_permissions: &["control-plane:organization:view-billing"],
 };
 
 /// `POST /v1/organizations/{organizationId}/keys` (`openapiKeyCreate`).
@@ -1794,23 +1857,27 @@ pub const ALL: &[OperationMetadata] = &[
     CLICK_PIPE_UPDATE,
     CLICK_PIPES_SERVICE_CONTEXT_GET,
     CLICK_STACK_CREATE_ALERT,
+    CLICK_STACK_CREATE_APP,
     CLICK_STACK_CREATE_DASHBOARD,
     CLICK_STACK_CREATE_ROLE,
     CLICK_STACK_CREATE_SAVED_SEARCH,
     CLICK_STACK_CREATE_SOURCE,
     CLICK_STACK_CREATE_WEBHOOK,
     CLICK_STACK_DELETE_ALERT,
+    CLICK_STACK_DELETE_APP,
     CLICK_STACK_DELETE_DASHBOARD,
     CLICK_STACK_DELETE_ROLE,
     CLICK_STACK_DELETE_SAVED_SEARCH,
     CLICK_STACK_DELETE_SOURCE,
     CLICK_STACK_DELETE_WEBHOOK,
     CLICK_STACK_GET_ALERT,
+    CLICK_STACK_GET_APP,
     CLICK_STACK_GET_DASHBOARD,
     CLICK_STACK_GET_ROLE,
     CLICK_STACK_GET_SAVED_SEARCH,
     CLICK_STACK_GET_SOURCE,
     CLICK_STACK_LIST_ALERTS,
+    CLICK_STACK_LIST_APPS,
     CLICK_STACK_LIST_DASHBOARDS,
     CLICK_STACK_LIST_ROLES,
     CLICK_STACK_LIST_SAVED_SEARCHES,
@@ -1819,11 +1886,13 @@ pub const ALL: &[OperationMetadata] = &[
     CLICK_STACK_SILENCE_ALERT,
     CLICK_STACK_UNSILENCE_ALERT,
     CLICK_STACK_UPDATE_ALERT,
+    CLICK_STACK_UPDATE_APP,
     CLICK_STACK_UPDATE_DASHBOARD,
     CLICK_STACK_UPDATE_ROLE,
     CLICK_STACK_UPDATE_SAVED_SEARCH,
     CLICK_STACK_UPDATE_SOURCE,
     CLICK_STACK_UPDATE_WEBHOOK,
+    CLICK_STACK_VALIDATE_APP,
     CLICK_STACK_VALIDATE_DASHBOARD,
     CLICK_STACK_VALIDATE_WEBHOOK,
     CREDIT_BALANCES_GET,
@@ -1860,6 +1929,7 @@ pub const ALL: &[OperationMetadata] = &[
     MEMBER_UPDATE,
     NOTIFICATION_GET_LIST,
     NOTIFICATION_TYPES_GET_LIST,
+    OBSERVABILITY_USAGE_COST_GET,
     OPENAPI_KEY_CREATE,
     OPENAPI_KEY_DELETE,
     OPENAPI_KEY_GET,

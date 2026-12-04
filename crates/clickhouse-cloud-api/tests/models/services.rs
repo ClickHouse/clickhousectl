@@ -851,6 +851,7 @@ fn service_clickhouse_settings_typed_request_preserves_native_values() {
         ServiceClickhouseSettingValue::UnsignedInteger(u64::MAX)
     );
     let request = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(map),
     };
     assert_eq!(
@@ -858,6 +859,7 @@ fn service_clickhouse_settings_typed_request_preserves_native_values() {
         serde_json::json!({"settings": settings})
     );
     let empty = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(ServiceClickhouseSettingsMap::new()),
     };
     assert!(serde_json::to_value(empty).is_err());
@@ -913,9 +915,39 @@ fn service_clickhouse_settings_preserves_dynamic_json_values() {
         );
     }
     let empty = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: None,
         settings: Some(std::collections::BTreeMap::<String, serde_json::Value>::new()),
     };
     assert!(serde_json::to_value(empty).is_err());
+}
+
+#[test]
+fn service_clickhouse_settings_patch_request_serializes_reset_settings() {
+    let reset_only = ServiceClickhouseSettingsPatchRequest::<ServiceClickhouseSettingsMap> {
+        reset_settings: Some(vec!["compatibility".into(), "keep_alive_timeout".into()]),
+        settings: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&reset_only).unwrap(),
+        serde_json::json!({"resetSettings": ["compatibility", "keep_alive_timeout"]})
+    );
+
+    let mut map = ServiceClickhouseSettingsMap::new();
+    map.insert(
+        "compatibility".into(),
+        ServiceClickhouseSettingValue::String("26.2".into()),
+    );
+    let combined = ServiceClickhouseSettingsPatchRequest {
+        reset_settings: Some(vec!["keep_alive_timeout".into()]),
+        settings: Some(map),
+    };
+    assert_eq!(
+        serde_json::to_value(&combined).unwrap(),
+        serde_json::json!({
+            "resetSettings": ["keep_alive_timeout"],
+            "settings": {"compatibility": "26.2"}
+        })
+    );
 }
 
 #[test]

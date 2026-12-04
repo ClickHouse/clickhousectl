@@ -1714,6 +1714,9 @@ pub struct ServiceClickhouseSettingsList {
 pub struct ServiceClickhouseSettingsPatchRequest<
     T: Serialize = std::collections::BTreeMap<String, serde_json::Value>,
 > {
+    /// Nonempty list of setting names to reset to their platform default.
+    #[serde(rename = "resetSettings", skip_serializing_if = "Option::is_none")]
+    pub reset_settings: Option<Vec<String>>,
     #[serde(
         skip_serializing_if = "Option::is_none",
         serialize_with = "serialize_clickhouse_settings"
