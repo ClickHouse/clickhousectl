@@ -21,7 +21,8 @@ const COMPLETE_ENV: &str = "CHCTL_COMPLETE";
 const BIN_NAMES: [&str; 2] = ["clickhousectl", "chctl"];
 
 /// Handle a completion request and exit when [`COMPLETE_ENV`] is set.
-/// Must run first in `main` while single-threaded: `clap_complete` removes the env var.
+/// Must run first in `main`, before any other thread reads the environment:
+/// `clap_complete` removes the env var.
 pub fn complete_if_requested() {
     clap_complete::CompleteEnv::with_factory(Cli::command)
         .var(COMPLETE_ENV)

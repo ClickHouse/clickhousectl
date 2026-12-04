@@ -41,7 +41,31 @@ use cli::{Cli, Commands, SkillsArgs, UpdateArgs};
 
 use error::{Error, Result};
 
+/// Stack for the thread that runs the CLI on Windows, matching the main-thread
+/// default on Linux and macOS.
+#[cfg(windows)]
+const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() {
+    // Windows gives the main thread 1 MiB, less than a debug build needs to
+    // construct the clap command tree, so the CLI runs on its own thread there.
+    // The main thread only waits, so completion still runs effectively
+    // single-threaded.
+    #[cfg(windows)]
+    {
+        let cli = std::thread::Builder::new()
+            .stack_size(CLI_STACK_BYTES)
+            .spawn(run_cli)
+            .expect("failed to start the CLI thread");
+        if let Err(panic) = cli.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[cfg(not(windows))]
+    run_cli();
+}
+
+fn run_cli() {
     // Runs before `.env`, telemetry, and tokio so Tab completion stays offline
     // and side-effect-free. One of two exemptions from the single-exit tail below.
     completions::complete_if_requested();
