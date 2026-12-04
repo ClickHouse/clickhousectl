@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-ClickHouse binaries are shared globally under `~/.clickhouse/`, while each project keeps isolated server data in `.clickhouse/`. Run `clickhousectl local init` once in your project root; later commands work from that directory or any subdirectory.
+ClickHouse binaries are shared globally under `~/.clickhouse/`, while each project keeps isolated server data in `.clickhouse/`. Run `clickhousectl local init` once in your project root; later commands work from that directory or any subdirectory. Local commands run on macOS and Linux; on Windows, run the Linux build in WSL.
 
 ## Start ClickHouse and run SQL
 

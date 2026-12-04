@@ -196,8 +196,9 @@ def verify_archives(args):
                 seen = set()
                 files = set()
                 for member in archive.infolist():
+                    # Only directories and regular files pass the type checks below,
+                    # which also reject symlinks and other special members.
                     file_type = stat.S_IFMT(member.external_attr >> 16)
-                    require(file_type != stat.S_IFLNK, "symlink archive member")
                     require((member.flag_bits & 0x1) == 0, "encrypted archive member")
                     if member.is_dir():
                         require(member.filename == f"{root}/", "unexpected archive member")

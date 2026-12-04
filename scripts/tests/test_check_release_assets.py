@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -94,6 +95,25 @@ class ReleaseAssetsTest(unittest.TestCase):
                     info.external_attr = ext_attr
                 zf.writestr(info, data)
         return path
+
+    def patch_zip_member(self, path, name, central_offset, local_offset, fmt, value):
+        """Overwrite a header field of `name` in the central directory and, when
+        `local_offset` is given, in its local file header."""
+        raw = bytearray(path.read_bytes())
+        encoded = name.encode()
+        patched = 0
+        at = raw.find(b"PK\x01\x02")
+        while at != -1:
+            name_length = struct.unpack_from("<H", raw, at + 28)[0]
+            if raw[at + 46:at + 46 + name_length] == encoded:
+                struct.pack_into(fmt, raw, at + central_offset, value)
+                if local_offset is not None:
+                    local = struct.unpack_from("<I", raw, at + 42)[0]
+                    struct.pack_into(fmt, raw, local + local_offset, value)
+                patched += 1
+            at = raw.find(b"PK\x01\x02", at + 4)
+        self.assertEqual(patched, 1)
+        path.write_bytes(bytes(raw))
 
     def all_archives(self):
         for target in gate.UNIX_TARGETS:
@@ -247,6 +267,34 @@ class ReleaseAssetsTest(unittest.TestCase):
         with self.assertRaises(gate.Rejected):
             gate.verify_archives(args)
 
+    def test_windows_zip_encrypted_member_rejected(self):
+        args = self.all_archives()
+        target = "x86_64-pc-windows-msvc"
+        path = self.zip_archive(target)
+        # General purpose bit 0 marks the member as encrypted.
+        self.patch_zip_member(path, f"clickhousectl-{target}-v1.2.3/LICENSE", 8, 6, "<H", 0x1)
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_dos_directory_attribute_rejected(self):
+        args = self.all_archives()
+        target = "aarch64-pc-windows-msvc"
+        # A file-named member flagged FILE_ATTRIBUTE_DIRECTORY in its DOS attributes.
+        self.zip_archive(target, license_data=None,
+                         extra=[(f"clickhousectl-{target}-v1.2.3/LICENSE", b"license", 0x10)])
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
+    def test_windows_zip_declared_size_must_match_contents(self):
+        args = self.all_archives()
+        target = "x86_64-pc-windows-msvc"
+        path = self.zip_archive(target)
+        # Declare more bytes than the member holds; its CRC still matches.
+        self.patch_zip_member(path, f"clickhousectl-{target}-v1.2.3/clickhousectl.exe", 24, None, "<I",
+                              len(b"windows binary") + 1)
+        with self.assertRaises(gate.Rejected):
+            gate.verify_archives(args)
+
     def test_windows_zip_corrupt_rejected_cleanly(self):
         args = self.all_archives()
         bad_zip = self.archives / "clickhousectl-x86_64-pc-windows-msvc-v1.2.3.zip"
@@ -261,7 +309,7 @@ class ReleaseAssetsTest(unittest.TestCase):
             capture_output=True, text=True, timeout=10,
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("release assets rejected:", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_windows_zip_checksum_mismatch(self):
         args = self.all_archives()

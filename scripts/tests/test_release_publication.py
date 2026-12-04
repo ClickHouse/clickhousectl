@@ -96,6 +96,16 @@ esac
         self.assertFalse((self.remote / "a.tar.gz").exists())
         self.assertFalse((self.remote / "clickhousectl-v1.2.3-SHA256SUMS").exists())
 
+    def test_missing_asset_stops_before_any_upload(self):
+        for name in ("win-x64.zip", "SHA256SUMS"):
+            with self.subTest(missing=name):
+                original = (self.assets / name).read_bytes()
+                (self.assets / name).unlink()
+                result = self.publish()
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(self.log.exists())
+                (self.assets / name).write_bytes(original)
+
     def test_same_bytes_remain_and_missing_objects_are_written_with_content_types(self):
         (self.remote / "b.tar.gz").write_bytes(b"authorized archive")
         result = self.publish()

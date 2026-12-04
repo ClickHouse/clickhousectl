@@ -7,9 +7,8 @@ set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -r -- "$work"' EXIT
 missing=()
-shopt -s failglob
+# An unmatched glob stays literal and fails the regular-file check below.
 files=(./*.tar.gz ./*.zip SHA256SUMS)
-shopt -u failglob
 object_key() {
     if [[ "$1" == SHA256SUMS ]]; then
         printf '%s/clickhousectl-%s-SHA256SUMS\n' "$S3_PREFIX" "$GITHUB_REF_NAME"

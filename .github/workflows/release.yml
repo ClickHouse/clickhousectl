@@ -59,7 +59,7 @@ jobs:
     uses: ./.github/workflows/_build-binaries.yml
     with:
       archive_tag: ${{ needs.preflight.outputs.archive_tag }}
-      linux_only: true
+      skip_macos: true
 
   signed-release:
     name: Verify and approve publishable release bytes
