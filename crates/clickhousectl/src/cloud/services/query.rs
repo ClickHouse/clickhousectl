@@ -771,6 +771,8 @@ fn stdin_becomes_readable(timeout_ms: u32) -> bool {
 
     const FILE_TYPE_DISK: u32 = 1;
     const FILE_TYPE_PIPE: u32 = 3;
+    /// A flag bit, documented as unused; masked so it can never hide the type.
+    const FILE_TYPE_REMOTE: u32 = 0x8000;
     const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
     #[link(name = "kernel32")]
@@ -793,7 +795,7 @@ fn stdin_becomes_readable(timeout_ms: u32) -> bool {
 
     // SAFETY: `handle` is the process's live standard input handle; `GetFileType`
     // only inspects handle metadata without reading or transferring ownership.
-    match unsafe { GetFileType(handle) } {
+    match unsafe { GetFileType(handle) } & !FILE_TYPE_REMOTE {
         // Regular file redirected to stdin: `fill_buf` will not block.
         FILE_TYPE_DISK => true,
         FILE_TYPE_PIPE => {
