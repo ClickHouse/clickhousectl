@@ -5971,3 +5971,60 @@ fn clickstack_promql_source_backend_round_trips_every_value() {
         serde_json::from_str(r#"{"kind":"promql","promqlBackend":null}"#).unwrap();
     assert!(response.promql_backend.is_none());
 }
+
+#[test]
+fn click_stack_app_models_and_split_conversion() {
+    // Request strictness
+    assert!(
+        serde_json::from_value::<ClickStackAppInput>(serde_json::json!({
+            "name": "Missing code"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ClickStackAppUpdateInput>(serde_json::json!({
+            "name": "Missing isShared",
+            "code": "export default () => null;"
+        }))
+        .is_err()
+    );
+
+    // Response tolerance
+    let sparse_app: ClickStackApp = serde_json::from_str("{}").unwrap();
+    assert_eq!(
+        serde_json::to_value(sparse_app).unwrap(),
+        serde_json::json!({})
+    );
+
+    let validate_resp: ClickStackAppValidateResponse = serde_json::from_value(serde_json::json!({
+        "valid": false,
+        "errors": [{"path": "code", "message": "syntax error"}],
+        "normalized": null
+    }))
+    .unwrap();
+    assert_eq!(validate_resp.valid, Some(false));
+    assert_eq!(validate_resp.errors.as_ref().unwrap().len(), 1);
+    assert!(validate_resp.normalized.is_none());
+
+    // Split pair TryFrom write-back
+    let normalized = ClickStackAppInputResponse {
+        name: Some("App".into()),
+        code: Some("export default () => null;".into()),
+        is_shared: Some(true),
+        purpose: None,
+    };
+    let request = ClickStackAppInput::try_from(normalized).unwrap();
+    assert_eq!(request.name, "App");
+    assert_eq!(request.is_shared, Some(true));
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        serde_json::json!({
+            "name": "App",
+            "code": "export default () => null;",
+            "isShared": true
+        })
+    );
+
+    let err = ClickStackAppInput::try_from(ClickStackAppInputResponse::default()).unwrap_err();
+    assert_eq!(err.fields(), &["code", "name"]);
+}

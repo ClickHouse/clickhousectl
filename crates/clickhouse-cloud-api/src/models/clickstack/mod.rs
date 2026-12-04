@@ -1,4 +1,5 @@
 mod alerts;
+mod apps;
 mod dashboards;
 mod enums;
 mod roles;
@@ -8,6 +9,7 @@ mod tiles;
 mod webhooks;
 
 pub use alerts::*;
+pub use apps::*;
 pub use dashboards::*;
 pub use enums::*;
 pub use roles::*;

@@ -18,6 +18,15 @@ minor version; read the entries before raising it.
 
 The vendored OpenAPI snapshot is refreshed from the live spec.
 
+Six beta ClickStack app methods are added to `Client`: `click_stack_list_apps`,
+`click_stack_create_app`, `click_stack_validate_app`, `click_stack_get_app`,
+`click_stack_update_app`, and `click_stack_delete_app` (requiring
+`control-plane:service:manage-clickstack-api`), together with `ClickStackApp`,
+`ClickStackAppListItem`, `ClickStackAppManifest`, `ClickStackAppManifestQuery`,
+`ClickStackAppInput` / `ClickStackAppInputResponse` (with `TryFrom` write-back),
+`ClickStackAppUpdateInput`, `ClickStackAppValidateResponse`, and
+`ClickStackAppValidateResponseErrorsItem`.
+
 ClickPipes source patches gain table/collection resync and Postgres
 authentication updates:
 - `ClickPipePatchPostgresSource` gains `authentication:

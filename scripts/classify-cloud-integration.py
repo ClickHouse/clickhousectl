@@ -144,6 +144,7 @@ SOURCE_PATH_SUITES = {
     ),
     "crates/clickhouse-cloud-api/src/models/clickstack.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/alerts.rs": NO_SUITES,
+    "crates/clickhouse-cloud-api/src/models/clickstack/apps.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/dashboards.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/enums.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/clickstack/mod.rs": NO_SUITES,
