@@ -482,10 +482,6 @@ impl<F> Completion<F> {
 
     /// Says, in progress and in a timeout, that pending `state` waits on
     /// someone, e.g. "waiting for the endpoint owner to accept it".
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by PR 5 (ClickPipes)")
-    )]
     pub(crate) fn note<T: Serialize>(mut self, state: &T, note: &'static str) -> Self {
         if let Ok(state) = serde_json::to_value(state) {
             self.notes.push((state, note));
@@ -497,10 +493,6 @@ impl<F> Completion<F> {
     /// than the accepted response's, has been seen: for a request accepted
     /// while the resource already reads as done (`clickpipe resync` on a
     /// `Running` pipe).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by PR 5 (ClickPipes)")
-    )]
     pub(crate) fn require_change(mut self) -> Self {
         self.require_change = true;
         self
@@ -510,10 +502,6 @@ impl<F> Completion<F> {
     /// failed, until a different value has been seen: for a request accepted
     /// while the resource is already failed (`clickpipe start` on a `Failed`
     /// pipe), whose response still shows the old state.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first used by PR 5 (ClickPipes)")
-    )]
     pub(crate) fn accepted_while_failed(mut self) -> Self {
         self.accepted_while_failed = true;
         self

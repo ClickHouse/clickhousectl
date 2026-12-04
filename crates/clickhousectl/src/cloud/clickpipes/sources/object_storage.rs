@@ -443,8 +443,15 @@ pub(in crate::cloud::clickpipes) async fn clickpipe_create_object_storage(
     let clickpipe = client
         .create_clickpipe(&org_id, &service_id, &request)
         .await?;
-    print_created(&clickpipe, json)?;
-    Ok(())
+    print_created(
+        client,
+        &org_id,
+        &service_id,
+        clickpipe,
+        args.request.validation.wait,
+        json,
+    )
+    .await
 }
 
 pub(in crate::cloud::clickpipes) fn build_object_storage_schema_discovery_request(

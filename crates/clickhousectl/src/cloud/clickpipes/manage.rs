@@ -5,6 +5,7 @@ use crate::cloud::output::{
     json_with_next, or_absent, print_human,
 };
 use crate::cloud::shared::resolve_org_id;
+use crate::cloud::wait::{Completion, Subject, WaitArgs};
 use tabled::{Table, Tabled, settings::Style};
 
 pub(super) async fn clickpipe_context_get(
@@ -153,17 +154,24 @@ impl ClickPipeLifecycleCommand {
     /// Poll target for an accepted state change: CDC pipes settle in `Paused`,
     /// and one-off loads may transition directly to `Completed`.
     fn next(self, org_id: &str, service_id: &str, clickpipe_id: &str) -> NextStep {
-        use clickhouse_cloud_api::models::ClickPipeState::*;
-        let poll = NextStep::poll(
-            &pipe_command("get", service_id, clickpipe_id),
-            org_id,
-            "state",
-        )
-        .fail_on(&[Failed, InternalError]);
+        use clickhouse_cloud_api::models::ClickPipeState::{Completed, Paused, Stopped};
         match self {
-            Self::Start | Self::Resync => poll.until(&[Running, Completed]),
-            Self::Stop => poll.until(&[Stopped, Paused]),
+            Self::Start | Self::Resync => clickpipe_running_next(org_id, service_id, clickpipe_id),
+            // A stop is accepted on a `Completed` pipe, which stays `Completed`.
+            Self::Stop => pipe_state_next(org_id, service_id, clickpipe_id)
+                .until(&[Stopped, Paused, Completed]),
         }
+    }
+
+    /// The pipe a `--wait` on this command follows.
+    fn subject(self, clickpipe_id: &str) -> Subject {
+        let label = self.label();
+        Subject::new(
+            "clickpipe",
+            clickpipe_id,
+            label,
+            format!("the {label} of ClickPipe {clickpipe_id}"),
+        )
     }
 
     /// Detect accepted `start` responses that the API silently ignores: a CDC pipe
@@ -174,6 +182,30 @@ impl ClickPipeLifecycleCommand {
         use clickhouse_cloud_api::models::ClickPipeState::{Completed, Paused, Pausing};
         matches!(self, Self::Start) && matches!(state, Some(Pausing | Paused | Completed))
     }
+}
+
+/// `clickpipe get` until the pipe ingests: streaming and CDC pipes settle in
+/// `Running`, one-off loads in `Completed`, and a CDC pipe's initial load sits
+/// in `Snapshot` (possibly for hours). Shared by `start`, `resync` and
+/// `create`, so their `next` hints and `--wait` agree.
+pub(super) fn clickpipe_running_next(
+    org_id: &str,
+    service_id: &str,
+    clickpipe_id: &str,
+) -> NextStep {
+    use clickhouse_cloud_api::models::ClickPipeState::{Completed, Running, Snapshot};
+    pipe_state_next(org_id, service_id, clickpipe_id).until(&[Running, Snapshot, Completed])
+}
+
+/// `clickpipe get` on `state`, failing on `Failed` and `InternalError`.
+fn pipe_state_next(org_id: &str, service_id: &str, clickpipe_id: &str) -> NextStep {
+    use clickhouse_cloud_api::models::ClickPipeState::{Failed, InternalError};
+    NextStep::poll(
+        &pipe_command("get", service_id, clickpipe_id),
+        org_id,
+        "state",
+    )
+    .fail_on(&[Failed, InternalError])
 }
 
 /// `clickpipe <verb> --clickhouse <ID_OR_NAME> --clickpipe <pipe>`, for generated commands.
@@ -193,9 +225,11 @@ pub(super) async fn clickpipe_state(
     service_id: &str,
     clickpipe_id: &str,
     command: ClickPipeLifecycleCommand,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
     let clickpipe = client
         .change_clickpipe_state(&org_id, service_id, clickpipe_id, command.api_command())
         .await?;
@@ -203,7 +237,8 @@ pub(super) async fn clickpipe_state(
         .name
         .as_deref()
         .filter(|name| !name.is_empty())
-        .unwrap_or(clickpipe_id);
+        .unwrap_or(clickpipe_id)
+        .to_string();
 
     if command.not_applied_in(clickpipe.state.as_ref()) {
         use clickhouse_cloud_api::models::ClickPipeState::{Completed, Pausing};
@@ -246,18 +281,45 @@ pub(super) async fn clickpipe_state(
         );
     }
 
-    if json {
-        let next = command.next(&org_id, service_id, clickpipe_id);
-        println!("{}", json_with_next(&clickpipe, Some(next))?);
-    } else {
-        println!(
-            "ClickPipe {} {} request accepted (returned state: {})",
-            name,
-            command.label(),
-            or_absent(clickpipe.state.as_ref())
-        );
-    }
-    Ok(())
+    // A rejected start (above) is reported before any wait and never retried.
+    let completion = Completion::new(
+        command.subject(clickpipe_id),
+        command.next(&org_id, service_id, clickpipe_id),
+        || client.get_clickpipe(&org_id, service_id, clickpipe_id),
+    );
+    // All three are accepted on a `Failed` pipe, and the response keeps the old
+    // state when nothing changed within 2 s, so that `Failed` is pending until
+    // the pipe moves. A resync is also accepted on a `Running` or `Completed`
+    // pipe, which still reads as done until the resync begins. A start is
+    // rejected while `Running` (and a `Completed` answer fails above), and a
+    // stop leaves a halted or `Completed` pipe as it is, so for those a done
+    // state after acceptance is their own result.
+    let completion = completion.accepted_while_failed();
+    let completion = match command {
+        ClickPipeLifecycleCommand::Resync => completion.require_change(),
+        ClickPipeLifecycleCommand::Start | ClickPipeLifecycleCommand::Stop => completion,
+    };
+    waiter
+        .settle(clickpipe, completion)
+        .await
+        .print(|clickpipe, next| {
+            if json {
+                println!("{}", json_with_next(&clickpipe, next)?);
+            } else if next.is_none() {
+                println!(
+                    "ClickPipe {name} is now {}",
+                    or_absent(clickpipe.state.as_ref())
+                );
+            } else {
+                println!(
+                    "ClickPipe {} {} request accepted (returned state: {})",
+                    name,
+                    command.label(),
+                    or_absent(clickpipe.state.as_ref())
+                );
+            }
+            Ok(())
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -366,37 +428,61 @@ pub(super) async fn clickpipe_cdc_scaling_update(
     client: &CloudClient,
     service_id: &str,
     values: &CdcScalingValues,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let request = build_cdc_scaling_request(values)?;
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
     let scaling = client
         .update_clickpipe_cdc_scaling(&org_id, service_id, &request)
         .await?;
 
-    if json {
-        let next = cdc_scaling_next(&org_id, service_id, values);
-        println!("{}", json_with_next(&scaling, Some(next))?);
-    } else {
-        println!("CDC scaling update accepted");
-        println!();
-        print_human(&scaling)?;
-        eprint_background_change(
-            "The new allocation",
-            &cloud_command(
-                &[
-                    "clickpipe",
-                    "cdc-scaling",
-                    "get",
-                    "--clickhouse",
-                    service_id,
-                ],
-                &org_id,
-            ),
-        );
-        eprintln!("Another scaling update before it applies fails with a conflict.");
-    }
-    Ok(())
+    // The PATCH answers with the old allocation (#1241), so a response that
+    // already holds the requested value means nothing changes.
+    let completion = Completion::new(
+        Subject::new(
+            "clickpipe cdc-scaling",
+            service_id,
+            "update",
+            format!("the CDC scaling change of service {service_id}"),
+        ),
+        cdc_scaling_next(&org_id, service_id, values),
+        || client.get_clickpipe_cdc_scaling(&org_id, service_id),
+    );
+    waiter
+        .settle(scaling, completion)
+        .await
+        .print(|scaling, next| {
+            if json {
+                println!("{}", json_with_next(&scaling, next)?);
+                return Ok(());
+            }
+            if next.is_none() {
+                println!("CDC scaling updated");
+                println!();
+                print_human(&scaling)?;
+                return Ok(());
+            }
+            println!("CDC scaling update accepted");
+            println!();
+            print_human(&scaling)?;
+            eprint_background_change(
+                "The new allocation",
+                &cloud_command(
+                    &[
+                        "clickpipe",
+                        "cdc-scaling",
+                        "get",
+                        "--clickhouse",
+                        service_id,
+                    ],
+                    &org_id,
+                ),
+            );
+            eprintln!("Another scaling update before it applies fails with a conflict.");
+            Ok(())
+        })
 }
 
 #[cfg(test)]
@@ -414,13 +500,61 @@ mod tests {
         let stop = ClickPipeLifecycleCommand::Stop.next("org", "svc", "pipe");
         assert_eq!(
             stop.until,
-            [serde_json::json!("Stopped"), serde_json::json!("Paused")]
+            [
+                serde_json::json!("Stopped"),
+                serde_json::json!("Paused"),
+                serde_json::json!("Completed")
+            ]
         );
         let resync = ClickPipeLifecycleCommand::Resync.next("org", "svc", "pipe");
+        assert_eq!(resync, clickpipe_running_next("org", "svc", "pipe"));
+    }
+
+    #[test]
+    fn start_resync_and_create_share_one_running_spec() {
+        let create = clickpipe_running_next("org", "svc", "pipe");
+        assert_eq!(create.field, "state");
         assert_eq!(
-            resync.until,
-            [serde_json::json!("Running"), serde_json::json!("Completed")]
+            create.until,
+            [
+                serde_json::json!("Running"),
+                serde_json::json!("Snapshot"),
+                serde_json::json!("Completed")
+            ]
         );
+        assert_eq!(
+            create.fail_on,
+            [
+                serde_json::json!("Failed"),
+                serde_json::json!("InternalError")
+            ]
+        );
+        assert!(
+            create.command.contains("clickpipe get"),
+            "{}",
+            create.command
+        );
+        for command in [
+            ClickPipeLifecycleCommand::Start,
+            ClickPipeLifecycleCommand::Resync,
+        ] {
+            assert_eq!(command.next("org", "svc", "pipe"), create);
+        }
+    }
+
+    #[test]
+    fn cdc_scaling_next_waits_for_the_requested_cpu() {
+        let next = cdc_scaling_next(
+            "org",
+            "svc",
+            &CdcScalingValues {
+                cpu_millicores: 2000,
+                memory_gb: 8.0,
+            },
+        );
+        assert_eq!(next.field, "replicaCpuMillicores");
+        assert_eq!(next.until, [serde_json::json!(2000)]);
+        assert!(next.fail_on.is_empty());
     }
 
     #[test]

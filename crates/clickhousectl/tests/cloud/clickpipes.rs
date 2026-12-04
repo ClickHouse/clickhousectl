@@ -1031,7 +1031,10 @@ async fn clickpipe_lifecycle_preserves_the_json_response_and_names_the_poll() {
         "clickhousectl cloud clickpipe get --clickhouse d0000000-0000-4000-8000-00000000000d --clickpipe e0000000-0000-4000-8000-000000000001 --org c0000000-0000-4000-8000-00000000000c --json"
     );
     assert_eq!(next["field"], "state");
-    assert_eq!(next["until"], serde_json::json!(["Running", "Completed"]));
+    assert_eq!(
+        next["until"],
+        serde_json::json!(["Running", "Snapshot", "Completed"])
+    );
     assert_eq!(
         next["fail_on"],
         serde_json::json!(["Failed", "InternalError"])
@@ -1188,7 +1191,10 @@ async fn clickpipe_resync_answered_with_paused_still_succeeds() {
     let (response, next) = take_next(&output.stdout);
     assert_eq!(response["state"], "Paused");
     let next = next.expect("an applied resync names its poll");
-    assert_eq!(next["until"], serde_json::json!(["Running", "Completed"]));
+    assert_eq!(
+        next["until"],
+        serde_json::json!(["Running", "Snapshot", "Completed"])
+    );
 }
 
 // The API rejects `kafka_read_committed` on non-Kafka pipes, so `settings update` GETs the
@@ -3009,4 +3015,303 @@ async fn clickpipe_commands_use_the_service_pin_unless_clickhouse_is_passed() {
         "{}",
         String::from_utf8_lossy(&flagged.stderr)
     );
+}
+
+// `--wait`. The classifier, deadline, timeout and `operation_failed` paths are
+// covered once in `src/cloud/wait.rs` and `tests/cloud/services.rs`; these cover
+// the ClickPipes wiring and what is specific to ClickPipes.
+
+const WAIT_ORG: &str = "a0000000-0000-4000-8000-000000000001";
+const WAIT_SERVICE: &str = "b0000000-0000-4000-8000-00000000000b";
+const WAIT_PIPE: &str = "e0000000-0000-4000-8000-000000000009";
+
+fn wait_pipe_path() -> String {
+    format!("/v1/organizations/{WAIT_ORG}/services/{WAIT_SERVICE}/clickpipes/{WAIT_PIPE}")
+}
+
+fn pipe_in(state: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "result": {"id": WAIT_PIPE, "name": "events", "state": state},
+        "status": 200,
+        "requestId": "stub-clickpipe",
+    }))
+}
+
+/// Answers GET `read_path` with `responses` in order, repeating the last.
+async fn mount_reads(mock: &MockServer, read_path: String, responses: Vec<ResponseTemplate>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let index = AtomicUsize::new(0);
+    Mock::given(method("GET"))
+        .and(path(read_path))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = index.fetch_add(1, Ordering::SeqCst);
+            responses[at.min(responses.len() - 1)].clone()
+        })
+        .mount(mock)
+        .await;
+}
+
+async fn reads_of(mock: &MockServer, read_path: &str) -> usize {
+    mock.received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.method.as_str() == "GET" && request.url.path() == read_path)
+        .count()
+}
+
+/// `cloud --json <args> --org <WAIT_ORG>` with 20 ms polls.
+fn invoke_wait(mock: &MockServer, args: &[&str]) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    let url = mock.uri();
+    let mut argv = vec!["cloud", "--url", &url, "--json"];
+    argv.extend(args);
+    argv.extend(["--org", WAIT_ORG]);
+    Command::new(clickhousectl_binary())
+        .isolated_env()
+        .env("DO_NOT_TRACK", "1")
+        .env("HOME", dir.path())
+        .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
+        .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
+        .env("CHCTL_WAIT_POLL_INTERVAL_MS", "20")
+        .current_dir(dir.path())
+        .args(argv)
+        .output()
+        .expect("failed to run clickhousectl")
+}
+
+fn wait_create_kafka<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "clickpipe",
+        "create",
+        "kafka",
+        "--clickhouse",
+        WAIT_SERVICE,
+        "--name",
+        "events",
+        "--brokers",
+        "broker:9092",
+        "--topics",
+        "topic",
+        "--format",
+        "JSONEachRow",
+        "--database",
+        "default",
+        "--table",
+        "events",
+        "--column",
+        "id:Int64",
+        "--kafka-type",
+        "kafka",
+        "--auth",
+        "PLAIN",
+        "--username",
+        "u",
+        "--password",
+        "p",
+    ];
+    args.extend(extra);
+    args
+}
+
+#[tokio::test]
+async fn clickpipe_create_names_its_poll_and_wait_follows_it_to_running() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1/organizations/{WAIT_ORG}/services/{WAIT_SERVICE}/clickpipes"
+        )))
+        .respond_with(pipe_in("Provisioning"))
+        .expect(2)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        wait_pipe_path(),
+        vec![pipe_in("Provisioning"), pipe_in("Running")],
+    )
+    .await;
+
+    // Without --wait: the created pipe, and `next` naming the poll.
+    let output = invoke_wait(&mock, &wait_create_kafka(&[]));
+    assert_success(&output);
+    let (pipe, next) = take_next(&output.stdout);
+    assert_eq!(pipe["state"], "Provisioning");
+    let next = next.expect("a created pipe names its poll");
+    assert_eq!(
+        next["command"],
+        format!(
+            "clickhousectl cloud clickpipe get --clickhouse {WAIT_SERVICE} --clickpipe {WAIT_PIPE} --org {WAIT_ORG} --json"
+        )
+    );
+    assert_eq!(reads_of(&mock, &wait_pipe_path()).await, 0);
+
+    // With --wait: the pipe as the last probe read it, and no `next`.
+    let output = invoke_wait(&mock, &wait_create_kafka(&["--wait"]));
+    assert_success(&output);
+    let (pipe, next) = take_next(&output.stdout);
+    assert_eq!(pipe["state"], "Running");
+    assert!(next.is_none(), "a finished wait has nothing to poll");
+    let (events, error) = wait_events_and_error(&output.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["event"], "wait_start");
+    assert_eq!(events[0]["resource"], "clickpipe");
+    assert_eq!(events[0]["operation"], "create");
+    assert_eq!(events[0]["id"], WAIT_PIPE);
+    assert_eq!(events.last().unwrap()["state"], "Running");
+    assert_eq!(reads_of(&mock, &wait_pipe_path()).await, 2);
+}
+
+/// A resync is accepted while the pipe still reads `Running`, so the wait
+/// must see it leave `Running` before a `Running` counts.
+#[tokio::test]
+async fn clickpipe_resync_wait_does_not_finish_on_the_first_running_probe() {
+    let mock = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("{}/state", wait_pipe_path())))
+        .and(body_json(serde_json::json!({"command": "resync"})))
+        .respond_with(pipe_in("Running"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        wait_pipe_path(),
+        vec![pipe_in("Running"), pipe_in("Resync"), pipe_in("Running")],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickpipe",
+            "resync",
+            "--clickhouse",
+            WAIT_SERVICE,
+            "--clickpipe",
+            WAIT_PIPE,
+            "--wait",
+        ],
+    );
+    assert_success(&output);
+    let (pipe, next) = take_next(&output.stdout);
+    assert_eq!(pipe["state"], "Running");
+    assert!(next.is_none());
+    assert_eq!(
+        reads_of(&mock, &wait_pipe_path()).await,
+        3,
+        "the first Running probe is not the resync's"
+    );
+    let (events, _) = wait_events_and_error(&output.stderr);
+    let states: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["event"] == "wait_state")
+        .map(|event| &event["state"])
+        .collect();
+    assert_eq!(states, ["Running", "Resync", "Running"], "{events:?}");
+}
+
+/// `PendingAcceptance` waits on the owner of the source account: the wait
+/// keeps going and its progress says so.
+#[tokio::test]
+async fn reverse_private_endpoint_create_wait_notes_pending_acceptance() {
+    let endpoint = |status: &str| {
+        let mut endpoint = reverse_private_endpoint_json();
+        endpoint["status"] = serde_json::json!(status);
+        reverse_private_endpoint_envelope(endpoint)
+    };
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(RPE_COLLECTION_PATH))
+        .respond_with(endpoint("Provisioning"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        reverse_private_endpoint_path(),
+        vec![endpoint("PendingAcceptance"), endpoint("Ready")],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickpipe",
+            "reverse-private-endpoint",
+            "create",
+            "--clickhouse",
+            WAIT_SERVICE,
+            "--description",
+            "warehouse",
+            "--type",
+            "VPC_ENDPOINT_SERVICE",
+            "--vpc-endpoint-service-name",
+            "com.amazonaws.vpce.us-east-1.vpce-svc-1",
+            "--wait",
+        ],
+    );
+    assert_success(&output);
+    let (endpoint, next) = take_next(&output.stdout);
+    assert_eq!(endpoint["status"], "Ready");
+    assert!(next.is_none());
+    let (events, _) = wait_events_and_error(&output.stderr);
+    let pending = events
+        .iter()
+        .find(|event| event["state"] == "PendingAcceptance")
+        .expect("a PendingAcceptance event");
+    assert!(
+        pending["note"]
+            .as_str()
+            .is_some_and(|note| !note.is_empty()),
+        "{pending}"
+    );
+    let ready = events
+        .iter()
+        .find(|event| event["state"] == "Ready")
+        .unwrap();
+    assert!(ready.get("note").is_none(), "{ready}");
+}
+
+/// The PATCH answers with the old allocation, so the wait polls `get` until
+/// the requested CPU shows.
+#[tokio::test]
+async fn clickpipe_cdc_scaling_update_wait_polls_until_the_requested_cpu_shows() {
+    let mock = MockServer::start().await;
+    let old = serde_json::json!({ "replicaCpuMillicores": 1000, "replicaMemoryGb": 4.0 });
+    let new = serde_json::json!({ "replicaCpuMillicores": 2000, "replicaMemoryGb": 8.0 });
+    Mock::given(method("PATCH"))
+        .and(path(CDC_SCALING_PATH))
+        .and(body_json(new.clone()))
+        .respond_with(cdc_scaling_envelope(old.clone()))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_reads(
+        &mock,
+        CDC_SCALING_PATH.to_string(),
+        vec![cdc_scaling_envelope(old), cdc_scaling_envelope(new.clone())],
+    )
+    .await;
+
+    let output = invoke_wait(
+        &mock,
+        &[
+            "clickpipe",
+            "cdc-scaling",
+            "update",
+            "--clickhouse",
+            WAIT_SERVICE,
+            "--cpu-millicores",
+            "2000",
+            "--memory-gb",
+            "8",
+            "--wait",
+        ],
+    );
+    assert_success(&output);
+    let (scaling, next) = take_next(&output.stdout);
+    assert_eq!(scaling, new);
+    assert!(next.is_none());
+    assert_eq!(reads_of(&mock, CDC_SCALING_PATH).await, 2);
 }

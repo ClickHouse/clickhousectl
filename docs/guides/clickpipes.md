@@ -45,7 +45,9 @@ clickhousectl cloud clickpipe start --clickpipe events-snapshot
 
 `--start-paused` creates the pipe `Stopped` for review (omission starts ingestion immediately). For continuous S3 loads, configure the SQS flags in `create object-storage --help`; for existing ClickHouse tables or extra destination roles, see [create-time ingestion controls](../reference/clickpipe-configuration.md#choose-create-time-ingestion-controls).
 
-Verify both the pipe state and destination rows (an accepted create/start does not prove ingestion finished):
+`create`, `start`, `stop` and `resync` return when accepted. Pass `--wait` to block until the pipe is `Running`, `Snapshot` (a CDC pipe's initial load) or `Completed` (`Stopped`, `Paused` or `Completed` for `stop`), bounded by `--wait-timeout <SECONDS>` (600 s by default); `create --wait` cannot be combined with `--start-paused`. A timeout or a `Failed`/`InternalError` pipe exits 1 (`timeout` or `operation_failed`) after printing the accepted pipe with `next` (`start`, `stop` and `resync` on a `Failed` pipe keep waiting until the pipe leaves `Failed`); see [waiting for asynchronous operations](../reference/automation.md#asynchronous-operations). `resync --wait` only counts `Running`, `Snapshot` or `Completed` once the pipe has left the state the resync was accepted in.
+
+Verify both the pipe state and destination rows (a `Running` pipe has not necessarily finished ingesting):
 
 ```bash
 clickhousectl cloud clickpipe get --clickpipe events-snapshot
@@ -98,14 +100,12 @@ clickhousectl cloud clickhouse prometheus --clickhouse <ID_OR_NAME> --filtered-m
 Postgres, MySQL, and MongoDB CDC pipes must be `Paused` before updating. Save a minimal patch such as `{"name":"app-cdc-v2"}` as `patch.json`:
 
 ```bash
-clickhousectl cloud clickpipe stop --clickpipe app-cdc
-clickhousectl cloud clickpipe get --clickpipe app-cdc --json
-# Repeat get until state is Paused, not Pausing.
+clickhousectl cloud clickpipe stop --clickpipe app-cdc --wait   # until Paused, not Pausing
 clickhousectl cloud clickpipe update --clickpipe app-cdc --file patch.json
 clickhousectl cloud clickpipe start --clickpipe app-cdc-v2
 clickhousectl cloud clickpipe get --clickpipe app-cdc-v2
 ```
 
-- Sending `start` while `Pausing` (or immediately after reaching `Paused`) is not applied: `start` exits 1 and names the command to retry (`get` while `Pausing`; wait a few seconds and rerun `start` when `Paused`).
+- Sending `start` while `Pausing` (or immediately after reaching `Paused`) is not applied: `start` exits 1 and names the command to retry (`get` while `Pausing`; wait a few seconds and rerun `start` when `Paused`). This happens before any `--wait`, which never retries the start.
 - `update` never stops, waits, or restarts automatically. See [update rules, scaling, and settings](../reference/clickpipe-configuration.md#update-a-pipe) for partial-patch semantics and `clickpipe scale` / `cdc-scaling`.
 - `start` re-runs a `Failed` pipe, but on a `Completed` pipe it exits 1 with nothing to retry. `resync` re-ingests data (check `clickpipe resync --help` first). **Deletion removes the pipeline permanently**; verify the pipe ID before deleting.

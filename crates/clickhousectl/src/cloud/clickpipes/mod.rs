@@ -21,14 +21,23 @@ const CLICKPIPE_BY_NAME: Conditional =
 /// Service and ClickPipe name lookups, for commands that take `--clickpipe`.
 const PIPE_BY_NAME: &[Conditional] = &[CLICKHOUSE_BY_NAME, CLICKPIPE_BY_NAME];
 
+/// `--wait` on a pipe: the `clickpipe get` its `next` polls.
+const WAIT_FOR_PIPE: Conditional = Conditional::flag("wait", &[&op::CLICK_PIPE_GET]);
+
+/// [`PIPE_BY_NAME`] plus [`WAIT_FOR_PIPE`], for `start`, `stop` and `resync`.
+const PIPE_WAIT: &[Conditional] = &[CLICKHOUSE_BY_NAME, CLICKPIPE_BY_NAME, WAIT_FOR_PIPE];
+
+/// The service lookup plus [`WAIT_FOR_PIPE`], for every `clickpipe create`.
+const CREATE_WAIT: &[Conditional] = &[CLICKHOUSE_BY_NAME, WAIT_FOR_PIPE];
+
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("clickpipe list", &[&op::CLICK_PIPE_GET_LIST]).when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickpipe get", &[&op::CLICK_PIPE_GET]).when(PIPE_BY_NAME),
     Permission::api("clickpipe update", &[&op::CLICK_PIPE_UPDATE]).when(PIPE_BY_NAME),
     Permission::api("clickpipe delete", &[&op::CLICK_PIPE_DELETE]).when(PIPE_BY_NAME),
-    Permission::api("clickpipe start", &[&op::CLICK_PIPE_STATE_UPDATE]).when(PIPE_BY_NAME),
-    Permission::api("clickpipe stop", &[&op::CLICK_PIPE_STATE_UPDATE]).when(PIPE_BY_NAME),
-    Permission::api("clickpipe resync", &[&op::CLICK_PIPE_STATE_UPDATE]).when(PIPE_BY_NAME),
+    Permission::api("clickpipe start", &[&op::CLICK_PIPE_STATE_UPDATE]).when(PIPE_WAIT),
+    Permission::api("clickpipe stop", &[&op::CLICK_PIPE_STATE_UPDATE]).when(PIPE_WAIT),
+    Permission::api("clickpipe resync", &[&op::CLICK_PIPE_STATE_UPDATE]).when(PIPE_WAIT),
     Permission::api("clickpipe scale", &[&op::CLICK_PIPE_SCALING_UPDATE]).when(PIPE_BY_NAME),
     Permission::api(
         "clickpipe cdc-scaling get",
@@ -39,7 +48,10 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         "clickpipe cdc-scaling update",
         &[&op::CLICK_PIPE_CDC_SCALING_UPDATE],
     )
-    .when(&[CLICKHOUSE_BY_NAME]),
+    .when(&[
+        CLICKHOUSE_BY_NAME,
+        Conditional::flag("wait", &[&op::CLICK_PIPE_CDC_SCALING_GET]),
+    ]),
     Permission::api(
         "clickpipe settings get",
         &[&op::CLICK_PIPE_GET, &op::CLICK_PIPE_SETTINGS_GET],
@@ -82,22 +94,14 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         &[&op::CLICK_PIPE_SCHEMA_DISCOVERY],
     )
     .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create object-storage", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create kafka", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create kinesis", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create postgres", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create mysql", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create mongodb", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create bigquery", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
-    Permission::api("clickpipe create pubsub", &[&op::CLICK_PIPE_CREATE])
-        .when(&[CLICKHOUSE_BY_NAME]),
+    Permission::api("clickpipe create object-storage", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
+    Permission::api("clickpipe create kafka", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
+    Permission::api("clickpipe create kinesis", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
+    Permission::api("clickpipe create postgres", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
+    Permission::api("clickpipe create mysql", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
+    Permission::api("clickpipe create mongodb", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
+    Permission::api("clickpipe create bigquery", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
+    Permission::api("clickpipe create pubsub", &[&op::CLICK_PIPE_CREATE]).when(CREATE_WAIT),
 ];
 
 use crate::cloud::client::{CloudClient, CloudError, ResourceKind, Result as CloudResult, Scope};
@@ -149,20 +153,20 @@ pub async fn run(client: &CloudClient, command: ClickPipeCommands, json: bool) -
             let (service_id, clickpipe_id) = target.resolve(client).await?;
             clickpipe_delete(client, &service_id, &clickpipe_id, json).await
         }
-        ClickPipeCommands::Start { target } => {
+        ClickPipeCommands::Start { target, wait } => {
             let (service_id, clickpipe_id) = target.resolve(client).await?;
             let command = ClickPipeLifecycleCommand::Start;
-            clickpipe_state(client, &service_id, &clickpipe_id, command, json).await
+            clickpipe_state(client, &service_id, &clickpipe_id, command, wait, json).await
         }
-        ClickPipeCommands::Stop { target } => {
+        ClickPipeCommands::Stop { target, wait } => {
             let (service_id, clickpipe_id) = target.resolve(client).await?;
             let command = ClickPipeLifecycleCommand::Stop;
-            clickpipe_state(client, &service_id, &clickpipe_id, command, json).await
+            clickpipe_state(client, &service_id, &clickpipe_id, command, wait, json).await
         }
-        ClickPipeCommands::Resync { target } => {
+        ClickPipeCommands::Resync { target, wait } => {
             let (service_id, clickpipe_id) = target.resolve(client).await?;
             let command = ClickPipeLifecycleCommand::Resync;
-            clickpipe_state(client, &service_id, &clickpipe_id, command, json).await
+            clickpipe_state(client, &service_id, &clickpipe_id, command, wait, json).await
         }
         ClickPipeCommands::Scale {
             target,
@@ -190,13 +194,14 @@ pub async fn run(client: &CloudClient, command: ClickPipeCommands, json: bool) -
                 service,
                 cpu_millicores,
                 memory_gb,
+                wait,
             } => {
                 let values = CdcScalingValues {
                     cpu_millicores,
                     memory_gb,
                 };
                 let service_id = service.resolve(client).await?;
-                clickpipe_cdc_scaling_update(client, &service_id, &values, json).await
+                clickpipe_cdc_scaling_update(client, &service_id, &values, wait, json).await
             }
         },
         ClickPipeCommands::Settings { command } => match command {

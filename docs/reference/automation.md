@@ -113,8 +113,9 @@ A command that waits in more than one phase (`clickhouse delete --force --wait`:
 | `postgres promote` | `postgres get` | `isPrimary` | `true` | None |
 | `postgres delete` | `postgres get` | `state` | (`resource_not_found`; `deleting` is pending) | None |
 | `postgres private-endpoint create` | `postgres private-endpoint get` | `state` | `available` | `deleting` |
-| `clickpipe start`, `resync` | `clickpipe get` | `state` | `Running`, `Completed` | `Failed`, `InternalError` |
-| `clickpipe stop` | `clickpipe get` | `state` | `Stopped`, `Paused` | `Failed`, `InternalError` |
+| `clickpipe start`, `resync` | `clickpipe get` | `state` | `Running`, `Snapshot`, `Completed` | `Failed`, `InternalError` (`Failed` in the accepted response is pending until the state changes) |
+| `clickpipe stop` | `clickpipe get` | `state` | `Stopped`, `Paused`, `Completed` | `Failed`, `InternalError` (`Failed` in the accepted response is pending until the state changes) |
+| `clickpipe create <source>` (`--wait` not with `--start-paused`) | `clickpipe get` | `state` | `Running`, `Snapshot`, `Completed` | `Failed`, `InternalError` |
 | `clickpipe cdc-scaling update` | `clickpipe cdc-scaling get` | `replicaCpuMillicores` | Requested value | None |
 | `clickpipe reverse-private-endpoint create` | `clickpipe reverse-private-endpoint get` | `status` | `Ready` | `Failed`, `Rejected`, `Expired` |
 

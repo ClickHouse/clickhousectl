@@ -16,6 +16,7 @@ use super::sources::pubsub::{
     PubSubCreateArgs, PubSubSchemaDiscoverArgs, validate_pubsub_source_args,
 };
 use crate::cloud::selectors::ClickHouseSelector;
+use crate::cloud::wait::WaitArgs;
 use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgGroup, Args, Subcommand};
 
@@ -116,11 +117,16 @@ CONTEXT FOR AGENTS:
   use Paused. Inspect the current state with `get` before requesting start.
   Rejected while Running, Degraded, InternalError or Provisioning. Failed pipes re-run.
   A start answered with Pausing, or with Paused just after a stop, is not applied
-  and exits 1: wait for Paused (`get`), rerun start until it returns Running.
-  A Completed pipe does not re-run: start exits 1 and there is nothing to retry.")]
+  and exits 1, even with --wait: wait for Paused (`get`), rerun start until it returns Running.
+  A Completed pipe does not re-run: start exits 1 and there is nothing to retry.
+  Returns once the start is accepted: pass --wait, or poll `next` until Running, Snapshot or Completed.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running, Snapshot or Completed (progress on stderr)")))]
     Start {
         #[command(flatten)]
         target: ClickPipeTarget,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Stop a ClickPipe
@@ -128,20 +134,30 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Streaming and object-storage pipes transition through Stopping to Stopped;
   database CDC pipes transition through Pausing to Paused.
-  Rejected while Stopped, Stopping, Paused, Pausing, Modifying, Resync or Provisioning.")]
+  Rejected while Stopped, Stopping, Paused, Pausing, Modifying, Resync or Provisioning.
+  Returns once the stop is accepted: pass --wait, or poll `next` until Stopped, Paused or Completed.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Stopped, Paused or Completed (progress on stderr)")))]
     Stop {
         #[command(flatten)]
         target: ClickPipeTarget,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Resync a ClickPipe (database pipes only)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Re-ingests data, so it is not a safe retry target. Only Postgres, MySQL, MongoDB and
-  BigQuery pipes; rejected for a Postgres CDC-only pipe with a named replication slot.")]
+  BigQuery pipes; rejected for a Postgres CDC-only pipe with a named replication slot.
+  --wait counts Running, Snapshot or Completed only after the pipe has left the state it was accepted in.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the resync is Running, Snapshot or Completed (progress on stderr)")))]
     Resync {
         #[command(flatten)]
         target: ClickPipeTarget,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Update ClickPipe scaling
@@ -169,7 +185,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   The allocation applies to database CDC ClickPipes on the service.
-  Typical flow: `get` -> `update` -> poll `get` until the new values show.")]
+  Typical flow: `get` -> `update --wait` (or poll `get` until the new values show).")]
     CdcScaling {
         #[command(subcommand)]
         command: ClickPipeCdcScalingCommands,
@@ -219,7 +235,7 @@ CONTEXT FOR AGENTS:
   stays in PendingAcceptance until accepted in the account that owns the source.
   Kafka: pass the endpoint's id to `clickpipe create kafka --reverse-private-endpoint-id`.
   Postgres and MySQL CDC: pass one of the endpoint's DNS names as --host (see `get`).
-  Typical flow: `create` -> `get` until Ready -> `clickpipe create <source>`."
+  Typical flow: `create --wait` (or `get` until Ready) -> `clickpipe create <source>`."
     )]
     ReversePrivateEndpoint {
         #[command(subcommand)]
@@ -235,8 +251,8 @@ CONTEXT FOR AGENTS:
   run `clickpipe context get`, grant its principal access, then pass --auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY.
   The source must be reachable from ClickPipes; allow the static egress IPs:
   https://clickhouse.com/docs/integrations/clickpipes/networking/static-ips
-  Prints the pipe's name, ID and state; it is not ready to query yet.
-  Next: `clickpipe list`, `clickpipe get --clickpipe <ID_OR_NAME>`.")]
+  Returns once the pipe is created, before it ingests: pass --wait (not with --start-paused),
+  or poll `next` (`clickpipe get --clickpipe <ID_OR_NAME>`) until Running, Snapshot or Completed.")]
     Create {
         #[command(subcommand)]
         command: ClickPipeCreateCommands,
@@ -416,7 +432,9 @@ pub enum ClickPipeCdcScalingCommands {
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Exit 0 means accepted, not completed; the change takes minutes and the output shows the old values.
-  Poll `cdc-scaling get --json` until they change; another update meanwhile is rejected.")]
+  Pass --wait, or poll `next` (`cdc-scaling get --json`) until they change; another update meanwhile is rejected.
+  Requesting the current allocation completes --wait at once: nothing changes.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until `cdc-scaling get` shows the requested CPU (progress on stderr)")))]
     Update {
         #[command(flatten)]
         service: ClickHouseSelector,
@@ -430,6 +448,9 @@ CONTEXT FOR AGENTS:
         /// Must equal --cpu-millicores / 250, for example 8 with 2000.
         #[arg(long, required = true, value_parser = parse_cdc_memory_gb)]
         memory_gb: f64,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 }
 
@@ -688,19 +709,23 @@ pub struct DestinationRoleArgs {
     pub roles: Vec<String>,
 }
 
-/// Sample validation shared by every `clickpipe create` source.
+/// Sample validation and `--wait`, shared by every `clickpipe create` source.
 #[derive(Args, Debug, Default)]
+#[command(mut_arg("wait", |arg| arg.help("Wait until the pipe is Running, Snapshot or Completed (progress on stderr)")))]
 pub struct ClickPipeCreateValidationArgs {
     /// Validate source data samples, not only connectivity
     #[arg(long, value_name = "true|false")]
     pub validate_samples: Option<bool>,
+
+    #[command(flatten)]
+    pub wait: WaitArgs,
 }
 
 /// Request controls shared by streaming and object-storage creates.
 #[derive(Args, Debug, Default)]
 pub struct ClickPipeCreateRequestArgs {
     /// Create stopped; start ingestion later with `clickpipe start`
-    #[arg(long)]
+    #[arg(long, conflicts_with = "wait")]
     pub start_paused: bool,
 
     #[command(flatten)]
@@ -1506,9 +1531,9 @@ mod tests {
             ClickPipeCommands::Get { target }
             | ClickPipeCommands::Update { target, .. }
             | ClickPipeCommands::Delete { target }
-            | ClickPipeCommands::Start { target }
-            | ClickPipeCommands::Stop { target }
-            | ClickPipeCommands::Resync { target }
+            | ClickPipeCommands::Start { target, .. }
+            | ClickPipeCommands::Stop { target, .. }
+            | ClickPipeCommands::Resync { target, .. }
             | ClickPipeCommands::Scale { target, .. }
             | ClickPipeCommands::Settings {
                 command:
@@ -1870,5 +1895,89 @@ mod tests {
                 .kind,
             crate::cloud::client::CloudErrorKind::Usage
         );
+    }
+
+    /// The `--wait` flags of every ClickPipes command that takes them.
+    fn wait_of(command: ClickPipeCommands) -> WaitArgs {
+        use crate::cloud::clickpipe_endpoints::ReversePrivateEndpointCommands;
+        match command {
+            ClickPipeCommands::Start { wait, .. }
+            | ClickPipeCommands::Stop { wait, .. }
+            | ClickPipeCommands::Resync { wait, .. }
+            | ClickPipeCommands::CdcScaling {
+                command: ClickPipeCdcScalingCommands::Update { wait, .. },
+            } => wait,
+            ClickPipeCommands::Create { command } => match command {
+                ClickPipeCreateCommands::Kafka(args) => args.request.validation.wait,
+                ClickPipeCreateCommands::Postgres(args) => args.validation.wait,
+                _ => panic!("not a source under test"),
+            },
+            ClickPipeCommands::ReversePrivateEndpoint {
+                command: ReversePrivateEndpointCommands::Create(args),
+            } => args.wait,
+            _ => panic!("not a command with --wait"),
+        }
+    }
+
+    #[test]
+    fn async_clickpipe_commands_take_wait_and_a_wait_timeout() {
+        use clap::error::ErrorKind;
+        let pipe = ["--clickhouse", "svc-1", "--clickpipe", "pipe-1"];
+        let commands: Vec<Vec<&str>> = vec![
+            [&["start"][..], &pipe].concat(),
+            [&["stop"][..], &pipe].concat(),
+            [&["resync"][..], &pipe].concat(),
+            vec![
+                "cdc-scaling",
+                "update",
+                "--clickhouse",
+                "svc-1",
+                "--cpu-millicores",
+                "2000",
+                "--memory-gb",
+                "8",
+            ],
+            kafka_create_cli_args(),
+            postgres_cli_args(Some("public.t:t")),
+            vec![
+                "reverse-private-endpoint",
+                "create",
+                "--clickhouse",
+                "svc-1",
+                "--type",
+                "VPC_ENDPOINT_SERVICE",
+                "--description",
+                "d",
+                "--vpc-endpoint-service-name",
+                "svc",
+            ],
+        ];
+        for command in &commands {
+            let parse = |extra: &[&str]| parse_clickpipe(&[&command[..], extra].concat());
+            assert_eq!(wait_of(parse(&[])), WaitArgs::default(), "{command:?}");
+            assert_eq!(
+                wait_of(parse(&["--wait", "--wait-timeout", "30"])),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: Some(30)
+                },
+                "{command:?}"
+            );
+            let error = clickpipe_parse_error(&[&command[..], &["--wait-timeout", "30"]].concat());
+            assert_eq!(
+                error.kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_wait_refuses_start_paused_which_never_runs() {
+        let error = clickpipe_parse_error(
+            &[&kafka_create_cli_args()[..], &["--start-paused", "--wait"]].concat(),
+        );
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_names(&error.to_string(), &["--start-paused", "--wait"]);
     }
 }
