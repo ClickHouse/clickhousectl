@@ -1,9 +1,11 @@
 use super::config::{load_json_file, load_pg_config_file};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::output::{
-    ABSENT, NextStep, cloud_command, eprint_background_change, json_with_next, or_absent, yes_no,
+    ABSENT, CloudErrorCode, NextStep, cloud_command, eprint_background_change, json_with_next,
+    or_absent, yes_no,
 };
 use crate::cloud::shared::{parse_ip_or_cidr, parse_serde_enum, parse_tags, resolve_org_id};
+use crate::cloud::wait::{Completion, Subject, WaitArgs, Waiter};
 use clickhouse_cloud_api::models::{
     PgBouncerConfig, PgHaType, PgIdProperty, PgProvider, PgSize, PgStandbyCount, PgStateProperty,
     PgVersion, PostgresIpAccessListEntry, PostgresIpAccessListPatch,
@@ -481,12 +483,102 @@ pub(super) fn postgres_provisioning_next(org_id: &str, svc: &PostgresService) ->
     Some(
         postgres_poll(org_id, &id, "state")
             .until(&[PgStateProperty::Running])
-            .fail_on(&[PgStateProperty::Deleting]),
+            // `stopped` (paused for non-payment) never becomes `running`;
+            // `unavailable` may be transient, so it stays pending.
+            .fail_on(&[PgStateProperty::Deleting, PgStateProperty::Stopped]),
     )
 }
 
 pub(super) fn postgres_promote_next(org_id: &str, postgres_id: &str) -> NextStep {
     postgres_poll(org_id, postgres_id, "isPrimary").until(&[true])
+}
+
+/// A deleted service is gone from `postgres get`; `deleting` is pending here,
+/// although it fails a provisioning wait.
+fn postgres_delete_next(org_id: &str, postgres_id: &str) -> NextStep {
+    postgres_poll(org_id, postgres_id, "state").until_error_code(CloudErrorCode::ResourceNotFound)
+}
+
+/// The Postgres service a `--wait` on `operation` follows; `change` names it,
+/// e.g. "the creation".
+pub(super) fn postgres_subject(
+    postgres_id: &str,
+    operation: &'static str,
+    change: &str,
+) -> Subject {
+    Subject::new(
+        "postgres",
+        postgres_id,
+        operation,
+        format!("{change} of Postgres service {postgres_id}"),
+    )
+}
+
+/// Settles `create`, `restore` and `read-replica create` on the provisioning of
+/// the NEW service `svc` and prints it. The final polled service keeps the
+/// accepted response's one-time `password` and `connectionString`. Human mode
+/// prints the accepted service before calling this. `operation` and `change`
+/// name the command for progress, as in [`postgres_subject`].
+pub(super) async fn settle_new_postgres_service(
+    client: &CloudClient,
+    org_id: &str,
+    waiter: &Waiter,
+    svc: PostgresService,
+    (operation, change): (&'static str, &str),
+    json: bool,
+) -> CloudResult<()> {
+    let (Some(id), Some(next)) = (
+        svc.id.as_ref().map(ToString::to_string),
+        postgres_provisioning_next(org_id, &svc),
+    ) else {
+        if json {
+            println!("{}", json_with_next(&svc, None)?);
+        }
+        if waiter.requested() {
+            return Err(CloudError::new(
+                "the service was created, but the API response omitted its ID, so --wait cannot \
+                 follow it; find it with `clickhousectl cloud postgres list`",
+            ));
+        }
+        return Ok(());
+    };
+    let subject = postgres_subject(&id, operation, change);
+    let completion = Completion::new(subject, next, || client.get_postgres_service(org_id, &id));
+    waiter
+        .settle_with(svc, completion, keep_one_time_credentials)
+        .await
+        .print(|svc, next| {
+            if json {
+                println!("{}", json_with_next(&svc, next)?);
+            } else if next.is_none() {
+                println!();
+                println!(
+                    "{}",
+                    postgres_now(&svc, "state", &state_label(svc.state.as_ref()))
+                );
+            }
+            Ok(())
+        })
+}
+
+/// Replaces the accepted service with the final polled one, keeping the
+/// credentials only the accepted response carries.
+fn keep_one_time_credentials(accepted: &mut PostgresService, polled: PostgresService) {
+    let password = accepted.password.take();
+    let connection_string = accepted.connection_string.take();
+    *accepted = PostgresService {
+        password: password.or(polled.password),
+        connection_string: connection_string.or(polled.connection_string),
+        ..polled
+    };
+}
+
+/// "Postgres service <NAME> is now <FIELD> <VALUE>", after a wait that completed.
+pub(super) fn postgres_now(svc: &PostgresService, field: &str, value: &str) -> String {
+    format!(
+        "Postgres service {} is now {field} {value}",
+        or_absent(svc.name.as_deref())
+    )
 }
 
 /// Emits a `size` poll hint only for resizes without HA/standby changes:
@@ -619,17 +711,18 @@ fn build_postgres_create_request(
 pub async fn postgres_create(
     client: &CloudClient,
     opts: PostgresCreateOptions<'_>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
+    let waiter = wait.waiter(json);
     let req = build_postgres_create_request(&opts)?;
 
     let org_id = resolve_org_id(client).await?;
     let svc = client.create_postgres_service(&org_id, &req).await?;
 
-    if json {
-        let next = postgres_provisioning_next(&org_id, &svc);
-        println!("{}", json_with_next(&svc, next)?);
-    } else {
+    // Human mode shows the one-time password before any wait begins; JSON
+    // keeps it in the one object printed when the wait ends.
+    if !json {
         println!("Postgres service created");
         println!();
         render_postgres_service(&svc);
@@ -651,7 +744,15 @@ pub async fn postgres_create(
             println!("  Connection string: {}", conn);
         }
     }
-    Ok(())
+    settle_new_postgres_service(
+        client,
+        &org_id,
+        &waiter,
+        svc,
+        ("create", "the creation"),
+        json,
+    )
+    .await
 }
 
 pub(super) fn build_postgres_update_request(
@@ -678,8 +779,10 @@ pub async fn postgres_update(
     client: &CloudClient,
     postgres_id: &str,
     opts: PostgresUpdateOptions<'_>,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
+    let waiter = wait.waiter(json);
     let size = opts.size.map(parse_pg_size).transpose()?;
     let ha_type = opts
         .ha_type
@@ -719,27 +822,55 @@ pub async fn postgres_update(
         .patch_postgres_service(&org_id, postgres_id, &req)
         .await?;
 
-    if json {
-        println!("{}", json_with_next(&svc, next)?);
-    } else if resizes || changes_standbys {
-        println!("Postgres service update accepted");
-        println!();
-        render_postgres_service(&svc);
-        if resizes {
-            eprint_background_change(
-                "The resize",
-                &cloud_command(&["postgres", "get", "--postgres", postgres_id], &org_id),
-            );
+    let print_accepted = |svc: &PostgresService, next: Option<NextStep>| -> CloudResult<()> {
+        if json {
+            println!("{}", json_with_next(svc, next)?);
+        } else if resizes || changes_standbys {
+            println!("Postgres service update accepted");
+            println!();
+            render_postgres_service(svc);
+            if resizes {
+                eprint_background_change(
+                    "The resize",
+                    &cloud_command(&["postgres", "get", "--postgres", postgres_id], &org_id),
+                );
+            }
+            if changes_standbys {
+                eprintln!("{HA_CHANGE_NOTE}");
+            }
+        } else {
+            println!("Postgres service updated");
+            println!();
+            render_postgres_service(svc);
         }
-        if changes_standbys {
-            eprintln!("{HA_CHANGE_NOTE}");
-        }
-    } else {
-        println!("Postgres service updated");
-        println!();
-        render_postgres_service(&svc);
-    }
-    Ok(())
+        Ok(())
+    };
+    // Only a resize without HA changes has a `next` (clap refuses --wait with
+    // --ha-type and --standby-count); every other update applies at once, so
+    // --wait has nothing to wait for.
+    let Some(next) = next else {
+        return print_accepted(&svc, None);
+    };
+    let completion = Completion::new(
+        postgres_subject(postgres_id, "update", "the resize"),
+        next,
+        || client.get_postgres_service(&org_id, postgres_id),
+    );
+    waiter
+        .settle(svc, completion)
+        .await
+        .print(|svc, next| match next {
+            None if !json => {
+                println!(
+                    "{}",
+                    postgres_now(&svc, "size", &enum_label(svc.size.as_ref()))
+                );
+                println!();
+                render_postgres_service(&svc);
+                Ok(())
+            }
+            next => print_accepted(&svc, next),
+        })
 }
 
 const HA_CHANGE_NOTE: &str = "The HA type and standby count already show the new values, but \
@@ -750,9 +881,11 @@ const HA_CHANGE_NOTE: &str = "The HA type and standby count already show the new
 pub async fn postgres_delete(
     client: &CloudClient,
     postgres_id: &str,
+    wait: WaitArgs,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
+    let waiter = wait.waiter(json);
 
     // The delete endpoint returns no resource; fetch beforehand so `--json`
     // emits the service object consistently with other `cloud postgres` commands.
@@ -760,12 +893,26 @@ pub async fn postgres_delete(
 
     client.delete_postgres_service(&org_id, postgres_id).await?;
 
-    if json {
-        println!("{}", serde_json::to_string_pretty(&svc)?);
-    } else {
-        println!("Postgres service {} deletion initiated", postgres_id);
-    }
-    Ok(())
+    let completion = Completion::new(
+        postgres_subject(postgres_id, "delete", "the deletion"),
+        postgres_delete_next(&org_id, postgres_id),
+        || client.get_postgres_service(&org_id, postgres_id),
+    );
+    // Stdout stays the service read before the delete: a deleted service has
+    // no final state.
+    waiter
+        .settle_with(svc, completion, |_, _: PostgresService| ())
+        .await
+        .print(|svc, next| {
+            if json {
+                println!("{}", json_with_next(&svc, next)?);
+            } else if next.is_none() {
+                println!("Postgres service {} deleted", postgres_id);
+            } else {
+                println!("Postgres service {} deletion initiated", postgres_id);
+            }
+            Ok(())
+        })
 }
 
 pub async fn postgres_certs_get(
@@ -966,6 +1113,105 @@ pub(super) mod tests {
         assert_eq!(
             postgres_provisioning_next("org-1", &PostgresService::default()),
             None
+        );
+    }
+
+    fn service_field(svc: PostgresService, field: &str) -> serde_json::Value {
+        serde_json::to_value(svc).unwrap()[field].clone()
+    }
+
+    #[test]
+    fn postgres_provisioning_next_follows_the_new_service_until_running() {
+        let svc = PostgresService {
+            id: Some(pg_test_id()),
+            ..PostgresService::default()
+        };
+        let next = postgres_provisioning_next("org-1", &svc).unwrap();
+        assert_eq!(
+            next.command,
+            format!(
+                "clickhousectl cloud postgres get --postgres {} --org org-1 --json",
+                pg_test_id()
+            )
+        );
+        let state = |state| {
+            service_field(
+                PostgresService {
+                    state: Some(state),
+                    ..PostgresService::default()
+                },
+                next.field,
+            )
+        };
+        assert_eq!(next.until, [state(PgStateProperty::Running)]);
+        assert_eq!(
+            next.fail_on,
+            [
+                state(PgStateProperty::Deleting),
+                state(PgStateProperty::Stopped)
+            ]
+        );
+    }
+
+    #[test]
+    fn postgres_promote_next_polls_is_primary_until_true() {
+        let next = postgres_promote_next("org-1", "pg-1");
+        let primary = service_field(
+            PostgresService {
+                is_primary: Some(true),
+                ..PostgresService::default()
+            },
+            next.field,
+        );
+        assert_eq!(next.until, [primary]);
+        assert!(next.fail_on.is_empty());
+    }
+
+    #[test]
+    fn postgres_delete_next_is_done_only_when_the_service_is_gone() {
+        let next = postgres_delete_next("org-1", "pg-1");
+        assert_eq!(
+            next.command,
+            "clickhousectl cloud postgres get --postgres pg-1 --org org-1 --json"
+        );
+        // `deleting` is pending, not a failure, while a delete runs.
+        assert!(next.until.is_empty() && next.fail_on.is_empty());
+        assert_eq!(
+            next.until_error_code,
+            Some(CloudErrorCode::ResourceNotFound)
+        );
+        let deleting = service_field(
+            PostgresService {
+                state: Some(PgStateProperty::Deleting),
+                ..PostgresService::default()
+            },
+            next.field,
+        );
+        assert_eq!(deleting, "deleting");
+    }
+
+    #[test]
+    fn a_waited_service_keeps_the_one_time_credentials_of_the_accepted_one() {
+        let mut accepted = PostgresService {
+            id: Some(pg_test_id()),
+            state: Some(PgStateProperty::Creating),
+            password: Some("one-time".into()),
+            connection_string: Some("postgres://u:one-time@h".into()),
+            ..PostgresService::default()
+        };
+        let polled = PostgresService {
+            id: Some(pg_test_id()),
+            state: Some(PgStateProperty::Running),
+            hostname: Some("h".into()),
+            ..PostgresService::default()
+        };
+        keep_one_time_credentials(&mut accepted, polled);
+        assert_eq!(accepted.state, Some(PgStateProperty::Running));
+        assert_eq!(accepted.hostname.as_deref(), Some("h"));
+        assert_eq!(accepted.password.as_deref(), Some("one-time"));
+        assert_eq!(
+            accepted.connection_string.as_deref(),
+            Some("postgres://u:one-time@h")
         );
     }
 

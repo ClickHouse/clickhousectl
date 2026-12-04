@@ -8,6 +8,7 @@ use super::observability::{
 use super::private_endpoint::parse_vpc_endpoint;
 use crate::cloud::selectors::{ExplicitPostgresSelector, PostgresSelector};
 use crate::cloud::shared::parse_datetime;
+use crate::cloud::wait::WaitArgs;
 use clap::builder::NonEmptyStringValueParser;
 use clap::builder::TypedValueParser;
 use clap::{ArgGroup, Subcommand};
@@ -105,11 +106,12 @@ CONTEXT FOR AGENTS:
     /// Create a Postgres service
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  The password and connection string are returned once, here — save them.
+  The password and connection string are returned once, before any --wait — save them.
   Treat `get` as never returning credentials; `reset-password` is the only way back.
-  Not usable until `cloud postgres get --postgres <ID_OR_NAME>` reports state=running.
+  Returns before the service is usable: pass --wait, or poll `next` until `running`.
   Omitting --ip-allow allows all addresses on 5432 (Postgres) and 6432 (PgBouncer); with --ip-allow
     only the listed rules apply, so add one for each port you need.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is running (progress on stderr)")))]
     Create {
         /// Service name
         #[arg(long)]
@@ -164,17 +166,23 @@ CONTEXT FOR AGENTS:
         /// Create with no access rules, blocking public access
         #[arg(long, conflicts_with = "ip_allow")]
         block_public_access: bool,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Update a Postgres service's settings, tags or access rules
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  --size/--ha-type/--standby-count: exit 0 means accepted; each takes minutes. Poll `cloud postgres get --json`
-    until `size` changes; HA fields flip at once, so check the primary's `pg_stat_replication`.
+  --size/--ha-type/--standby-count: exit 0 means accepted; each takes minutes. For --size, pass --wait or poll
+    `next` until `size` is the new one. HA fields flip at once (so no --wait): check `pg_stat_replication`.
   --new-name changes the service hostname; re-read `cloud postgres get` and update connection strings.
   --remove-ip-allow takes rule IDs from `cloud postgres get`; removals apply before additions.
   Access rule changes can partially succeed: after a failure, read the rules with
     `cloud postgres get` before retrying.")]
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the service shows the new --size (progress on stderr)")
+    }))]
     Update {
         #[command(flatten)]
         postgres: PostgresSelector,
@@ -187,14 +195,18 @@ CONTEXT FOR AGENTS:
         /// valid sizes when it rejects one.
         #[arg(long)]
         size: Option<String>,
-        /// New high-availability type
-        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(PgHaType::VALUES))]
+        /// New high-availability type; not with --wait
+        #[arg(
+            long,
+            conflicts_with = "wait",
+            value_parser = clap::builder::PossibleValuesParser::new(PgHaType::VALUES)
+        )]
         ha_type: Option<String>,
-        /// New number of hot standbys
+        /// New number of hot standbys; not with --wait
         ///
         /// HA type none takes 0, async takes 1, and sync takes 1 or 2. A new
         /// --ha-type without this flag gets that type's default count.
-        #[arg(long, value_parser = clap::value_parser!(i64).range(0..=2))]
+        #[arg(long, conflicts_with = "wait", value_parser = clap::value_parser!(i64).range(0..=2))]
         standby_count: Option<i64>,
         /// Turn deletion protection on or off
         ///
@@ -224,6 +236,9 @@ CONTEXT FOR AGENTS:
             value_parser = clap::builder::NonEmptyStringValueParser::new()
         )]
         remove_ip_allow: Vec<String>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Delete a Postgres service
@@ -231,10 +246,15 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Irreversible: the service and its data cannot be recovered.
   Deletes from any state, including running — no stop first, unlike `cloud clickhouse delete`.
-  Rejected while deletion protection is on: `cloud postgres update --postgres <ID_OR_NAME> --deletion-protection false`.")]
+  Rejected while deletion protection is on: `cloud postgres update --postgres <ID_OR_NAME> --deletion-protection false`.
+  Returns once the deletion is accepted: pass --wait, or poll `next` until `resource_not_found`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the service is deleted (progress on stderr)")))]
     Delete {
         #[command(flatten)]
         postgres: ExplicitPostgresSelector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Manage Postgres CA certificates
@@ -322,7 +342,7 @@ CONTEXT FOR AGENTS:
         after_help = "\
 CONTEXT FOR AGENTS:
   AWS Postgres services only, in organizations with private endpoints enabled.
-  Typical flow: `create`, poll `get` until state=available (5 to 10 minutes), create an AWS
+  Typical flow: `create --wait` (state=available takes 5 to 10 minutes), create an AWS
     VPC endpoint for endpointServiceName, then `update --add-vpc-endpoint <VPCE_ID>`.
   Connect through privateHostname from an approved VPC endpoint."
     )]
@@ -334,8 +354,11 @@ CONTEXT FOR AGENTS:
   Creates a NEW service (--name) from the --postgres source's backups; the source is untouched.
   --restore-target must fall inside the source's backup retention window.
   Copies the source's current IPv4 access rules unless --ip-allow or --block-public-access is given.
-  The response has no password; the restored service starts with the source's password
-  as it was when the restore was requested.")]
+  No password in the response: the restored service has the source's password as of the request.
+  Returns before the new service is usable: pass --wait, or poll `next` until `running`.")]
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the restored service is running (progress on stderr)")
+    }))]
     Restore {
         #[command(flatten)]
         postgres: PostgresSelector,
@@ -367,6 +390,9 @@ CONTEXT FOR AGENTS:
         /// Restore with no access rules, blocking public access
         #[arg(long, conflicts_with = "ip_allow")]
         block_public_access: bool,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Restart a Postgres service
@@ -385,10 +411,16 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Exit 0 means accepted, not completed; promotion is asynchronous.
   The replica becomes an independent primary service; its source remains primary.
-  Poll `cloud postgres get --postgres <ID_OR_NAME> --json` until isPrimary=true.")]
+  Pass --wait, or poll `next` (`cloud postgres get --postgres <ID_OR_NAME> --json`) until isPrimary=true.")]
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the service is a primary (progress on stderr)")
+    }))]
     Promote {
         #[command(flatten)]
         postgres: ExplicitPostgresSelector,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 
     /// Switch a primary over to a standby or a new server
@@ -464,7 +496,9 @@ CONTEXT FOR AGENTS:
   The replica inherits the --postgres source's provider, region, size and version.
   The response has no password; use its ID with `get` for the replica endpoint.
   The replica uses the source's password and follows later resets made on the source.
+  Returns before the replica is usable: pass --wait, or poll `next` until `running`.
   Next: `cloud postgres promote --postgres <ID_OR_NAME>` to make it primary.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the replica is running (progress on stderr)")))]
     Create {
         #[command(flatten)]
         postgres: PostgresSelector,
@@ -480,6 +514,9 @@ CONTEXT FOR AGENTS:
         /// JSON file of PgBouncer parameters with string values
         #[arg(long)]
         pg_bouncer_config_file: Option<PathBuf>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
 }
 
@@ -509,6 +546,9 @@ pub enum PrivateEndpointCommands {
         postgres: PostgresSelector,
     },
     /// Create the private endpoint of a Postgres service (Beta)
+    #[command(mut_arg("wait", |arg| {
+        arg.help("Wait until the endpoint is available (progress on stderr)")
+    }))]
     Create {
         #[command(flatten)]
         postgres: PostgresSelector,
@@ -521,6 +561,9 @@ pub enum PrivateEndpointCommands {
             value_parser = NonEmptyStringValueParser::new()
         )]
         supported_region: Vec<String>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
     },
     /// Approve VPC endpoints or change supported regions (Beta)
     #[command(
@@ -2876,5 +2919,104 @@ mod tests {
             panic!("expected private-endpoint update");
         };
         assert_eq!(remove_vpc_endpoint, ["vpce-NOTHEX"]);
+    }
+
+    /// Each command that takes `--wait`, with its other required arguments.
+    const WAIT_COMMANDS: [&[&str]; 7] = [
+        &[
+            "create",
+            "--name",
+            "pg",
+            "--region",
+            "us-east-1",
+            "--size",
+            "c6gd.large",
+        ],
+        &["update", "--postgres", "pg-1", "--size", "c6gd.xlarge"],
+        &["delete", "--postgres", "pg-1"],
+        &["promote", "--postgres", "pg-1"],
+        &[
+            "restore",
+            "--postgres",
+            "pg-1",
+            "--name",
+            "restored",
+            "--restore-target",
+            "2026-04-16T12:00:00Z",
+        ],
+        &[
+            "read-replica",
+            "create",
+            "--postgres",
+            "pg-1",
+            "--name",
+            "r1",
+        ],
+        &["private-endpoint", "create", "--postgres", "pg-1"],
+    ];
+
+    fn try_parse_wait(command: &[&str], extra: &[&str]) -> Result<WaitArgs, clap::Error> {
+        let argv = [&["clickhousectl", "cloud", "postgres"], command, extra].concat();
+        let crate::cli::Commands::Cloud(cloud) = Cli::try_parse_from(argv)?.command else {
+            panic!("expected cloud command");
+        };
+        let crate::cloud::cli::CloudCommands::Postgres { command } = cloud.command else {
+            panic!("expected postgres command");
+        };
+        Ok(match command {
+            PostgresCommands::Create { wait, .. }
+            | PostgresCommands::Update { wait, .. }
+            | PostgresCommands::Delete { wait, .. }
+            | PostgresCommands::Promote { wait, .. }
+            | PostgresCommands::Restore { wait, .. }
+            | PostgresCommands::ReadReplica(ReadReplicaCommands::Create { wait, .. })
+            | PostgresCommands::PrivateEndpoint(PrivateEndpointCommands::Create { wait, .. }) => {
+                wait
+            }
+            _ => panic!("not a command with --wait"),
+        })
+    }
+
+    #[test]
+    fn async_commands_take_wait_and_a_wait_timeout_only_with_it() {
+        use clap::error::ErrorKind;
+        for command in WAIT_COMMANDS {
+            let parse = |extra: &[&str]| try_parse_wait(command, extra);
+            assert_eq!(parse(&[]).unwrap(), WaitArgs::default(), "{command:?}");
+            assert_eq!(
+                parse(&["--wait", "--wait-timeout", "30"]).unwrap(),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: Some(30)
+                },
+                "{command:?}"
+            );
+            let error = parse(&["--wait-timeout", "30"]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{command:?}"
+            );
+            assert!(error.to_string().contains("--wait"), "{error}");
+        }
+    }
+
+    #[test]
+    fn update_refuses_wait_with_ha_changes_before_any_request() {
+        let update = ["update", "--postgres", "pg-1", "--size", "c6gd.xlarge"];
+        for (flag, value) in [("--ha-type", "sync"), ("--standby-count", "1")] {
+            let error = try_parse_wait(&update, &["--wait", flag, value]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{flag}"
+            );
+            assert!(error.to_string().contains(flag), "{error}");
+            // Without --wait the HA change is accepted as before.
+            assert_eq!(
+                try_parse_wait(&update, &[flag, value]).unwrap(),
+                WaitArgs::default()
+            );
+        }
     }
 }

@@ -90,7 +90,7 @@ Run `next.command` as given (it carries resolved IDs and `--org`, never credenti
 | `--wait` when the accepted response already shows the final state | The accepted object, no `next` | None | `0` |
 | `--wait` with flags that leave nothing to follow | Nothing sent | Usage error naming the flag | `2` |
 
-The change has been made once a wait starts, so its result (which may hold a one-time password) is printed on any wait failure; poll `next` to keep following it. In JSON mode the one stdout object is printed when the wait ends, so a process killed mid-wait prints none: the first progress event names the resource and how to poll it. Human mode prints one-time credentials (`clickhouse create`) before the wait begins, and `--dotenv` writes before it. Deletes keep the delete response on stdout.
+The change has been made once a wait starts, so its result (which may hold a one-time password) is printed on any wait failure; poll `next` to keep following it. In JSON mode the one stdout object is printed when the wait ends, so a process killed mid-wait prints none: the first progress event names the resource and how to poll it. Human mode prints one-time credentials (`clickhouse create`, `postgres create`) before the wait begins, and `--dotenv` writes before it. Deletes keep the delete response on stdout.
 
 Progress goes to stderr. In human mode: a line naming the change and its poll command, then one `state:` line per state change. In JSON mode: one JSON object per line (NDJSON), before any final error object:
 
@@ -108,9 +108,11 @@ A command that waits in more than one phase (`clickhouse delete --force --wait`:
 | `clickhouse start` | `clickhouse get` | `state` | `running`, `idle` (starting an idle service leaves it idle) | `failed`, `degraded` |
 | `clickhouse stop` | `clickhouse get` | `state` | `stopped`, `idle` | `failed`, `terminated` |
 | `clickhouse delete` | `clickhouse get` | `state` | `terminated`, `softdeleted` (or `resource_not_found`) | `failed` |
-| `postgres create`, `restore`, `read-replica create` | `postgres get` | `state` | `running` | `deleting` |
-| `postgres update --size` (without HA flags) | `postgres get` | `size` | Requested size | None |
+| `postgres create`, `restore`, `read-replica create` | `postgres get` | `state` | `running` | `deleting`, `stopped` |
+| `postgres update --size` (without HA flags; with them `--wait` is a usage error) | `postgres get` | `size` | Requested size | None |
 | `postgres promote` | `postgres get` | `isPrimary` | `true` | None |
+| `postgres delete` | `postgres get` | `state` | (`resource_not_found`; `deleting` is pending) | None |
+| `postgres private-endpoint create` | `postgres private-endpoint get` | `state` | `available` | `deleting` |
 | `clickpipe start`, `resync` | `clickpipe get` | `state` | `Running`, `Completed` | `Failed`, `InternalError` |
 | `clickpipe stop` | `clickpipe get` | `state` | `Stopped`, `Paused` | `Failed`, `InternalError` |
 | `clickpipe cdc-scaling update` | `clickpipe cdc-scaling get` | `replicaCpuMillicores` | Requested value | None |

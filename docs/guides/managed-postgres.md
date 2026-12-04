@@ -8,13 +8,14 @@ Use an [API key](../reference/authentication.md) for writes; read-only SQL via `
 
 ```bash
 clickhousectl cloud postgres create --name app-db \
-  --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18
+  --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18 --wait
 clickhousectl cloud postgres get --postgres <ID_OR_NAME>
 clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output ca.pem
 ```
 
 - Save the initial password and connection string: later `get` calls omit credentials. If creation omits them, run `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate`.
-- Creation is asynchronous; poll `get` until `state=running`. In JSON mode without `--output`, `certs get` wraps the PEM in `{"certificate": "..."}`.
+- Creation is asynchronous: `--wait` blocks until `state=running` (progress on stderr, bounded by `--wait-timeout`, 600 s by default); without it, poll `get` (JSON `next` names the poll). Human mode prints the password before the wait begins; in JSON mode it stays in the one object printed when the wait ends, so a process killed mid-wait loses it (recover with `reset-password`). See [`--wait` and `--wait-timeout`](../reference/automation.md#--wait-and---wait-timeout) for output on timeout or failure.
+- In JSON mode without `--output`, `certs get` wraps the PEM in `{"certificate": "..."}`.
 - GCP is in private preview (`--provider gcp`; run `postgres create --help` for options).
 
 Connect with `psql` using `sslmode=verify-full` (if embedding credentials in a URI, percent-encode username and password as URI components):
@@ -38,10 +39,10 @@ clickhousectl cloud postgres create --name app-db \
 
 ## Connect privately over AWS PrivateLink (Beta)
 
-For AWS services in private-endpoint-enabled organizations (takes 5 to 10 minutes; poll `get` until `available` for `endpointServiceName`):
+For AWS services in private-endpoint-enabled organizations (takes 5 to 10 minutes; `create --wait` blocks until `state=available`, or poll `get`, for `endpointServiceName`):
 
 ```bash
-clickhousectl cloud postgres private-endpoint create --postgres <ID_OR_NAME>
+clickhousectl cloud postgres private-endpoint create --postgres <ID_OR_NAME> --wait
 clickhousectl cloud postgres private-endpoint get --postgres <ID_OR_NAME>
 clickhousectl cloud postgres private-endpoint update --postgres <ID_OR_NAME> \
   --add-vpc-endpoint 'vpce-0123456789abcdef0=Production VPC'
@@ -79,7 +80,7 @@ clickhousectl cloud postgres restart --postgres <ID_OR_NAME>
 ## Scale, HA, and update metadata
 
 - **Rename warning:** `update --new-name` **changes the service hostname**; re-read `cloud postgres get` and update connection strings.
-- **Resize and HA:** `--size`, `--ha-type`, and `--standby-count` apply asynchronously over several minutes (see `create --help` for valid standby counts). After a resize without HA changes, poll `get` until `size` matches (JSON `next` names the poll). After HA/standby changes, `haType`/`standbyCount` update immediately while standbys provision, so verify replication in `pg_stat_replication` via `psql`.
+- **Resize and HA:** `--size`, `--ha-type`, and `--standby-count` apply asynchronously over several minutes (see `create --help` for valid standby counts). After a resize without HA changes, `--wait` blocks until `get` shows the new `size` (or poll `get`; JSON `next` names the poll). The wait ends at once if the update response already shows the requested size, including when the service already had it. After HA/standby changes, `haType`/`standbyCount` update immediately while standbys provision, so `--wait` is refused with them (exit 2, nothing sent): verify replication in `pg_stat_replication` via `psql`. An update with no `--size` applies at once, and `--wait` has nothing to wait for.
 - **Tags:** Every `postgres update` without `--clear-tags` fetches and resends the full tag snapshot so the API does not wipe existing tags. Avoid concurrent updates.
 
 ## Monitor and recover
@@ -105,14 +106,17 @@ clickhousectl cloud postgres read-replica create --postgres <ID_OR_NAME> --name 
 
 - **Point-in-time restore:** Targets an RFC 3339 time within retention (check `get` for earliest restorable time). **Because the restore API initializes allow-all IPv4 rules on 5432 and 6432**, `restore` replaces them with the source's current IPv4 rules (or your `--ip-allow`/`--block-public-access` flags). If post-restore rule replacement fails, the restored service still exists with allow-all IPv4 rules: remove them with `update --remove-ip-allow`. Check IPv6 rules in the console.
 - **Passwords:** Neither `restore` nor `read-replica create` returns a password. A restored service inherits the source password at restore request time; a read replica follows the primary's password and later resets (run `reset-password` on the primary; replicas reject it with 400).
-- **Promote and switchover:** Both are asynchronous. `promote` turns a read replica into an independent primary (poll `isPrimary: true`). `switchover` replaces the primary server (works with or without HA, may wait for the maintenance window, reconnects clients); no `get` field confirms switchover completion.
+- **Waiting:** `restore --wait` and `read-replica create --wait` follow the new service until `state=running`.
+- **Promote and switchover:** Both are asynchronous. `promote` turns a read replica into an independent primary (`--wait` blocks until `isPrimary: true`, or poll `get`). `switchover` takes no `--wait`: it replaces the primary server (works with or without HA, may wait for the maintenance window, reconnects clients); no `get` field confirms switchover completion.
 
 ## Delete a service
 
 **Deletion permanently removes the service and its data, even while running (no stop required).**
 
 ```bash
-clickhousectl cloud postgres delete --postgres <ID_OR_NAME>
+clickhousectl cloud postgres delete --postgres <ID_OR_NAME> --wait
 ```
+
+Deletion is asynchronous: `--wait` blocks until `get` reports the service not found (`deleting` is shown while it runs); without it, poll `next` until `resource_not_found`. Stdout stays the service as read before the delete.
 
 Enable or disable deletion protection (when enabled for the organization) with `clickhousectl cloud postgres update --postgres <ID_OR_NAME> --deletion-protection true|false`.

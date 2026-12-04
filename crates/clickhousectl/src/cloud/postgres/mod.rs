@@ -15,6 +15,9 @@ use clickhouse_cloud_api::meta::operations as op;
 const CONFIRM_POSTGRES_SERVICE: Conditional =
     Conditional::new("On a rejected ID", &[&op::POSTGRES_SERVICE_GET]);
 
+/// The `postgres get` probe of a `--wait`.
+const WAIT_FOR_POSTGRES: Conditional = Conditional::flag("wait", &[&op::POSTGRES_SERVICE_GET]);
+
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("postgres list", &[&op::POSTGRES_SERVICE_GET_LIST]),
     Permission::api("postgres get", &[&op::POSTGRES_SERVICE_GET]).when(&[POSTGRES_BY_NAME]),
@@ -25,7 +28,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("postgres query", &[])
         .when(&[POSTGRES_BY_NAME])
         .oauth_only("OAuth only; SQL uses database privileges and must be read-only."),
-    Permission::api("postgres create", &[&op::POSTGRES_SERVICE_CREATE]),
+    Permission::api("postgres create", &[&op::POSTGRES_SERVICE_CREATE]).when(&[WAIT_FOR_POSTGRES]),
     Permission::api(
         "postgres delete",
         &[&op::POSTGRES_SERVICE_GET, &op::POSTGRES_SERVICE_DELETE],
@@ -54,7 +57,11 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         "postgres read-replica create",
         &[&op::POSTGRES_INSTANCE_CREATE_READ_REPLICA],
     )
-    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    .when(&[
+        POSTGRES_BY_NAME,
+        CONFIRM_POSTGRES_SERVICE,
+        WAIT_FOR_POSTGRES,
+    ]),
     Permission::api("postgres metrics", &[&op::POSTGRES_INSTANCE_METRICS_GET])
         .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
     Permission::api(
@@ -92,7 +99,11 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         "postgres private-endpoint create",
         &[&op::POSTGRES_PRIVATE_ENDPOINT_POST],
     )
-    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    .when(&[
+        POSTGRES_BY_NAME,
+        CONFIRM_POSTGRES_SERVICE,
+        Conditional::flag("wait", &[&op::POSTGRES_PRIVATE_ENDPOINT_GET]),
+    ]),
     Permission::api(
         "postgres private-endpoint update",
         &[
@@ -109,23 +120,34 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         ],
     )
     .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
-    Permission::api("postgres restore", &[&op::POSTGRES_INSTANCE_RESTORE]).when(&[
+    // The GET reads the source's access rules unless --ip-allow or
+    // --block-public-access is given, fills in a sparse restore response, and
+    // is the --wait probe: required rather than listed under each condition.
+    Permission::api(
+        "postgres restore",
+        &[&op::POSTGRES_INSTANCE_RESTORE, &op::POSTGRES_SERVICE_GET],
+    )
+    .when(&[
         POSTGRES_BY_NAME,
-        Conditional::new("Reading access rules", &[&op::POSTGRES_SERVICE_GET]),
         Conditional::new("Applying access rules", &[&op::POSTGRES_SERVICE_PATCH]),
         CONFIRM_POSTGRES_SERVICE,
     ]),
     Permission::api("postgres restart", &[&op::POSTGRES_SERVICE_PATCH_STATE])
         .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
-    Permission::api("postgres promote", &[&op::POSTGRES_SERVICE_PATCH_STATE])
-        .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api("postgres promote", &[&op::POSTGRES_SERVICE_PATCH_STATE]).when(&[
+        POSTGRES_BY_NAME,
+        CONFIRM_POSTGRES_SERVICE,
+        WAIT_FOR_POSTGRES,
+    ]),
     Permission::api("postgres switchover", &[&op::POSTGRES_SERVICE_PATCH_STATE])
         .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
-    Permission::api("postgres update", &[&op::POSTGRES_SERVICE_PATCH]).when(&[
-        POSTGRES_BY_NAME,
-        Conditional::new("Without --clear-tags", &[&op::POSTGRES_SERVICE_GET]),
-        CONFIRM_POSTGRES_SERVICE,
-    ]),
+    // The GET preserves tags unless --clear-tags is given and is the --wait
+    // probe: required rather than listed under each condition.
+    Permission::api(
+        "postgres update",
+        &[&op::POSTGRES_SERVICE_PATCH, &op::POSTGRES_SERVICE_GET],
+    )
+    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
 ];
 
 pub use cli::{
@@ -134,6 +156,7 @@ pub use cli::{
 };
 
 use crate::cloud::client::{CloudClient, Result as CloudResult};
+use crate::cloud::wait::WaitArgs;
 use clickhouse_cloud_api::models::PostgresServiceSetStateCommand;
 use config::{postgres_config_get, postgres_config_patch, postgres_config_replace};
 use lifecycle::{
@@ -213,6 +236,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
             pg_bouncer_config_file,
             ip_allow,
             block_public_access,
+            wait,
         } => {
             let opts = PostgresCreateOptions {
                 name: &name,
@@ -228,7 +252,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
                 ip_allow: &ip_allow,
                 block_public_access,
             };
-            postgres_create(client, opts, json).await
+            postgres_create(client, opts, wait, json).await
         }
         PostgresCommands::Update {
             postgres,
@@ -242,6 +266,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
             clear_tags,
             add_ip_allow,
             remove_ip_allow,
+            wait,
         } => {
             let opts = PostgresUpdateOptions {
                 name: name.as_deref(),
@@ -255,10 +280,10 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
                 add_ip_allow: &add_ip_allow,
                 remove_ip_allow: &remove_ip_allow,
             };
-            postgres_update(client, &postgres.resolve(client).await?, opts, json).await
+            postgres_update(client, &postgres.resolve(client).await?, opts, wait, json).await
         }
-        PostgresCommands::Delete { postgres } => {
-            postgres_delete(client, &postgres.resolve(client).await?, json).await
+        PostgresCommands::Delete { postgres, wait } => {
+            postgres_delete(client, &postgres.resolve(client).await?, wait, json).await
         }
         PostgresCommands::Certs(CertsCommands::Get { postgres, output }) => {
             postgres_certs_get(
@@ -309,6 +334,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
             tag,
             pg_config_file,
             pg_bouncer_config_file,
+            wait,
         }) => {
             let opts = PostgresReadReplicaOptions {
                 name: &name,
@@ -316,7 +342,8 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
                 pg_config_file: pg_config_file.as_deref(),
                 pg_bouncer_config_file: pg_bouncer_config_file.as_deref(),
             };
-            postgres_read_replica_create(client, &postgres.resolve(client).await?, opts, json).await
+            let postgres_id = postgres.resolve(client).await?;
+            postgres_read_replica_create(client, &postgres_id, opts, wait, json).await
         }
         PostgresCommands::Metrics {
             postgres,
@@ -424,9 +451,10 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
         PostgresCommands::PrivateEndpoint(PrivateEndpointCommands::Create {
             postgres,
             supported_region,
+            wait,
         }) => {
             let postgres_id = postgres.resolve(client).await?;
-            private_endpoint_create(client, &postgres_id, &supported_region, json).await
+            private_endpoint_create(client, &postgres_id, &supported_region, wait, json).await
         }
         PostgresCommands::PrivateEndpoint(PrivateEndpointCommands::Update {
             postgres,
@@ -457,6 +485,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
             pg_bouncer_config_file,
             ip_allow,
             block_public_access,
+            wait,
         } => {
             let opts = PostgresRestoreOptions {
                 name: &name,
@@ -467,7 +496,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
                 ip_allow: &ip_allow,
                 block_public_access,
             };
-            postgres_restore(client, &postgres.resolve(client).await?, opts, json).await
+            postgres_restore(client, &postgres.resolve(client).await?, opts, wait, json).await
         }
         PostgresCommands::Restart { postgres } => {
             postgres_state_change(
@@ -478,11 +507,12 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
             )
             .await
         }
-        PostgresCommands::Promote { postgres } => {
+        PostgresCommands::Promote { postgres, wait } => {
             postgres_role_change(
                 client,
                 &postgres.resolve(client).await?,
                 PostgresRoleCommand::Promote,
+                wait,
                 json,
             )
             .await
@@ -492,6 +522,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
                 client,
                 &postgres.resolve(client).await?,
                 PostgresRoleCommand::Switchover,
+                WaitArgs::default(),
                 json,
             )
             .await
