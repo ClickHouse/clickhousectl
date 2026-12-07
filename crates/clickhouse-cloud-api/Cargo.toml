@@ -46,7 +46,7 @@ aws-sdk-kinesis = { version = "1.104.0", default-features = false, features = ["
 aws-sdk-s3 = { version = "1.132.0", default-features = false, features = ["default-https-client", "rt-tokio", "sigv4a", "http-1x"] }
 base64 = "0.23"
 rcgen = "0.14.8"
-rustls = { version = "0.23.40", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 uuid = "1"
 wiremock = "0.6"
