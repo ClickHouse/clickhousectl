@@ -625,12 +625,18 @@ pub(super) fn run_local(args: &UseArgs, json: bool) -> CloudResult<()> {
 
 /// Reject pinning into `~/.clickhouse/`, which is global and would affect every non-project directory.
 fn pin_dir() -> CloudResult<PathBuf> {
+    project_state_dir("use")
+}
+
+/// The project's `.clickhouse/` for `cloud <command>` to write project state into,
+/// refusing the home directory, whose `.clickhouse/` is global.
+pub(crate) fn project_state_dir(command: &str) -> CloudResult<PathBuf> {
     if crate::init::project_root_is_home()? {
-        return Err(CloudError::usage(
+        return Err(CloudError::usage(format!(
             "the current directory is the home directory, whose .clickhouse/ is global, \
-             not a project; run `clickhousectl cloud use` inside a project directory or set \
-             CLICKHOUSECTL_PROJECT_DIR",
-        )
+             not a project; run `clickhousectl cloud {command}` inside a project directory or set \
+             CLICKHOUSECTL_PROJECT_DIR"
+        ))
         .with_failure(ApiFailure::new(FailureKind::Other)));
     }
     Ok(crate::init::local_dir()?)

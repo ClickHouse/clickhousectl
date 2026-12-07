@@ -356,3 +356,35 @@ async fn cloud_init_overwrites_stale_pin_from_previous_cloud_use() {
         "stale pin not overwritten: {context}"
     );
 }
+
+#[tokio::test]
+async fn cloud_init_from_the_home_directory_is_refused_before_any_request() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(claimable_response()))
+        .expect(0)
+        .mount(&mock)
+        .await;
+
+    // `~/.clickhouse/` is global state, not a project.
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".clickhouse");
+    std::fs::create_dir_all(&state).unwrap();
+    let url = mock.uri();
+    let output = Command::new(clickhousectl_binary())
+        .isolated_env()
+        .env("DO_NOT_TRACK", "1")
+        .env("HOME", home.path())
+        .current_dir(home.path())
+        .args(["cloud", "--url", &url, "--json", "init"])
+        .output()
+        .expect("failed to spawn clickhousectl");
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("CLICKHOUSECTL_PROJECT_DIR"), "{stderr}");
+    assert!(stderr.contains("clickhousectl cloud init"), "{stderr}");
+    assert!(!state.join("credentials.json").exists());
+    assert!(!state.join("context.json").exists());
+}

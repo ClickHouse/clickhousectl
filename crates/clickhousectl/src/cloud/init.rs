@@ -44,7 +44,8 @@ fn resolve_base_url(url: Option<&str>) -> String {
 
 /// Run `cloud init` without any existing credentials.
 ///
-/// 1. Checks that credentials are not already set (preflight outside the lock).
+/// 1. Refuses the home directory, then checks that credentials are not already
+///    set (preflight outside the lock).
 /// 2. Acquires the credential mutation lock.
 /// 3. Re-checks inside the lock (TOCTOU guard).
 /// 4. Calls `POST /v1/claimable` on the library client (no auth header sent).
@@ -52,6 +53,10 @@ fn resolve_base_url(url: Option<&str>) -> String {
 /// 6. Persists via `save_claimable_credentials` (key secret never on stdout/stderr).
 /// 7. Prints the result.
 async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<()> {
+    // The key and the org pin are project state: refuse the global `~/.clickhouse/`
+    // before creating an organization, as `cloud use` does.
+    let state_dir = crate::cloud::context::project_state_dir("init")?;
+
     // Preflight: reject immediately when credentials already exist.
     let existing = credentials::try_load_credentials()?;
     if let Some(err) = check_already_initialized(&existing) {
@@ -129,8 +134,7 @@ async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<
     // organization without requiring a `cloud use` call. This overwrites any
     // stale pin that may have been left by a previous `cloud use` for the
     // same API URL.
-    let pin_dir = crate::init::local_dir()?;
-    crate::cloud::context::save_org_in(&pin_dir, &resolved_base_url, &org_id)?;
+    crate::cloud::context::save_org_in(&state_dir, &resolved_base_url, &org_id)?;
 
     print_init_result(&org_id, expires_at, &limits, json)?;
 
