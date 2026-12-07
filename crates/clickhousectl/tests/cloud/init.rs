@@ -388,3 +388,36 @@ async fn cloud_init_from_the_home_directory_is_refused_before_any_request() {
     assert!(!state.join("credentials.json").exists());
     assert!(!state.join("context.json").exists());
 }
+
+#[tokio::test]
+async fn cloud_init_refuses_a_context_file_it_could_not_pin_into_before_any_request() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(claimable_response()))
+        .expect(0)
+        .mount(&mock)
+        .await;
+
+    let project_dir = tempfile::tempdir().unwrap();
+    let dot_dir = project_dir.path().join(".clickhouse");
+    std::fs::create_dir_all(&dot_dir).unwrap();
+    std::fs::write(dot_dir.join("context.json"), "{ not json").unwrap();
+    let home = project_dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let url = mock.uri();
+    let output = Command::new(clickhousectl_binary())
+        .isolated_env()
+        .env("DO_NOT_TRACK", "1")
+        .env("HOME", &home)
+        .env("CLICKHOUSECTL_PROJECT_DIR", project_dir.path())
+        .current_dir(project_dir.path())
+        .args(["cloud", "--url", &url, "init"])
+        .output()
+        .expect("failed to spawn clickhousectl");
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("context.json"), "{stderr}");
+    assert!(!dot_dir.join("credentials.json").exists());
+}

@@ -46,6 +46,7 @@ fn resolve_base_url(url: Option<&str>) -> String {
 ///
 /// 1. Refuses the home directory, then checks that credentials are not already
 ///    set (preflight outside the lock).
+///    Inside the lock, also refuses a context file the org pin could not update.
 /// 2. Acquires the credential mutation lock.
 /// 3. Re-checks inside the lock (TOCTOU guard).
 /// 4. Calls `POST /v1/claimable` on the library client (no auth header sent).
@@ -72,6 +73,10 @@ async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<
     if let Some(err) = check_already_initialized(&existing) {
         return Err(err);
     }
+
+    // The org pin is written after the key: refuse a context file that could not
+    // be updated now, before an organization exists.
+    crate::cloud::context::check_updatable(&state_dir)?;
 
     let resolved_base_url = resolve_base_url(base_url);
 
@@ -134,7 +139,8 @@ async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<
     // organization without requiring a `cloud use` call. This overwrites any
     // stale pin that may have been left by a previous `cloud use` for the
     // same API URL.
-    crate::cloud::context::save_org_in(&state_dir, &resolved_base_url, &org_id)?;
+    crate::cloud::context::save_org_in(&state_dir, &resolved_base_url, &org_id)
+        .map_err(|error| pin_failed_error(&org_id, error))?;
 
     print_init_result(&org_id, expires_at, &limits, json)?;
 
@@ -158,6 +164,19 @@ fn already_initialized_error() -> CloudError {
         CloudErrorCode::AlreadyInitialized,
         message,
     ))
+}
+
+/// The key is saved but the pin is not: name the new organization and the command
+/// that pins it, so a retry (refused as already initialized) is not the only way out.
+fn pin_failed_error(org_id: &str, error: CloudError) -> CloudError {
+    CloudError {
+        message: format!(
+            "organization {org_id} was created and its API key saved, but pinning it failed: \
+             {}. Pin it with `clickhousectl cloud use --org {org_id}`",
+            error.message
+        ),
+        ..error
+    }
 }
 
 fn convert_claimable_error(err: clickhouse_cloud_api::Error) -> CloudError {
@@ -236,6 +255,21 @@ mod tests {
         let err = result.unwrap();
         let details = err.details.unwrap();
         assert_eq!(details.code, CloudErrorCode::AlreadyInitialized);
+    }
+
+    #[test]
+    fn a_pin_failure_names_the_new_org_and_keeps_the_failure() {
+        use crate::failure::{ApiFailure, FailureKind};
+        let cause = CloudError::new("disk full").with_failure(ApiFailure::new(FailureKind::Io));
+        let error = pin_failed_error("org-new", cause);
+        assert!(
+            error
+                .message
+                .contains("clickhousectl cloud use --org org-new"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.failure, Some(ApiFailure::new(FailureKind::Io)));
     }
 
     #[test]
