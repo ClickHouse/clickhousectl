@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-Every release publishes a `SHA256SUMS` file and a GitHub build provenance attestation for its four `.tar.gz` archives. Archives are served from `builds.clickhouse.com`; `SHA256SUMS` is read from the GitHub release, so the server that delivers an archive cannot also vouch for it.
+Every release publishes a `SHA256SUMS` file and a GitHub build provenance attestation for its six archives: a `.tar.gz` for each macOS and Linux target and a `.zip` for each Windows target. Archives are served from `builds.clickhouse.com`; `SHA256SUMS` is read from the GitHub release, so the server that delivers an archive cannot also vouch for it.
 
 ## What each install path checks
 
@@ -29,10 +29,21 @@ curl -fsSLO "https://github.com/ClickHouse/clickhousectl/releases/download/${VER
 sha256sum -c --ignore-missing SHA256SUMS   # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
 ```
 
+On Windows, the archive is a `.zip` for `x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`. In PowerShell, compare its digest with the `SHA256SUMS` line of the same name:
+
+```powershell
+$Version = "vX.Y.Z"
+$Archive = "clickhousectl-x86_64-pc-windows-msvc-$Version.zip"   # or aarch64-pc-windows-msvc
+Invoke-WebRequest "https://builds.clickhouse.com/clickhousectl/$Archive" -OutFile $Archive -UseBasicParsing
+Invoke-WebRequest "https://github.com/ClickHouse/clickhousectl/releases/download/$Version/SHA256SUMS" -OutFile SHA256SUMS -UseBasicParsing
+$Expected = (Select-String -Path SHA256SUMS -SimpleMatch "  $Archive").Line.Split(" ")[0]
+if ((Get-FileHash $Archive -Algorithm SHA256).Hash -eq $Expected) { "OK" } else { throw "digest mismatch for $Archive" }
+```
+
 Verify that GitHub built the archive from this repository release workflow with the [GitHub CLI](https://cli.github.com/):
 
 ```bash
 gh attestation verify "clickhousectl-${TARGET}-${VERSION}.tar.gz" -R ClickHouse/clickhousectl
 ```
 
-The command exits 0 only when GitHub holds a provenance attestation for that exact digest signed for a workflow run in `ClickHouse/clickhousectl`. On macOS, you can also verify Developer ID signing and notarization on the extracted binary with `codesign --verify --strict ./clickhousectl` and `spctl --assess --type execute ./clickhousectl`.
+For a Windows archive, pass the `.zip` name. The command exits 0 only when GitHub holds a provenance attestation for that exact digest signed for a workflow run in `ClickHouse/clickhousectl`. On macOS, you can also verify Developer ID signing and notarization on the extracted binary with `codesign --verify --strict ./clickhousectl` and `spctl --assess --type execute ./clickhousectl`.

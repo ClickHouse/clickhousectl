@@ -1,5 +1,7 @@
 //! Subprocess coverage for local Postgres start preflight validation.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};

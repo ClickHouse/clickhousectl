@@ -401,12 +401,15 @@ mod tests {
                 assert!(!arg.is_hide_set(), "{}: {}", entry.command(), flag.flag);
             }
         }
-        // `local client` keeps a hidden `--name` alias for its positional.
-        let client = entries
-            .iter()
-            .find(|entry| entry.command() == "local client")
-            .unwrap();
-        assert!(client.flags.iter().all(|flag| flag.flag != "--name"));
+        #[cfg(unix)]
+        {
+            // `local client` keeps a hidden `--name` alias for its positional.
+            let client = entries
+                .iter()
+                .find(|entry| entry.command() == "local client")
+                .unwrap();
+            assert!(client.flags.iter().all(|flag| flag.flag != "--name"));
+        }
     }
 
     #[test]

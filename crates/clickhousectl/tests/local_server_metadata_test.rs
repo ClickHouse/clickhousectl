@@ -1,5 +1,7 @@
 //! Subprocess coverage for atomic, concurrency-safe server metadata.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::fs::OpenOptions;
 use std::os::unix::fs::PermissionsExt;

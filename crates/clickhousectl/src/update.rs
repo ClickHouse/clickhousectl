@@ -352,11 +352,53 @@ fn target_triple() -> Result<&'static str> {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("linux", "x86_64") => Ok("x86_64-unknown-linux-musl"),
         ("linux", "aarch64") => Ok("aarch64-unknown-linux-musl"),
+        ("windows", "x86_64") => Ok("x86_64-pc-windows-msvc"),
+        ("windows", "aarch64") => Ok("aarch64-pc-windows-msvc"),
         _ => Err(Error::UnsupportedPlatform {
             os: os.to_string(),
             arch: arch.to_string(),
         }),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveFormat {
+    TarGz,
+    Zip,
+}
+
+impl ArchiveFormat {
+    fn for_target(target: &str) -> Self {
+        if target.contains("windows") {
+            Self::Zip
+        } else {
+            Self::TarGz
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::TarGz => "tar.gz",
+            Self::Zip => "zip",
+        }
+    }
+
+    fn binary_name(self) -> &'static str {
+        match self {
+            Self::TarGz => "clickhousectl",
+            Self::Zip => "clickhousectl.exe",
+        }
+    }
+}
+
+/// The release archive filename for `target` at tag `latest`.
+fn release_archive_name(target: &str, latest: &str) -> String {
+    format!(
+        "clickhousectl-{}-{}.{}",
+        target,
+        latest,
+        ArchiveFormat::for_target(target).extension()
+    )
 }
 
 fn parse_version(tag: &str) -> Option<(u32, u32, u32)> {
@@ -519,6 +561,7 @@ async fn fetch_latest_tag(timeout: std::time::Duration) -> Result<String> {
 fn extract_binary_from_archive(archive_bytes: &[u8]) -> Result<Vec<u8>> {
     let decoder = GzDecoder::new(Cursor::new(archive_bytes));
     let mut archive = Archive::new(decoder);
+    let binary_name = ArchiveFormat::TarGz.binary_name();
 
     for entry in archive
         .entries()
@@ -532,7 +575,7 @@ fn extract_binary_from_archive(archive_bytes: &[u8]) -> Result<Vec<u8>> {
         let path = entry
             .path()
             .map_err(|e| Error::Extract(format!("Failed to read archive entry path: {}", e)))?;
-        if path.file_name().and_then(|n| n.to_str()) == Some("clickhousectl") {
+        if path.file_name().and_then(|n| n.to_str()) == Some(binary_name) {
             let mut buf = Vec::new();
             io::copy(&mut entry, &mut buf).map_err(|e| {
                 Error::Extract(format!("Failed to extract binary from archive: {}", e))
@@ -541,9 +584,57 @@ fn extract_binary_from_archive(archive_bytes: &[u8]) -> Result<Vec<u8>> {
         }
     }
 
-    Err(Error::Extract(
-        "Release archive did not contain a clickhousectl binary".into(),
-    ))
+    Err(Error::Extract(format!(
+        "Release archive did not contain a {binary_name} binary"
+    )))
+}
+
+/// Extract the `clickhousectl.exe` binary from a `.zip` release archive.
+///
+/// The release workflow packages the binary at
+/// `clickhousectl-<target>-v<version>/clickhousectl.exe` inside the zip, so we
+/// match on the entry's file name rather than the full path.
+fn extract_binary_from_zip(archive_bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))
+        .map_err(|e| Error::Extract(format!("Failed to read release archive: {}", e)))?;
+    let binary_name = ArchiveFormat::Zip.binary_name();
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| Error::Extract(format!("Failed to read archive entry: {}", e)))?;
+        if !entry.is_file() {
+            continue;
+        }
+        let is_binary = {
+            let name = entry
+                .name()
+                .map_err(|e| Error::Extract(format!("Failed to read archive entry path: {}", e)))?;
+            // Zip entries normally use `/` separators, though Windows tools can
+            // emit `\`. Match the final path segment across both.
+            name.rsplit(['/', '\\']).next() == Some(binary_name)
+        };
+        if is_binary {
+            let mut buf = Vec::new();
+            io::copy(&mut entry, &mut buf).map_err(|e| {
+                Error::Extract(format!("Failed to extract binary from archive: {}", e))
+            })?;
+            return Ok(buf);
+        }
+    }
+
+    Err(Error::Extract(format!(
+        "Release archive did not contain a {binary_name} binary"
+    )))
+}
+
+/// Extract the `clickhousectl` binary from a release archive using the format
+/// matching `target`.
+fn extract_binary_for_target(target: &str, archive_bytes: &[u8]) -> Result<Vec<u8>> {
+    match ArchiveFormat::for_target(target) {
+        ArchiveFormat::TarGz => extract_binary_from_archive(archive_bytes),
+        ArchiveFormat::Zip => extract_binary_from_zip(archive_bytes),
+    }
 }
 
 const EXPLICIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -590,7 +681,7 @@ pub async fn perform_update(json: bool) -> Result<UpdateResult> {
     }
 
     let target = target_triple()?;
-    let archive_name = format!("clickhousectl-{}-{}.tar.gz", target, latest);
+    let archive_name = release_archive_name(target, latest);
     let download_url = format!("{}/{}", BUILDS_BASE_URL, archive_name);
 
     let display = latest.strip_prefix('v').unwrap_or(latest);
@@ -607,7 +698,7 @@ pub async fn perform_update(json: bool) -> Result<UpdateResult> {
         .build()?;
     let archive_bytes =
         download_verified_archive(&client, &download_url, &sums_url, &archive_name).await?;
-    let binary_bytes = extract_binary_from_archive(&archive_bytes)?;
+    let binary_bytes = extract_binary_for_target(target, &archive_bytes)?;
 
     let current_exe = std::env::current_exe().map_err(|e| {
         Error::Io(std::io::Error::new(
@@ -616,7 +707,8 @@ pub async fn perform_update(json: bool) -> Result<UpdateResult> {
         ))
     })?;
 
-    let actual_path = fs::canonicalize(&current_exe).unwrap_or(current_exe);
+    // `dunce` keeps `\\?\` verbatim paths out of replace_binary's error messages.
+    let actual_path = dunce::canonicalize(&current_exe).unwrap_or(current_exe);
     replace_binary(&actual_path, &binary_bytes, PROBE_TIMEOUT).await?;
 
     let _ = clear_update_check();
@@ -698,10 +790,11 @@ async fn replace_binary(
             e
         ))
     };
-    let mut file = tempfile::Builder::new()
-        .prefix(".clickhousectl-update-")
-        .tempfile_in(dir)
-        .map_err(write_error)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".clickhousectl-update-");
+    #[cfg(not(unix))]
+    builder.suffix(".exe");
+    let mut file = builder.tempfile_in(dir).map_err(write_error)?;
     file.write_all(binary).map_err(write_error)?;
     #[cfg(unix)]
     {
@@ -711,18 +804,53 @@ async fn replace_binary(
             .map_err(|e| Error::Download(format!("Failed to set executable permissions: {}", e)))?;
     }
     // Close the file before running it: Linux refuses to execute a file that
-    // is open for writing. The path is still removed on drop.
+    // is open for writing, and Windows refuses to execute a file with an open
+    // write handle. The path is still removed on drop.
     let candidate = file.into_temp_path();
 
     probe_binary(&candidate, probe_timeout).await?;
 
-    candidate.persist(target).map_err(|e| {
-        Error::Download(format!(
-            "Failed to replace binary at {}: {}. Check file permissions.",
-            target.display(),
-            e.error
-        ))
-    })?;
+    #[cfg(unix)]
+    {
+        candidate.persist(target).map_err(|e| {
+            Error::Download(format!(
+                "Failed to replace binary at {}: {}. Check file permissions.",
+                target.display(),
+                e.error
+            ))
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows forbids overwriting a running `.exe`, but allows renaming it
+        // out of the way first.
+        let mut backup = target.as_os_str().to_os_string();
+        backup.push(".old");
+        let backup = PathBuf::from(backup);
+
+        let _ = fs::remove_file(&backup);
+        fs::rename(target, &backup).map_err(|e| {
+            Error::Download(format!(
+                "Failed to move existing binary {} to {}: {}. Check file permissions.",
+                target.display(),
+                backup.display(),
+                e
+            ))
+        })?;
+
+        if let Err(e) = candidate.persist(target) {
+            let _ = fs::rename(&backup, target);
+            return Err(Error::Download(format!(
+                "Failed to replace binary at {}: {}. Check file permissions.",
+                target.display(),
+                e.error
+            )));
+        }
+
+        // Best-effort cleanup: remains on disk if the current process still
+        // holds the renamed image open, and will be removed on the next update.
+        let _ = fs::remove_file(&backup);
+    }
     Ok(())
 }
 
@@ -754,13 +882,13 @@ async fn probe_binary(binary: &Path, timeout: std::time::Duration) -> Result<()>
     }
 }
 
-/// Spawn `command`, retrying briefly while the file is busy: another thread's
-/// fork can still hold the just-closed write handle open (`ETXTBSY`).
+/// Spawn `command`, retrying briefly while the file is busy: on Unix, another
+/// thread's fork can still hold the just-closed write handle open (`ETXTBSY`).
+#[cfg(unix)]
 fn spawn_retrying_busy(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
     let mut attempts = 0;
     loop {
         match command.spawn() {
-            #[cfg(unix)]
             Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && attempts < 20 => {
                 attempts += 1;
                 std::thread::sleep(std::time::Duration::from_millis(25));
@@ -768,6 +896,11 @@ fn spawn_retrying_busy(command: &mut tokio::process::Command) -> io::Result<toki
             result => return result,
         }
     }
+}
+
+#[cfg(not(unix))]
+fn spawn_retrying_busy(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    command.spawn()
 }
 
 /// Disables implicit update checks and notices (`DO_NOT_TRACK` truthiness);
@@ -1389,6 +1522,137 @@ mod tests {
         let err = extract_binary_from_archive(&empty).unwrap_err();
         assert!(matches!(&err, Error::Extract(_)), "got: {err:?}");
         assert!(err.to_string().contains("clickhousectl"), "got: {err}");
+    }
+
+    fn build_zip_release_archive(entries: &[(&str, Option<&[u8]>)]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, contents) in entries {
+                match contents {
+                    Some(bytes) => {
+                        writer.start_file(*name, options).unwrap();
+                        writer.write_all(bytes).unwrap();
+                    }
+                    None => {
+                        writer.add_directory(*name, options).unwrap();
+                    }
+                }
+            }
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn extracts_clickhousectl_exe_from_zip_release_archive() {
+        let payload = b"MZ fake windows pe binary".as_slice();
+        let archive = build_zip_release_archive(&[
+            ("clickhousectl-x86_64-pc-windows-msvc-v0.6.1/", None),
+            (
+                "clickhousectl-x86_64-pc-windows-msvc-v0.6.1/LICENSE",
+                Some(b"Apache-2.0"),
+            ),
+            (
+                "clickhousectl-x86_64-pc-windows-msvc-v0.6.1/clickhousectl.exe",
+                Some(payload),
+            ),
+        ]);
+
+        assert_eq!(extract_binary_from_zip(&archive).unwrap(), payload);
+        assert_eq!(
+            extract_binary_for_target("x86_64-pc-windows-msvc", &archive).unwrap(),
+            payload
+        );
+
+        // Windows zip tools may emit backslash separators.
+        let backslash_archive = build_zip_release_archive(&[(
+            r"clickhousectl-aarch64-pc-windows-msvc-v0.6.1\clickhousectl.exe",
+            Some(payload),
+        )]);
+        assert_eq!(
+            extract_binary_from_zip(&backslash_archive).unwrap(),
+            payload
+        );
+    }
+
+    #[test]
+    fn extract_from_zip_fails_when_archive_has_no_clickhousectl_exe_entry() {
+        for archive in [
+            build_zip_release_archive(&[]),
+            build_zip_release_archive(&[
+                ("clickhousectl-x86_64-pc-windows-msvc-v0.6.1/", None),
+                (
+                    "clickhousectl-x86_64-pc-windows-msvc-v0.6.1/clickhousectl.exe/",
+                    None,
+                ),
+                (
+                    "clickhousectl-x86_64-pc-windows-msvc-v0.6.1/README.md",
+                    Some(b"hello"),
+                ),
+            ]),
+        ] {
+            let err = extract_binary_from_zip(&archive).unwrap_err();
+            assert!(matches!(&err, Error::Extract(_)), "got: {err:?}");
+            assert!(err.to_string().contains("clickhousectl.exe"), "got: {err}");
+        }
+
+        let err = extract_binary_from_zip(b"not a zip archive").unwrap_err();
+        assert!(matches!(&err, Error::Extract(_)), "got: {err:?}");
+    }
+
+    #[test]
+    fn release_archive_name_uses_tar_gz_for_unix_and_zip_for_windows() {
+        for (target, expected_name, expected_binary) in [
+            (
+                "x86_64-apple-darwin",
+                "clickhousectl-x86_64-apple-darwin-v0.6.1.tar.gz",
+                "clickhousectl",
+            ),
+            (
+                "aarch64-apple-darwin",
+                "clickhousectl-aarch64-apple-darwin-v0.6.1.tar.gz",
+                "clickhousectl",
+            ),
+            (
+                "x86_64-unknown-linux-musl",
+                "clickhousectl-x86_64-unknown-linux-musl-v0.6.1.tar.gz",
+                "clickhousectl",
+            ),
+            (
+                "aarch64-unknown-linux-musl",
+                "clickhousectl-aarch64-unknown-linux-musl-v0.6.1.tar.gz",
+                "clickhousectl",
+            ),
+            (
+                "x86_64-pc-windows-msvc",
+                "clickhousectl-x86_64-pc-windows-msvc-v0.6.1.zip",
+                "clickhousectl.exe",
+            ),
+            (
+                "aarch64-pc-windows-msvc",
+                "clickhousectl-aarch64-pc-windows-msvc-v0.6.1.zip",
+                "clickhousectl.exe",
+            ),
+        ] {
+            assert_eq!(release_archive_name(target, "v0.6.1"), expected_name);
+            assert_eq!(
+                ArchiveFormat::for_target(target).binary_name(),
+                expected_binary
+            );
+        }
+
+        let unix_payload = b"\x7fELF fake unix binary".as_slice();
+        let tar_archive = build_release_archive(
+            "clickhousectl-x86_64-unknown-linux-musl-v0.6.1",
+            unix_payload,
+        );
+        assert_eq!(
+            extract_binary_for_target("x86_64-unknown-linux-musl", &tar_archive).unwrap(),
+            unix_payload
+        );
     }
 
     #[test]

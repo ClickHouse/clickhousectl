@@ -2,6 +2,7 @@ use crate::cloud::backups::{BackupConfigCommands, SnapshotCommands};
 use crate::cloud::selectors::{ClickHouseSelector, ExplicitClickHouseSelector};
 use crate::cloud::shared::parse_tag_filter;
 use crate::cloud::wait::{WAIT_TRIGGER, WaitArgs, wait_trigger_group};
+#[cfg(unix)]
 use crate::local::cli::ClientVersionArg;
 use clap::builder::NonEmptyStringValueParser;
 use clap::builder::PossibleValuesParser;
@@ -568,16 +569,23 @@ CONTEXT FOR AGENTS:
     },
 
     /// Open clickhouse client on the service, signed in through a browser
+    #[cfg(unix)]
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Needs a person at a browser: the client signs in as their Cloud user (device flow), no password.
   Not for CI or agents; use `cloud clickhouse query` there. The Cloud credentials only look up the host.
   Needs ClickHouse 25.12+ installed (`clickhousectl local install latest`).")]
     Client(ServiceClientArgs),
+
+    /// Open clickhouse client (not supported on Windows)
+    #[cfg(not(unix))]
+    #[command(hide = true, disable_help_flag = true, disable_help_subcommand = true)]
+    Client(UnsupportedClientArgs),
 }
 
 /// `cloud clickhouse client`: the service, the local build to run, and the
 /// native client's own arguments.
+#[cfg(unix)]
 #[derive(clap::Args, Debug)]
 pub struct ServiceClientArgs {
     #[command(flatten)]
@@ -598,6 +606,26 @@ pub struct ServiceClientArgs {
     /// Native clickhouse-client arguments (require --)
     #[arg(last = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
+}
+
+#[cfg(not(unix))]
+#[derive(clap::Args, Debug)]
+pub struct UnsupportedClientArgs {
+    /// Ignored arguments passed to `cloud clickhouse client` on Windows
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    pub args: Vec<String>,
+}
+
+#[cfg(not(unix))]
+impl UnsupportedClientArgs {
+    /// Whether `--json` was passed before `--`, so JSON callers get a
+    /// structured error envelope even on the unsupported-platform stub.
+    pub fn wants_json(&self) -> bool {
+        self.args
+            .iter()
+            .take_while(|arg| arg.as_str() != "--")
+            .any(|arg| arg == "--json")
+    }
 }
 
 #[derive(Subcommand)]
@@ -2553,6 +2581,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn parses_service_client_options() {
         let base = ["clickhousectl", "cloud", "clickhouse", "client"];
@@ -2602,6 +2631,48 @@ mod tests {
             .copied()
             .collect();
         assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn service_client_is_a_hidden_catch_all_on_windows() {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        let client_cmd = cli
+            .find_subcommand("cloud")
+            .unwrap()
+            .find_subcommand("clickhouse")
+            .unwrap()
+            .find_subcommand("client")
+            .unwrap();
+        assert!(client_cmd.is_hide_set());
+
+        for extra in [
+            &[][..],
+            &["svc-1"][..],
+            &["--help"][..],
+            &[
+                "--clickhouse",
+                "prod",
+                "-v",
+                "25.12",
+                "--",
+                "--format",
+                "CSV",
+            ][..],
+        ] {
+            let args: Vec<&str> = ["clickhousectl", "cloud", "clickhouse", "client"]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .collect();
+            assert!(
+                matches!(
+                    parse_service(&args),
+                    crate::cloud::cli::ServiceCommands::Client(_)
+                ),
+                "{args:?}"
+            );
+        }
     }
 
     #[test]

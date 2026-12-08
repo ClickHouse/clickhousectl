@@ -1,5 +1,7 @@
 //! Subprocess coverage for ClickHouse server name compatibility.
 
+#![cfg(unix)]
+
 #[path = "support/server_process.rs"]
 mod server_process;
 

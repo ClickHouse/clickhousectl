@@ -77,6 +77,14 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         CloudCommands::Use(use_args) if args.org.is_none() && use_args.pins_no_service() => {
             return context::run_local(&use_args, json).map_err(cloud_error_to_top_level);
         }
+        // Fail fast before credential resolution on platforms without a native
+        // clickhouse client binary.
+        #[cfg(not(unix))]
+        CloudCommands::Service {
+            command: ServiceCommands::Client(_),
+        } => {
+            return Err(services::service_client_unsupported());
+        }
         // Access negotiation refreshes and uses only the OAuth user identity,
         // bypassing normal API-key precedence and the ordinary OAuth write gate.
         CloudCommands::Access { command } => {
@@ -151,6 +159,7 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
 
     // `clickhouse client` execs the local binary and returns top-level local
     // errors directly instead of going through `CloudError`.
+    #[cfg(unix)]
     if let CloudCommands::Service {
         command: ServiceCommands::Client(args),
     } = command
@@ -428,5 +437,34 @@ mod runtime_tests {
             cloud_error_to_top_level(CloudError::auth("nope")),
             Error::AuthRequired(_)
         ));
+    }
+
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn service_client_fails_fast_as_unsupported_platform_without_credentials() {
+        use clap::Parser;
+        let cli = crate::cli::Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "client",
+            "--clickhouse",
+            "svc-1",
+        ])
+        .unwrap();
+        let crate::cli::Commands::Cloud(args) = cli.command else {
+            panic!("expected cloud command");
+        };
+        let error = run(*args, true).await.unwrap_err();
+        assert_eq!(error.exit_code(), 1);
+        let Error::CloudDetailed(detail) = &error else {
+            panic!("expected CloudDetailed, got {error:?}");
+        };
+        assert_eq!(detail.code, CloudErrorCode::UnsupportedPlatform);
+        assert!(
+            detail
+                .message
+                .contains("clickhousectl cloud clickhouse query")
+        );
     }
 }

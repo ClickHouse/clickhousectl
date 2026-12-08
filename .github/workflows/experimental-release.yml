@@ -119,9 +119,13 @@ jobs:
             f="clickhousectl-${target}-${TAG}.tar.gz"
             [ -f "$f" ] || { echo "::error::missing $f"; missing=1; }
           done
+          for target in aarch64-pc-windows-msvc x86_64-pc-windows-msvc; do
+            f="clickhousectl-${target}-${TAG}.zip"
+            [ -f "$f" ] || { echo "::error::missing $f"; missing=1; }
+          done
           [ "$missing" -eq 0 ] || exit 1
-          sha256sum clickhousectl-*-"${TAG}".tar.gz > SHA256SUMS
-          [ "$(wc -l < SHA256SUMS)" -eq 4 ] || { echo "::error::expected 4 archives"; exit 1; }
+          sha256sum clickhousectl-*-"${TAG}".tar.gz clickhousectl-*-"${TAG}".zip > SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" -eq 6 ] || { echo "::error::expected 6 archives"; exit 1; }
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
 

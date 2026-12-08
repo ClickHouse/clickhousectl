@@ -1,5 +1,7 @@
 //! Docker status failures must never become a stopped or missing instance.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::process::{Command, Output};

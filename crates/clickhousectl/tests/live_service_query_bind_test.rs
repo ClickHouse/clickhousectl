@@ -234,6 +234,7 @@ impl Cli {
         Ok(Command::new(&self.binary)
             .current_dir(&self.workdir)
             .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("DO_NOT_TRACK", "1")
             .env("CLICKHOUSECTL_NO_UPDATE_CHECK", "1")
             // Isolate from coding-agent auto-JSON and developer project dir.

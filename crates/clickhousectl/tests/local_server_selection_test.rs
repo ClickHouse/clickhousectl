@@ -1,5 +1,7 @@
 //! Isolated subprocess coverage for deliberate omitted server selection.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

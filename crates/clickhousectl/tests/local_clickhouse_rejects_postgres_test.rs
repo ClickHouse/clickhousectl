@@ -1,5 +1,7 @@
 //! `local clickhouse start|remove` must reject local Postgres instance keys (both engines share `.clickhouse/servers/`).
 
+#![cfg(unix)]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

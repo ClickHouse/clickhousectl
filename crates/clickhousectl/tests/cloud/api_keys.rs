@@ -49,7 +49,7 @@ async fn run_key_create_with_requests(
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .args(&args)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
@@ -226,7 +226,7 @@ async fn invoke_key_update(server: &MockServer, flags: &[&str]) -> std::process:
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", project.path())
+        .isolated_home(project.path())
         .env("CLICKHOUSE_CLOUD_API_KEY", "expiry-test-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "expiry-test-secret")
         .current_dir(project.path())

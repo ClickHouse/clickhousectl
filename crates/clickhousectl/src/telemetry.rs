@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use crate::client_facts::{ClientFacts, env_truthy, real_env_lookup};
 use crate::error::{Error, Result};
+#[cfg(unix)]
 use crate::local::output::LocalErrorCode;
 use crate::paths;
 
@@ -187,6 +188,7 @@ enum Outcome {
     Error,
     Cancelled,
     AuthRequired,
+    #[cfg_attr(not(unix), allow(dead_code))]
     ExecAttempt,
     Help,
     Version,
@@ -298,9 +300,14 @@ fn build_payload(
     positionals.truncate(MAX_POSITIONALS);
     let outcome = dispatched_outcome(invocation.outcome, exit_code);
     let failure = failure.filter(|_| admits_failure_detail(outcome));
-    let local_failure = invocation
-        .local_failure
-        .filter(|_| admits_failure_detail(outcome));
+    let failure_kind = failure.map(|f| f.failure_kind);
+    #[cfg(unix)]
+    let failure_kind = failure_kind.or_else(|| {
+        invocation
+            .local_failure
+            .filter(|_| admits_failure_detail(outcome))
+            .map(LocalErrorCode::as_str)
+    });
     Payload {
         command: invocation.command.clone(),
         flags,
@@ -310,9 +317,7 @@ fn build_payload(
         suggestion: invocation.suggestion.clone(),
         client: ClientFacts::detect(env),
         failure_stage: failure.map(|f| f.failure_stage),
-        failure_kind: failure
-            .map(|f| f.failure_kind)
-            .or(local_failure.map(LocalErrorCode::as_str)),
+        failure_kind,
         http_status: failure.and_then(|f| f.http_status),
         retry_bucket: failure.map(|f| f.retry_bucket),
         provisioning_state: failure.and_then(|f| f.provisioning_state),
@@ -328,6 +333,7 @@ pub struct Invocation {
     positionals: Vec<DefName>,
     outcome: Option<Outcome>,
     suggestion: Option<DefName>,
+    #[cfg(unix)]
     local_failure: Option<LocalErrorCode>,
 }
 
@@ -338,6 +344,7 @@ impl Invocation {
         self.outcome = Some(Outcome::Error);
     }
 
+    #[cfg(unix)]
     pub fn mark_local_failure(&mut self, code: LocalErrorCode) {
         self.local_failure = Some(code);
     }
@@ -559,6 +566,7 @@ pub fn capture(root: &clap::Command, matches: &clap::ArgMatches) -> Invocation {
         positionals: positionals.into_iter().collect(),
         outcome: None,
         suggestion: None,
+        #[cfg(unix)]
         local_failure: None,
     }
 }
@@ -665,6 +673,7 @@ pub fn capture_lossy(
         positionals: positionals.into_iter().collect(),
         outcome: Some(outcome_for_error(error.kind())),
         suggestion: suggestion_for_error(root, error),
+        #[cfg(unix)]
         local_failure: None,
     }
 }
@@ -712,8 +721,10 @@ fn decide(
 
 /// Stashed by `main` before dispatch so [`finalize_before_exec`] can record
 /// the invocation without threading it through handler signatures.
+#[cfg(unix)]
 static STASHED_INVOCATION: OnceLock<Invocation> = OnceLock::new();
 
+#[cfg(unix)]
 pub fn stash_invocation(invocation: Invocation) {
     let _ = STASHED_INVOCATION.set(invocation);
 }
@@ -726,6 +737,7 @@ fn claim(guard: &AtomicBool) -> bool {
     !guard.swap(true, Ordering::SeqCst)
 }
 
+#[cfg(any(unix, test))]
 fn exec_attempt_invocation(stashed: &Invocation) -> Invocation {
     Invocation {
         outcome: Some(Outcome::ExecAttempt),
@@ -745,6 +757,7 @@ pub fn finalize(invocation: Invocation, exit_code: i32, defer_first_run_notice: 
 /// Pre-`exec()` hook for native-client handoffs (`clickhouse client`, host
 /// `psql`). Records censored `"exec_attempt"` once; call only after all
 /// pre-flight launch checks so detectable failures remain normal error events.
+#[cfg(unix)]
 pub fn finalize_before_exec() {
     let Some(stashed) = STASHED_INVOCATION.get() else {
         return;
@@ -996,6 +1009,7 @@ mod tests {
             positionals: vec![],
             outcome: None,
             suggestion: None,
+            #[cfg(unix)]
             local_failure: None,
         }
     }
@@ -1139,6 +1153,7 @@ mod tests {
             positionals: vec![],
             outcome: Some(Outcome::UnknownArgument),
             suggestion: None,
+            #[cfg(unix)]
             local_failure: None,
         };
         assert_eq!(decided_outcome(&inv, 2), "unknown_argument");
@@ -1243,12 +1258,14 @@ mod tests {
         assert_eq!(value["duration_bucket"], "lt_30s");
     }
 
+    #[cfg(unix)]
     fn local_failure(code: LocalErrorCode) -> Invocation {
         let mut inv = invocation();
         inv.mark_local_failure(code);
         inv
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_failure_code_is_the_failure_kind_without_cloud_detail() {
         let inv = local_failure(LocalErrorCode::UdfRejected);
@@ -1270,6 +1287,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_failure_code_is_dropped_where_failure_detail_is() {
         for (inv, exit_code) in [
@@ -1285,6 +1303,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_recorded_cloud_classification_wins_over_a_local_code() {
         let inv = local_failure(LocalErrorCode::LocalError);
@@ -1384,6 +1403,7 @@ mod tests {
                 .collect(),
             outcome: None,
             suggestion: None,
+            #[cfg(unix)]
             local_failure: None,
         };
         let payload = build_payload(&inv, 0, &env_of(&[]), None);
@@ -1399,6 +1419,7 @@ mod tests {
             positionals: vec!["name".into()],
             outcome: None,
             suggestion: None,
+            #[cfg(unix)]
             local_failure: None,
         };
         let inv = exec_attempt_invocation(&stashed);
@@ -1420,6 +1441,7 @@ mod tests {
             positionals: vec![],
             outcome: None,
             suggestion: None,
+            #[cfg(unix)]
             local_failure: None,
         });
         let Action::Send(json) = decide(&path, &inv, 0, &env_of(&[]), None) else {
@@ -1560,6 +1582,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn capture_distinguishes_bare_named_and_flag_named_stop() {
         let bare = capture_from(&["clickhousectl", "local", "server", "stop"]);
@@ -1594,6 +1617,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn capture_records_supplied_version_positional() {
         for command in [
@@ -1609,6 +1633,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn capture_excludes_passthrough_positionals() {
         let inv = capture_from(&[
@@ -1738,8 +1763,15 @@ mod tests {
 
     #[test]
     fn capture_with_no_flags_is_empty() {
-        let inv = capture_from(&["clickhousectl", "local", "list"]);
-        assert_eq!(inv.command, "local list");
+        #[cfg(unix)]
+        let (argv, expected) = (&["clickhousectl", "local", "list"][..], "local list");
+        #[cfg(not(unix))]
+        let (argv, expected) = (
+            &["clickhousectl", "cloud", "clickhouse", "list"][..],
+            "cloud clickhouse list",
+        );
+        let inv = capture_from(argv);
+        assert_eq!(inv.command, expected);
         assert!(inv.flags.is_empty());
         assert!(inv.positionals.is_empty());
     }
@@ -1783,8 +1815,12 @@ mod tests {
 
     #[test]
     fn lossy_short_help_and_version_record_long_names() {
-        let inv = capture_lossy_from(&["clickhousectl", "local", "-h"]);
-        assert_eq!(inv.command, "local");
+        #[cfg(unix)]
+        let (argv, expected) = (&["clickhousectl", "local", "-h"][..], "local");
+        #[cfg(not(unix))]
+        let (argv, expected) = (&["clickhousectl", "cloud", "-h"][..], "cloud");
+        let inv = capture_lossy_from(argv);
+        assert_eq!(inv.command, expected);
         assert_eq!(inv.flags, ["help"]);
         assert_eq!(inv.outcome, Some(Outcome::Help));
 
@@ -1862,8 +1898,18 @@ mod tests {
 
     #[test]
     fn lossy_unknown_flag_stops_the_walk() {
-        let inv = capture_lossy_from(&["clickhousectl", "local", "--frobnicate", "list"]);
-        assert_eq!(inv.command, "local");
+        #[cfg(unix)]
+        let (argv, expected) = (
+            &["clickhousectl", "local", "--frobnicate", "list"][..],
+            "local",
+        );
+        #[cfg(not(unix))]
+        let (argv, expected) = (
+            &["clickhousectl", "cloud", "--frobnicate", "clickhouse"][..],
+            "cloud",
+        );
+        let inv = capture_lossy_from(argv);
+        assert_eq!(inv.command, expected);
         assert!(inv.flags.is_empty());
         assert_eq!(inv.outcome, Some(Outcome::UnknownArgument));
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
@@ -2060,6 +2106,7 @@ mod tests {
         assert!(!json.contains("SECRET"), "inline value leaked: {json}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn command_aliases_record_the_canonical_command_path() {
         for (spellings, rest, canonical) in [
@@ -2118,6 +2165,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn lossy_long_aliases_record_the_canonical_names() {
         let inv = capture_lossy_from(&[
@@ -2138,6 +2186,7 @@ mod tests {
         assert!(!json.contains("SECRET"), "flag value leaked: {json}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn lossy_short_flag_value_equal_to_a_subcommand_name_is_skipped() {
         let inv = capture_lossy_from(&[
@@ -2217,8 +2266,18 @@ mod tests {
 
     #[test]
     fn lossy_double_dash_stops_the_walk() {
-        let inv = capture_lossy_from(&["clickhousectl", "local", "--", "SECRET-POSITIONAL"]);
-        assert_eq!(inv.command, "local");
+        #[cfg(unix)]
+        let (argv, expected) = (
+            &["clickhousectl", "local", "--", "SECRET-POSITIONAL"][..],
+            "local",
+        );
+        #[cfg(not(unix))]
+        let (argv, expected) = (
+            &["clickhousectl", "cloud", "--", "SECRET-POSITIONAL"][..],
+            "cloud",
+        );
+        let inv = capture_lossy_from(argv);
+        assert_eq!(inv.command, expected);
         assert!(inv.flags.is_empty());
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
         assert!(!json.contains("SECRET"), "post-`--` token leaked: {json}");
@@ -2260,6 +2319,7 @@ mod tests {
         assert!(!json.contains("SECRET"), "payload leaked a value: {json}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn lossy_missing_required_positional_is_absent() {
         for args in [
@@ -2276,6 +2336,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn lossy_supplied_positional_records_the_slot_id() {
         let inv = capture_lossy_from(&[
@@ -2294,8 +2355,18 @@ mod tests {
 
     #[test]
     fn lossy_tokens_after_double_dash_are_not_positionals() {
-        let inv = capture_lossy_from(&["clickhousectl", "local", "--", "SECRET-ONE", "SECRET-TWO"]);
-        assert_eq!(inv.command, "local");
+        #[cfg(unix)]
+        let (argv, expected) = (
+            &["clickhousectl", "local", "--", "SECRET-ONE", "SECRET-TWO"][..],
+            "local",
+        );
+        #[cfg(not(unix))]
+        let (argv, expected) = (
+            &["clickhousectl", "cloud", "--", "SECRET-ONE", "SECRET-TWO"][..],
+            "cloud",
+        );
+        let inv = capture_lossy_from(argv);
+        assert_eq!(inv.command, expected);
         assert!(inv.positionals.is_empty());
         let json = serde_json::to_string(&build_payload(&inv, 2, &env_of(&[]), None)).unwrap();
         assert!(!json.contains("SECRET"), "post-`--` token leaked: {json}");

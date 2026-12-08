@@ -39,7 +39,7 @@ Complete an authorized-tag build and receipt verification before enabling signin
 
 ## Signed release gate
 
-Standard releases use `_build-binaries.yml` for Linux archives and smoke tests; only the pinned `macos-build.yml` produces macOS signing inputs.
+Standard releases use `_build-binaries.yml` for the Linux and Windows archives and smoke tests; only the pinned `macos-build.yml` produces macOS signing inputs.
 
 1. For an approved tag push, use the `macos-build` job receipt artifact ID and release run ID to start the manual workflow in `ClickHouse/macos-signing`. Leave the public run waiting at the `signed-release-publish` environment. (A source PR merge or uploaded unsigned artifact never authorizes publication.)
 2. After the private workflow accepts the Apple submission and both native checks pass, move the exact `macos-release.zip` artifact to an approved private S3 staging location and set `MACOS_RELEASE_BUNDLE_URL` as a temporary, GET-only presigned URL in the `signed-release-publish` environment.
@@ -51,7 +51,7 @@ Gate enforcement and publishing invariants:
 - The gate verifies the bundle, tag, source SHA, release run, actual receipt attempt, signer, certificate, accepted notarization, and both native receipts.
 - Signing evidence remains private. Public Actions artifacts and GitHub releases contain only verified archives and `SHA256SUMS`.
 - Every publisher depends on the gate. S3 retries accept existing bytes only if identical. On a failed-job rerun, reuse the approved artifact IDs and hashes; a full rerun creates new build evidence, needs fresh approval, and must not overwrite a different existing S3 release.
-- npm platform packages and PyPI wheels repackage the exact binaries from the approved release archives, including both macOS architectures; neither package job rebuilds executables.
+- npm platform packages and PyPI wheels repackage the exact binaries from the approved macOS and Linux release archives, including both macOS architectures; neither package job rebuilds executables or packages the Windows archives.
 
 ## Handoff diagnostic
 
