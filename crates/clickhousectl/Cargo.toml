@@ -50,7 +50,7 @@ clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", default-features = false, features = ["stream", "json", "rustls"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2"
 dirs = "7"
 indicatif = "0.18"
@@ -65,9 +65,9 @@ url = "2.5.8"
 tabled = "0.22"
 clickhouse-cloud-api = { version = "1.0.0", path = "../clickhouse-cloud-api" }
 uuid = { version = "1.23.0", features = ["serde", "v4"] }
-is-ai-agent = "0.7.0"
+is-ai-agent = "0.8.0"
 base64 = "0.23"
-bollard = "0.21.0"
+bollard = "0.22.0"
 crossterm = "0.29.0"
 rand = "0.10.1"
 dotenvy = "0.15.7"
@@ -80,12 +80,12 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 unicode-normalization = { version = "0.1.26", optional = true }
 strsim = "0.11.1"
 clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
-jiff = { version = "1.0.0", default-features = false, features = ["std"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
 tokio = { version = "1", features = ["test-util"] }
-tokio-postgres = "0.7.18"
+tokio-postgres = "0.7.19"
 tokio-postgres-rustls = "0.14.0"
 wiremock = "0.6.5"
