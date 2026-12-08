@@ -327,8 +327,12 @@ pub async fn pull_image(docker: &Docker, tag: &str, structured_output: bool) -> 
 /// Check whether `postgres:<tag>` is already present locally (no pull).
 pub async fn image_exists(docker: &Docker, tag: &str) -> Result<bool> {
     use bollard::errors::Error as BErr;
+    use bollard::query_parameters::InspectImageOptions;
     let name = format!("postgres:{}", tag);
-    match docker.inspect_image(&name).await {
+    match docker
+        .inspect_image(&name, None::<InspectImageOptions>)
+        .await
+    {
         Ok(_) => Ok(true),
         Err(BErr::DockerResponseServerError {
             status_code: 404, ..
@@ -516,12 +520,18 @@ pub struct ContainerState {
 }
 
 pub async fn container_state(docker: &Docker, id: &str) -> Result<ContainerState> {
-    use bollard::models::ContainerStateStatusEnum;
-
     let inspect = docker
         .inspect_container(id, None)
         .await
         .map_err(|error| Error::DockerError(error.to_string()))?;
+    Ok(container_state_from_inspect(inspect))
+}
+
+fn container_state_from_inspect(
+    inspect: bollard::models::ContainerInspectResponse,
+) -> ContainerState {
+    use bollard::models::ContainerStateStatusEnum;
+
     let state = inspect.state.unwrap_or_default();
     let status = state
         .status
@@ -530,15 +540,19 @@ pub async fn container_state(docker: &Docker, id: &str) -> Result<ContainerState
     let exited = state.dead == Some(true)
         || matches!(
             state.status,
-            Some(ContainerStateStatusEnum::EXITED | ContainerStateStatusEnum::DEAD)
+            Some(
+                ContainerStateStatusEnum::EXITED
+                    | ContainerStateStatusEnum::DEAD
+                    | ContainerStateStatusEnum::STOPPED
+            )
         );
-    Ok(ContainerState {
+    ContainerState {
         running: state.running == Some(true) && state.paused != Some(true),
         exited,
         status,
         exit_code: state.exit_code,
         oom_killed: state.oom_killed == Some(true),
-    })
+    }
 }
 
 /// Probe readiness via `pg_isready` over container-local TCP (no credentials needed).
@@ -1080,15 +1094,17 @@ pub fn remove_host_dir_blocking(host_path: &std::path::Path) -> Result<()> {
         use bollard::errors::Error as BErr;
         use bollard::models::{ContainerCreateBody, HostConfig};
         use bollard::query_parameters::{
-            CreateContainerOptionsBuilder, CreateImageOptionsBuilder, StartContainerOptions,
-            WaitContainerOptions,
+            CreateContainerOptionsBuilder, CreateImageOptionsBuilder, InspectImageOptions,
+            StartContainerOptions, WaitContainerOptions,
         };
 
         let docker = connect().await?;
 
         if let Err(BErr::DockerResponseServerError {
             status_code: 404, ..
-        }) = docker.inspect_image("alpine:latest").await
+        }) = docker
+            .inspect_image("alpine:latest", None::<InspectImageOptions>)
+            .await
         {
             let mut s = docker.create_image(
                 Some(
@@ -1161,7 +1177,8 @@ pub async fn start_existing(docker: &Docker, id: &str) -> Result<()> {
     docker
         .start_container(id, None::<StartContainerOptions>)
         .await
-        .map_err(|e| Error::DockerError(e.to_string()))
+        .map_err(|e| Error::DockerError(e.to_string()))?;
+    Ok(())
 }
 
 /// Write `ServerInfo` metadata for labelled Postgres containers in `project_cwd`
@@ -1282,6 +1299,20 @@ mod tests {
         assert!(!inspected_postgres_port_published(&exposed_only, 5432));
         let no_settings = bollard::models::ContainerInspectResponse::default();
         assert!(!inspected_postgres_port_published(&no_settings, 5432));
+    }
+
+    #[test]
+    fn container_state_treats_podman_stopped_as_exited() {
+        let inspect: bollard::models::ContainerInspectResponse =
+            serde_json::from_value(serde_json::json!({
+                "State": { "Status": "stopped", "Running": false, "ExitCode": 1 }
+            }))
+            .expect("parse Podman stopped state");
+        let state = container_state_from_inspect(inspect);
+        assert!(!state.running);
+        assert!(state.exited);
+        assert_eq!(state.status, "stopped");
+        assert_eq!(state.exit_code, Some(1));
     }
 
     #[cfg(unix)]
