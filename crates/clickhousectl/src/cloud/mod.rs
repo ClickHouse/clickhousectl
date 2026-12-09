@@ -141,12 +141,23 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         .await
         .map_err(cloud_error_to_top_level)?;
 
-    // OAuth bearer tokens are read-only; refuse writes before making API calls.
-    if client.is_bearer_auth() && command.is_write_command() {
-        return Err(Error::AuthRequired(oauth_write_refused(
-            permissions::running_command(),
-            credentials::no_key_search_dir().as_deref(),
-        )));
+    // OAuth bearer tokens are read-only, and some APIs take only API keys; refuse both
+    // before making API calls.
+    if client.is_bearer_auth() {
+        let refusal = if command.is_write_command() {
+            Some(OAUTH_WRITE_REFUSED)
+        } else if command.is_api_key_only() {
+            Some(OAUTH_API_KEY_ONLY_REFUSED)
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            return Err(Error::AuthRequired(oauth_refused(
+                refusal,
+                permissions::running_command(),
+                credentials::no_key_search_dir().as_deref(),
+            )));
+        }
     }
 
     // `clickhouse client` execs the local binary and returns top-level local
@@ -169,8 +180,12 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
     }
 }
 
-fn oauth_write_refused(path: Option<&str>, searched: Option<&str>) -> String {
-    let mut message = String::from("Write refused: the OAuth login is read-only.");
+const OAUTH_WRITE_REFUSED: &str = "Write refused: the OAuth login is read-only.";
+const OAUTH_API_KEY_ONLY_REFUSED: &str =
+    "Refused: this command needs an API key; its API does not accept the OAuth login.";
+
+fn oauth_refused(refusal: &str, path: Option<&str>, searched: Option<&str>) -> String {
+    let mut message = String::from(refusal);
     if let Some(path) = path
         && let Some(needs) = permissions::declared_needs(path)
         && !needs.is_empty()
@@ -375,7 +390,11 @@ mod runtime_tests {
 
     #[test]
     fn oauth_write_block_names_the_declared_needs_and_the_access_commands() {
-        let message = oauth_write_refused(Some("clickhouse update"), Some("/work/dir"));
+        let message = oauth_refused(
+            OAUTH_WRITE_REFUSED,
+            Some("clickhouse update"),
+            Some("/work/dir"),
+        );
         let lines: Vec<_> = message.lines().collect();
         assert_eq!(lines[0], "Write refused: the OAuth login is read-only.");
         assert_eq!(
@@ -398,17 +417,36 @@ mod runtime_tests {
         ));
         assert!(!message.contains("--api-secret"), "{message}");
         for path in [None, Some("no such command")] {
-            let message = oauth_write_refused(path, Some("/work/dir"));
+            let message = oauth_refused(OAUTH_WRITE_REFUSED, path, Some("/work/dir"));
             assert!(!message.contains("needs:"), "{message}");
             assert!(message.contains("cloud access request"));
         }
-        assert!(!oauth_write_refused(Some("clickhouse list"), None).contains("needs:"));
+        assert!(
+            !oauth_refused(OAUTH_WRITE_REFUSED, Some("clickhouse list"), None).contains("needs:")
+        );
+    }
+
+    #[test]
+    fn oauth_api_key_only_block_names_the_declared_needs_and_the_access_commands() {
+        let message = oauth_refused(
+            OAUTH_API_KEY_ONLY_REFUSED,
+            Some("clickstack source list"),
+            None,
+        );
+        assert!(!message.contains(OAUTH_WRITE_REFUSED), "{message}");
+        assert!(
+            message.contains(
+                "`cloud clickstack source list` needs: control-plane:service:manage-clickstack-api"
+            ),
+            "{message}"
+        );
+        assert!(message.contains(grant::ACCESS_REQUEST), "{message}");
     }
 
     #[test]
     fn oauth_write_block_names_the_directory_only_when_no_project_was_found() {
         assert_eq!(
-            oauth_write_refused(None, Some("this directory")),
+            oauth_refused(OAUTH_WRITE_REFUSED, None, Some("this directory")),
             "Write refused: the OAuth login is read-only.\n  \
              No API key in this directory or above. A key you already requested is active only \
              in its project: cd there and rerun.\n  \
@@ -416,7 +454,7 @@ mod runtime_tests {
              clickhousectl cloud access roles\n    \
              clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\""
         );
-        let message = oauth_write_refused(Some("clickhouse update"), None);
+        let message = oauth_refused(OAUTH_WRITE_REFUSED, Some("clickhouse update"), None);
         assert!(!message.contains("No API key"), "{message}");
         let lines: Vec<_> = message.lines().collect();
         assert_eq!(lines[2], "  Get a key (user approves in browser):");

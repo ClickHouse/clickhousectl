@@ -25,13 +25,17 @@ pub enum OrgCommands {
 CONTEXT FOR AGENTS:
   Returns one page; JSON exposes result, limit, and nextCursor when provided.
   Pass nextCursor unchanged as --cursor until it is absent.
-  Use `cloud org notification-types` to discover notification type names.")]
+  Use `cloud org notification-types` to discover notification type names.
+  Needs API key auth: this API refuses the OAuth login.")]
     Notifications(NotificationListArgs),
 
     /// List notification types (Beta)
     NotificationTypes,
 
     /// Manage BYOC infrastructure
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Every command needs API key auth, reads included: the BYOC API refuses the OAuth login.")]
     Byoc {
         #[command(subcommand)]
         command: ByocCommands,
@@ -168,6 +172,14 @@ impl OrgCommands {
             OrgCommands::ObservabilityUsage { .. } => false,
             OrgCommands::Update { .. } => true,
         }
+    }
+
+    /// The notifications and BYOC infrastructure routes take no OAuth token (HTTP 403).
+    pub fn is_api_key_only(&self) -> bool {
+        matches!(
+            self,
+            OrgCommands::Notifications(_) | OrgCommands::Byoc { .. }
+        )
     }
 }
 
@@ -697,7 +709,8 @@ pub enum MemberCommands {
 CONTEXT FOR AGENTS:
   Settings are the member's own overrides; an empty list means role defaults apply,
   not that notifications are off. Slack is organization-wide and never appears here.
-  Notification type names come from `cloud org notification-types`.")]
+  Notification type names come from `cloud org notification-types`.
+  Every command needs API key auth, `list` included: this API refuses the OAuth login.")]
     NotificationSettings {
         #[command(subcommand)]
         command: NotificationSettingsCommands,
@@ -850,6 +863,11 @@ impl MemberCommands {
             MemberCommands::Remove { .. } => true,
             MemberCommands::NotificationSettings { command } => command.is_write(),
         }
+    }
+
+    /// The notification settings routes take no OAuth token (HTTP 403).
+    pub fn is_api_key_only(&self) -> bool {
+        matches!(self, MemberCommands::NotificationSettings { .. })
     }
 }
 

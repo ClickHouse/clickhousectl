@@ -2,7 +2,7 @@
 
 [All documentation](../README.md) · [Cloud authentication and access](authentication.md)
 
-Use `clickhousectl cloud org --help` and `clickhousectl cloud activity --help` for full flags and permission requirements. Read commands support OAuth; mutations and BYOC preflight `validate` require an API key.
+Use `clickhousectl cloud org --help` and `clickhousectl cloud activity --help` for full flags and permission requirements. Read commands support OAuth, except `org notifications`, `org byoc`, and `member notification-settings`, whose APIs accept API keys only; mutations and BYOC preflight `validate` require an API key.
 
 Every command except `org list` acts on the organization chosen by `--org <ID_OR_NAME>`, else the project's `cloud use` pin, and exits 2 with neither; see [select an organization and services](authentication.md#select-an-organization-and-services).
 

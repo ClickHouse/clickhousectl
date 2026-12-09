@@ -241,7 +241,7 @@ CONTEXT FOR AGENTS:
 CONTEXT FOR AGENTS:
   Service: --clickhouse <ID_OR_NAME>, else the `cloud use` pin.
   Resources take their ID (24 hex characters) or exact name, from their `list` commands.
-  Everything except list/get is a write and needs API key auth.
+  Every command needs API key auth, list/get included: the ClickStack API refuses the OAuth login.
   Create/update read complete JSON bodies from --file; `-` reads stdin.
   Updates replace the resource; supply the complete desired definition."
     )]
@@ -328,6 +328,19 @@ impl CloudCommands {
             CloudCommands::Postgres { command } => command.is_write(),
             CloudCommands::ClickPipe { command } => command.is_write(),
             CloudCommands::ClickStack { command } => command.is_write(),
+        }
+    }
+
+    /// Whether the Cloud API takes only API keys for this command, reads included.
+    /// ClickStack handlers need the calling API key's name, so they answer an OAuth user
+    /// with HTTP 400 "Incorrect Actor Type" (or 403 where the route takes no JWT at all).
+    /// The other domains list their own JWT-less read routes.
+    pub fn is_api_key_only(&self) -> bool {
+        match self {
+            CloudCommands::ClickStack { .. } => true,
+            CloudCommands::Org { command } => command.is_api_key_only(),
+            CloudCommands::Member { command } => command.is_api_key_only(),
+            _ => false,
         }
     }
 }
@@ -755,6 +768,40 @@ pub(crate) mod tests {
                 _ => unreachable!(),
             };
             assert_eq!(value.as_deref(), Some("descendant"));
+        }
+    }
+
+    #[test]
+    fn reads_whose_api_refuses_oauth_are_api_key_only() {
+        for (args, expected) in [
+            (&["clickstack", "source", "list"][..], true),
+            (&["clickstack", "alert", "get", "--alert", "alert-1"], true),
+            (&["org", "notifications"], true),
+            (&["org", "byoc", "get", "--byoc", "byoc-1"], true),
+            (&["org", "byoc", "access", "get", "--byoc", "byoc-1"], true),
+            (
+                &[
+                    "member",
+                    "notification-settings",
+                    "list",
+                    "--user-id",
+                    "user-1",
+                ],
+                true,
+            ),
+            (&["org", "get"], false),
+            (&["org", "notification-types"], false),
+            (&["member", "list"], false),
+            (&["clickhouse", "list"], false),
+            (&["clickpipe", "list"], false),
+            (&["postgres", "list"], false),
+        ] {
+            let mut full = vec!["clickhousectl", "cloud"];
+            full.extend_from_slice(args);
+            let Commands::Cloud(cloud) = Cli::try_parse_from(&full).unwrap().command else {
+                panic!("expected cloud command");
+            };
+            assert_eq!(cloud.command.is_api_key_only(), expected, "{args:?}");
         }
     }
 
