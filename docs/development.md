@@ -157,7 +157,7 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 Experimental builds hold no publishing/AWS/OIDC credentials, never touch `builds.clickhouse.com`, report `<version>-experimental...` in `--version`/`User-Agent`/telemetry/feedback, and disable self-updates so testers are not silently downgraded.
 
-For signed production releases, macOS build provenance, and the signing handoff diagnostic, see [Release signing and provenance](release-signing.md).
+For the macOS signing and build provenance design (on hold) and the signing handoff diagnostic, see [Release signing and provenance](release-signing.md).
 
 ## API library development
 
