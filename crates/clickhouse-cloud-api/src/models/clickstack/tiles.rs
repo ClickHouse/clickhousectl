@@ -659,6 +659,95 @@ impl std::fmt::Display for ClickStackOnClickResponse {
     }
 }
 
+/// `ClickStackOnClickDashboardFiltersItem` - one of multiple variants.
+///
+/// Dispatched on the `kind` field (`"expressionTemplate"`, `"variableTemplate"`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ClickStackOnClickDashboardFiltersItem {
+    ClickStackOnClickFilterTemplate(ClickStackOnClickFilterTemplate),
+    ClickStackOnClickVariableTemplate(ClickStackOnClickVariableTemplate),
+    /// Catch-all for unknown or newly-added values.
+    ///
+    /// Holds the raw payload as `serde_json::Value` so it round-trips
+    /// losslessly; its `Display` emits the payload as compact JSON.
+    Unknown(serde_json::Value),
+}
+
+discriminated_union! {
+    ClickStackOnClickDashboardFiltersItem, "kind" {
+        "expressionTemplate" => ClickStackOnClickFilterTemplate,
+        "variableTemplate" => ClickStackOnClickVariableTemplate,
+    }
+}
+
+impl std::fmt::Display for ClickStackOnClickDashboardFiltersItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ClickStackOnClickFilterTemplate(_) => {
+                write!(f, "ClickStackOnClickFilterTemplate")
+            }
+            Self::ClickStackOnClickVariableTemplate(_) => {
+                write!(f, "ClickStackOnClickVariableTemplate")
+            }
+            Self::Unknown(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+impl From<ClickStackOnClickFilterTemplate> for ClickStackOnClickDashboardFiltersItem {
+    fn from(value: ClickStackOnClickFilterTemplate) -> Self {
+        Self::ClickStackOnClickFilterTemplate(value)
+    }
+}
+
+impl From<ClickStackOnClickVariableTemplate> for ClickStackOnClickDashboardFiltersItem {
+    fn from(value: ClickStackOnClickVariableTemplate) -> Self {
+        Self::ClickStackOnClickVariableTemplate(value)
+    }
+}
+
+/// `ClickStackOnClickDashboardFiltersItem` - one of multiple variants, in response position.
+///
+/// Response variant of [`ClickStackOnClickDashboardFiltersItem`]: each arm is
+/// the all-`Option` response variant of its request type. Dispatched on the
+/// `kind` field, exactly as the request union is, so all-`Option` arms cannot
+/// misroute a payload. A `kind` this crate does not know, or a payload that
+/// does not fit the variant its `kind` selects, lands in `Unknown` with the
+/// raw JSON intact.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ClickStackOnClickDashboardFiltersItemResponse {
+    ClickStackOnClickFilterTemplate(ClickStackOnClickFilterTemplateResponse),
+    ClickStackOnClickVariableTemplate(ClickStackOnClickVariableTemplateResponse),
+    /// Catch-all for unknown or newly-added values.
+    ///
+    /// Holds the raw payload as `serde_json::Value` so it round-trips
+    /// losslessly; its `Display` emits the payload as compact JSON.
+    Unknown(serde_json::Value),
+}
+
+discriminated_union! {
+    ClickStackOnClickDashboardFiltersItemResponse, "kind" {
+        "expressionTemplate" => ClickStackOnClickFilterTemplate,
+        "variableTemplate" => ClickStackOnClickVariableTemplate,
+    }
+}
+
+impl std::fmt::Display for ClickStackOnClickDashboardFiltersItemResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ClickStackOnClickFilterTemplate(_) => {
+                write!(f, "ClickStackOnClickFilterTemplate")
+            }
+            Self::ClickStackOnClickVariableTemplate(_) => {
+                write!(f, "ClickStackOnClickVariableTemplate")
+            }
+            Self::Unknown(s) => write!(f, "{s}"),
+        }
+    }
+}
+
 /// `ClickStackOnClickTarget` - one of multiple variants.
 ///
 /// Dispatched on the `mode` field (`"id"`, `"template"`).
@@ -1201,6 +1290,13 @@ pub struct ClickStackBarBuilderChartConfig {
     pub as_ratio: Option<bool>,
     #[serde(rename = "displayType")]
     pub display_type: ClickStackBarBuilderChartConfigDisplaytype,
+    #[serde(rename = "enableExemplars", skip_serializing_if = "Option::is_none")]
+    pub enable_exemplars: Option<bool>,
+    #[serde(
+        rename = "exemplarTraceSourceId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exemplar_trace_source_id: Option<String>,
     #[serde(rename = "fillNulls", skip_serializing_if = "Option::is_none")]
     pub fill_nulls: Option<bool>,
     #[serde(rename = "groupBy", skip_serializing_if = "Option::is_none")]
@@ -1234,6 +1330,13 @@ pub struct ClickStackBarBuilderChartConfigResponse {
     pub as_ratio: Option<bool>,
     #[serde(rename = "displayType", skip_serializing_if = "Option::is_none")]
     pub display_type: Option<ClickStackBarBuilderChartConfigDisplaytype>,
+    #[serde(rename = "enableExemplars", skip_serializing_if = "Option::is_none")]
+    pub enable_exemplars: Option<bool>,
+    #[serde(
+        rename = "exemplarTraceSourceId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exemplar_trace_source_id: Option<String>,
     #[serde(rename = "fillNulls", skip_serializing_if = "Option::is_none")]
     pub fill_nulls: Option<bool>,
     #[serde(rename = "groupBy", skip_serializing_if = "Option::is_none")]
@@ -1691,6 +1794,13 @@ pub struct ClickStackLineBuilderChartConfig {
     pub compare_to_previous_period: Option<bool>,
     #[serde(rename = "displayType")]
     pub display_type: ClickStackLineBuilderChartConfigDisplaytype,
+    #[serde(rename = "enableExemplars", skip_serializing_if = "Option::is_none")]
+    pub enable_exemplars: Option<bool>,
+    #[serde(
+        rename = "exemplarTraceSourceId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exemplar_trace_source_id: Option<String>,
     #[serde(rename = "fillNulls", skip_serializing_if = "Option::is_none")]
     pub fill_nulls: Option<bool>,
     #[serde(rename = "fitYAxisToData", skip_serializing_if = "Option::is_none")]
@@ -1733,6 +1843,13 @@ pub struct ClickStackLineBuilderChartConfigResponse {
     pub compare_to_previous_period: Option<bool>,
     #[serde(rename = "displayType", skip_serializing_if = "Option::is_none")]
     pub display_type: Option<ClickStackLineBuilderChartConfigDisplaytype>,
+    #[serde(rename = "enableExemplars", skip_serializing_if = "Option::is_none")]
+    pub enable_exemplars: Option<bool>,
+    #[serde(
+        rename = "exemplarTraceSourceId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exemplar_trace_source_id: Option<String>,
     #[serde(rename = "fillNulls", skip_serializing_if = "Option::is_none")]
     pub fill_nulls: Option<bool>,
     #[serde(rename = "fitYAxisToData", skip_serializing_if = "Option::is_none")]
@@ -2090,7 +2207,12 @@ pub struct ClickStackNumberRawSqlChartConfigResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickStackOnClickDashboard {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub filters: Option<Vec<ClickStackOnClickFilterTemplate>>,
+    pub filters: Option<Vec<ClickStackOnClickDashboardFiltersItem>>,
+    #[serde(
+        rename = "includeCurrentFilters",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub include_current_filters: Option<bool>,
     pub target: ClickStackOnClickTarget,
     pub r#type: ClickStackOnClickDashboardType,
     #[serde(rename = "whereLanguage", skip_serializing_if = "Option::is_none")]
@@ -2107,7 +2229,12 @@ pub struct ClickStackOnClickDashboard {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClickStackOnClickDashboardResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub filters: Option<Vec<ClickStackOnClickFilterTemplateResponse>>,
+    pub filters: Option<Vec<ClickStackOnClickDashboardFiltersItemResponse>>,
+    #[serde(
+        rename = "includeCurrentFilters",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub include_current_filters: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<ClickStackOnClickTargetResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2192,6 +2319,30 @@ pub struct ClickStackOnClickSearchResponse {
     pub where_language: Option<ClickStackOnClickSearchWherelanguage>,
     #[serde(rename = "whereTemplate", skip_serializing_if = "Option::is_none")]
     pub where_template: Option<String>,
+}
+
+/// `ClickStackOnClickVariableTemplate` from the ClickHouse Cloud API.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClickStackOnClickVariableTemplate {
+    pub kind: ClickStackOnClickVariableTemplateKind,
+    pub template: String,
+    #[serde(rename = "variableName")]
+    pub variable_name: String,
+}
+
+/// `ClickStackOnClickVariableTemplate` from the ClickHouse Cloud API, in response position.
+///
+/// Response variant of [`ClickStackOnClickVariableTemplate`]: every field is `Option<T>`, so a field
+/// the API drops or sends as `null` deserializes to `None` instead of
+/// failing.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ClickStackOnClickVariableTemplateResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ClickStackOnClickVariableTemplateKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    #[serde(rename = "variableName", skip_serializing_if = "Option::is_none")]
+    pub variable_name: Option<String>,
 }
 
 /// `ClickStackOnClickTargetIdVariant` from the ClickHouse Cloud API.

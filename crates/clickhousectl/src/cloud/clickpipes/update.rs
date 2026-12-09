@@ -673,12 +673,27 @@ mod tests {
             serde_json::json!({"source": {
                 "objectStorage": {
                     "authentication": "SERVICE_ACCOUNT",
-                    "serviceAccountKey": "base64-key",
-                    "skipInitialLoad": false,
-                    "startAfter": "events/2026-06-01/",
-                    "path": "events/*.json"
+                    "serviceAccountKey": "base64-key"
                 },
                 "validateSamples": false
+            }}),
+            serde_json::json!({"source": {
+                "objectStorage": {
+                    "authentication": "IAM_USER",
+                    "accessKey": {"accessKeyId": "key-id", "secretKey": "secret"}
+                }
+            }}),
+            serde_json::json!({"source": {
+                "objectStorage": {
+                    "authentication": "IAM_ROLE",
+                    "iamRole": "arn:aws:iam::123456789012:role/clickpipe"
+                }
+            }}),
+            serde_json::json!({"source": {
+                "objectStorage": {
+                    "authentication": "CONNECTION_STRING",
+                    "connectionString": "DefaultEndpointsProtocol=https;AccountName=account"
+                }
             }}),
             serde_json::json!({"source": {
                 "pubsub": {

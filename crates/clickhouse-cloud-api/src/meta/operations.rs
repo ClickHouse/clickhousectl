@@ -126,7 +126,10 @@ pub const CLICK_PIPE_CREATE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_create",
     method: "POST",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}` (`clickPipeDelete`).
@@ -135,7 +138,10 @@ pub const CLICK_PIPE_DELETE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_delete",
     method: "DELETE",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}` (`clickPipeGet`).
@@ -216,7 +222,10 @@ pub const CLICK_PIPE_SCHEMA_DISCOVERY: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_schema_discovery",
     method: "POST",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/schemaDiscovery",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}/settings` (`clickPipeSettingsGet`).
@@ -243,7 +252,10 @@ pub const CLICK_PIPE_STATE_UPDATE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_state_update",
     method: "PATCH",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}/state",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}` (`clickPipeUpdate`).
@@ -252,7 +264,10 @@ pub const CLICK_PIPE_UPDATE: OperationMetadata = OperationMetadata {
     rust_method: "click_pipe_update",
     method: "PATCH",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/clickpipes/{clickPipeId}",
-    required_permissions: &["control-plane:service:manage-clickpipes"],
+    required_permissions: &[
+        "control-plane:service:manage-clickpipes",
+        "sql-console:database:access",
+    ],
 };
 
 /// `GET /v1/organizations/{organizationId}/services/{serviceId}/clickpipes/context` (`clickPipesServiceContextGet`).
@@ -631,6 +646,15 @@ pub const INFERENCE_USAGE_COST_GET: OperationMetadata = OperationMetadata {
     method: "GET",
     path: "/v1/organizations/{organizationId}/inferenceUsageCost",
     required_permissions: &["control-plane:organization:view-billing"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/byocConnectionEndpoints` (`instanceByocConnectionEndpointsGet`).
+pub const INSTANCE_BYOC_CONNECTION_ENDPOINTS_GET: OperationMetadata = OperationMetadata {
+    operation_id: "instanceByocConnectionEndpointsGet",
+    rust_method: "instance_byoc_connection_endpoints_get",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/byocConnectionEndpoints",
+    required_permissions: &["control-plane:service:view"],
 };
 
 /// `POST /v1/organizations/{organizationId}/services` (`instanceCreate`).
@@ -1162,6 +1186,15 @@ pub const ORGANIZATION_QUOTAS_GET_LIST: OperationMetadata = OperationMetadata {
     required_permissions: &["control-plane:organization:view"],
 };
 
+/// `GET /v1/organizations/{organizationId}/regions` (`organizationRegionsGetList`).
+pub const ORGANIZATION_REGIONS_GET_LIST: OperationMetadata = OperationMetadata {
+    operation_id: "organizationRegionsGetList",
+    rust_method: "organization_regions_get_list",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/regions",
+    required_permissions: &["control-plane:organization:view"],
+};
+
 /// `DELETE /v1/organizations/{organizationId}/roles/{roleId}` (`organizationRoleDelete`).
 pub const ORGANIZATION_ROLE_DELETE: OperationMetadata = OperationMetadata {
     operation_id: "organizationRoleDelete",
@@ -1381,7 +1414,7 @@ pub const POSTGRES_SERVICE_DELETE: OperationMetadata = OperationMetadata {
     rust_method: "postgres_service_delete",
     method: "DELETE",
     path: "/v1/organizations/{organizationId}/postgres/{postgresId}",
-    required_permissions: &["control-plane:postgres-service:manage"],
+    required_permissions: &["control-plane:postgres-service:delete"],
 };
 
 /// `GET /v1/organizations/{organizationId}/postgres/{postgresId}` (`postgresServiceGet`).
@@ -1897,6 +1930,7 @@ pub const ALL: &[OperationMetadata] = &[
     CLICK_STACK_VALIDATE_WEBHOOK,
     CREDIT_BALANCES_GET,
     INFERENCE_USAGE_COST_GET,
+    INSTANCE_BYOC_CONNECTION_ENDPOINTS_GET,
     INSTANCE_CREATE,
     INSTANCE_DELETE,
     INSTANCE_GET,
@@ -1955,6 +1989,7 @@ pub const ALL: &[OperationMetadata] = &[
     ORGANIZATION_PUBLIC_PREVIEWS_GET_LIST,
     ORGANIZATION_QUOTA_GET,
     ORGANIZATION_QUOTAS_GET_LIST,
+    ORGANIZATION_REGIONS_GET_LIST,
     ORGANIZATION_ROLE_DELETE,
     ORGANIZATION_ROLE_GET,
     ORGANIZATION_ROLE_PATCH,

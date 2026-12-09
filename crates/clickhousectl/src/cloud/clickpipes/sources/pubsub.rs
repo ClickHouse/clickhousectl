@@ -225,6 +225,7 @@ fn build_pubsub_source(
                 },
                 filter: args.filter.clone(),
                 enable_ordering: args.enable_ordering.then_some(true),
+                exactly_once: None,
                 ack_deadline: args.ack_deadline,
             }
             .into())
@@ -244,6 +245,7 @@ fn build_pubsub_source(
                     .transpose()?,
                 filter: args.filter.clone(),
                 enable_ordering: args.enable_ordering.then_some(true),
+                exactly_once: None,
                 ack_deadline: args.ack_deadline,
             }
             .into())

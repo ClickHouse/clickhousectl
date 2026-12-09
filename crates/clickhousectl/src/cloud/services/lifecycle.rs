@@ -588,6 +588,10 @@ fn build_update_service_request(
         tags: parse_instance_tags_patch(&options.add_tags, &options.remove_tags)?,
         enable_core_dumps: options.enable_core_dumps,
         deletion_protection: options.deletion_protection,
+        mcp_enabled: None,
+        query_endpoints_enabled: None,
+        sql_console_jwt_auth_enabled: None,
+        transparent_data_encryption_azure_key: None,
     })
 }
 
@@ -2227,6 +2231,12 @@ mod tests {
         assert_eq!(tags.remove[0].value.as_deref(), Some("tag"));
         assert_eq!(request.enable_core_dumps, Some(false));
         assert_eq!(request.deletion_protection, Some(true));
+        // No CLI flag sets these library fields yet, so even a maximal update
+        // must leave them off the wire.
+        assert!(request.mcp_enabled.is_none());
+        assert!(request.query_endpoints_enabled.is_none());
+        assert!(request.sql_console_jwt_auth_enabled.is_none());
+        assert!(request.transparent_data_encryption_azure_key.is_none());
     }
 
     #[test]

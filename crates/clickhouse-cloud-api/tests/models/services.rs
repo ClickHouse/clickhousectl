@@ -70,6 +70,7 @@ fn serialize_service_post_request() {
         byoc_id: None,
         compliance_type: None,
         data_warehouse_id: None,
+        data_warehouse_name: None,
         deletion_protection: None,
         enable_core_dumps: None,
         endpoints: None,
@@ -109,6 +110,7 @@ fn serialize_service_post_request_horizontal_autoscaling() {
         byoc_id: None,
         compliance_type: None,
         data_warehouse_id: None,
+        data_warehouse_name: None,
         deletion_protection: None,
         enable_core_dumps: None,
         endpoints: None,
@@ -148,6 +150,7 @@ fn serialize_service_post_request_horizontal_autoscaling() {
         byoc_id: None,
         compliance_type: None,
         data_warehouse_id: None,
+        data_warehouse_name: None,
         deletion_protection: None,
         enable_core_dumps: None,
         endpoints: None,
@@ -1031,6 +1034,7 @@ fn service_post_request_backup_encryption_config_serialization() {
         byoc_id: None,
         compliance_type: None,
         data_warehouse_id: None,
+        data_warehouse_name: None,
         deletion_protection: None,
         enable_core_dumps: None,
         endpoints: None,
@@ -1295,4 +1299,115 @@ fn observability_usage_cost_decodes_full_and_sparse_payloads() {
 
     let sparse: ObservabilityUsageCost = serde_json::from_str("{}").unwrap();
     assert_eq!(serde_json::to_value(sparse).unwrap(), serde_json::json!({}));
+}
+
+#[test]
+fn transparent_data_encryption_azure_key_request_requires_every_field() {
+    let wire = serde_json::json!({
+        "keyVaultUri": "https://my-vault.vault.azure.net",
+        "keyName": "my-tde-key",
+        "keyTenantId": "00000000-0000-0000-0000-000000000000"
+    });
+    let key: TransparentDataEncryptionAzureKey = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&key).unwrap(), wire);
+
+    for missing in ["keyVaultUri", "keyName", "keyTenantId"] {
+        let mut partial = wire.clone();
+        partial.as_object_mut().unwrap().remove(missing);
+        assert!(
+            serde_json::from_value::<TransparentDataEncryptionAzureKey>(partial).is_err(),
+            "{missing} must be required"
+        );
+    }
+}
+
+#[test]
+fn service_patch_request_sends_access_toggles_and_azure_key_only_when_set() {
+    let request = ServicePatchRequest {
+        mcp_enabled: Some(false),
+        query_endpoints_enabled: Some(true),
+        sql_console_jwt_auth_enabled: Some(false),
+        transparent_data_encryption_azure_key: Some(TransparentDataEncryptionAzureKey {
+            key_name: "my-tde-key".to_string(),
+            key_tenant_id: "tenant".to_string(),
+            key_vault_uri: "https://my-vault.vault.azure.net".to_string(),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        serde_json::json!({
+            "mcpEnabled": false,
+            "queryEndpointsEnabled": true,
+            "sqlConsoleJwtAuthEnabled": false,
+            "transparentDataEncryptionAzureKey": {
+                "keyName": "my-tde-key",
+                "keyTenantId": "tenant",
+                "keyVaultUri": "https://my-vault.vault.azure.net"
+            }
+        })
+    );
+}
+
+#[test]
+fn service_responses_read_access_toggles_and_azure_key() {
+    let wire = serde_json::json!({
+        "mcpEnabled": true,
+        "queryEndpointsEnabled": false,
+        "sqlConsoleJwtAuthEnabled": true,
+        "transparentDataEncryptionAzureKey": {
+            "keyName": "my-tde-key",
+            "keyTenantId": "tenant",
+            "keyVaultUri": "https://my-vault.vault.azure.net"
+        }
+    });
+    let expected_key = TransparentDataEncryptionAzureKeyResponse {
+        key_name: Some("my-tde-key".to_string()),
+        key_tenant_id: Some("tenant".to_string()),
+        key_vault_uri: Some("https://my-vault.vault.azure.net".to_string()),
+    };
+
+    let service: Service = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(service.mcp_enabled, Some(true));
+    assert_eq!(service.query_endpoints_enabled, Some(false));
+    assert_eq!(service.sql_console_jwt_auth_enabled, Some(true));
+    assert_eq!(
+        service.transparent_data_encryption_azure_key.as_ref(),
+        Some(&expected_key)
+    );
+    assert_eq!(serde_json::to_value(&service).unwrap(), wire);
+
+    let scaled: ServiceScalingPatchResponse = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(scaled.mcp_enabled, Some(true));
+    assert_eq!(scaled.query_endpoints_enabled, Some(false));
+    assert_eq!(scaled.sql_console_jwt_auth_enabled, Some(true));
+    assert_eq!(
+        scaled.transparent_data_encryption_azure_key.as_ref(),
+        Some(&expected_key)
+    );
+    assert_eq!(serde_json::to_value(&scaled).unwrap(), wire);
+}
+
+#[test]
+fn transparent_data_encryption_azure_key_response_tolerates_dropped_and_null_fields() {
+    for key in [
+        serde_json::json!({}),
+        serde_json::json!({"keyVaultUri": null, "keyName": null, "keyTenantId": null}),
+    ] {
+        let wire = serde_json::json!({"transparentDataEncryptionAzureKey": key});
+        let service: Service = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            service.transparent_data_encryption_azure_key,
+            Some(TransparentDataEncryptionAzureKeyResponse::default())
+        );
+        let scaled: ServiceScalingPatchResponse = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            scaled.transparent_data_encryption_azure_key,
+            Some(TransparentDataEncryptionAzureKeyResponse::default())
+        );
+    }
+    let nulled: Service =
+        serde_json::from_value(serde_json::json!({"transparentDataEncryptionAzureKey": null}))
+            .unwrap();
+    assert_eq!(nulled, Service::default());
 }

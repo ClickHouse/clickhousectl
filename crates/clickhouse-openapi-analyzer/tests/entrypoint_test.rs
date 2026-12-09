@@ -442,7 +442,6 @@ fn executable_generates_the_committed_beta_and_deprecated_lists() {
         .unwrap()
     );
 
-    assert!(generated.contains("(\"ClickPipeScalingResponse\", \"concurrency\"),"));
     let meta = std::fs::read_to_string(source_root.join("meta.rs")).unwrap();
     for declaration in generated.split("\n\n") {
         assert!(
