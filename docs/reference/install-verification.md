@@ -35,4 +35,4 @@ Verify that GitHub built the archive from this repository release workflow with 
 gh attestation verify "clickhousectl-${TARGET}-${VERSION}.tar.gz" -R ClickHouse/clickhousectl
 ```
 
-The command exits 0 only when GitHub holds a provenance attestation for that exact digest signed for a workflow run in `ClickHouse/clickhousectl`. On macOS, you can also verify Developer ID signing and notarization on the extracted binary with `codesign --verify --strict ./clickhousectl` and `spctl --assess --type execute ./clickhousectl`.
+The command exits 0 only when GitHub holds a provenance attestation for that exact digest signed for a workflow run in `ClickHouse/clickhousectl`.
