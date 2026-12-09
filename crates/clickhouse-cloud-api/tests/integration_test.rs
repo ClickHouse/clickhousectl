@@ -2362,6 +2362,35 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
                 .await?;
         }
 
+        log_phase("BYOC Connection Endpoints");
+        failures
+            .run(
+                &ctx,
+                StepKind::NonBlocking,
+                "byoc connection endpoints reject a non-BYOC service",
+                || {
+                    let client = client.clone();
+                    let org_id = ctx.org_id.clone();
+                    let service_id = service_id.clone();
+                    async move {
+                        // This suite's service runs on ClickHouse Cloud
+                        // infrastructure, for which the API documents a 400.
+                        match client
+                            .instance_byoc_connection_endpoints_get(&org_id, &service_id)
+                            .await
+                        {
+                            Err(clickhouse_cloud_api::Error::Api { status: 400, .. }) => Ok(()),
+                            Err(error) => Err(error.into()),
+                            Ok(resp) => Err(format!(
+                                "expected 400 for a non-BYOC service, got {resp:?}"
+                            )
+                            .into()),
+                        }
+                    }
+                },
+            )
+            .await?;
+
         log_phase("IP Access");
         failures
             .run(

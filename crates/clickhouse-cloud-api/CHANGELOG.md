@@ -50,8 +50,49 @@ union selected by `kind`: `ClickStackOnClickFilterTemplate`
 `ClickStackOnClickFilterTemplate` values with `.into()`.
 `ClickStackOnClickSearch.filters` is unchanged.
 
+**Breaking:** five ClickPipes object-storage fields are removed because the API
+no longer accepts or returns them:
+- `ClickPipePatchObjectStorageSource` loses `azure_container_name`
+  (`azureContainerName`), `path`, `skip_initial_load` (`skipInitialLoad`) and
+  `start_after` (`startAfter`). A pipe's location and initial-load behaviour
+  can no longer be patched; only `authentication`, `iam_role`, `access_key`,
+  `connection_string` and `service_account_key` remain.
+- `ClickPipeObjectStorageSource` (the source returned for a pipe) loses
+  `connection_string` (`connectionString`).
+
+Callers must stop setting or reading these fields.
+`ClickPipePostObjectStorageSource` is unchanged.
+
+Two beta methods are added to `Client`:
+- `organization_regions_get_list(organization_id, limit, cursor)` returns
+  `ApiResponse<Vec<Region>>`: the public regions and the private regions open
+  to the organization, with whether each takes new services
+  (`can_create_service`). Pass the response's `next_cursor` as `cursor` until
+  it is `None`. It needs `control-plane:organization:view`.
+- `instance_byoc_connection_endpoints_get(organization_id, service_id)`
+  returns `ApiResponse<ByocConnectionEndpoints>`: the `public_lb`,
+  `private_lb` and `private_link` endpoints of a BYOC service, each present
+  only when that path is enabled. The API answers 400 for a service that does
+  not run on BYOC infrastructure. It needs `control-plane:service:view`.
+
+`Service` and `ServiceScalingPatchResponse` gain `mcp_enabled` (`mcpEnabled`),
+`query_endpoints_enabled` (`queryEndpointsEnabled`),
+`sql_console_jwt_auth_enabled` (`sqlConsoleJwtAuthEnabled`) and
+`transparent_data_encryption_azure_key`
+(`transparentDataEncryptionAzureKey`, a
+`TransparentDataEncryptionAzureKeyResponse`). `ServicePatchRequest` gains the
+same four, with the Azure key as the strict `TransparentDataEncryptionAzureKey`
+(`key_vault_uri`, `key_name` and `key_tenant_id`, all required).
+`Organization` gains `is_hipaa_enabled` (`isHipaaEnabled`, read-only).
+Struct-literal callers of these four structs need the new fields set to `None`
+or `..Default::default()`.
+
 These request structs gain an optional field, so struct-literal call sites must
 add `<field>: None`:
+- `ClickStackStaticListFilterInput`, `ClickStackSqlQueryFilterInput`,
+  `ClickStackStaticListFilter` and `ClickStackSqlQueryFilter`: `allow_all`
+  (`allowAll`), which adds an "All" choice to a multi-select filter. Their
+  `*Response` variants return it.
 - `ServicePostRequest`: `data_warehouse_name` (`dataWarehouseName`), the name of
   a new data warehouse with the service as its primary. It cannot be combined
   with `data_warehouse_id`.
@@ -72,6 +113,9 @@ add `<field>: None`:
 The `CLICK_PIPE_CREATE`, `CLICK_PIPE_UPDATE`, `CLICK_PIPE_DELETE`,
 `CLICK_PIPE_STATE_UPDATE` and `CLICK_PIPE_SCHEMA_DISCOVERY` operation
 descriptors now also list `sql-console:database:access`.
+`POSTGRES_SERVICE_DELETE` now requires `control-plane:postgres-service:delete`
+instead of `control-plane:postgres-service:manage`. `meta::operations` and
+`meta::BETA_OPERATIONS` are regenerated for the two new beta operations.
 
 ## 1.0.0
 

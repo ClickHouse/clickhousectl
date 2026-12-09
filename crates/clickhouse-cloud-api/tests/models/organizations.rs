@@ -627,3 +627,14 @@ fn organization_compliance_fields_and_pci_patch() {
         serde_json::json!({})
     );
 }
+
+#[test]
+fn deserialize_organization_hipaa_enabled() {
+    let org: Organization =
+        serde_json::from_value(serde_json::json!({"isHipaaEnabled": true})).unwrap();
+    assert_eq!(org.is_hipaa_enabled, Some(true));
+    assert_eq!(
+        serde_json::to_value(&org).unwrap(),
+        serde_json::json!({"isHipaaEnabled": true})
+    );
+}

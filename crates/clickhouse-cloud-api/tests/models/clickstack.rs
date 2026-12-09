@@ -1053,6 +1053,7 @@ fn shared_clickstack_dashboard_types_stay_strict_on_the_request_side() {
         ClickStackOnClickSearch => ClickStackOnClickSearchResponse,
         ClickStackOnClickTargetIdVariant => ClickStackOnClickTargetIdVariantResponse,
         ClickStackOnClickTargetTemplateVariant => ClickStackOnClickTargetTemplateVariantResponse,
+        ClickStackOnClickVariableTemplate => ClickStackOnClickVariableTemplateResponse,
         ClickStackPieBuilderChartConfig => ClickStackPieBuilderChartConfigResponse,
         ClickStackPiePromqlChartConfig => ClickStackPiePromqlChartConfigResponse,
         ClickStackPieRawSqlChartConfig => ClickStackPieRawSqlChartConfigResponse,
@@ -3750,7 +3751,7 @@ fn clickstack_filter_kind_payloads() -> [(&'static str, serde_json::Value); 8] {
                 "type": "STATIC_LIST", "id": "f-2", "name": "Environment",
                 "options": ["prod", "staging"], "isBroadcastEnabled": false,
                 "isVariableEnabled": true, "variableName": "environment",
-                "minSelections": 0, "isGlobalRequirement": false, "maxSelections": 1
+                "minSelections": 0, "isGlobalRequirement": false, "allowAll": true
             }),
         ),
         (
@@ -3800,7 +3801,7 @@ fn clickstack_filter_kind_payloads() -> [(&'static str, serde_json::Value); 8] {
                 "sqlTemplate": "SELECT DISTINCT env FROM default.envs ORDER BY env",
                 "isBroadcastEnabled": false, "isVariableEnabled": true,
                 "variableName": "env", "minSelections": 0,
-                "isGlobalRequirement": true, "maxSelections": 1
+                "isGlobalRequirement": true, "allowAll": true
             }),
         ),
         (

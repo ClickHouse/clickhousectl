@@ -1039,3 +1039,38 @@ async fn replica_aware_routing_update_surfaces_api_errors() {
         other => panic!("unexpected error: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn instance_byoc_connection_endpoints_get_reads_each_enabled_path() {
+    let (s, c) = setup().await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/byocConnectionEndpoints",
+        ))
+        .and(basic_auth("key", "secret"))
+        .respond_with(ok_json(serde_json::json!({
+            "publicLb": [{"protocol": "https", "host": "pub.example.com", "port": 8443}],
+            "privateLink": [{"protocol": "nativesecure", "host": "pl.example.com", "port": 9440}]
+        })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let endpoints = c
+        .instance_byoc_connection_endpoints_get("org-1", "svc-1")
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let public_lb = endpoints.public_lb.unwrap();
+    assert_eq!(public_lb.len(), 1);
+    assert_eq!(public_lb[0].host.as_deref(), Some("pub.example.com"));
+    assert_eq!(public_lb[0].port, Some(8443));
+    assert_eq!(
+        endpoints.private_link.unwrap()[0].host.as_deref(),
+        Some("pl.example.com")
+    );
+    // A disabled path is absent from the response.
+    assert_eq!(endpoints.private_lb, None);
+}

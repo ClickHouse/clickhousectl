@@ -70,7 +70,7 @@ Use `cloud clickpipe update --clickpipe <ID_OR_NAME> --file patch.json` (`--file
 | `destination` | `columns` |
 | `source.kafka` | `authentication`, `iamRole`, `caCertificate`, `reversePrivateEndpointIds`, `credentials` |
 | `source.kinesis` | `authentication`, `iamRole`, `accessKey` |
-| `source.objectStorage` | `skipInitialLoad`, `startAfter`, `authentication`, `iamRole`, `connectionString`, `path`, `azureContainerName`, `accessKey`, `serviceAccountKey` |
+| `source.objectStorage` | `authentication`, `iamRole`, `connectionString`, `accessKey`, `serviceAccountKey` |
 | `source.pubsub` | `authentication`* , `ackDeadline`, `serviceAccountKey` |
 | `source.postgres` | `credentials`, `host`, `port`, `database`, `authentication`, `iamRole`, TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
 | `source.mysql` | `credentials`, `host`* , `port`* , `authentication`, `iamRole`, TLS fields, `serverId`, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |

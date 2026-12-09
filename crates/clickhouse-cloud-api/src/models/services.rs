@@ -1328,6 +1328,24 @@ impl std::fmt::Display for UsageCostRecordEntitytype {
     }
 }
 
+/// `ByocConnectionEndpoints` from the ClickHouse Cloud API: the hostnames and
+/// ports for each enabled connection path to a BYOC service.
+///
+/// Each list is present only when its path is enabled on the BYOC
+/// infrastructure.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ByocConnectionEndpoints {
+    /// Endpoints on the private load balancer.
+    #[serde(rename = "privateLb", skip_serializing_if = "Option::is_none")]
+    pub private_lb: Option<Vec<ServiceEndpoint>>,
+    /// Endpoints reachable through PrivateLink.
+    #[serde(rename = "privateLink", skip_serializing_if = "Option::is_none")]
+    pub private_link: Option<Vec<ServiceEndpoint>>,
+    /// Endpoints on the public load balancer.
+    #[serde(rename = "publicLb", skip_serializing_if = "Option::is_none")]
+    pub public_lb: Option<Vec<ServiceEndpoint>>,
+}
+
 /// `CurrentScaling` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct CurrentScaling {
@@ -1583,6 +1601,10 @@ pub struct Service {
     #[cfg(feature = "deprecated-fields")]
     #[serde(rename = "maxTotalMemoryGb", skip_serializing_if = "Option::is_none")]
     pub max_total_memory_gb: Option<f64>,
+    /// True if remote MCP clients can reach the service. MCP requests to a
+    /// service with this off return 403.
+    #[serde(rename = "mcpEnabled", skip_serializing_if = "Option::is_none")]
+    pub mcp_enabled: Option<bool>,
     #[serde(rename = "minReplicaMemoryGb", skip_serializing_if = "Option::is_none")]
     pub min_replica_memory_gb: Option<f64>,
     #[serde(rename = "minReplicas", skip_serializing_if = "Option::is_none")]
@@ -1600,6 +1622,14 @@ pub struct Service {
     pub profile: Option<ServiceProfileName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<ServiceProvider>,
+    /// True if Query API endpoints can be managed on the service. When false,
+    /// requests to create, list, get, update, or delete its Query API
+    /// endpoints return 403.
+    #[serde(
+        rename = "queryEndpointsEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub query_endpoints_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<ServiceRegion>,
     #[serde(rename = "releaseChannel", skip_serializing_if = "Option::is_none")]
@@ -1608,6 +1638,14 @@ pub struct Service {
     pub replica_memory_gb: Option<f64>,
     #[serde(rename = "scalingSchedule", skip_serializing_if = "Option::is_none")]
     pub scaling_schedule: Option<ScalingSchedule>,
+    /// The self-serve setting for SQL console JWT sign-in. ClickHouse Cloud can
+    /// also enforce JWT sign-in, in which case SQL console uses a JWT even when
+    /// this is false.
+    #[serde(
+        rename = "sqlConsoleJwtAuthEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sql_console_jwt_auth_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<ServiceState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1615,6 +1653,13 @@ pub struct Service {
     #[cfg(feature = "deprecated-fields")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<ServiceTier>,
+    /// The Azure Key Vault key used for Transparent Data Encryption on an
+    /// Azure service.
+    #[serde(
+        rename = "transparentDataEncryptionAzureKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transparent_data_encryption_azure_key: Option<TransparentDataEncryptionAzureKeyResponse>,
     #[serde(
         rename = "transparentDataEncryptionKeyId",
         skip_serializing_if = "Option::is_none"
@@ -1815,14 +1860,41 @@ pub struct ServicePatchRequest {
     pub endpoints: Option<Vec<ServiceEndpointChange>>,
     #[serde(rename = "ipAccessList", skip_serializing_if = "Option::is_none")]
     pub ip_access_list: Option<IpAccessListPatch>,
+    /// True if remote MCP clients can reach the service. Changing it requires
+    /// the `control-plane:service:manage-mcp` permission on the service.
+    #[serde(rename = "mcpEnabled", skip_serializing_if = "Option::is_none")]
+    pub mcp_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(rename = "privateEndpointIds", skip_serializing_if = "Option::is_none")]
     pub private_endpoint_ids: Option<InstancePrivateEndpointsPatch>,
+    /// True if Query API endpoints can be managed on the service. Changing it
+    /// requires the `control-plane:service:manage-query-api-endpoints`
+    /// permission on the service.
+    #[serde(
+        rename = "queryEndpointsEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub query_endpoints_enabled: Option<bool>,
     #[serde(rename = "releaseChannel", skip_serializing_if = "Option::is_none")]
     pub release_channel: Option<ServicePatchRequestReleasechannel>,
+    /// The self-serve setting for SQL console JWT sign-in. Changing it returns
+    /// 403 on services where ClickHouse Cloud already enforces JWT sign-in.
+    #[serde(
+        rename = "sqlConsoleJwtAuthEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sql_console_jwt_auth_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<InstanceTagsPatch>,
+    /// The Azure Key Vault key to rotate to, for Azure services. Use
+    /// `transparent_data_encryption_key_id` for AWS and GCP services; sending
+    /// both returns a 400.
+    #[serde(
+        rename = "transparentDataEncryptionAzureKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transparent_data_encryption_azure_key: Option<TransparentDataEncryptionAzureKey>,
     #[serde(
         rename = "transparentDataEncryptionKeyId",
         skip_serializing_if = "Option::is_none"
@@ -2125,6 +2197,10 @@ pub struct ServiceScalingPatchResponse {
     #[cfg(feature = "deprecated-fields")]
     #[serde(rename = "maxTotalMemoryGb", skip_serializing_if = "Option::is_none")]
     pub max_total_memory_gb: Option<f64>,
+    /// True if remote MCP clients can reach the service. MCP requests to a
+    /// service with this off return 403.
+    #[serde(rename = "mcpEnabled", skip_serializing_if = "Option::is_none")]
+    pub mcp_enabled: Option<bool>,
     #[serde(rename = "minReplicaMemoryGb", skip_serializing_if = "Option::is_none")]
     pub min_replica_memory_gb: Option<f64>,
     #[serde(rename = "minReplicas", skip_serializing_if = "Option::is_none")]
@@ -2142,6 +2218,14 @@ pub struct ServiceScalingPatchResponse {
     pub profile: Option<ServiceScalingPatchResponseProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<ServiceScalingPatchResponseProvider>,
+    /// True if Query API endpoints can be managed on the service. When false,
+    /// requests to create, list, get, update, or delete its Query API
+    /// endpoints return 403.
+    #[serde(
+        rename = "queryEndpointsEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub query_endpoints_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<ServiceScalingPatchResponseRegion>,
     #[serde(rename = "releaseChannel", skip_serializing_if = "Option::is_none")]
@@ -2150,6 +2234,14 @@ pub struct ServiceScalingPatchResponse {
     pub replica_memory_gb: Option<f64>,
     #[serde(rename = "scalingSchedule", skip_serializing_if = "Option::is_none")]
     pub scaling_schedule: Option<ScalingSchedule>,
+    /// The self-serve setting for SQL console JWT sign-in. ClickHouse Cloud can
+    /// also enforce JWT sign-in, in which case SQL console uses a JWT even when
+    /// this is false.
+    #[serde(
+        rename = "sqlConsoleJwtAuthEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sql_console_jwt_auth_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<ServiceScalingPatchResponseState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2157,6 +2249,13 @@ pub struct ServiceScalingPatchResponse {
     #[cfg(feature = "deprecated-fields")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier: Option<ServiceScalingPatchResponseTier>,
+    /// The Azure Key Vault key used for Transparent Data Encryption on an
+    /// Azure service.
+    #[serde(
+        rename = "transparentDataEncryptionAzureKey",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transparent_data_encryption_azure_key: Option<TransparentDataEncryptionAzureKeyResponse>,
     #[serde(
         rename = "transparentDataEncryptionKeyId",
         skip_serializing_if = "Option::is_none"
@@ -2169,6 +2268,36 @@ pub struct ServiceScalingPatchResponse {
 pub struct ServiceStatePatchRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<ServiceStatePatchRequestCommand>,
+}
+
+/// `TransparentDataEncryptionAzureKey` from the ClickHouse Cloud API: the
+/// Azure Key Vault key to use for Transparent Data Encryption (request).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransparentDataEncryptionAzureKey {
+    /// Name of the key in the Key Vault.
+    #[serde(rename = "keyName")]
+    pub key_name: String,
+    /// ID of the Microsoft Entra tenant that owns the Key Vault.
+    #[serde(rename = "keyTenantId")]
+    pub key_tenant_id: String,
+    /// URI of the Azure Key Vault that holds the key.
+    #[serde(rename = "keyVaultUri")]
+    pub key_vault_uri: String,
+}
+
+/// `TransparentDataEncryptionAzureKey` from the ClickHouse Cloud API, as
+/// returned on a service (response).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TransparentDataEncryptionAzureKeyResponse {
+    /// Name of the key in the Key Vault.
+    #[serde(rename = "keyName", skip_serializing_if = "Option::is_none")]
+    pub key_name: Option<String>,
+    /// ID of the Microsoft Entra tenant that owns the Key Vault.
+    #[serde(rename = "keyTenantId", skip_serializing_if = "Option::is_none")]
+    pub key_tenant_id: Option<String>,
+    /// URI of the Azure Key Vault that holds the key.
+    #[serde(rename = "keyVaultUri", skip_serializing_if = "Option::is_none")]
+    pub key_vault_uri: Option<String>,
 }
 
 /// `UpgradeWindow` from the ClickHouse Cloud API.
