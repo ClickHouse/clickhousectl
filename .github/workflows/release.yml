@@ -68,7 +68,7 @@ jobs:
           pattern: clickhousectl-*-${{ needs.preflight.outputs.archive_tag }}
           merge-multiple: true
           digest-mismatch: error
-      - name: Check the four archives and write SHA256SUMS
+      - name: Check the four archives and their members, write SHA256SUMS
         env:
           ARCHIVE_TAG: ${{ needs.preflight.outputs.archive_tag }}
         run: |
@@ -86,6 +86,18 @@ jobs:
             echo "::error::expected 4 archives, found ${#found[@]}: ${found[*]}"
             exit 1
           fi
+          # package-npm.py and package-wheels.py accept only these members, so
+          # reject anything else here, before any publisher runs.
+          for archive in "${found[@]}"; do
+            dir=$(basename "$archive" .tar.gz)
+            members=$(tar -tzf "$archive" | LC_ALL=C sort)
+            expected=$(printf '%s\n' "${dir}/" "${dir}/LICENSE" "${dir}/clickhousectl")
+            if [ "$members" != "$expected" ]; then
+              echo "::error::unexpected members in ${archive}"
+              printf '%s\n' "$members"
+              exit 1
+            fi
+          done
           (cd assets && sha256sum clickhousectl-*.tar.gz > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
