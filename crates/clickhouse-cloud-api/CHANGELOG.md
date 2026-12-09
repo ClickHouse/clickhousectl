@@ -17,6 +17,10 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+## 1.0.0
+
+The vendored OpenAPI snapshot is refreshed from the live spec.
+
 **Breaking:** an HTTP 429 response is now `Error::RateLimited { message,
 retry_after }` instead of `Error::Api { status: 429, message }`, on every
 management API method and on the Query API methods (`run_query`,
@@ -30,8 +34,6 @@ header is absent or unreadable. `Display` is unchanged (`API error (status 429):
 `Error::RateLimited { .. }` instead; one that matches every `Error::Api` to read
 a status now needs a `RateLimited` arm (status 429) for rate limits. Every other
 status is still `Error::Api`.
-
-The vendored OpenAPI snapshot is refreshed from the live spec.
 
 **Breaking (`deprecated-fields` only):** `concurrency` is removed from
 `ClickPipeScaling`, `ClickPipeScalingResponse` and
@@ -116,10 +118,6 @@ descriptors now also list `sql-console:database:access`.
 `POSTGRES_SERVICE_DELETE` now requires `control-plane:postgres-service:delete`
 instead of `control-plane:postgres-service:manage`. `meta::operations` and
 `meta::BETA_OPERATIONS` are regenerated for the two new beta operations.
-
-## 1.0.0
-
-The vendored OpenAPI snapshot is refreshed from the live spec.
 
 Six beta ClickStack app methods are added to `Client`: `click_stack_list_apps`,
 `click_stack_create_app`, `click_stack_validate_app`, `click_stack_get_app`,
