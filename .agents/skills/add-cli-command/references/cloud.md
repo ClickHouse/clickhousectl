@@ -14,7 +14,7 @@ Keep a domain's clap definitions, `PERMISSIONS`, dispatch, `CloudClient` wrapper
    - Create `src/cloud/<domain>.rs` (or `src/cloud/<domain>/mod.rs`) and privately re-export its enum in `src/cloud/cli.rs`.
    - Add arms to `CloudCommands::is_write_command()` (`src/cloud/cli.rs`) and `dispatch()` (`src/cloud/mod.rs`).
    - Register the domain's `PERMISSIONS` slice in `src/cloud/permissions.rs`.
-2. **Read or write:** Classify the variant in the enum's `is_write()` match (OAuth is read-only; write commands fail before any HTTP call) and add a read/write unit test beside the definition.
+2. **Read or write:** Classify the variant in the enum's `is_write()` match (OAuth is read-only; write commands fail before any HTTP call; if the API refuses OAuth for reads too (no `jwtAuth` on the route, as with ClickStack), also classify it in `is_api_key_only()`) and add a read/write unit test beside the definition.
 3. **Dispatch:** Add the arm to the domain's `run()`.
 4. **Permissions:** Declare every API call the handler can make in the domain's `PERMISSIONS` table (including pre-write reads, polling, cleanup, name lookups, and confirming parent GETs on 404). Put conditional calls in `Conditional` groups (`Conditional::flag` also verifies the flag exists; `Conditional::tolerated` validates best-effort calls without listing them as required needs).
 

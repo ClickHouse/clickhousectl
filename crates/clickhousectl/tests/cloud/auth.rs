@@ -502,14 +502,14 @@ async fn auth_status_marks_outranked_environment_credentials_not_in_use() {
 }
 
 #[tokio::test]
-async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
+async fn oauth_refused_commands_are_rejected_before_input_org_or_target_lookups() {
     let mock = MockServer::start().await;
     let project = tempfile::tempdir().unwrap();
     let home = project.path().join("home");
     let cloud_dir = home.join(".clickhouse");
     std::fs::create_dir_all(&cloud_dir).unwrap();
     write_oauth_tokens(&cloud_dir, &mock.uri());
-    for (args, json) in [
+    for (args, json, write) in [
         (
             vec![
                 "udf",
@@ -521,6 +521,21 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
                 "--org",
                 "a0000000-0000-4000-8000-000000000001",
             ],
+            false,
+            true,
+        ),
+        // ClickStack takes only API keys, so its reads are refused too.
+        (
+            vec![
+                "clickstack",
+                "source",
+                "list",
+                "--clickhouse",
+                "target",
+                "--org",
+                "production",
+            ],
+            true,
             false,
         ),
         (
@@ -534,6 +549,7 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
                 "--org",
                 "production",
             ],
+            true,
             true,
         ),
     ] {
@@ -552,8 +568,9 @@ async fn oauth_writes_are_rejected_before_input_org_or_target_lookups() {
         assert_eq!(output.status.code(), Some(4), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
+        assert_eq!(
             stderr.contains("Write refused: the OAuth login is read-only."),
+            write,
             "{stderr}"
         );
         assert!(stderr.contains("needs: control-plane:"), "{stderr}");
