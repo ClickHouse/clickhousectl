@@ -118,6 +118,19 @@ and leave `meta::BETA_OPERATIONS`. `meta::operations` and
 descriptors and Beta entries for the new warehouse, Postgres Data API, Query
 Advisor and Schema Advisor operations.
 
+The `claimable_organization_create` method creates an unclaimed organization
+without credentials: it sends no `Authorization` header of its own. It posts a
+`ClaimableOrganizationPostRequest` (an empty body) to `POST /v1/claimable` and
+returns `ApiResponse<ClaimableOrganization>`: the organization ID, an agent API
+key whose secret is returned only once, the `expires_at` by which a person must
+claim the organization, and optional informative `limits`, kept as free-form
+JSON. It answers 403 for requests from restricted countries and 503 when the
+endpoint is unavailable. The server documents it with `security: []`; the
+snapshot keeps the inherited `basicAuth` because the drift analyzer does not
+support anonymous requirements, and `CLAIMABLE_ORGANIZATION_CREATE` declares
+no permissions. The endpoint is not yet available in production. No existing
+API changes.
+
 ## 1.0.1
 
 No changes to this crate; released in lockstep with `clickhousectl` 1.0.1.
