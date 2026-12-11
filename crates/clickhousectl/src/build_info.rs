@@ -5,7 +5,7 @@
 /// experimental binaries always do.
 #[cfg(feature = "experimental")]
 #[used]
-static EXPERIMENTAL_BUILD_MARKER: [u8; 32] = *b"CLICKHOUSECTL_EXPERIMENTAL_BUILD";
+pub(crate) static EXPERIMENTAL_BUILD_MARKER: [u8; 32] = *b"CLICKHOUSECTL_EXPERIMENTAL_BUILD";
 
 #[cfg(any(feature = "experimental", test))]
 const fn contains_ascii(haystack: &str, needle: &str) -> bool {

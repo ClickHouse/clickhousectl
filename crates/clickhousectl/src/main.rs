@@ -40,6 +40,10 @@ use cli::{Cli, Commands, SkillsArgs, UpdateArgs};
 use error::{Error, Result};
 
 fn main() {
+    // A read keeps the marker in the binary: `#[used]` alone does not stop
+    // GNU ld's `--gc-sections` from dropping it in the musl builds.
+    #[cfg(feature = "experimental")]
+    std::hint::black_box(&build_info::EXPERIMENTAL_BUILD_MARKER);
     // Runs before `.env`, telemetry, and tokio so Tab completion stays offline
     // and side-effect-free. One of two exemptions from the single-exit tail below.
     completions::complete_if_requested();
