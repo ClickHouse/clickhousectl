@@ -113,6 +113,13 @@ async fn claim_posts_with_the_saved_key_and_saves_the_new_expiry() {
             "claim_url": CLAIM_URL,
             "expires_at": "2099-12-31T23:59:59Z",
             "browser_opened": false,
+            "next": {
+                "command": "clickhousectl cloud claim status --json",
+                "field": "state",
+                "until": ["claimed"],
+                "fail_on": ["denied"],
+                "interval_seconds": 5,
+            },
         })
     );
     assert_secret_absent(&output);
@@ -748,4 +755,160 @@ async fn claim_status_of_a_claimed_org_fails_when_the_expiry_cannot_be_removed()
         read_credentials(project_dir.path())["expires_at"],
         "2099-01-01T00:00:00Z"
     );
+}
+
+// `--wait` polls the claim status after the link is made.
+
+const WAIT_ENV: &[(&str, &str)] = &[("CHCTL_WAIT_POLL_INTERVAL_MS", "20")];
+
+async fn mount_claim_link(mock: &MockServer, expires_at: &str) {
+    mount_claim(
+        mock,
+        200,
+        serde_json::json!({
+            "result": {"claimUrl": CLAIM_URL, "expiresAt": expires_at},
+            "status": 200,
+        }),
+    )
+    .await;
+}
+
+/// The JSON objects a `--wait --json` run wrote to stderr: NDJSON events,
+/// then the error envelope when it failed.
+fn stderr_events(output: &std::process::Output) -> Vec<Value> {
+    serde_json::Deserializer::from_slice(&output.stderr)
+        .into_iter::<Value>()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[tokio::test]
+async fn claim_wait_prints_the_link_first_then_polls_until_claimed() {
+    let mock = MockServer::start().await;
+    mount_claim_link(&mock, "2099-12-31T23:59:59Z").await;
+    Mock::given(method("GET"))
+        .and(path(CLAIM_PATH))
+        .and(basic_auth("saved-key-id", KEY_SECRET))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(claim_status_body(serde_json::json!({"status": "pending"}))),
+        )
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({
+            "status": "claimed",
+            "claimedAt": "2099-01-02T03:04:05Z",
+        })),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["--wait", "--json"], WAIT_ENV);
+
+    let report = status_report(&output);
+    assert_eq!(report["state"], "claimed");
+    assert_eq!(report["claimed_at"], "2099-01-02T03:04:05Z");
+    assert_eq!(report["claim_url"], CLAIM_URL);
+    assert!(report.get("next").is_none());
+
+    let events = stderr_events(&output);
+    assert_eq!(events[0]["event"], "claim_link");
+    assert_eq!(events[0]["claim_url"], CLAIM_URL);
+    assert_eq!(events[0]["organization_id"], ORG_ID);
+    assert_eq!(events[1]["event"], "wait_start");
+    assert_eq!(events[1]["id"], ORG_ID);
+    let states: Vec<&str> = events[2..]
+        .iter()
+        .map(|event| event["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["pending", "claimed"]);
+
+    assert!(
+        read_credentials(project_dir.path())
+            .get("expires_at")
+            .is_none()
+    );
+    mock.verify().await;
+}
+
+#[tokio::test]
+async fn claim_wait_fails_on_a_denied_claim_and_keeps_the_link_and_next() {
+    let mock = MockServer::start().await;
+    mount_claim_link(&mock, "2099-12-31T23:59:59Z").await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "denied"})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["--wait", "--json"], WAIT_ENV);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_secret_absent(&output);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["claim_url"], CLAIM_URL);
+    assert_eq!(report["next"]["field"], "state");
+    assert!(report.get("state").is_none());
+    let last = stderr_events(&output).pop().unwrap();
+    assert_eq!(last["error"]["code"], "operation_failed");
+    assert_eq!(
+        read_credentials(project_dir.path())["expires_at"],
+        "2099-12-31T23:59:59Z"
+    );
+}
+
+#[tokio::test]
+async fn claim_wait_stops_with_claim_expired_once_the_org_expiry_passes() {
+    let mock = MockServer::start().await;
+    mount_claim_link(&mock, "2000-01-01T00:00:00Z").await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "pending"})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["--wait", "--json"], WAIT_ENV);
+
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["claim_url"], CLAIM_URL);
+    assert!(report["next"].is_object());
+    let last = stderr_events(&output).pop().unwrap();
+    assert_eq!(last["error"]["code"], "claim_expired");
+    assert!(
+        last["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("clickhousectl cloud init")
+    );
+}
+
+#[tokio::test]
+async fn claim_wait_in_human_mode_prints_the_link_before_the_wait_ends() {
+    let mock = MockServer::start().await;
+    mount_claim_link(&mock, "2099-12-31T23:59:59Z").await;
+    mount_claim_status(
+        &mock,
+        200,
+        claim_status_body(serde_json::json!({"status": "claimed"})),
+    )
+    .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_claim(project_dir.path(), &["--wait"], WAIT_ENV);
+
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(CLAIM_URL));
+    assert!(stdout.contains(ORG_ID));
+    assert_secret_absent(&output);
 }

@@ -120,6 +120,7 @@ A command that waits in more than one phase (`clickhouse delete --force --wait`:
 | `clickpipe reverse-private-endpoint create` | `clickpipe reverse-private-endpoint get` | `status` | `Ready` | `Failed`, `Rejected`, `Expired` |
 | `udf create`, `udf version create` | `udf get --version` (the version created) | `status` | `ready` | `error` |
 | `udf attach` | `udf attachment get` | `status` | `deployed`, `standby` | `error`, `deprovisioning` |
+| `claim` (`experimental-claimable` builds) | `claim status` | `state` | `claimed` | `denied` (and `claim_expired` once the saved `expires_at` passes) |
 
 Operations without `next` (verify manually before retrying; never blindly retry creates, resyncs, password resets, or SQL writes):
 
@@ -177,6 +178,8 @@ All 31 `CloudErrorCode` values (`update` and `skills` share the generic/update c
 | `other` | Fallback for uncategorized runtime errors |
 
 In builds with the `experimental-claimable` feature, `cloud claim` exits 1 with a claim code and no `command`. It reports `not_claimable` when the project has no key pair or `organization_id` saved by `cloud init`, or when the API refuses that key for the organization (`cloud claim status` reports the same refusal). It reports `already_claimed` when the API refuses the claim before the saved `expires_at`, or when there is no saved `expires_at`: the organization is already claimed. When the API refuses the claim after the saved `expires_at`, `cloud claim` reads the claim state once, as `cloud claim status` does. If that state is `claimed`, it reports `already_claimed` and removes the saved `expires_at`. Otherwise, or if that read fails, it reports `claim_expired`: the organization has expired and will be deleted. To start again, run `cloud init` in another project directory, because `cloud init` refuses to run in a project that already holds a key. The saved `expires_at` is compared with the local clock, which can disagree with the API's near the expiry, so check with `cloud claim status` when in doubt. Only a `claimed` state removes the saved `expires_at`; no other claim failure changes the credentials file, and none makes a claim link.
+
+`cloud claim --wait` makes the link, prints it, then polls `cloud claim status` until the state is `claimed` (see the `--wait` table above). The link is printed before the wait starts: on stdout in human mode, and in JSON mode as a `{"event":"claim_link","organization_id":...,"claim_url":...,"expires_at":...}` line on stderr ahead of `wait_start`, so the person can be sent the link while the command waits. The one stdout object follows when the wait ends; after a completed wait it adds `state` and `claimed_at` and has no `next`. `unclaimed` and `pending` keep the wait going. `denied` ends it with `operation_failed`. Once the saved `expires_at` has passed and the org is still not claimed, the wait ends with `claim_expired` instead of running to `--wait-timeout`. A `claimed` state removes the saved `expires_at`, as `cloud claim status` does. The credentials lock is released once the link is saved, so other credential writes do not queue behind the wait.
 
 ## Local error codes
 

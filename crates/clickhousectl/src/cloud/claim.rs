@@ -3,8 +3,9 @@
 //!
 //! Both commands authenticate only with the project's saved credentials file:
 //! connection flags are rejected and environment credentials are never read.
-//! `claim` makes one `POST`, prints the one-time claim link and returns
-//! without waiting (a refused claim past the saved expiry adds one `GET`);
+//! `claim` makes one `POST` and prints the one-time claim link (a refused
+//! claim past the saved expiry adds one `GET`); with `--wait` it then polls
+//! the claim's state, as `claim status` reads it, until it is `claimed`;
 //! `claim status` makes one `GET`. The claim link is never
 //! saved and the key secret never appears on stdout, stderr or `--debug`.
 
@@ -12,7 +13,8 @@ use super::permissions::{Conditional, Declaration as Permission};
 use crate::cloud::cli::NoCloudConnectionArgs;
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::credentials::{self, Credentials};
-use crate::cloud::output::{CloudErrorCode, CloudErrorDetail};
+use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, NextStep, json_with_next};
+use crate::cloud::wait::{Completion, Subject, WaitArgs};
 use clap::{Args, Subcommand};
 use clickhouse_cloud_api::meta::operations as op;
 use clickhouse_cloud_api::models::{Claim, ClaimPostRequest, ClaimStatus};
@@ -21,10 +23,13 @@ use serde::Serialize;
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("claim", &[&op::CLAIM_CREATE])
         .unscoped()
-        .when(&[Conditional::tolerated(
-            "If the claim is refused after the saved expiry",
-            &[&op::CLAIM_GET],
-        )])
+        .when(&[
+            Conditional::flag("wait", &[&op::CLAIM_GET]),
+            Conditional::tolerated(
+                "If the claim is refused after the saved expiry",
+                &[&op::CLAIM_GET],
+            ),
+        ])
         .authorization("The API key `cloud init` saved for this project."),
     Permission::api("claim status", &[&op::CLAIM_GET])
         .unscoped()
@@ -40,6 +45,9 @@ pub struct ClaimArgs {
     /// Print the claim link without opening a browser
     #[arg(long)]
     pub no_browser: bool,
+
+    #[command(flatten)]
+    pub wait: WaitArgs,
 
     // Hidden twins of the global --org/--api-key/--api-secret: they keep
     // those flags out of `claim --help`; `no_connection_flag_conflict` rejects them.
@@ -82,7 +90,7 @@ pub struct ClaimStatusArgs {
 /// Run `cloud claim` or `cloud claim status`. `--debug` prints only the API URL.
 pub async fn run(args: ClaimArgs, url: Option<&str>, debug: bool, json: bool) -> CloudResult<()> {
     match args.command {
-        None => run_claim(args.no_browser, url, debug, json).await,
+        None => run_claim(args.no_browser, args.wait, url, debug, json).await,
         Some(ClaimCommands::Status(_)) => run_status(url, debug, json).await,
     }
 }
@@ -121,11 +129,13 @@ fn saved_claim_client(
 
 async fn run_claim(
     no_browser: bool,
+    wait: WaitArgs,
     url: Option<&str>,
     debug: bool,
     json: bool,
 ) -> CloudResult<()> {
-    let (_lock, saved) = lock_claimable_credentials()?;
+    let waiter = wait.waiter(json);
+    let (lock, saved) = lock_claimable_credentials()?;
     let (creds, organization_id) = claimable_credentials(&saved)?;
     let client = saved_claim_client(creds, url, debug)?;
 
@@ -157,6 +167,9 @@ async fn run_claim(
     if claim.expires_at.is_some() {
         credentials::update_claimable_expiry(claim.expires_at)?;
     }
+    // A `--wait` can last minutes: other credential writes for the project
+    // must not queue behind it. A poll that sees `claimed` locks again.
+    drop(lock);
 
     let browser_opened = {
         use std::io::IsTerminal;
@@ -171,17 +184,96 @@ async fn run_claim(
         claim_url: &claim_url,
         expires_at: claim.expires_at.map(|expires_at| expires_at.to_string()),
         browser_opened,
+        state: None,
+        claimed_at: None,
     };
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
+    // The link must reach the person while the command still waits: human
+    // mode prints the report now, JSON mode an event on stderr, and the one
+    // stdout object follows when the wait ends.
+    if !json {
         crate::cloud::output::print_human(&report)?;
-        eprintln!(
-            "\nOpen the claim URL to claim the organization; it replaces any earlier link.\n\
-             Check the claim with `clickhousectl cloud claim status`."
-        );
+        eprintln!("\nOpen the claim URL to claim the organization; it replaces any earlier link.");
+        if !waiter.requested() {
+            eprintln!("Check the claim with `{CLAIM_STATUS_COMMAND}`.");
+        }
+    } else if waiter.requested() {
+        eprintln!("{}", serde_json::to_string(&ClaimLinkEvent::new(&report))?);
     }
-    Ok(())
+
+    let expires_at = claim.expires_at.or(creds.expires_at);
+    let client = &client;
+    let completion = Completion::new(
+        Subject::new(
+            "claim",
+            organization_id,
+            "claim",
+            format!("the claim of organization {organization_id}"),
+        ),
+        claim_next(),
+        move || async move {
+            poll_claim(client, organization_id, expires_at, jiff::Timestamp::now()).await
+        },
+    )
+    .note(
+        &ClaimState::Pending,
+        "waiting for a person to open the claim link",
+    );
+    let waited = waiter.requested();
+    waiter
+        .settle_with(report, completion, |report, status: ClaimStatusReport| {
+            report.state = Some(status.state);
+            report.claimed_at = status.claimed_at;
+        })
+        .await
+        .print(|report, next| {
+            if json {
+                println!("{}", json_with_next(&report, next)?);
+            } else if waited && next.is_none() {
+                println!("\nOrganization {organization_id} is claimed.");
+            }
+            Ok(())
+        })
+}
+
+/// `cloud claim status` as `next.command` gives it. `claim status` rejects
+/// `--org`, so the hint carries none: the saved credentials name the org.
+const CLAIM_STATUS_COMMAND: &str = "clickhousectl cloud claim status";
+
+/// How `cloud claim` completes: `claim status` reads `claimed`. `denied`
+/// fails; `unclaimed` and `pending` keep waiting.
+fn claim_next() -> NextStep {
+    NextStep {
+        command: format!("{CLAIM_STATUS_COMMAND} --json"),
+        field: "state",
+        until: Vec::new(),
+        fail_on: Vec::new(),
+        until_error_code: None,
+        interval_seconds: 5,
+    }
+    .until(&[ClaimState::Claimed])
+    .fail_on(&[ClaimState::Denied])
+}
+
+/// One `--wait` probe: the claim's state as `claim status` reports it. A
+/// `claimed` state removes the saved expiry, as `claim status` does. Once
+/// the organisation's expiry has passed unclaimed, the wait ends with
+/// `claim_expired` rather than running to its timeout.
+async fn poll_claim<'a>(
+    client: &CloudClient,
+    organization_id: &'a str,
+    expires_at: Option<jiff::Timestamp>,
+    now: jiff::Timestamp,
+) -> CloudResult<ClaimStatusReport<'a>> {
+    let report = ClaimStatusReport::new(organization_id, client.claim_get(organization_id).await?)?;
+    if report.state == ClaimState::Claimed {
+        let _lock = credentials::lock_credentials_mutation()?;
+        credentials::update_claimable_expiry(None)?;
+    } else if conflict_may_be_expiry(expires_at, now) {
+        let message = organization_expired_message(organization_id);
+        return Err(CloudError::new(message.clone())
+            .with_details(CloudErrorDetail::new(CloudErrorCode::ClaimExpired, message)));
+    }
+    Ok(report)
 }
 
 async fn run_status(url: Option<&str>, debug: bool, json: bool) -> CloudResult<()> {
@@ -220,6 +312,32 @@ struct ClaimReport<'a> {
     claim_url: &'a str,
     expires_at: Option<String>,
     browser_opened: bool,
+    /// Only after a `--wait` that saw the claim complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<ClaimState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claimed_at: Option<String>,
+}
+
+/// The stderr event that carries the claim link in JSON mode under
+/// `--wait`, ahead of the wait's progress events.
+#[derive(Debug, Serialize)]
+struct ClaimLinkEvent<'a> {
+    event: &'static str,
+    organization_id: &'a str,
+    claim_url: &'a str,
+    expires_at: Option<&'a str>,
+}
+
+impl<'a> ClaimLinkEvent<'a> {
+    fn new(report: &'a ClaimReport<'a>) -> Self {
+        Self {
+            event: "claim_link",
+            organization_id: report.organization_id,
+            claim_url: report.claim_url,
+            expires_at: report.expires_at.as_deref(),
+        }
+    }
 }
 
 /// The state `cloud claim status` reports. `Unclaimed` means no claim was
@@ -354,6 +472,15 @@ fn claim_expired(converted: CloudError, organization_id: &str) -> CloudError {
          another project directory"
     );
     with_claim_code(converted, CloudErrorCode::ClaimExpired, message)
+}
+
+/// `claim_expired` for a `--wait` that outlived the organisation's expiry.
+fn organization_expired_message(organization_id: &str) -> String {
+    format!(
+        "organization {organization_id} has expired unclaimed and will be deleted. To create \
+         a new claimable organization, run `clickhousectl cloud init` in another project \
+         directory"
+    )
 }
 
 fn not_claimable(message: String) -> CloudError {
@@ -497,6 +624,67 @@ mod tests {
         assert!(args.command.is_none());
         let (_, args) = claim_args(&["--no-browser"]);
         assert!(args.no_browser);
+    }
+
+    #[test]
+    fn claim_wait_timeout_needs_wait_and_status_takes_neither() {
+        let (_, args) = claim_args(&["--wait", "--wait-timeout", "60"]);
+        assert!(args.wait.wait);
+        assert_eq!(args.wait.wait_timeout, Some(60));
+        let (_, args) = claim_args(&[]);
+        assert_eq!(args.wait, WaitArgs::default());
+
+        for argv in [
+            &["chctl", "cloud", "claim", "--wait-timeout", "60"][..],
+            &["chctl", "cloud", "claim", "--wait", "--wait-timeout", "0"],
+            &["chctl", "cloud", "claim", "status", "--wait"],
+        ] {
+            let error = Cli::try_parse_from(argv).err().unwrap();
+            assert_eq!(error.exit_code(), 2, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn claim_next_polls_claim_status_until_claimed() {
+        let next = serde_json::to_value(claim_next()).unwrap();
+        assert_eq!(next["field"], "state");
+        assert_eq!(next["until"], serde_json::json!(["claimed"]));
+        assert_eq!(next["fail_on"], serde_json::json!(["denied"]));
+        let command = next["command"].as_str().unwrap();
+        let argv = shlex::split(command).unwrap();
+        let parsed = Cli::try_parse_from(&argv).unwrap();
+        let Commands::Cloud(cloud) = parsed.command else {
+            panic!("cloud")
+        };
+        assert!(cloud.json);
+        assert!(matches!(
+            cloud.command,
+            crate::cloud::cli::CloudCommands::Claim(ClaimArgs {
+                command: Some(ClaimCommands::Status(_)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn claim_link_event_carries_the_link() {
+        let report = ClaimReport {
+            organization_id: "org-1",
+            claim_url: "https://console.example/claim/t",
+            expires_at: None,
+            browser_opened: false,
+            state: None,
+            claimed_at: None,
+        };
+        assert_eq!(
+            serde_json::to_value(ClaimLinkEvent::new(&report)).unwrap(),
+            serde_json::json!({
+                "event": "claim_link",
+                "organization_id": "org-1",
+                "claim_url": "https://console.example/claim/t",
+                "expires_at": null,
+            })
+        );
     }
 
     #[test]
@@ -703,6 +891,8 @@ mod tests {
             claim_url: "https://console.example/claim/t",
             expires_at: Some("2099-12-31T23:59:59Z".into()),
             browser_opened: false,
+            state: None,
+            claimed_at: None,
         };
         assert_eq!(
             serde_json::to_value(&report).unwrap(),
