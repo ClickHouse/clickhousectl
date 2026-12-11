@@ -78,7 +78,7 @@ Run `next.command` as given (it carries resolved IDs and `--org`, never credenti
 
 ### `--wait` and `--wait-timeout`
 
-`--wait` runs that same `next`: it polls `command` at `interval_seconds` until `field` matches `until`, a value in `fail_on` appears, or the command fails with `until_error_code`. `--wait-timeout <SECONDS>` bounds the whole command (600 s by default), however many phases it waits through; it is a usage error without a wait to bound. A rate-limited (429) status check waits for `Retry-After` and keeps going; network, timeout or 5xx failures back off, and five in a row end the wait with that error.
+`--wait` runs that same `next`: it polls `command` at `interval_seconds` until `field` matches `until`, a value in `fail_on` appears, or the command fails with `until_error_code`. `--wait-timeout <SECONDS>` bounds the whole command (600 s by default), however many phases it waits through; it is a usage error without a wait to bound. A status check still running at the deadline gets up to 5 s to answer, so the check due at the deadline still reads the state; one slower than that ends the wait with `timeout`. A rate-limited (429) status check waits for `Retry-After` and keeps going; network, timeout or 5xx failures back off, and five in a row end the wait with that error.
 
 | Case | stdout | stderr | Exit |
 | --- | --- | --- | --- |
