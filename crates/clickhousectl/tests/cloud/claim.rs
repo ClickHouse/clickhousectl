@@ -893,6 +893,36 @@ async fn claim_wait_stops_with_claim_expired_once_the_org_expiry_passes() {
 }
 
 #[tokio::test]
+async fn claim_wait_past_the_expiry_reads_a_refused_status_as_claim_expired() {
+    // The expiry revokes the saved key: a 401 is the org expiring, not a login
+    // to redo, and ends the wait at once. A 5xx is retried first, as it may
+    // hide a claim confirmed just before the expiry, then ends the same way.
+    for (status, reads_at_most) in [(401, Some(1)), (503, None)] {
+        let mock = MockServer::start().await;
+        mount_claim_link(&mock, "2000-01-01T00:00:00Z").await;
+        mount_claim_status(&mock, status, serde_json::json!({"error": "refused"})).await;
+        let project_dir = claimable_project(&mock);
+
+        let output = invoke_claim(project_dir.path(), &["--wait", "--json"], WAIT_ENV);
+
+        assert_eq!(output.status.code(), Some(1), "{status}");
+        let last = stderr_events(&output).pop().unwrap();
+        assert_eq!(last["error"]["code"], "claim_expired", "{status}");
+        let reads = mock
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "GET")
+            .count();
+        if let Some(at_most) = reads_at_most {
+            assert!(reads <= at_most, "{status}: {reads} reads");
+        }
+        assert_secret_absent(&output);
+    }
+}
+
+#[tokio::test]
 async fn claim_wait_in_human_mode_prints_the_link_before_the_wait_ends() {
     let mock = MockServer::start().await;
     mount_claim_link(&mock, "2099-12-31T23:59:59Z").await;

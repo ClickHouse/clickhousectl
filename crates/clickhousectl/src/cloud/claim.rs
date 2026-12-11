@@ -11,7 +11,7 @@
 
 use super::permissions::{Conditional, Declaration as Permission};
 use crate::cloud::cli::NoCloudConnectionArgs;
-use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
+use crate::cloud::client::{CloudClient, CloudError, CloudErrorKind, Result as CloudResult};
 use crate::cloud::credentials::{self, Credentials};
 use crate::cloud::output::{CloudErrorCode, CloudErrorDetail, NextStep, json_with_next};
 use crate::cloud::wait::{Completion, Subject, WaitArgs};
@@ -257,14 +257,22 @@ fn claim_next() -> NextStep {
 /// One `--wait` probe: the claim's state as `claim status` reports it. A
 /// `claimed` state removes the saved expiry, as `claim status` does. Once
 /// the organisation's expiry has passed unclaimed, the wait ends with
-/// `claim_expired` rather than running to its timeout.
+/// `claim_expired` rather than running to its timeout. A failed read past
+/// the expiry ends it the same way: the expiry revokes the saved key, so a
+/// 401 there means the org expired, not that a login is needed.
 async fn poll_claim<'a>(
     client: &CloudClient,
     organization_id: &'a str,
     expires_at: Option<jiff::Timestamp>,
     now: jiff::Timestamp,
 ) -> CloudResult<ClaimStatusReport<'a>> {
-    let report = ClaimStatusReport::new(organization_id, client.claim_get(organization_id).await?)?;
+    let status = match client.claim_get(organization_id).await {
+        Err(error) if conflict_may_be_expiry(expires_at, now) => {
+            return Err(organization_expired(error, organization_id));
+        }
+        status => status?,
+    };
+    let report = ClaimStatusReport::new(organization_id, status)?;
     if report.state == ClaimState::Claimed {
         let _lock = credentials::lock_credentials_mutation()?;
         credentials::update_claimable_expiry(None)?;
@@ -483,6 +491,20 @@ fn organization_expired_message(organization_id: &str) -> String {
     )
 }
 
+/// `claim_expired` for a `--wait` probe that failed past the expiry, keeping
+/// the probe's failure for telemetry. An auth failure becomes a plain error:
+/// logging in again cannot bring the organisation back.
+fn organization_expired(probe: CloudError, organization_id: &str) -> CloudError {
+    CloudError {
+        kind: CloudErrorKind::Generic,
+        ..with_claim_code(
+            probe,
+            CloudErrorCode::ClaimExpired,
+            organization_expired_message(organization_id),
+        )
+    }
+}
+
 fn not_claimable(message: String) -> CloudError {
     CloudError::new(message.clone())
         .with_details(CloudErrorDetail::new(CloudErrorCode::NotClaimable, message))
@@ -599,7 +621,6 @@ fn with_claim_code(converted: CloudError, code: CloudErrorCode, message: String)
 mod tests {
     use super::*;
     use crate::cli::{Cli, Commands};
-    use crate::cloud::client::CloudErrorKind;
     use crate::failure::FailureKind;
     use clap::{CommandFactory, Parser};
 
@@ -882,6 +903,23 @@ mod tests {
         let failure = error.failure.unwrap();
         assert_eq!(failure.kind, FailureKind::Http4xx);
         assert_eq!(failure.http_status, Some(409));
+    }
+
+    #[test]
+    fn a_failed_probe_past_the_expiry_reads_as_claim_expired() {
+        let auth = CloudError {
+            kind: CloudErrorKind::Auth,
+            ..convert(401)
+        };
+        for probe in [auth, convert(503)] {
+            let status = probe.failure.unwrap().http_status;
+            let error = organization_expired(probe, "org-1");
+            assert_eq!(error.kind, CloudErrorKind::Generic);
+            assert_eq!(error.code(), CloudErrorCode::ClaimExpired);
+            assert!(error.message.contains("org-1"));
+            assert!(error.message.contains("clickhousectl cloud init"));
+            assert_eq!(error.failure.unwrap().http_status, status);
+        }
     }
 
     #[test]
