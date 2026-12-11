@@ -58,6 +58,7 @@ Never pin prose wording in help, README, or human output; assert codes, fields, 
 | `CHCTL_BINARY_VERSION_TIMEOUT_MS` | `local install --binary` `--version` probe (60 s) |
 | `CHCTL_SKILLS_DOWNLOAD_TIMEOUT_MS` | `skills` archive download (300 s; connect 30 s) |
 | `CHCTL_OAUTH_TIMEOUT_MS` | OAuth device login, polls, and refresh (30 s; connect 10 s) |
+| `CHCTL_CLAIM_TIMEOUT_MS` | Each `cloud claim` / `cloud claim status` request (30 s; `experimental-claimable` builds only) |
 | `CHCTL_FEEDBACK_SEND_TIMEOUT_MS` | `feedback` send (10 s) |
 | `CHCTL_FEEDBACK_WHOAMI_TIMEOUT_MS` | `feedback` organization lookup (5 s) |
 
