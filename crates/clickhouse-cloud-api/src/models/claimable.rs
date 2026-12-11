@@ -48,6 +48,38 @@ pub struct ClaimableOrganization {
     pub limits: Option<ClaimableOrganizationLimits>,
 }
 
+/// The request body of `POST /v1/claimable/claim/{organizationId}`. The
+/// endpoint takes no parameters; the body serializes to `{}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClaimPostRequest {}
+
+/// The result body of `POST /v1/claimable/claim/{organizationId}`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Claim {
+    /// One-time console link a person opens to claim the organization.
+    #[serde(rename = "claimUrl", skip_serializing_if = "Option::is_none")]
+    pub claim_url: Option<String>,
+    /// When the organization may be deleted if nobody claims it. A claim
+    /// never changes it.
+    #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<jiff::Timestamp>,
+}
+
+/// The result body of `GET /v1/claimable/claim/{organizationId}`.
+///
+/// `status` (`pending`, `claimed`, `denied`) is an open set on the wire, so it
+/// stays a string and a new value never fails the response.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClaimStatus {
+    /// Status of the current claim.
+    #[serde(rename = "status", skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// When the organization was claimed, when `status` is `claimed`. May be
+    /// absent even then.
+    #[serde(rename = "claimedAt", skip_serializing_if = "Option::is_none")]
+    pub claimed_at: Option<jiff::Timestamp>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
