@@ -851,7 +851,8 @@ pub(super) async fn service_create(
     let id = id.to_string();
     let completion = Completion::new(service_subject(&id, ServiceOperation::Create), next, || {
         client.get_service(&org_id, &id)
-    });
+    })
+    .accepted_field("service.state");
     waiter
         .settle_with(response, completion, |response, service| {
             response.service = Some(service)
