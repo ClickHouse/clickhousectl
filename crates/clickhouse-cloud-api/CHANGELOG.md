@@ -17,6 +17,10 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+## 1.0.1
+
+No changes to this crate; released in lockstep with `clickhousectl` 1.0.1.
+
 ## 1.0.0
 
 The vendored OpenAPI snapshot is refreshed from the live spec.
