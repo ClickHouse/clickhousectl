@@ -8,6 +8,7 @@ use crate::cloud::client::{
 use clickhouse_cloud_api::RunPostgresQueryRequest;
 use clickhouse_cloud_api::models::PostgresBlockingQuery;
 use clickhouse_cloud_api::models::{
+    PostgresDataApi, PostgresDataApiPatchRequest, PostgresDataApiPostRequest,
     PostgresInstanceConfig, PostgresInstanceConfigResponse, PostgresInstanceUpdateConfigResponse,
     PostgresLogEntry, PostgresMetrics, PostgresPrivateEndpoint,
     PostgresPrivateEndpointPatchRequest, PostgresPrivateEndpointPostRequest, PostgresService,
@@ -546,6 +547,73 @@ impl CloudClient {
         self.convert_postgres_by_id_result(
             self.api()
                 .postgres_private_endpoint_delete(org_id, postgres_id)
+                .await,
+            org_id,
+            postgres_id,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_postgres_data_api(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+    ) -> CloudResult<PostgresDataApi> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api().postgres_data_api_get(org_id, postgres_id).await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn create_postgres_data_api(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+        request: &PostgresDataApiPostRequest,
+    ) -> CloudResult<PostgresDataApi> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api()
+                    .postgres_data_api_post(org_id, postgres_id, request)
+                    .await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn update_postgres_data_api(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+        request: &PostgresDataApiPatchRequest,
+    ) -> CloudResult<PostgresDataApi> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api()
+                    .postgres_data_api_patch(org_id, postgres_id, request)
+                    .await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn delete_postgres_data_api(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+    ) -> CloudResult<()> {
+        self.convert_postgres_by_id_result(
+            self.api()
+                .postgres_data_api_delete(org_id, postgres_id)
                 .await,
             org_id,
             postgres_id,

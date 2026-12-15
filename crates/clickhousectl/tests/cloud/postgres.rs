@@ -3958,3 +3958,429 @@ async fn postgres_private_endpoint_create_wait_polls_the_endpoint_until_availabl
         )
     );
 }
+
+const PG_DATA_API_ORG: &str = "a0000000-0000-4000-8000-000000000001";
+const PG_DATA_API_SERVICE: &str = "b0000000-0000-4000-8000-00000000a001";
+const PG_DATA_API_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001/dataApi";
+const PG_DATA_API_SERVICE_PATH: &str = "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/b0000000-0000-4000-8000-00000000a001";
+
+fn data_api_envelope(result: Value) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "status": 200, "requestId": "stub-pg-data-api", "result": result
+    }))
+}
+
+fn ready_data_api() -> Value {
+    serde_json::json!({
+        "state": "ready",
+        "database": "app",
+        "url": "https://pg1a2b3c4d.dataapi.c0.us-west-2.aws.pg.clickhouse.cloud/app/rest/v1",
+        "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+        "issuer": "https://auth.example.com/",
+        "audience": "my-app",
+        "roleClaim": ".role",
+        "createdAt": "2026-11-23T10:00:00Z"
+    })
+}
+
+#[tokio::test]
+async fn postgres_data_api_get_prints_resource_and_disambiguates_404() {
+    // 1. Happy path (JSON + human).
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(PG_DATA_API_PATH))
+        .respond_with(data_api_envelope(ready_data_api()))
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    let json_output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "postgres",
+            "data-api",
+            "get",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_success(&json_output);
+    let data_api: Value = serde_json::from_slice(&json_output.stdout).unwrap();
+    assert_eq!(data_api["state"], "ready");
+    assert_eq!(data_api["database"], "app");
+    assert_eq!(
+        data_api["url"],
+        "https://pg1a2b3c4d.dataapi.c0.us-west-2.aws.pg.clickhouse.cloud/app/rest/v1"
+    );
+
+    let human_output = invoke_cli_with_cloud_credentials_human(
+        &mock,
+        &[
+            "postgres",
+            "data-api",
+            "get",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_success(&human_output);
+    let stdout = String::from_utf8_lossy(&human_output.stdout);
+    for expected in [
+        "ready",
+        "app",
+        "https://pg1a2b3c4d.dataapi.c0.us-west-2.aws.pg.clickhouse.cloud/app/rest/v1",
+        "https://auth.example.com/.well-known/jwks.json",
+        "https://auth.example.com/",
+        "my-app",
+        ".role",
+        "2026-11-23T10:00:00Z",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "{expected} missing from:\n{stdout}"
+        );
+    }
+
+    // 2. 404 when Data API is off (service exists) preserves API error as http_4xx.
+    let off_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(PG_DATA_API_PATH))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404,
+            "error": "Data API is not enabled for this Postgres service",
+            "requestId": "stub-pg-data-api-off"
+        })))
+        .expect(1)
+        .mount(&off_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(PG_DATA_API_SERVICE_PATH))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "result": {"id": PG_DATA_API_SERVICE, "name": "app-db"}
+        })))
+        .expect(1)
+        .mount(&off_mock)
+        .await;
+
+    let off_output = invoke_cli_with_cloud_credentials(
+        &off_mock,
+        &[
+            "postgres",
+            "data-api",
+            "get",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_eq!(off_output.status.code(), Some(1));
+    assert!(off_output.stdout.is_empty());
+    let off_error = cloud_runtime_error(&off_output);
+    assert_eq!(off_error["code"], "http_4xx");
+    assert!(
+        off_error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Data API is not enabled"),
+        "{off_error}"
+    );
+
+    // 3. 404 when the Postgres service itself is missing maps to resource_not_found.
+    let missing_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(PG_DATA_API_PATH))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404,
+            "error": "Postgres service not found",
+            "requestId": "stub-pg-missing"
+        })))
+        .expect(1)
+        .mount(&missing_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(PG_DATA_API_SERVICE_PATH))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404,
+            "error": "Postgres service not found",
+            "requestId": "stub-pg-missing-confirm"
+        })))
+        .expect(1)
+        .mount(&missing_mock)
+        .await;
+
+    let missing_output = invoke_cli_with_cloud_credentials(
+        &missing_mock,
+        &[
+            "postgres",
+            "data-api",
+            "get",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_eq!(missing_output.status.code(), Some(1));
+    assert!(missing_output.stdout.is_empty());
+    let missing_error = cloud_runtime_error(&missing_output);
+    assert_eq!(missing_error["code"], "resource_not_found");
+    assert_eq!(
+        missing_error["command"],
+        format!("clickhousectl cloud postgres list --org {PG_DATA_API_ORG}")
+    );
+}
+
+#[tokio::test]
+async fn postgres_data_api_create_sends_body_emits_next_and_surfaces_409_conflict() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(PG_DATA_API_PATH))
+        .and(body_json(serde_json::json!({
+            "database": "app",
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+            "issuer": "https://auth.example.com/",
+            "audience": "my-app",
+            "roleClaim": ".custom_role"
+        })))
+        .respond_with(data_api_envelope(serde_json::json!({
+            "state": "provisioning",
+            "database": "app",
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+            "issuer": "https://auth.example.com/",
+            "audience": "my-app",
+            "roleClaim": ".custom_role"
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "postgres",
+            "data-api",
+            "create",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--database",
+            "app",
+            "--keys-url",
+            "https://auth.example.com/.well-known/jwks.json",
+            "--issuer",
+            "https://auth.example.com/",
+            "--audience",
+            "my-app",
+            "--role-claim",
+            ".custom_role",
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_success(&output);
+    let (data_api, next) = take_next(&output.stdout);
+    assert_eq!(data_api["state"], "provisioning");
+    assert_eq!(data_api["database"], "app");
+    let next = next.expect("provisioning create should include next");
+    assert_eq!(
+        next["command"],
+        format!(
+            "clickhousectl cloud postgres data-api get --postgres {PG_DATA_API_SERVICE} --org {PG_DATA_API_ORG} --json"
+        )
+    );
+    assert_eq!(next["field"], "state");
+    assert_eq!(next["until"], serde_json::json!(["ready"]));
+    assert_eq!(next["fail_on"], serde_json::json!(["failed", "deleting"]));
+    assert_eq!(next["interval_seconds"], 15);
+
+    // 409 conflict surfaces as http_4xx without hiding the server reason.
+    let conflict_mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(PG_DATA_API_PATH))
+        .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+            "status": 409,
+            "error": "role authenticator has conflicting privileges",
+            "requestId": "stub-pg-data-api-conflict"
+        })))
+        .expect(1)
+        .mount(&conflict_mock)
+        .await;
+
+    let conflict_output = invoke_cli_with_cloud_credentials(
+        &conflict_mock,
+        &[
+            "postgres",
+            "data-api",
+            "create",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--database",
+            "app",
+            "--keys-url",
+            "https://auth.example.com/.well-known/jwks.json",
+            "--issuer",
+            "https://auth.example.com/",
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_eq!(conflict_output.status.code(), Some(1));
+    assert!(conflict_output.stdout.is_empty());
+    let conflict_error = cloud_runtime_error(&conflict_output);
+    assert_eq!(conflict_error["code"], "http_4xx");
+    assert!(
+        conflict_error["message"]
+            .as_str()
+            .unwrap()
+            .contains("conflicting privileges"),
+        "{conflict_error}"
+    );
+}
+
+#[tokio::test]
+async fn postgres_data_api_create_wait_polls_until_ready() {
+    let mock = MockServer::start().await;
+    let api_state = |state: &str| {
+        pg_result(serde_json::json!({
+            "state": state,
+            "database": "app",
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+            "issuer": "https://auth.example.com/"
+        }))
+    };
+    Mock::given(method("POST"))
+        .and(path(pg_wait_path("/dataApi")))
+        .respond_with(api_state("provisioning"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    mount_pg_reads(
+        &mock,
+        pg_wait_path("/dataApi"),
+        vec![api_state("provisioning"), api_state("ready")],
+    )
+    .await;
+
+    let output = invoke_pg_wait(
+        &mock,
+        &[
+            "postgres",
+            "data-api",
+            "create",
+            "--postgres",
+            POSTGRES_ID,
+            "--database",
+            "app",
+            "--keys-url",
+            "https://auth.example.com/.well-known/jwks.json",
+            "--issuer",
+            "https://auth.example.com/",
+            "--wait",
+        ],
+        false,
+    );
+    assert_success(&output);
+    let (data_api, next) = take_next(&output.stdout);
+    assert_eq!(data_api["state"], "ready");
+    assert!(next.is_none());
+    let (events, _) = wait_events_and_error(&output.stderr);
+    assert_eq!(events[0]["operation"], "data-api create");
+    assert_eq!(
+        events[0]["next"]["command"],
+        format!(
+            "clickhousectl cloud postgres data-api get --postgres {POSTGRES_ID} --org {PG_WAIT_ORG} --json"
+        )
+    );
+}
+
+#[tokio::test]
+async fn postgres_data_api_update_sends_patch_and_clears_audience_with_empty_string() {
+    let mock = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path(PG_DATA_API_PATH))
+        .and(body_json(serde_json::json!({
+            "audience": ""
+        })))
+        .respond_with(data_api_envelope(serde_json::json!({
+            "state": "provisioning",
+            "database": "app",
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+            "issuer": "https://auth.example.com/",
+            "roleClaim": ".role"
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "postgres",
+            "data-api",
+            "update",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--audience",
+            "",
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_success(&output);
+    let data_api: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data_api["state"], "provisioning");
+    assert!(data_api.get("audience").is_none());
+    assert_eq!(
+        received_request_shape(&mock).await,
+        vec![("PATCH".to_string(), PG_DATA_API_PATH.to_string())]
+    );
+}
+
+#[tokio::test]
+async fn postgres_data_api_delete_prints_the_deleted_data_api() {
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(PG_DATA_API_PATH))
+        .respond_with(data_api_envelope(ready_data_api()))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(PG_DATA_API_PATH))
+        .respond_with(successful_delete_response("stub-pg-data-api-delete"))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "postgres",
+            "data-api",
+            "delete",
+            "--postgres",
+            PG_DATA_API_SERVICE,
+            "--org",
+            PG_DATA_API_ORG,
+        ],
+    );
+    assert_success(&output);
+    let data_api: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(data_api["database"], "app");
+    assert_eq!(
+        data_api["url"],
+        "https://pg1a2b3c4d.dataapi.c0.us-west-2.aws.pg.clickhouse.cloud/app/rest/v1"
+    );
+    assert_eq!(
+        received_request_shape(&mock).await,
+        vec![
+            ("GET".to_string(), PG_DATA_API_PATH.to_string()),
+            ("DELETE".to_string(), PG_DATA_API_PATH.to_string()),
+        ]
+    );
+}
