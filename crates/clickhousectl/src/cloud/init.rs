@@ -80,16 +80,21 @@ async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<
 
     let resolved_base_url = resolve_base_url(base_url);
 
-    // Build a raw library client with no credentials. The
-    // `claimable_organization_create` method skips the per-request auth
-    // helper, so the empty strings are never sent as an Authorization header.
-    // Strip /v1 because the library client appends the full path template
-    // (including /v1) to the base URL.
+    // Build a library client with no credentials on the CLI's HTTP client, so
+    // the request carries the User-Agent and agent correlation headers, and is
+    // bounded while the lock is held. The `claimable_organization_create`
+    // method skips the per-request auth helper, so the empty strings are never
+    // sent as an Authorization header. Strip /v1 because the library client
+    // appends the full path template (including /v1) to the base URL.
     let lib_url = resolved_base_url
         .strip_suffix("/v1")
         .unwrap_or(&resolved_base_url)
         .to_string();
-    let client = clickhouse_cloud_api::Client::with_base_url(&lib_url, "", "");
+    let http = crate::http::clickhouse_client_builder()
+        .timeout(super::claim::claimable_request_timeout())
+        .build()
+        .map_err(|e| CloudError::new(format!("Failed to create HTTP client: {e}")))?;
+    let client = clickhouse_cloud_api::Client::with_http_client(http, lib_url, "", "");
 
     let response = client
         .claimable_organization_create(
