@@ -78,45 +78,54 @@ pub(super) fn quote_shell_argument_for_display(value: &str) -> Option<Cow<'_, st
     shlex::try_quote(value).ok()
 }
 
-/// The arguments to rerun a list command for its next page, or `None` when a value
+/// The full command that reads the next page of a list, or `None` when a value
 /// cannot be shown safely.
-fn continuation_arguments(
-    org_id: Option<&str>,
+///
+/// It is rebuilt from `subcommand` (the words after `clickhousectl cloud`) and
+/// the resolved `scope` flags rather than appended to the user's arguments, so a
+/// flag the user already passed is never repeated.
+fn next_page_command(
+    subcommand: &[&str],
+    scope: &[(&str, &str)],
     limit: Option<i64>,
     cursor: &str,
 ) -> Option<String> {
-    let mut arguments = Vec::new();
-    if let Some(org_id) = org_id {
-        arguments.push(format!(
-            "--org={}",
-            quote_shell_argument_for_display(org_id)?
+    let mut words = vec!["clickhousectl".to_string(), "cloud".to_string()];
+    words.extend(subcommand.iter().map(|word| word.to_string()));
+    // Equals signs keep values beginning with '-' attached to their flags.
+    for (flag, value) in scope {
+        words.push(format!(
+            "{flag}={}",
+            quote_shell_argument_for_display(value)?
         ));
     }
     if let Some(limit) = limit {
-        arguments.push(format!("--limit={limit}"));
+        words.push(format!("--limit={limit}"));
     }
-    // Equals signs keep tokens beginning with '-' attached to their flags.
-    arguments.push(format!(
+    words.push(format!(
         "--cursor={}",
         quote_shell_argument_for_display(cursor)?
     ));
-    Some(arguments.join(" "))
+    Some(words.join(" "))
 }
 
-/// Tell a human how to read the next page; `org_id` is `None` for unscoped lists.
+/// Tell a human how to read the next page: `subcommand` is the list command after
+/// `clickhousectl cloud` and `scope` the flags that select what it lists, with
+/// resolved values (such as `[("--org", org_id)]`; empty for unscoped lists).
 pub(super) fn print_continuation_hint(
     plural_noun: &str,
-    org_id: Option<&str>,
+    subcommand: &[&str],
+    scope: &[(&str, &str)],
     limit: Option<i64>,
     next_cursor: Option<&str>,
 ) {
     let Some(cursor) = next_cursor else {
         return;
     };
-    match continuation_arguments(org_id, limit, cursor) {
-        Some(arguments) => println!(
-            "More {plural_noun} are available. Rerun this command with {arguments} to continue, or use --all."
-        ),
+    match next_page_command(subcommand, scope, limit, cursor) {
+        Some(command) => {
+            println!("More {plural_noun} are available. Run `{command}` to continue, or use --all.")
+        }
         None => println!(
             "More {plural_noun} are available. Use --json to read nextCursor and pass it with --cursor, or use --all."
         ),
@@ -341,18 +350,80 @@ mod tests {
         }
     }
 
+    /// What a printed next-page command selects once a shell splits it and clap parses it:
+    /// the `--org`, the `--clickhouse` (snapshot list only) and the page flags.
+    fn parse_next_page_command(command: &str) -> (Option<String>, Option<String>, PageArgs) {
+        let words = shlex::split(command).unwrap_or_else(|| panic!("does not split: {command}"));
+        let cli = Cli::try_parse_from(&words).unwrap_or_else(|error| panic!("{command}: {error}"));
+        let Commands::Cloud(cloud) = cli.command else {
+            panic!("expected cloud: {command}")
+        };
+        let (clickhouse, page) = match cloud.command {
+            CloudCommands::Org {
+                command: OrgCommands::List(page),
+            }
+            | CloudCommands::Org {
+                command:
+                    OrgCommands::Role {
+                        command: crate::cloud::organizations::RoleCommands::List(page),
+                    },
+            } => (None, page),
+            CloudCommands::Service {
+                command:
+                    crate::cloud::services::ServiceCommands::Snapshot {
+                        command: crate::cloud::backups::SnapshotCommands::List { service, page },
+                    },
+            } => (service.clickhouse, page),
+            _ => panic!("expected a paged list: {command}"),
+        };
+        (cloud.org, clickhouse, page)
+    }
+
     #[test]
-    fn continuation_arguments_rerun_the_same_page_size_and_scope() {
-        let arguments = continuation_arguments(Some("org 1"), Some(5), "-next").unwrap();
+    fn next_page_command_parses_back_to_the_same_list_scope_and_page_size() {
+        let org = "-org 1";
+        let service = "svc 'b'";
+        let cursor = "-next page";
+        for (subcommand, scope, expected_org, expected_clickhouse) in [
+            (&["org", "list"][..], &[][..], None, None),
+            (
+                &["org", "role", "list"][..],
+                &[("--org", org)][..],
+                Some(org),
+                None,
+            ),
+            (
+                &["clickhouse", "snapshot", "list"][..],
+                &[("--clickhouse", service), ("--org", org)][..],
+                Some(org),
+                Some(service),
+            ),
+        ] {
+            for limit in [None, Some(5)] {
+                let command = next_page_command(subcommand, scope, limit, cursor).unwrap();
+                assert_eq!(
+                    parse_next_page_command(&command),
+                    (
+                        expected_org.map(str::to_string),
+                        expected_clickhouse.map(str::to_string),
+                        PageArgs {
+                            limit,
+                            cursor: Some(cursor.to_string()),
+                            all: false,
+                        }
+                    ),
+                    "{command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn next_page_command_refuses_values_unsafe_to_paste() {
+        assert_eq!(next_page_command(&["org", "list"], &[], None, "a\nb"), None);
         assert_eq!(
-            shlex::split(&arguments).unwrap(),
-            ["--org=org 1", "--limit=5", "--cursor=-next"]
+            next_page_command(&["org", "role", "list"], &[("--org", "o\u{1b}")], None, "c"),
+            None
         );
-        assert_eq!(
-            shlex::split(&continuation_arguments(None, None, "").unwrap()).unwrap(),
-            ["--cursor="]
-        );
-        assert_eq!(continuation_arguments(None, None, "a\nb"), None);
-        assert_eq!(continuation_arguments(Some("o\u{1b}"), None, "c"), None);
     }
 }

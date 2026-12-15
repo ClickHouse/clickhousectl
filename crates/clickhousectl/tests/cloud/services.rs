@@ -2953,13 +2953,39 @@ async fn snapshot_list_returns_one_page_and_a_continuation_hint() {
         stdout.contains("00000000-0000-0000-0000-0000000000b1"),
         "{stdout}"
     );
+    // The next-page command names the service and passes --org, --limit and --cursor
+    // once even though the user already passed all three, so it runs as printed.
+    let next_page = continuation_hint_command(&stdout);
     assert_eq!(
-        continuation_hint_arguments(&stdout),
+        next_page,
         [
+            "clickhouse",
+            "snapshot",
+            "list",
+            "--clickhouse=b0000000-0000-4000-8000-00000000000b",
             "--org=a0000000-0000-4000-8000-000000000001",
             "--limit=100000",
             "--cursor=-snap page 2"
         ]
+    );
+    let last = serde_json::json!({
+        "result": [{"id": "00000000-0000-0000-0000-0000000000b2", "status": "done"}]
+    });
+    mount_cursor_page_with_limit(
+        &mock,
+        SNAPSHOTS_PATH,
+        Some("-snap page 2"),
+        Some("100000"),
+        last.clone(),
+        1,
+    )
+    .await;
+    let next_page: Vec<&str> = next_page.iter().map(String::as_str).collect();
+    let rerun = invoke_cli_with_cloud_credentials(&mock, &next_page);
+    assert_success(&rerun);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rerun.stdout).unwrap(),
+        last
     );
 }
 

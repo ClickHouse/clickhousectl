@@ -166,7 +166,8 @@ pub(super) async fn org_list(client: &CloudClient, page: PageArgs, json: bool) -
         print_org_table(orgs.result, page.all);
         print_continuation_hint(
             "organizations",
-            None,
+            &["org", "list"],
+            &[],
             page.limit,
             orgs.next_cursor.as_deref(),
         );

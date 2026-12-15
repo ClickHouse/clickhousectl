@@ -88,7 +88,8 @@ pub(super) async fn role_list(client: &CloudClient, page: PageArgs, json: bool) 
         print_role_table(roles.result, page.all);
         print_continuation_hint(
             "organization roles",
-            Some(&org_id),
+            &["org", "role", "list"],
+            &[("--org", &org_id)],
             page.limit,
             roles.next_cursor.as_deref(),
         );

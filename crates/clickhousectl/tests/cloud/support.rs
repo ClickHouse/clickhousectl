@@ -816,16 +816,16 @@ pub(crate) async fn mount_cursor_page_with_limit(
         .await;
 }
 
-/// The `--flag=value` arguments of the continuation hint in human list output,
-/// split as a shell would, so a test asserts identifiers rather than wording.
-pub(crate) fn continuation_hint_arguments(stdout: &str) -> Vec<String> {
-    let hint = stdout
-        .lines()
-        .find(|line| line.contains("--cursor="))
-        .unwrap_or_else(|| panic!("no continuation hint in {stdout}"));
-    shlex::split(hint)
-        .unwrap_or_else(|| panic!("hint does not split: {hint}"))
-        .into_iter()
-        .filter(|token| token.starts_with("--") && token.contains('='))
-        .collect()
+/// The next-page command that human list output ends with, split as a shell would,
+/// without its leading `clickhousectl cloud`, so a test can assert its identifiers
+/// and run it through `invoke_cli_with_cloud_credentials`. The command is the
+/// backquoted text, so cursors in tests must not contain a backquote.
+pub(crate) fn continuation_hint_command(stdout: &str) -> Vec<String> {
+    let (_, command) = stdout
+        .split_once("`clickhousectl cloud ")
+        .unwrap_or_else(|| panic!("no continuation command in {stdout}"));
+    let (command, _) = command
+        .split_once('`')
+        .unwrap_or_else(|| panic!("unterminated continuation command in {stdout}"));
+    shlex::split(command).unwrap_or_else(|| panic!("command does not split: {command}"))
 }

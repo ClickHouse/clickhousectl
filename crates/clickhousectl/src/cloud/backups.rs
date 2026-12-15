@@ -209,7 +209,8 @@ pub async fn run_snapshot(
             if !json {
                 print_continuation_hint(
                     "snapshots",
-                    Some(&org),
+                    &["clickhouse", "snapshot", "list"],
+                    &[("--clickhouse", &id), ("--org", &org)],
                     page.limit,
                     snapshots.next_cursor.as_deref(),
                 );

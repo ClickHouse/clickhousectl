@@ -315,7 +315,7 @@ async fn organization_role_list_returns_one_page_and_all_and_lookup_follow_every
         ORG_ROLES_PATH,
         Some("page-2"),
         Some("1"),
-        second_page,
+        second_page.clone(),
         1,
     )
     .await;
@@ -358,14 +358,18 @@ async fn organization_role_list_returns_one_page_and_all_and_lookup_follow_every
     assert!(stdout.contains("system-1"), "{stdout}");
     assert!(!stdout.contains("role-2"), "{stdout}");
     assert_eq!(
-        continuation_hint_arguments(&stdout),
+        continuation_hint_command(&stdout),
         [
+            "org",
+            "role",
+            "list",
             "--org=a0000000-0000-4000-8000-000000000001",
             "--cursor=page-2"
         ]
     );
 
-    // One page forwards --limit and --cursor, and the hint keeps --limit.
+    // One page forwards --limit and --cursor; the next-page command keeps --limit
+    // and passes each flag once, so it runs as printed.
     mount_cursor_page_with_limit(
         &mock,
         ORG_ROLES_PATH,
@@ -390,13 +394,33 @@ async fn organization_role_list_returns_one_page_and_all_and_lookup_follow_every
         ],
     );
     assert_success(&paged);
+    let next_page = continuation_hint_command(&String::from_utf8(paged.stdout).unwrap());
     assert_eq!(
-        continuation_hint_arguments(&String::from_utf8(paged.stdout).unwrap()),
+        next_page,
         [
+            "org",
+            "role",
+            "list",
             "--org=a0000000-0000-4000-8000-000000000001",
             "--limit=5",
             "--cursor=page-2"
         ]
+    );
+    mount_cursor_page_with_limit(
+        &mock,
+        ORG_ROLES_PATH,
+        Some("page-2"),
+        Some("5"),
+        second_page.clone(),
+        1,
+    )
+    .await;
+    let next_page: Vec<&str> = next_page.iter().map(String::as_str).collect();
+    let rerun = invoke_cli_with_cloud_credentials(&mock, &next_page);
+    assert_success(&rerun);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rerun.stdout).unwrap()["result"],
+        second_page["result"]
     );
 
     let all = invoke_cli_with_cloud_credentials(
@@ -1739,10 +1763,29 @@ async fn org_list_returns_one_unscoped_page_and_a_continuation_hint() {
     assert_success(&human);
     let stdout = String::from_utf8(human.stdout).unwrap();
     assert!(stdout.contains("first-org"), "{stdout}");
-    // Organizations are not org-scoped, so the rerun has no --org.
+    // Organizations are not org-scoped, so the next-page command has no --org, and it
+    // passes --limit and --cursor once even though the user already passed both.
+    let next_page = continuation_hint_command(&stdout);
     assert_eq!(
-        continuation_hint_arguments(&stdout),
-        ["--limit=100000", "--cursor=-org page 2"]
+        next_page,
+        ["org", "list", "--limit=100000", "--cursor=-org page 2"]
+    );
+    let last = serde_json::json!({"result": [{"id": PAGED_ORG_SECOND, "name": "second-org"}]});
+    mount_cursor_page_with_limit(
+        &mock,
+        "/v1/organizations",
+        Some("-org page 2"),
+        Some("100000"),
+        last.clone(),
+        1,
+    )
+    .await;
+    let next_page: Vec<&str> = next_page.iter().map(String::as_str).collect();
+    let rerun = invoke_cli_with_cloud_credentials(&mock, &next_page);
+    assert_success(&rerun);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rerun.stdout).unwrap(),
+        last
     );
 }
 
@@ -1757,8 +1800,8 @@ async fn org_list_empty_page_with_a_cursor_still_offers_the_next_page() {
     let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list"]);
     assert_success(&human);
     assert_eq!(
-        continuation_hint_arguments(&String::from_utf8(human.stdout).unwrap()),
-        ["--cursor=n"]
+        continuation_hint_command(&String::from_utf8(human.stdout).unwrap()),
+        ["org", "list", "--cursor=n"]
     );
 }
 
