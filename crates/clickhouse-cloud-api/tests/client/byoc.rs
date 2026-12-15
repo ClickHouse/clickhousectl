@@ -603,7 +603,8 @@ async fn byoc_enrollment_token_create_sends_ttl_and_decodes_the_token() {
         .and(body_json(serde_json::json!({"ttlSeconds": 7200})))
         .respond_with(ok_json(serde_json::json!({
             "token": "enroll-secret",
-            "expiresAt": "2026-11-23T14:00:00Z"
+            "expiresAt": "2026-11-23T14:00:00Z",
+            "enrollEndpoint": "https://a1b2c3d4e5.enroll.amer-aws.pcm.clickhouse.cloud"
         })))
         .expect(1)
         .mount(&s)
@@ -622,6 +623,10 @@ async fn byoc_enrollment_token_create_sends_ttl_and_decodes_the_token() {
     assert_eq!(
         token.expires_at,
         Some("2026-11-23T14:00:00Z".parse().unwrap())
+    );
+    assert_eq!(
+        token.enroll_endpoint.as_deref(),
+        Some("https://a1b2c3d4e5.enroll.amer-aws.pcm.clickhouse.cloud")
     );
 }
 
@@ -647,7 +652,9 @@ async fn byoc_enrollment_token_create_default_body_leaves_the_ttl_to_the_server(
         )
         .await
         .unwrap();
-    assert_eq!(resp.result.unwrap().token.as_deref(), Some("t"));
+    let token = resp.result.unwrap();
+    assert_eq!(token.token.as_deref(), Some("t"));
+    assert_eq!(token.enroll_endpoint, None);
 }
 
 #[tokio::test]
@@ -783,7 +790,6 @@ fn restricted_facts(image_mode: &str) -> ByocRestrictedFacts {
         data_bucket: "data".to_string(),
         enable_autoscaler: None,
         enable_monitoring: None,
-        enable_snapshot_controller: None,
         executor_role_arn: None,
         image_mode: image_mode.to_string(),
         image_registry: None,

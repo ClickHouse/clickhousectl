@@ -17,6 +17,36 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+The vendored OpenAPI snapshot is refreshed from the live spec.
+
+**Breaking:** `enable_snapshot_controller` (`enableSnapshotController`) is
+removed from `ByocRestrictedFacts` and `ByocReportedRestrictedFacts` (and from
+`TryFrom<ByocReportedRestrictedFacts> for ByocRestrictedFacts`), because the API
+no longer accepts or returns it. Struct-literal callers must drop the field.
+
+`ByocInfrastructureEnrollmentToken` gains `enroll_endpoint: Option<String>`
+(`enrollEndpoint`), the URL the connector redeems the enrollment token at.
+Struct-literal callers need `enroll_endpoint: None` or `..Default::default()`.
+
+Two beta warehouse methods are added to `Client`:
+- `warehouse_get_list(organization_id, limit, cursor)` returns
+  `ApiResponse<Vec<Warehouse>>`, ordered oldest first, with `limit`,
+  `total_count` and `next_cursor` envelope pagination (pass `next_cursor` as
+  `cursor` until it is `None`).
+- `warehouse_get(organization_id, warehouse_id)` returns
+  `ApiResponse<Warehouse>`.
+
+Both require `control-plane:organization:view` and
+`control-plane:service:view`, alongside the all-`Option` `Warehouse`,
+`WarehouseService` and `WarehouseSettings` response models.
+
+`member_notification_settings_get_list`, `member_notification_settings_update`,
+`notification_get_list` and `notification_types_get_list` graduate out of Beta
+and leave `meta::BETA_OPERATIONS`. `meta::operations` and
+`meta::BETA_OPERATIONS` are regenerated from the refreshed snapshot, adding
+descriptors and Beta entries for the new warehouse, Postgres Data API, Query
+Advisor and Schema Advisor operations.
+
 ## 1.0.1
 
 No changes to this crate; released in lockstep with `clickhousectl` 1.0.1.

@@ -336,3 +336,61 @@ pub struct Region {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
 }
+
+/// `WarehouseSettings` from the ClickHouse Cloud API (Beta).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WarehouseSettings {
+    /// Release channel configured for the warehouse (e.g. `slow`, `default`, `fast`). Read-only.
+    #[serde(rename = "releaseChannel", skip_serializing_if = "Option::is_none")]
+    pub release_channel: Option<String>,
+}
+
+/// `WarehouseService` from the ClickHouse Cloud API (Beta).
+///
+/// Summary of a service belonging to a [`Warehouse`]. Use the services
+/// endpoints for full service details.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WarehouseService {
+    /// Unique service ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<uuid::Uuid>,
+    /// Name of the service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// True if this is the primary service of the warehouse.
+    #[serde(rename = "isPrimary", skip_serializing_if = "Option::is_none")]
+    pub is_primary: Option<bool>,
+    /// True if this service is read-only.
+    #[serde(rename = "isReadonly", skip_serializing_if = "Option::is_none")]
+    pub is_readonly: Option<bool>,
+    /// Current state of the service (open string on the wire, e.g. `running`, `stopped`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+/// `Warehouse` from the ClickHouse Cloud API (Beta).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Warehouse {
+    /// Unique warehouse ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<uuid::Uuid>,
+    /// Name of the warehouse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Cloud provider the warehouse runs on (e.g. `aws`, `gcp`, `azure`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Region the warehouse and all of its services run in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Creation timestamp of the warehouse.
+    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<jiff::Timestamp>,
+    /// Warehouse settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<WarehouseSettings>,
+    /// All services in the warehouse that the caller can view: the primary
+    /// service first, then by creation date, oldest first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub services: Option<Vec<WarehouseService>>,
+}

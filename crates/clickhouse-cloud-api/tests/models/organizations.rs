@@ -638,3 +638,115 @@ fn deserialize_organization_hipaa_enabled() {
         serde_json::json!({"isHipaaEnabled": true})
     );
 }
+
+#[test]
+fn warehouse_models_round_trip_and_tolerate_missing_and_null_fields() {
+    let wire = serde_json::json!({
+        "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "name": "analytics-wh",
+        "provider": "aws",
+        "region": "us-east-1",
+        "createdAt": "2026-03-14T09:21:00Z",
+        "settings": {
+            "releaseChannel": "default"
+        },
+        "services": [
+            {
+                "id": "b1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                "name": "primary-svc",
+                "isPrimary": true,
+                "isReadonly": false,
+                "state": "running"
+            },
+            {
+                "id": "c1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                "name": "reader-svc",
+                "isPrimary": false,
+                "isReadonly": true,
+                "state": "idle"
+            }
+        ]
+    });
+    let warehouse: Warehouse = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(
+        warehouse.id,
+        Some("a1b2c3d4-e5f6-7890-abcd-ef1234567890".parse().unwrap())
+    );
+    assert_eq!(warehouse.name.as_deref(), Some("analytics-wh"));
+    assert_eq!(warehouse.provider.as_deref(), Some("aws"));
+    assert_eq!(warehouse.region.as_deref(), Some("us-east-1"));
+    assert_eq!(
+        warehouse.created_at,
+        Some("2026-03-14T09:21:00Z".parse().unwrap())
+    );
+    assert_eq!(
+        warehouse
+            .settings
+            .as_ref()
+            .and_then(|s| s.release_channel.as_deref()),
+        Some("default")
+    );
+    let services = warehouse.services.as_ref().unwrap();
+    assert_eq!(services.len(), 2);
+    assert_eq!(services[0].name.as_deref(), Some("primary-svc"));
+    assert_eq!(services[0].is_primary, Some(true));
+    assert_eq!(services[0].is_readonly, Some(false));
+    assert_eq!(services[0].state.as_deref(), Some("running"));
+    assert_eq!(services[1].is_primary, Some(false));
+    assert_eq!(services[1].is_readonly, Some(true));
+    assert_eq!(services[1].state.as_deref(), Some("idle"));
+    assert_eq!(serde_json::to_value(&warehouse).unwrap(), wire);
+
+    let missing_wh: Warehouse = serde_json::from_str("{}").unwrap();
+    assert_eq!(missing_wh, Warehouse::default());
+    assert_eq!(
+        serde_json::to_value(&missing_wh).unwrap(),
+        serde_json::json!({})
+    );
+    let null_wh: Warehouse = serde_json::from_value(serde_json::json!({
+        "id": null,
+        "name": null,
+        "provider": null,
+        "region": null,
+        "createdAt": null,
+        "settings": null,
+        "services": null,
+        "futureField": 1
+    }))
+    .unwrap();
+    assert_eq!(null_wh, Warehouse::default());
+    assert_eq!(
+        serde_json::to_value(&null_wh).unwrap(),
+        serde_json::json!({})
+    );
+
+    let missing_svc: WarehouseService = serde_json::from_str("{}").unwrap();
+    assert_eq!(missing_svc, WarehouseService::default());
+    let null_svc: WarehouseService = serde_json::from_value(serde_json::json!({
+        "id": null,
+        "name": null,
+        "isPrimary": null,
+        "isReadonly": null,
+        "state": null,
+        "futureField": true
+    }))
+    .unwrap();
+    assert_eq!(null_svc, WarehouseService::default());
+    assert_eq!(
+        serde_json::to_value(&null_svc).unwrap(),
+        serde_json::json!({})
+    );
+
+    let missing_settings: WarehouseSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(missing_settings, WarehouseSettings::default());
+    let null_settings: WarehouseSettings = serde_json::from_value(serde_json::json!({
+        "releaseChannel": null,
+        "futureField": "ignored"
+    }))
+    .unwrap();
+    assert_eq!(null_settings, WarehouseSettings::default());
+    assert_eq!(
+        serde_json::to_value(&null_settings).unwrap(),
+        serde_json::json!({})
+    );
+}

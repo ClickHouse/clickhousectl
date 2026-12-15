@@ -675,6 +675,84 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             })
             .await?;
 
+        log_phase("Warehouses");
+        let first_warehouse = failures
+            .run(&ctx, StepKind::NonBlocking, "list organization warehouses", || {
+                let client = client.clone();
+                let org_id = ctx.org_id.clone();
+                async move {
+                    let page_size = 10;
+                    let mut warehouses = Vec::new();
+                    let mut cursor: Option<String> = None;
+                    for _ in 0..50 {
+                        let page = client
+                            .warehouse_get_list(&org_id, Some(page_size), cursor.as_deref())
+                            .await?;
+                        let result = page.result.ok_or("warehouses page returned no result")?;
+                        if result.len() > page_size as usize {
+                            return Err("warehouses page exceeded requested limit".into());
+                        }
+                        warehouses.extend(result);
+                        cursor = page.next_cursor;
+                        if cursor.is_none() {
+                            break;
+                        }
+                    }
+                    if cursor.is_some() {
+                        return Err("warehouses list did not end within 50 pages".into());
+                    }
+                    if let Some(incomplete) = warehouses
+                        .iter()
+                        .find(|w| w.id.is_none() || w.name.as_deref().is_none_or(str::is_empty))
+                    {
+                        return Err(
+                            format!("warehouse missing id or name: {incomplete:?}").into()
+                        );
+                    }
+                    eprintln!("  {} warehouses", warehouses.len());
+                    Ok(warehouses.into_iter().next())
+                }
+            })
+            .await?
+            .flatten();
+
+        if let Some(warehouse) = first_warehouse {
+            let warehouse_id = field_string(warehouse.id);
+            let expected_name = warehouse.name.clone();
+            failures
+                .run(&ctx, StepKind::NonBlocking, "get warehouse", || {
+                    let client = client.clone();
+                    let org_id = ctx.org_id.clone();
+                    let warehouse_id = warehouse_id.clone();
+                    let expected_name = expected_name.clone();
+                    async move {
+                        let fetched = client
+                            .warehouse_get(&org_id, &warehouse_id)
+                            .await?
+                            .result
+                            .ok_or("warehouse get returned no result")?;
+                        if field_string(fetched.id) != warehouse_id {
+                            return Err(format!(
+                                "warehouse get returned wrong id {:?}; wanted {warehouse_id}",
+                                fetched.id
+                            )
+                            .into());
+                        }
+                        if fetched.name != expected_name {
+                            return Err(format!(
+                                "warehouse get returned wrong name {:?}; wanted {expected_name:?}",
+                                fetched.name
+                            )
+                            .into());
+                        }
+                        Ok(())
+                    }
+                })
+                .await?;
+        } else {
+            eprintln!("  SKIP get warehouse: org has no visible warehouses");
+        }
+
         log_phase("BYOC Infrastructure");
         match byoc_infrastructure_id {
             None => eprintln!(

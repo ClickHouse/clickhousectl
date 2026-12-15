@@ -572,6 +572,18 @@ fn region_byoc_endpoint_and_azure_key_models_keep_both_public_paths() {
         PhantomData::<api::models::Region>,
     );
     assert_same_type(
+        PhantomData::<api::Warehouse>,
+        PhantomData::<api::models::Warehouse>,
+    );
+    assert_same_type(
+        PhantomData::<api::WarehouseService>,
+        PhantomData::<api::models::WarehouseService>,
+    );
+    assert_same_type(
+        PhantomData::<api::WarehouseSettings>,
+        PhantomData::<api::models::WarehouseSettings>,
+    );
+    assert_same_type(
         PhantomData::<api::ByocConnectionEndpoints>,
         PhantomData::<api::models::ByocConnectionEndpoints>,
     );

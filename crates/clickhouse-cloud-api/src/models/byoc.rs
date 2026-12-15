@@ -985,12 +985,6 @@ pub struct ByocRestrictedFacts {
     /// Install the monitoring components. Server default `true`.
     #[serde(rename = "enableMonitoring", skip_serializing_if = "Option::is_none")]
     pub enable_monitoring: Option<bool>,
-    /// Install the volume snapshot controller. Server default `true`.
-    #[serde(
-        rename = "enableSnapshotController",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub enable_snapshot_controller: Option<bool>,
     /// Direct image mode only (required there): IAM role of the connector
     /// executor, in `accountId`.
     #[serde(rename = "executorRoleArn", skip_serializing_if = "Option::is_none")]
@@ -1042,11 +1036,6 @@ pub struct ByocReportedRestrictedFacts {
     pub enable_autoscaler: Option<bool>,
     #[serde(rename = "enableMonitoring", skip_serializing_if = "Option::is_none")]
     pub enable_monitoring: Option<bool>,
-    #[serde(
-        rename = "enableSnapshotController",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub enable_snapshot_controller: Option<bool>,
     #[serde(rename = "executorRoleArn", skip_serializing_if = "Option::is_none")]
     pub executor_role_arn: Option<String>,
     #[serde(rename = "imageMode", skip_serializing_if = "Option::is_none")]
@@ -1117,6 +1106,9 @@ pub struct ByocInfrastructureEnrollmentTokenPostRequest {
 /// again after this response.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ByocInfrastructureEnrollmentToken {
+    /// URL the connector redeems the token at.
+    #[serde(rename = "enrollEndpoint", skip_serializing_if = "Option::is_none")]
+    pub enroll_endpoint: Option<String>,
     /// When the token expires.
     #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<jiff::Timestamp>,
