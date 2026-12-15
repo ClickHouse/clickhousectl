@@ -66,6 +66,34 @@ impl Client {
         Ok(serde_json::from_str(&body_text)?)
     }
 
+    /// Get one page of the regions open to the organization (Beta).
+    ///
+    /// Lists the public regions and the private regions open to the
+    /// organization, ordered by provider and ID, with whether each one takes
+    /// new services from the organization. The server defaults `limit` to 100,
+    /// which is also the maximum. Pass the response's `next_cursor` as `cursor`
+    /// until it is `None`.
+    pub async fn organization_regions_get_list(
+        &self,
+        organization_id: &str,
+        limit: Option<i64>,
+        cursor: Option<&str>,
+    ) -> Result<ApiResponse<Vec<Region>>, Error> {
+        let mut req = self.request(
+            &operations::ORGANIZATION_REGIONS_GET_LIST,
+            &[organization_id],
+        )?;
+        if let Some(limit) = limit {
+            req = req.query(&[("limit", limit)]);
+        }
+        if let Some(cursor) = cursor {
+            req = req.query(&[("cursor", cursor)]);
+        }
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
     /// Get organization quotas
     pub async fn organization_quotas_get_list(
         &self,

@@ -2,7 +2,9 @@
 
 [All documentation](README.md) · [Development](development.md)
 
-This runbook covers the macOS build provenance verifier, the signed-release publication gate in `.github/workflows/release.yml`, and the handoff diagnostic workflow.
+**Status:** the signed release gate is not currently in effect. macOS signing is on hold ([#1595](https://github.com/ClickHouse/clickhousectl/issues/1595)). `release.yml` currently publishes unsigned macOS archives built by `_build-binaries.yml` through the `assemble-release` job. The [macOS build provenance](#macos-build-provenance) and [Signed release gate](#signed-release-gate) sections describe the design that returns when signing is available.
+
+This runbook covers the macOS build provenance verifier, the signed-release publication gate designed for `.github/workflows/release.yml`, and the handoff diagnostic workflow.
 
 ## macOS build provenance
 

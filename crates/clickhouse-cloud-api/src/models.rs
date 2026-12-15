@@ -139,7 +139,7 @@ pub use organizations::{
     ActiveBalance, ActiveBalances, CreditBalance, CreditBalanceType, CreditBalances, Notification,
     NotificationType, NotificationTypeSeverity, Organization, OrganizationCapabilities,
     OrganizationPatchRequest, PrometheusDiscoveryLabels, PrometheusDiscoveryTargetGroup,
-    PublicPreview, PublicPreviewPatchRequest,
+    PublicPreview, PublicPreviewPatchRequest, Region,
 };
 pub use postgres::{
     BasePostgresService, PgBouncerConfig, PgBouncerConfigResponse, PgConfig,
@@ -190,7 +190,7 @@ pub use scim::{
     ScimX509Certificate,
 };
 pub use services::{
-    AutoscalingMode, BackupEncryptionConfig, CurrentScaling,
+    AutoscalingMode, BackupEncryptionConfig, ByocConnectionEndpoints, CurrentScaling,
     CurrentScalingEffectiveautoscalingmode, InferenceUsageCost, InferenceUsageCostMetric,
     InferenceUsageCostRecord, InstancePrivateEndpoint, InstancePrivateEndpointCloudprovider,
     InstancePrivateEndpointRegion, InstancePrivateEndpointsPatch,
@@ -216,7 +216,8 @@ pub use services::{
     ServiceScalingPatchResponseProfile, ServiceScalingPatchResponseProvider,
     ServiceScalingPatchResponseRegion, ServiceScalingPatchResponseReleasechannel,
     ServiceScalingPatchResponseState, ServiceScalingPatchResponseTier, ServiceState,
-    ServiceStatePatchRequest, ServiceStatePatchRequestCommand, ServiceTier, UpgradeWindow,
+    ServiceStatePatchRequest, ServiceStatePatchRequestCommand, ServiceTier,
+    TransparentDataEncryptionAzureKey, TransparentDataEncryptionAzureKeyResponse, UpgradeWindow,
     UpgradeWindowDuration, UpgradeWindowPutRequest, UpgradeWindowStartHourUtc, UsageCost,
     UsageCostMetrics, UsageCostRecord, UsageCostRecordEntitytype,
 };

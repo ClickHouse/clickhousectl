@@ -670,6 +670,8 @@ pub struct ClickStackSourceFilterResponse {
 /// `ClickStackStaticListFilterInput` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickStackStaticListFilterInput {
+    #[serde(rename = "allowAll", skip_serializing_if = "Option::is_none")]
+    pub allow_all: Option<bool>,
     #[serde(rename = "isBroadcastEnabled", skip_serializing_if = "Option::is_none")]
     pub is_broadcast_enabled: Option<bool>,
     #[serde(
@@ -698,6 +700,8 @@ pub struct ClickStackStaticListFilterInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickStackStaticListFilter {
     pub id: String,
+    #[serde(rename = "allowAll", skip_serializing_if = "Option::is_none")]
+    pub allow_all: Option<bool>,
     #[serde(rename = "isBroadcastEnabled", skip_serializing_if = "Option::is_none")]
     pub is_broadcast_enabled: Option<bool>,
     #[serde(
@@ -728,6 +732,8 @@ pub struct ClickStackStaticListFilter {
 pub struct ClickStackStaticListFilterResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(rename = "allowAll", skip_serializing_if = "Option::is_none")]
+    pub allow_all: Option<bool>,
     #[serde(rename = "isBroadcastEnabled", skip_serializing_if = "Option::is_none")]
     pub is_broadcast_enabled: Option<bool>,
     #[serde(
@@ -1109,6 +1115,8 @@ pub struct ClickStackDataSourceFilterResponse {
 /// A filter whose dropdown is populated by the first column of `sqlTemplate`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickStackSqlQueryFilterInput {
+    #[serde(rename = "allowAll", skip_serializing_if = "Option::is_none")]
+    pub allow_all: Option<bool>,
     #[serde(rename = "connectionId")]
     pub connection_id: String,
     #[serde(rename = "isBroadcastEnabled", skip_serializing_if = "Option::is_none")]
@@ -1141,6 +1149,8 @@ pub struct ClickStackSqlQueryFilterInput {
 /// and a required `id`, so it carries every field of the input type plus `id`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickStackSqlQueryFilter {
+    #[serde(rename = "allowAll", skip_serializing_if = "Option::is_none")]
+    pub allow_all: Option<bool>,
     #[serde(rename = "connectionId")]
     pub connection_id: String,
     pub id: String,
@@ -1175,6 +1185,8 @@ pub struct ClickStackSqlQueryFilter {
 /// failing.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClickStackSqlQueryFilterResponse {
+    #[serde(rename = "allowAll", skip_serializing_if = "Option::is_none")]
+    pub allow_all: Option<bool>,
     #[serde(rename = "connectionId", skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

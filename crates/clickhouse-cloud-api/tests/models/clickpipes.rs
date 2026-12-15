@@ -552,18 +552,6 @@ fn deserialize_clickpipe_destination() {
 }
 
 #[test]
-fn deserialize_clickpipe_scaling() {
-    let json = r#"{
-        "replicas": 3,
-        "concurrency": 2
-    }"#;
-    let s: ClickPipeScalingResponse = serde_json::from_str(json).unwrap();
-    assert_eq!(s.replicas, Some(3));
-    #[cfg(feature = "deprecated-fields")]
-    assert_eq!(s.concurrency, Some(2));
-}
-
-#[test]
 fn deserialize_clickpipe_pubsub_source() {
     let json = r#"{
         "topic": "projects/p/topics/t",
@@ -835,6 +823,7 @@ fn click_pipe_schema_discovery_request_supports_new_sources() {
                         seek_timestamp: None,
                         filter: None,
                         enable_ordering: None,
+                        exactly_once: None,
                         ack_deadline: None,
                         service_account_key: ServiceAccount {
                             service_account_file: String::new(),
@@ -2650,7 +2639,7 @@ fn click_pipe_object_storage_skip_first_lines_round_trips() {
 }
 
 #[test]
-fn clickpipe_scaling_new_sends_only_required_fields() {
+fn clickpipe_scaling_new_sends_each_argument_under_its_wire_name() {
     let scaling = ClickPipeScaling::new(2, 500, 1.5);
     assert_eq!(
         serde_json::to_value(&scaling).unwrap(),

@@ -2243,6 +2243,26 @@ impl std::fmt::Display for ClickStackOnClickFilterTemplateKind {
     }
 }
 
+/// Inline enum for `ClickStackOnClickVariableTemplate.kind`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum ClickStackOnClickVariableTemplateKind {
+    #[serde(rename = "variableTemplate")]
+    #[default]
+    VariableTemplate,
+    /// Catch-all for unknown or newly-added values.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl std::fmt::Display for ClickStackOnClickVariableTemplateKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::VariableTemplate => write!(f, "variableTemplate"),
+            Self::Unknown(s) => write!(f, "{s}"),
+        }
+    }
+}
+
 /// Inline enum for `ClickStackOnClickSearch.type`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub enum ClickStackOnClickSearchType {

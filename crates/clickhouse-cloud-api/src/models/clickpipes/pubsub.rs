@@ -210,6 +210,8 @@ pub struct ClickPipePubSubSource {
     pub authentication: Option<ClickPipePubSubSourceAuthentication>,
     #[serde(rename = "enableOrdering", skip_serializing_if = "Option::is_none")]
     pub enable_ordering: Option<bool>,
+    #[serde(rename = "exactlyOnce", skip_serializing_if = "Option::is_none")]
+    pub exactly_once: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -243,6 +245,8 @@ pub struct ClickPipePostPubSubServiceAccountSource {
     pub filter: Option<String>,
     #[serde(rename = "enableOrdering", skip_serializing_if = "Option::is_none")]
     pub enable_ordering: Option<bool>,
+    #[serde(rename = "exactlyOnce", skip_serializing_if = "Option::is_none")]
+    pub exactly_once: Option<bool>,
     #[serde(rename = "ackDeadline", skip_serializing_if = "Option::is_none")]
     pub ack_deadline: Option<i64>,
     #[serde(rename = "serviceAccountKey")]
@@ -285,6 +289,8 @@ pub struct ClickPipePostPubSubWorkloadIdentitySource {
     pub filter: Option<String>,
     #[serde(rename = "enableOrdering", skip_serializing_if = "Option::is_none")]
     pub enable_ordering: Option<bool>,
+    #[serde(rename = "exactlyOnce", skip_serializing_if = "Option::is_none")]
+    pub exactly_once: Option<bool>,
     #[serde(rename = "ackDeadline", skip_serializing_if = "Option::is_none")]
     pub ack_deadline: Option<i64>,
 }

@@ -161,7 +161,7 @@ fn strict_models_with_deprecated_fields_define_new() {
         .filter(|name| !tree.types.contains(*name))
         .collect::<Vec<_>>();
     assert!(
-        gated.len() >= 6,
+        gated.len() >= 5,
         "vacuous test: only {} strict structs carry a deprecated field",
         gated.len()
     );

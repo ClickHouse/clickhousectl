@@ -566,6 +566,26 @@ fn org_preview_notification_setting_and_byoc_access_models_keep_both_public_path
 }
 
 #[test]
+fn region_byoc_endpoint_and_azure_key_models_keep_both_public_paths() {
+    assert_same_type(
+        PhantomData::<api::Region>,
+        PhantomData::<api::models::Region>,
+    );
+    assert_same_type(
+        PhantomData::<api::ByocConnectionEndpoints>,
+        PhantomData::<api::models::ByocConnectionEndpoints>,
+    );
+    assert_same_type(
+        PhantomData::<api::TransparentDataEncryptionAzureKey>,
+        PhantomData::<api::models::TransparentDataEncryptionAzureKey>,
+    );
+    assert_same_type(
+        PhantomData::<api::TransparentDataEncryptionAzureKeyResponse>,
+        PhantomData::<api::models::TransparentDataEncryptionAzureKeyResponse>,
+    );
+}
+
+#[test]
 fn clickstack_alert_silencing_and_dashboard_filter_types_are_available_through_both_public_paths() {
     assert_same_type(
         PhantomData::<api::ClickStackSilenceAlertRequest>,
@@ -714,5 +734,25 @@ fn clickstack_alert_silencing_and_dashboard_filter_types_are_available_through_b
     assert_same_type(
         PhantomData::<api::ClickStackAppValidateResponseErrorsItem>,
         PhantomData::<api::models::ClickStackAppValidateResponseErrorsItem>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackOnClickDashboardFiltersItem>,
+        PhantomData::<api::models::ClickStackOnClickDashboardFiltersItem>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackOnClickDashboardFiltersItemResponse>,
+        PhantomData::<api::models::ClickStackOnClickDashboardFiltersItemResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackOnClickVariableTemplate>,
+        PhantomData::<api::models::ClickStackOnClickVariableTemplate>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackOnClickVariableTemplateResponse>,
+        PhantomData::<api::models::ClickStackOnClickVariableTemplateResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickStackOnClickVariableTemplateKind>,
+        PhantomData::<api::models::ClickStackOnClickVariableTemplateKind>,
     );
 }

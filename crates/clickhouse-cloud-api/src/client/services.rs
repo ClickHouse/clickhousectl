@@ -144,6 +144,27 @@ impl Client {
         Ok(serde_json::from_str(&body_text)?)
     }
 
+    /// Get the connection endpoints of a BYOC service (Beta).
+    ///
+    /// Returns the hostnames and ports for each enabled connection path: the
+    /// public load balancer, the private load balancer, and PrivateLink. Each
+    /// list is `None` when its path is disabled on the BYOC infrastructure
+    /// (toggle them with `organization_byoc_infrastructure_update`). The API
+    /// returns 400 for a service that does not run on BYOC infrastructure.
+    pub async fn instance_byoc_connection_endpoints_get(
+        &self,
+        organization_id: &str,
+        service_id: &str,
+    ) -> Result<ApiResponse<ByocConnectionEndpoints>, Error> {
+        let req = self.request(
+            &operations::INSTANCE_BYOC_CONNECTION_ENDPOINTS_GET,
+            &[organization_id, service_id],
+        )?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
     /// Get service metrics
     pub async fn instance_prometheus_get(
         &self,

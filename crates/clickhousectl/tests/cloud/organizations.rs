@@ -1290,7 +1290,7 @@ fn invoke_org_with_oauth(mock: &MockServer, cli_args: &[&str]) -> std::process::
 }
 
 #[tokio::test]
-async fn byoc_private_endpoint_config_and_tags_are_oauth_reads_with_exact_paths() {
+async fn byoc_private_endpoint_config_and_tags_read_exact_paths() {
     let mock = MockServer::start().await;
     let item = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/b0c00000-0000-4000-8000-000000000001";
     let config = serde_json::json!({
@@ -1312,9 +1312,10 @@ async fn byoc_private_endpoint_config_and_tags_are_oauth_reads_with_exact_paths(
         .await;
 
     for (subcommand, expected) in [("private-endpoint-config", &config), ("tags", &tags)] {
-        let output = invoke_org_with_oauth(
+        let output = invoke_cli_with_cloud_credentials(
             &mock,
             &[
+                "org",
                 "byoc",
                 subcommand,
                 "--byoc",
@@ -1665,7 +1666,7 @@ async fn org_name_resolution_reads_every_page() {
 }
 
 #[tokio::test]
-async fn org_notifications_forwards_filters_as_an_oauth_read_and_keeps_pagination() {
+async fn org_notifications_forwards_filters_and_keeps_pagination() {
     let mock = MockServer::start().await;
     let cursor = "-opaque +/=&?'雪";
     let result = serde_json::json!([
@@ -1678,7 +1679,6 @@ async fn org_notifications_forwards_filters_as_an_oauth_read_and_keeps_paginatio
         .and(path(
             "/v1/organizations/a0000000-0000-4000-8000-000000000001/notifications",
         ))
-        .and(header("authorization", "Bearer test-bearer-token"))
         .and(query_param("limit", "25"))
         .and(query_param("cursor", cursor))
         .and(query_param("severity", "future.severity"))
@@ -1693,9 +1693,10 @@ async fn org_notifications_forwards_filters_as_an_oauth_read_and_keeps_paginatio
         .expect(1)
         .mount(&mock)
         .await;
-    let output = invoke_org_with_oauth(
+    let output = invoke_cli_with_cloud_credentials(
         &mock,
         &[
+            "org",
             "notifications",
             "--org",
             "a0000000-0000-4000-8000-000000000001",

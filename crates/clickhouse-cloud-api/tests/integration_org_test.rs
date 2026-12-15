@@ -621,6 +621,60 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
             )
             .await?;
 
+        log_phase("Regions");
+        failures
+            .run(&ctx, StepKind::NonBlocking, "list organization regions", || {
+                let client = client.clone();
+                let org_id = ctx.org_id.clone();
+                let provider = ctx.provider.clone();
+                let region = ctx.region.clone();
+                async move {
+                    // A small page size exercises the cursor; the page cap
+                    // guards against a cursor that never ends.
+                    let page_size = 10;
+                    let mut regions = Vec::new();
+                    let mut cursor: Option<String> = None;
+                    for _ in 0..50 {
+                        let page = client
+                            .organization_regions_get_list(
+                                &org_id,
+                                Some(page_size),
+                                cursor.as_deref(),
+                            )
+                            .await?;
+                        let result = page.result.ok_or("regions page returned no result")?;
+                        if result.len() > page_size as usize {
+                            return Err("regions page exceeded requested limit".into());
+                        }
+                        regions.extend(result);
+                        cursor = page.next_cursor;
+                        if cursor.is_none() {
+                            break;
+                        }
+                    }
+                    if cursor.is_some() {
+                        return Err("regions list did not end within 50 pages".into());
+                    }
+                    if let Some(incomplete) = regions.iter().find(|r| {
+                        r.id.as_deref().is_none_or(str::is_empty)
+                            || r.provider.as_deref().is_none_or(str::is_empty)
+                            || r.can_create_service.is_none()
+                    }) {
+                        return Err(format!("region missing id, provider or canCreateService: {incomplete:?}").into());
+                    }
+                    // The suite's configured region is public, so it must be listed.
+                    if !regions.iter().any(|r| {
+                        r.id.as_deref() == Some(region.as_str())
+                            && r.provider.as_deref() == Some(provider.as_str())
+                    }) {
+                        return Err(format!("regions list omitted {provider}/{region}").into());
+                    }
+                    eprintln!("  {} regions", regions.len());
+                    Ok(())
+                }
+            })
+            .await?;
+
         log_phase("BYOC Infrastructure");
         match byoc_infrastructure_id {
             None => eprintln!(
@@ -674,6 +728,47 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                             Ok(())
                         }
                     })
+                    .await?;
+
+                // Connection endpoints need a service on the BYOC fixture; the
+                // service lifecycle suite covers the non-BYOC 400.
+                failures
+                    .run(
+                        &ctx,
+                        StepKind::NonBlocking,
+                        "byoc service connection endpoints",
+                        || {
+                            let client = client.clone();
+                            let org_id = ctx.org_id.clone();
+                            let byoc_id = byoc_id.clone();
+                            async move {
+                                let services = client
+                                    .instance_get_list(&org_id, &[])
+                                    .await?
+                                    .result
+                                    .ok_or("service list returned no result")?;
+                                let Some(service_id) = services.iter().find_map(|service| {
+                                    (service.byoc_id.as_deref() == Some(byoc_id.as_str()))
+                                        .then_some(service.id)
+                                        .flatten()
+                                }) else {
+                                    eprintln!(
+                                        "  SKIP byoc connection endpoints: no service on the BYOC infrastructure"
+                                    );
+                                    return Ok(());
+                                };
+                                client
+                                    .instance_byoc_connection_endpoints_get(
+                                        &org_id,
+                                        &service_id.to_string(),
+                                    )
+                                    .await?
+                                    .result
+                                    .ok_or("byoc connection endpoints returned no result")?;
+                                Ok(())
+                            }
+                        },
+                    )
                     .await?;
 
                 // Read-only: never mutate customer-authorized BYOC access in tests.

@@ -15,7 +15,7 @@ use support::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires live ClickHouse Cloud + AWS credentials and provisions real resources"]
 async fn cloud_clickpipe_postgres_ec2() -> TestResult<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut harness = E2eHarness::provision("cloud_clickpipe_postgres_ec2").await?;
 
     let outcome = run_postgres_stage(harness.make_stage_ctx()).await;

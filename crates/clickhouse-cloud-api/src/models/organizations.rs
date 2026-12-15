@@ -112,6 +112,11 @@ pub struct Organization {
     pub hipaa_contract_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<uuid::Uuid>,
+    /// Whether the organization has a signed HIPAA business associate
+    /// agreement, which creating a service with `complianceType` `hipaa`
+    /// requires. Read-only.
+    #[serde(rename = "isHipaaEnabled", skip_serializing_if = "Option::is_none")]
+    pub is_hipaa_enabled: Option<bool>,
     /// Whether PCI compliance is enabled for the organization.
     #[serde(rename = "isPciEnabled", skip_serializing_if = "Option::is_none")]
     pub is_pci_enabled: Option<bool>,
@@ -307,4 +312,27 @@ pub struct PublicPreview {
 pub struct PublicPreviewPatchRequest {
     #[serde(rename = "enabled", skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+}
+
+/// `Region` from the ClickHouse Cloud API: a region the organization can see,
+/// and whether it takes new services from the organization.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Region {
+    /// Whether this region takes new services from the organization. False
+    /// when the region has limited capacity and the organization has no
+    /// access, or when a marketplace subscription limits the organization to
+    /// another cloud provider. Organization-wide limits are not checked.
+    #[serde(rename = "canCreateService", skip_serializing_if = "Option::is_none")]
+    pub can_create_service: Option<bool>,
+    /// Region ID to pass as `region` when creating a service. A private region
+    /// ID may not be a known `ServicePostRequestRegion` value; the API still
+    /// accepts it through `ServicePostRequestRegion::Unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Display name of the region.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Cloud provider: `aws`, `gcp`, or `azure`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }

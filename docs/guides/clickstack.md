@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-Use an existing Managed ClickStack service with a configured source. Only `list` and `get` support OAuth; `validate`, `create`, `update`, `delete`, `silence`, and `unsilence` require an [API key](../reference/authentication.md). The CLI manages `source`, `role`, `saved-search`, `dashboard`, `alert`, `webhook`, and `app` (Beta) resources via JSON files (`--file -` reads stdin).
+Use an existing Managed ClickStack service with a configured source. Every ClickStack command, `list` and `get` included, requires an [API key](../reference/authentication.md): the ClickStack API does not accept the OAuth login, so under OAuth the CLI exits 4 before sending a request. The CLI manages `source`, `role`, `saved-search`, `dashboard`, `alert`, `webhook`, and `app` (Beta) resources via JSON files (`--file -` reads stdin).
 
 ## Select a source
 

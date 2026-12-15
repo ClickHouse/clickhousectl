@@ -320,8 +320,6 @@ pub struct ClickPipeObjectStorageSource {
     pub azure_container_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compression: Option<ClickPipeObjectStorageSourceCompression>,
-    #[serde(rename = "connectionString", skip_serializing_if = "Option::is_none")]
-    pub connection_string: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delimiter: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -353,20 +351,12 @@ pub struct ClickPipePatchObjectStorageSource {
     pub access_key: Option<MskIamUser>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentication: Option<ClickPipePatchObjectStorageSourceAuthentication>,
-    #[serde(rename = "azureContainerName", skip_serializing_if = "Option::is_none")]
-    pub azure_container_name: Option<String>,
     #[serde(rename = "connectionString", skip_serializing_if = "Option::is_none")]
     pub connection_string: Option<String>,
     #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
     pub iam_role: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
     #[serde(rename = "serviceAccountKey", skip_serializing_if = "Option::is_none")]
     pub service_account_key: Option<String>,
-    #[serde(rename = "skipInitialLoad", skip_serializing_if = "Option::is_none")]
-    pub skip_initial_load: Option<bool>,
-    #[serde(rename = "startAfter", skip_serializing_if = "Option::is_none")]
-    pub start_after: Option<String>,
 }
 
 /// `ClickPipePostObjectStorageSource` from the ClickHouse Cloud API.

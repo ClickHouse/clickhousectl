@@ -6,7 +6,7 @@
 
 | Mode | Scope and capabilities | Storage (mode `0600`, atomic write) |
 | --- | --- | --- |
-| Browser OAuth | User identity, read-only Cloud operations and SQL | `~/.clickhouse/tokens.json` (global) |
+| Browser OAuth | User identity, read-only Cloud operations (except [API-key-only routes](#authentication-precedence)) and SQL | `~/.clickhouse/tokens.json` (global) |
 | Scoped API key (`cloud access request`) | Short-lived, browser-approved, organization-scoped writes/reads | `.clickhouse/credentials.json` in project root |
 | Static API key | Organization-scoped; writes/reads depend on assigned roles | `.clickhouse/credentials.json`, env vars, `.env`, or flags |
 
@@ -43,7 +43,7 @@ Key precedence and failure rules:
 - **OAuth refresh:** Ordinary Cloud commands skip OAuth refresh when an API key wins; `cloud auth status`, `cloud access`, and saved-key 401/expiry diagnostics still refresh quietly. When OAuth is active and refresh fails or is unavailable, tokens stay on disk (`Expired` in `auth status`) and commands exit 4 (`auth_required`).
 - **Rejected saved API key (HTTP 401):** Never falls back to OAuth. Exits 4 (`auth_required`), shows the API message, names the credentials file, reports whether OAuth is valid, and gives commands to replace or clear the key.
 - **API URL pinning (`--url`):** Keys saved against a non-production `--url` store `api_url`. Later commands without `--url` use that API, print a note to stderr in human mode, and derive the Query API host unless `CLICKHOUSE_CLOUD_QUERY_HOST` is set. Passing a different `--url` exits 4 without fallback.
-- **Special routes:** `cloud access` always uses OAuth (even when API keys exist; `--debug` prints the OAuth source and API URL). `cloud postgres query` accepts **OAuth only**; clear all higher-priority API key sources first.
+- **Special routes:** `cloud access` always uses OAuth (even when API keys exist; `--debug` prints the OAuth source and API URL). `cloud postgres query` accepts **OAuth only**; clear all higher-priority API key sources first. A few APIs accept **API keys only**, reads included: `cloud clickstack`, `cloud org notifications`, `cloud org byoc`, and `cloud member notification-settings`. Under OAuth these commands exit 4 (`auth_required`) before sending a request.
 - Every executable Cloud command's `--help` lists its bundled API-key permission requirements offline.
 
 ## Select an organization and services

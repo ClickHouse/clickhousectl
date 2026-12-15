@@ -18,7 +18,7 @@ clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
 - **Defaults:** Omitting `--provider` selects `aws`, omitting `--region` selects `us-east-1`, and **omitting `--ip-allow` allows all IPs (`0.0.0.0/0`)**. Entries accept `IP_OR_CIDR=DESCRIPTION` (quote descriptions with spaces).
 - **Regions:** `--region` accepts any region ID (including private regions) and Cloud validates it; typos close to a known region suggest the match.
 - **Initial password:** Returned only once at creation. If you lose it, rotate with `clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>` (omit `--new-password-hash` to generate a new password, also printed once).
-- **Filtering and read replicas:** Filter `list` with `--filter tag:KEY=VALUE`. Create a read-only replica in an existing warehouse with `create --data-warehouse-id <DATA_WAREHOUSE_ID> --readonly`.
+- **Filtering and warehouses:** Filter `list` with `--filter tag:KEY=VALUE`. Create a read-only replica in an existing warehouse with `create --data-warehouse-id <DATA_WAREHOUSE_ID> --readonly`. A new service otherwise starts its own warehouse; name it with `create --data-warehouse-name <NAME>` (defaults to `<service name> warehouse`).
 
 Creation returns before provisioning finishes. Pass `--wait` to block until `state=running` (the password is printed, or written by `--dotenv`, before the wait begins), or poll `get` yourself, then query:
 

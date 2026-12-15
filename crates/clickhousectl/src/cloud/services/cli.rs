@@ -9,6 +9,19 @@ use clap::builder::PossibleValuesParser;
 use clap::{ArgGroup, Subcommand};
 use clickhouse_cloud_api::models::QueryEndpointRole;
 
+/// `ServicePostRequest.dataWarehouseName` length bounds from the OpenAPI spec.
+const DATA_WAREHOUSE_NAME_MAX_CHARS: usize = 50;
+
+fn parse_data_warehouse_name(value: &str) -> Result<String, String> {
+    let length = value.chars().count();
+    if !(1..=DATA_WAREHOUSE_NAME_MAX_CHARS).contains(&length) {
+        return Err(format!(
+            "name is {length} characters; it must be 1 to {DATA_WAREHOUSE_NAME_MAX_CHARS}"
+        ));
+    }
+    Ok(value.to_owned())
+}
+
 const QUERY_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Run one SQL statement; a timeout may follow execution or wake delays, and is never retried.
@@ -164,9 +177,21 @@ CONTEXT FOR AGENTS:
         #[arg(long)]
         release_channel: Option<String>,
 
-        /// Data warehouse ID (for creating read replicas)
+        /// Existing data warehouse ID to add the service to (for read replicas)
         #[arg(long)]
         data_warehouse_id: Option<String>,
+
+        /// Name of the new data warehouse the service is primary of (1-50 chars)
+        ///
+        /// Defaults to "<service name> warehouse". Must be unique in the organization,
+        /// ignoring case.
+        #[arg(
+            long,
+            value_name = "NAME",
+            value_parser = parse_data_warehouse_name,
+            conflicts_with_all = ["data_warehouse_id", "readonly"]
+        )]
+        data_warehouse_name: Option<String>,
 
         /// Make service read-only (requires --data-warehouse-id)
         #[arg(long)]
@@ -1215,6 +1240,7 @@ mod tests {
             backup_encryption_config,
             release_channel,
             data_warehouse_id,
+            data_warehouse_name,
             readonly,
             enable_tde,
             compliance_type,
@@ -1252,6 +1278,7 @@ mod tests {
         assert!(backup_encryption_config.is_none());
         assert!(release_channel.is_none());
         assert!(data_warehouse_id.is_none());
+        assert!(data_warehouse_name.is_none());
         assert!(!readonly);
         assert!(!enable_tde);
         assert!(compliance_type.is_none());
@@ -1511,6 +1538,52 @@ mod tests {
         };
         assert!(service.clickhouse.is_none());
         assert!(local);
+    }
+
+    #[test]
+    fn parses_service_create_data_warehouse_name_bounds_and_conflicts() {
+        let create = [
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "create",
+            "--name",
+            "svc",
+        ];
+        let at_limit = "\u{00e9}".repeat(50);
+        for name in ["w", "Analytics warehouse", at_limit.as_str()] {
+            let mut args = create.to_vec();
+            args.extend(["--data-warehouse-name", name]);
+            let ServiceCommands::Create {
+                data_warehouse_name,
+                ..
+            } = parse_service(&args)
+            else {
+                panic!("expected service create");
+            };
+            assert_eq!(data_warehouse_name.as_deref(), Some(name));
+        }
+
+        let over_limit = "w".repeat(51);
+        for name in ["", over_limit.as_str()] {
+            let mut args = create.to_vec();
+            args.extend(["--data-warehouse-name", name]);
+            let error = Cli::try_parse_from(args)
+                .err()
+                .expect("out-of-range warehouse name must fail");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        }
+
+        for flags in [vec!["--data-warehouse-id", "dw-1"], vec!["--readonly"]] {
+            let mut args = create.to_vec();
+            args.extend(["--data-warehouse-name", "w"]);
+            args.extend(flags.iter().copied());
+            let error = Cli::try_parse_from(args)
+                .err()
+                .expect("a new warehouse name conflicts with joining one");
+            assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+            assert!(error.to_string().contains(flags[0]));
+        }
     }
 
     #[test]

@@ -47,7 +47,7 @@ Inspect state before acting with `clickhousectl cloud auth status --json` and `c
 | `1` | Runtime error (including HTTP 403 except on identity checks) |
 | `2` | Usage error or local input validation failure (nothing sent) |
 | `3` | Interactive prompt cancelled (`skills` picker); Ctrl-C elsewhere terminates by signal |
-| `4` | Authentication required or rejected (HTTP 401, missing/expired credentials, OAuth-only writes, or HTTP 403 on `auth login`/`whoami`/Query API key-bind identity checks) |
+| `4` | Authentication required or rejected (HTTP 401, missing/expired credentials, writes or API-key-only commands under OAuth, or HTTP 403 on `auth login`/`whoami`/Query API key-bind identity checks) |
 
 Spawned native clients (`local client`, `local postgres client`, `cloud clickhouse client`) propagate their own exit status.
 

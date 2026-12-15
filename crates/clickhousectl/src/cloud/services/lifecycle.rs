@@ -340,6 +340,7 @@ pub(super) struct CreateServiceOptions {
     pub(super) backup_encryption_config: Option<BackupEncryptionConfig>,
     pub(super) release_channel: Option<String>,
     pub(super) data_warehouse_id: Option<String>,
+    pub(super) data_warehouse_name: Option<String>,
     pub(super) is_readonly: bool,
     pub(super) enable_tde: bool,
     pub(super) compliance_type: Option<String>,
@@ -498,6 +499,7 @@ fn build_create_service_request(options: &CreateServiceOptions) -> CloudResult<S
         },
         tags: parse_tags(&options.tags)?,
         data_warehouse_id: options.data_warehouse_id.clone(),
+        data_warehouse_name: options.data_warehouse_name.clone(),
         is_readonly: if options.is_readonly {
             Some(true)
         } else {
@@ -588,6 +590,10 @@ fn build_update_service_request(
         tags: parse_instance_tags_patch(&options.add_tags, &options.remove_tags)?,
         enable_core_dumps: options.enable_core_dumps,
         deletion_protection: options.deletion_protection,
+        mcp_enabled: None,
+        query_endpoints_enabled: None,
+        sql_console_jwt_auth_enabled: None,
+        transparent_data_encryption_azure_key: None,
     })
 }
 
@@ -1890,6 +1896,7 @@ mod tests {
         assert!(request.release_channel.is_none());
         assert!(request.tags.is_none());
         assert!(request.data_warehouse_id.is_none());
+        assert!(request.data_warehouse_name.is_none());
         assert!(request.is_readonly.is_none());
         assert!(request.has_transparent_data_encryption.is_none());
         assert!(request.compliance_type.is_none());
@@ -1899,6 +1906,22 @@ mod tests {
         assert!(request.enable_core_dumps.is_none());
         assert!(request.deletion_protection.is_none());
         assert!(request.byoc_id.is_none());
+    }
+
+    #[test]
+    fn build_create_service_request_names_a_new_data_warehouse() {
+        let options = CreateServiceOptions {
+            data_warehouse_name: Some("Analytics warehouse".to_string()),
+            ..minimal_create_options()
+        };
+        let request = build_create_service_request(&options).unwrap();
+
+        assert_eq!(
+            request.data_warehouse_name.as_deref(),
+            Some("Analytics warehouse")
+        );
+        assert!(request.data_warehouse_id.is_none());
+        assert!(request.is_readonly.is_none());
     }
 
     #[test]
@@ -2227,6 +2250,12 @@ mod tests {
         assert_eq!(tags.remove[0].value.as_deref(), Some("tag"));
         assert_eq!(request.enable_core_dumps, Some(false));
         assert_eq!(request.deletion_protection, Some(true));
+        // No CLI flag sets these library fields yet, so even a maximal update
+        // must leave them off the wire.
+        assert!(request.mcp_enabled.is_none());
+        assert!(request.query_endpoints_enabled.is_none());
+        assert!(request.sql_console_jwt_auth_enabled.is_none());
+        assert!(request.transparent_data_encryption_azure_key.is_none());
     }
 
     #[test]

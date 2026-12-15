@@ -379,9 +379,6 @@ pub struct ClickPipePostSource {
 /// `ClickPipeScaling` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickPipeScaling {
-    #[cfg(feature = "deprecated-fields")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrency: Option<i64>,
     #[serde(rename = "replicaCpuMillicores")]
     pub replica_cpu_millicores: i64,
     #[serde(rename = "replicaMemoryGb")]
@@ -390,12 +387,9 @@ pub struct ClickPipeScaling {
 }
 
 impl ClickPipeScaling {
-    /// A request with only the required fields set. Prefer this to a struct
-    /// literal: it keeps compiling when `deprecated-fields` is enabled.
+    /// A request with the required fields set.
     pub fn new(replicas: i64, replica_cpu_millicores: i64, replica_memory_gb: f64) -> Self {
         Self {
-            #[cfg(feature = "deprecated-fields")]
-            concurrency: None,
             replica_cpu_millicores,
             replica_memory_gb,
             replicas,
@@ -410,9 +404,6 @@ impl ClickPipeScaling {
 /// failing.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClickPipeScalingResponse {
-    #[cfg(feature = "deprecated-fields")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrency: Option<i64>,
     #[serde(
         rename = "replicaCpuMillicores",
         skip_serializing_if = "Option::is_none"
@@ -427,9 +418,6 @@ pub struct ClickPipeScalingResponse {
 /// `ClickPipeScalingPatchRequest` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClickPipeScalingPatchRequest {
-    #[cfg(feature = "deprecated-fields")]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrency: Option<i64>,
     #[serde(
         rename = "replicaCpuMillicores",
         skip_serializing_if = "Option::is_none"

@@ -1629,6 +1629,11 @@ pub struct ClickStackAlertResponse {
         skip_serializing_if = "Option::is_none"
     )]
     pub num_consecutive_windows: Option<i64>,
+    #[serde(
+        rename = "renotifyIntervalMinutes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub renotify_interval_minutes: Option<i64>,
     #[serde(rename = "savedSearchId", skip_serializing_if = "Option::is_none")]
     pub saved_search_id: Option<String>,
     #[serde(
@@ -1701,6 +1706,11 @@ pub struct ClickStackCreateAlertRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub num_consecutive_windows: Option<i64>,
+    #[serde(
+        rename = "renotifyIntervalMinutes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub renotify_interval_minutes: Option<i64>,
     #[serde(rename = "savedSearchId", skip_serializing_if = "Option::is_none")]
     pub saved_search_id: Option<String>,
     #[serde(
@@ -1750,6 +1760,11 @@ pub struct ClickStackUpdateAlertRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub num_consecutive_windows: Option<i64>,
+    #[serde(
+        rename = "renotifyIntervalMinutes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub renotify_interval_minutes: Option<i64>,
     #[serde(rename = "savedSearchId", skip_serializing_if = "Option::is_none")]
     pub saved_search_id: Option<String>,
     #[serde(

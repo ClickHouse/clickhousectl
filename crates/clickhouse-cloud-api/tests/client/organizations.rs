@@ -981,3 +981,56 @@ async fn patch_organization_public_preview_surfaces_api_errors() {
         matches!(err, clickhouse_cloud_api::Error::Api { status: 403, message } if message == "cannot toggle")
     );
 }
+
+#[tokio::test]
+async fn organization_regions_get_list_encodes_paging_and_reads_regions() {
+    let (server, client) = setup().await;
+    let cursor = "opaque +/=&?";
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations/org-1/regions"))
+        .and(basic_auth("key", "secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200, "requestId": "req-page",
+            "result": [
+                {"id": "us-east-1", "provider": "aws", "name": "N. Virginia", "canCreateService": true},
+                {"id": "private-region-1", "provider": "gcp", "name": "Private", "canCreateService": false}
+            ],
+            "limit": 2, "nextCursor": cursor
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    for (limit, cursor_arg) in [(None, None), (Some(2), Some(cursor))] {
+        let response = client
+            .organization_regions_get_list("org-1", limit, cursor_arg)
+            .await
+            .unwrap();
+        let regions = response.result.unwrap();
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0].id.as_deref(), Some("us-east-1"));
+        assert_eq!(regions[0].provider.as_deref(), Some("aws"));
+        assert_eq!(regions[0].can_create_service, Some(true));
+        assert_eq!(regions[1].can_create_service, Some(false));
+        assert_eq!(response.limit, Some(2));
+        assert_eq!(response.next_cursor.as_deref(), Some(cursor));
+    }
+
+    let queries: Vec<Vec<(String, String)>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.query_pairs().into_owned().collect())
+        .collect();
+    assert_eq!(
+        queries,
+        vec![
+            vec![],
+            vec![
+                ("limit".into(), "2".into()),
+                ("cursor".into(), cursor.into())
+            ],
+        ]
+    );
+}
