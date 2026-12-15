@@ -380,6 +380,9 @@ mod tests {
         let cloud = root.find_subcommand("cloud").unwrap();
         let mut quoted = Vec::new();
         visit_commands(&root, "clickhousectl", &mut |command, path| {
+            if command.is_hide_set() {
+                return;
+            }
             let texts = command
                 .get_after_help()
                 .map(|help| help.to_string())

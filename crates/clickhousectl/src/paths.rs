@@ -138,7 +138,7 @@ fn atomic_write_with(
     }
     #[cfg(windows)]
     if mode & 0o077 == 0 {
-        restrict_windows_dacl_to_owner(temporary.as_file())?;
+        restrict_windows_dacl_to_owner(temporary.path())?;
     }
 
     temporary.write_all(bytes)?;
@@ -201,15 +201,15 @@ fn persist_temp_path(mut temp_path: tempfile::TempPath, path: &Path) -> std::io:
 /// read access when project-local secrets live outside `%USERPROFILE%`).
 /// Filesystems without ACL support (e.g. FAT32/exFAT) are left untouched.
 #[cfg(windows)]
-fn restrict_windows_dacl_to_owner(file: &std::fs::File) -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
+fn restrict_windows_dacl_to_owner(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_SUCCESS, HANDLE, LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1, SE_FILE_OBJECT, SetSecurityInfo,
+        SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     };
     use windows_sys::Win32::Security::{
         ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
@@ -295,11 +295,14 @@ fn restrict_windows_dacl_to_owner(file: &std::fs::File) -> std::io::Result<()> {
     let result = if !got_dacl || dacl_present == 0 {
         Err(std::io::Error::last_os_error())
     } else {
-        // SAFETY: `file` is open and alive; `dacl` points inside `sd`, which
-        // stays alive until `LocalFree` below.
+        // Use SetNamedSecurityInfoW rather than SetSecurityInfo on the temp
+        // File handle because tempfile opens the handle without WRITE_DAC.
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; `dacl` points
+        // inside `sd`, which stays alive until `LocalFree` below.
         let status = unsafe {
-            SetSecurityInfo(
-                file.as_raw_handle(),
+            SetNamedSecurityInfoW(
+                wide.as_ptr(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                 null_mut(),
