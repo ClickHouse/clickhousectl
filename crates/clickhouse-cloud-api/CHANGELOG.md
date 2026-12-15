@@ -47,6 +47,28 @@ Both require `control-plane:organization:view` and
 `control-plane:service:view`, alongside the all-`Option` `Warehouse`,
 `WarehouseService` and `WarehouseSettings` response models.
 
+Four beta Postgres Data API methods are added to `Client`:
+- `postgres_data_api_get(organization_id, postgres_id)` returns
+  `ApiResponse<PostgresDataApi>` (or `Error::Api { status: 404, .. }` when the
+  Data API is off). It requires `control-plane:postgres-service:view`.
+- `postgres_data_api_post(organization_id, postgres_id, body)` turns on the
+  Data API for one database with `PostgresDataApiPostRequest` (required
+  `database`, `keys_url` and `issuer`; optional `audience` and `role_claim`)
+  and returns `ApiResponse<PostgresDataApi>` (with `state` set to
+  `provisioning`, or `409` on database conflict).
+- `postgres_data_api_patch(organization_id, postgres_id, body)` updates the
+  login provider with `PostgresDataApiPatchRequest` (all-`Option` `keys_url`,
+  `issuer`, `audience` (send `Some("")` to stop checking audience) and
+  `role_claim`) and returns `ApiResponse<PostgresDataApi>`.
+- `postgres_data_api_delete(organization_id, postgres_id)` turns off the Data
+  API and returns `ApiResponse<serde_json::Value>` with no `result`.
+
+The write methods (`post`, `patch` and `delete`) require
+`control-plane:postgres-service:manage`. `PostgresDataApi` is all-`Option`
+(`state`, `database`, `url`, `keys_url`, `issuer`, `audience`, `role_claim` and
+`created_at`). The Data API is available only for organizations with the
+feature enabled.
+
 `member_notification_settings_get_list`, `member_notification_settings_update`,
 `notification_get_list` and `notification_types_get_list` graduate out of Beta
 and leave `meta::BETA_OPERATIONS`. `meta::operations` and

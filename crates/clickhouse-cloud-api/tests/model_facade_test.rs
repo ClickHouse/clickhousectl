@@ -146,6 +146,18 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::PostgresBlockingQuery>,
     );
     assert_same_type(
+        PhantomData::<api::PostgresDataApi>,
+        PhantomData::<api::models::PostgresDataApi>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresDataApiPostRequest>,
+        PhantomData::<api::models::PostgresDataApiPostRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresDataApiPatchRequest>,
+        PhantomData::<api::models::PostgresDataApiPatchRequest>,
+    );
+    assert_same_type(
         PhantomData::<api::ServiceClickhouseSettingDeleteResponse>,
         PhantomData::<api::models::ServiceClickhouseSettingDeleteResponse>,
     );

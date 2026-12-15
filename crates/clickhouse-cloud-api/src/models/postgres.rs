@@ -2274,3 +2274,91 @@ pub struct PostgresPrivateEndpointPatchRequest {
     #[serde(rename = "supportedRegions", skip_serializing_if = "Option::is_none")]
     pub supported_regions: Option<Vec<String>>,
 }
+
+/// `PostgresDataApi` from the ClickHouse Cloud API: the Data API of a Postgres
+/// service.
+///
+/// Used in response position only: every field is `Option<T>`, so a field the
+/// API drops or sends as `null` deserializes as `None`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PostgresDataApi {
+    /// Audience (`aud`) that tokens must carry: the project, client or API ID
+    /// the login provider issues them for. When unset, the audience is not
+    /// checked, and any token from the issuer is accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// When the Data API was turned on, in ISO-8601 format.
+    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<jiff::Timestamp>,
+    /// Database the Data API serves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// Issuer (`iss`) that tokens must carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// HTTPS URL of the login provider's public keys (JWKS), on port 443 and
+    /// without credentials or a fragment.
+    #[serde(rename = "keysUrl", skip_serializing_if = "Option::is_none")]
+    pub keys_url: Option<String>,
+    /// Path of the token claim that names the Postgres role, such as `.role` or
+    /// `.app."role"`.
+    #[serde(rename = "roleClaim", skip_serializing_if = "Option::is_none")]
+    pub role_claim: Option<String>,
+    /// `provisioning`, `ready`, `failed`, or `deleting`; the API may add more
+    /// states. It is `provisioning` for a few minutes after it is turned on,
+    /// then `ready` once it serves requests, or `failed` if it can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Base URL of the Data API. Tables, views and functions are under it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// `PostgresDataApiPostRequest` from the ClickHouse Cloud API: the body that
+/// turns on the Data API for one database of a Postgres service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostgresDataApiPostRequest {
+    /// Audience (`aud`) that tokens must carry. When unset, the audience is not
+    /// checked, and any token from the issuer is accepted. Required when every
+    /// app that uses the login provider shares the issuer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Database to serve. Must start with a letter or underscore and contain
+    /// only letters, numbers and underscores; can't be `ubi_admin` or a
+    /// template database.
+    pub database: String,
+    /// Issuer (`iss`) that tokens must carry.
+    pub issuer: String,
+    /// HTTPS URL of the login provider's public keys (JWKS), on port 443 and
+    /// without credentials or a fragment.
+    #[serde(rename = "keysUrl")]
+    pub keys_url: String,
+    /// Path of the token claim that names the Postgres role, such as `.role` or
+    /// `.app."role"`. Defaults to `.role` when omitted.
+    #[serde(rename = "roleClaim", skip_serializing_if = "Option::is_none")]
+    pub role_claim: Option<String>,
+}
+
+/// `PostgresDataApiPatchRequest` from the ClickHouse Cloud API: changes the
+/// login provider of a Postgres service's Data API.
+///
+/// Set at least one field; fields not sent keep their value.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PostgresDataApiPatchRequest {
+    /// Audience (`aud`) that tokens must carry. Send an empty string (`Some("")`)
+    /// to stop checking audience when the provider allows it; `None` leaves it
+    /// unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Issuer (`iss`) that tokens must carry. It can't be cleared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// HTTPS URL of the login provider's public keys (JWKS), on port 443 and
+    /// without credentials or a fragment.
+    #[serde(rename = "keysUrl", skip_serializing_if = "Option::is_none")]
+    pub keys_url: Option<String>,
+    /// Path of the token claim that names the Postgres role, such as `.role` or
+    /// `.app."role"`.
+    #[serde(rename = "roleClaim", skip_serializing_if = "Option::is_none")]
+    pub role_claim: Option<String>,
+}

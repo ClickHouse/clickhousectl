@@ -1041,6 +1041,39 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             }
         }
 
+        // Data API is off on a fresh service (404), or returns 403 when the org
+        // does not have the Data API feature enabled. Keep this check read-only
+        // so it stays non-destructive and needs no live JWKS provider.
+        log_phase("Data API");
+        failures
+            .run(
+                &ctx,
+                StepKind::NonBlocking,
+                "get postgres data api before enabling is 404",
+                || {
+                    let client = client.clone();
+                    let org_id = ctx.org_id.clone();
+                    let postgres_id = postgres_id.clone();
+                    async move {
+                        match client.postgres_data_api_get(&org_id, &postgres_id).await {
+                            Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => Ok(()),
+                            Err(clickhouse_cloud_api::Error::Api {
+                                status: 403,
+                                message,
+                            }) => {
+                                eprintln!(
+                                    "  expected 403 (Data API feature not enabled for org?): {message}"
+                                );
+                                Ok(())
+                            }
+                            Err(error) => Err(error.into()),
+                            Ok(_) => Err("data API exists before being turned on".into()),
+                        }
+                    }
+                },
+            )
+            .await?;
+
         log_phase("Delete");
         failures
             .run(&ctx, StepKind::Blocking, "delete postgres service", || {
