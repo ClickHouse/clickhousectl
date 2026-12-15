@@ -148,6 +148,68 @@ async fn cloud_init_happy_path() {
     );
 }
 
+// The create goes out on the CLI's HTTP client: the control plane reads the
+// agent and CLI version from the User-Agent.
+#[tokio::test]
+async fn cloud_init_sends_the_user_agent_and_agent_headers() {
+    let mock = MockServer::start().await;
+    mount_claimable(&mock, 200, claimable_response()).await;
+
+    let (output, _project_dir) = invoke_init_with_env(
+        &mock,
+        &[],
+        &[
+            ("AGENT", "claude-code"),
+            ("CLAUDE_CODE_SESSION_ID", "sess-init"),
+        ],
+    );
+    assert_success(&output);
+
+    let requests = mock.received_requests().await.unwrap();
+    let header = |name: &str| {
+        requests[0]
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let user_agent = header("user-agent").expect("user-agent header missing");
+    assert!(user_agent.starts_with("clickhousectl/"), "{user_agent}");
+    assert!(user_agent.contains("agent=claude-code"), "{user_agent}");
+    assert_eq!(header("agent-session-id").as_deref(), Some("sess-init"));
+    assert!(!requests[0].headers.contains_key("authorization"));
+}
+
+// The lock is held across the create, so a stalled API must time out.
+#[tokio::test]
+async fn cloud_init_against_a_stalled_api_times_out_and_saves_nothing() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(claimable_response())
+                .set_delay(std::time::Duration::from_secs(10)),
+        )
+        .mount(&mock)
+        .await;
+
+    let (output, project_dir) =
+        invoke_init_with_env(&mock, &["--json"], &[("CHCTL_CLAIMABLE_TIMEOUT_MS", "50")]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(cloud_runtime_error(&output)["code"], "timeout");
+    assert!(
+        !project_dir
+            .path()
+            .join(".clickhouse/credentials.json")
+            .exists()
+    );
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("very-secret-value"));
+    }
+}
+
 #[tokio::test]
 async fn cloud_init_json_output_shape() {
     let mock = MockServer::start().await;
