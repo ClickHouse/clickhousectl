@@ -54,6 +54,7 @@ fn main() {
     #[cfg(windows)]
     {
         let cli = std::thread::Builder::new()
+            .name("clickhousectl".into())
             .stack_size(CLI_STACK_BYTES)
             .spawn(run_cli)
             .expect("failed to start the CLI thread");
@@ -105,6 +106,12 @@ async fn run_main() {
             telemetry::stash_invocation(invocation.clone());
             #[cfg(not(feature = "telemetry"))]
             let invocation = ();
+            #[cfg(not(unix))]
+            let mut cli = Cli::from_arg_matches(&matches)
+                .expect("Cli::from_arg_matches must accept matches from Cli::command()");
+            #[cfg(not(unix))]
+            cli.apply_raw_argv(&argv);
+            #[cfg(unix)]
             let cli = Cli::from_arg_matches(&matches)
                 .expect("Cli::from_arg_matches must accept matches from Cli::command()");
             if let Some(("cloud", mut current)) = matches.subcommand() {
@@ -494,9 +501,20 @@ fn is_read_only_telemetry_status(_command: &Commands) -> bool {
     false
 }
 
-/// `update` checks explicitly; `completions` runs during shell startup.
+/// `update` checks explicitly; `completions` runs during shell startup; on
+/// Windows, the hidden `local` stub always exits immediately with an error.
 fn skips_update_check(cmd: &Commands) -> bool {
-    matches!(cmd, Commands::Update(_) | Commands::Completions(_))
+    #[cfg(unix)]
+    {
+        matches!(cmd, Commands::Update(_) | Commands::Completions(_))
+    }
+    #[cfg(not(unix))]
+    {
+        matches!(
+            cmd,
+            Commands::Update(_) | Commands::Completions(_) | Commands::Local(_)
+        )
+    }
 }
 
 /// Explicit `--json` flag, or `None` for commands that never print update
@@ -733,7 +751,16 @@ mod tests {
     }
 
     fn parse(args: &[&str]) -> Commands {
-        Cli::try_parse_from(args).unwrap().command
+        #[cfg(not(unix))]
+        {
+            let mut cli = Cli::try_parse_from(args).unwrap();
+            cli.apply_raw_argv(args);
+            cli.command
+        }
+        #[cfg(unix)]
+        {
+            Cli::try_parse_from(args).unwrap().command
+        }
     }
 
     fn parse_and_validate(args: &[&str]) -> std::result::Result<Cli, clap::Error> {
@@ -1161,6 +1188,10 @@ mod tests {
                 Some(true)
             );
             assert_eq!(
+                command_json_flag(&parse(&["clickhousectl", "local", "--", "--json"])),
+                Some(false)
+            );
+            assert_eq!(
                 command_json_flag(&parse(&[
                     "clickhousectl",
                     "local",
@@ -1204,6 +1235,30 @@ mod tests {
                     "--json"
                 ])),
                 Some(true)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    "client",
+                    "--",
+                    "--json"
+                ])),
+                Some(false)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    "client",
+                    "--org",
+                    "org-1",
+                    "--",
+                    "--json"
+                ])),
+                Some(false)
             );
             assert_eq!(
                 command_json_flag(&parse(&[

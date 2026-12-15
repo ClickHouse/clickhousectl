@@ -766,43 +766,38 @@ fn fd_becomes_readable(fd: libc::c_int, timeout_ms: libc::c_int) -> bool {
 
 #[cfg(windows)]
 fn stdin_becomes_readable(timeout_ms: u32) -> bool {
-    use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle;
 
-    const FILE_TYPE_DISK: u32 = 1;
-    const FILE_TYPE_PIPE: u32 = 3;
-    /// A flag bit, documented as unused; masked so it can never hide the type.
-    const FILE_TYPE_REMOTE: u32 = 0x8000;
+    handle_becomes_readable(std::io::stdin().as_raw_handle(), timeout_ms)
+}
+
+#[cfg(windows)]
+fn handle_becomes_readable(handle: std::os::windows::io::RawHandle, timeout_ms: u32) -> bool {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_REMOTE, GetFileType,
+    };
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
     const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetFileType(h_file: *mut c_void) -> u32;
-        fn PeekNamedPipe(
-            h_named_pipe: *mut c_void,
-            lp_buffer: *mut c_void,
-            n_buffer_size: u32,
-            lp_bytes_read: *mut u32,
-            lp_total_bytes_avail: *mut u32,
-            lp_bytes_left_this_message: *mut u32,
-        ) -> i32;
-    }
-
-    let handle = std::io::stdin().as_raw_handle();
-    if handle.is_null() || handle as isize == -1 {
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return false;
     }
 
-    // SAFETY: `handle` is the process's live standard input handle; `GetFileType`
-    // only inspects handle metadata without reading or transferring ownership.
+    // SAFETY: `handle` is a live OS handle; `GetFileType` only inspects handle
+    // metadata without reading or transferring ownership. Mask `FILE_TYPE_REMOTE`
+    // so the reserved flag bit cannot hide the underlying file type.
     match unsafe { GetFileType(handle) } & !FILE_TYPE_REMOTE {
         // Regular file redirected to stdin: `fill_buf` will not block.
         FILE_TYPE_DISK => true,
+        // Anonymous/named pipes (and Win32 sockets, which also report
+        // `FILE_TYPE_PIPE` and fail open when `PeekNamedPipe` returns 0).
         FILE_TYPE_PIPE => {
             let deadline = std::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
             loop {
                 let mut total_bytes_avail: u32 = 0;
-                // SAFETY: `handle` is a valid pipe handle, the buffer pointer is
+                // SAFETY: `handle` is a valid handle, the buffer pointer is
                 // null with length 0 so no data is copied, and `total_bytes_avail`
                 // is a valid, properly aligned out-parameter.
                 let ok = unsafe {
@@ -831,6 +826,11 @@ fn stdin_becomes_readable(timeout_ms: u32) -> bool {
         // Character devices (e.g. NUL), unknown/invalid handles, or other types.
         _ => false,
     }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stdin_becomes_readable(_timeout_ms: u32) -> bool {
+    false
 }
 
 /// Runs before service lookup, so the native-client fallback uses a `<ID_OR_NAME>` placeholder.
@@ -1549,5 +1549,52 @@ mod tests {
 
         close_fd(write_fd);
         close_fd(read_fd);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pipe_readiness_handles_buffered_delayed_idle_and_closed_pipes() {
+        use std::io::Write as _;
+        use std::os::windows::io::AsRawHandle as _;
+
+        // Buffered data is immediately readable.
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"1").unwrap();
+        assert!(handle_becomes_readable(reader.as_raw_handle(), 0));
+        drop(writer);
+        // Unread buffered data remains readable after the writer closes.
+        assert!(handle_becomes_readable(reader.as_raw_handle(), 0));
+        drop(reader);
+
+        // Closed empty pipe returns false immediately (ERROR_BROKEN_PIPE).
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(writer);
+        let started = std::time::Instant::now();
+        assert!(!handle_becomes_readable(
+            reader.as_raw_handle(),
+            STDIN_FIRST_BYTE_TIMEOUT_MS
+        ));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        drop(reader);
+
+        // Delayed producer wakes the poll before the timeout.
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        assert!(!handle_becomes_readable(reader.as_raw_handle(), 0));
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = writer.write_all(b"1");
+        });
+        assert!(handle_becomes_readable(
+            reader.as_raw_handle(),
+            STDIN_FIRST_BYTE_TIMEOUT_MS
+        ));
+        producer.join().unwrap();
+        drop(reader);
+
+        // Idle open pipe times out cleanly.
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let started = std::time::Instant::now();
+        assert!(!handle_becomes_readable(reader.as_raw_handle(), 60));
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }

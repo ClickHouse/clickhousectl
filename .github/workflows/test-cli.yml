@@ -113,6 +113,12 @@ jobs:
       - name: Build
         run: cargo build -p clickhousectl
 
+      - name: Verify static C runtime
+        shell: bash
+        run: |
+          tr -d '\r' < scripts/check-pe-imports.sh > "${RUNNER_TEMP}/check-pe-imports.sh"
+          bash "${RUNNER_TEMP}/check-pe-imports.sh" target/debug/clickhousectl.exe
+
       - name: Clippy
         run: cargo clippy -p clickhousectl --all-targets -- -D warnings
 
@@ -140,4 +146,4 @@ jobs:
         run: cargo clippy -p clickhousectl --all-targets --features experimental -- -D warnings
 
       - name: Test with experimental
-        run: cargo test -p clickhousectl --features experimental
+        run: cargo test -p clickhousectl --features experimental --no-fail-fast

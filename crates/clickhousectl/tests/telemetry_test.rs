@@ -80,8 +80,10 @@ impl Sandbox {
             .env("CHCTL_TELEMETRY_URL", self.telemetry_url())
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0");
         #[cfg(windows)]
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", system_root);
+        for var in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(var) {
+                cmd.env(var, value);
+            }
         }
         cmd
     }
@@ -206,12 +208,16 @@ async fn sandbox_ignores_requests_for_another_endpoint_path() {
     assert!(sandbox.received_requests().await.is_empty());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn first_run_sends_nothing_then_second_run_sends_event() {
     let sandbox = Sandbox::new().await;
+    let (args, expected_command): (&[&str], &str) = if cfg!(unix) {
+        (&["local", "list"], "local list")
+    } else {
+        (&["cloud", "use"], "cloud use")
+    };
 
-    let output = sandbox.run(&["local", "list"]);
+    let output = sandbox.run(args);
     assert!(output.status.success());
 
     assert!(
@@ -225,25 +231,29 @@ async fn first_run_sends_nothing_then_second_run_sends_event() {
     );
     sandbox.assert_no_requests().await;
 
-    let output = sandbox.run(&["local", "list"]);
+    let output = sandbox.run(args);
     assert!(output.status.success());
     assert!(!has_first_run_notice(&output));
     let payloads = sandbox.wait_for_requests(1).await;
-    assert_eq!(payloads[0]["command"], "local list");
+    assert_eq!(payloads[0]["command"], expected_command);
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn enabled_run_sends_payload_with_expected_shape() {
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
+    let (args, expected_command): (&[&str], &str) = if cfg!(unix) {
+        (&["local", "list"], "local list")
+    } else {
+        (&["cloud", "use"], "cloud use")
+    };
 
-    let output = sandbox.run(&["local", "list"]);
+    let output = sandbox.run(args);
     assert!(output.status.success());
 
     let payloads = sandbox.wait_for_requests(1).await;
     let event = &payloads[0];
-    assert_eq!(event["command"], "local list");
+    assert_eq!(event["command"], expected_command);
     assert!(event["flags"].as_array().unwrap().is_empty());
     assert!(event["positionals"].as_array().unwrap().is_empty());
     assert_eq!(event["exit_code"], 0);
@@ -284,16 +294,20 @@ async fn enabled_run_sends_payload_with_expected_shape() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn no_agent_correlation_headers_on_the_wire() {
     let sandbox = Sandbox::new().await;
     sandbox.write_state(false);
+    let args: &[&str] = if cfg!(unix) {
+        &["local", "list"]
+    } else {
+        &["cloud", "use"]
+    };
 
     // Simulate Claude Code with session/trace env vars (which `http::clickhouse_client_builder()`
     // would forward as correlation headers); anonymous telemetry must not send those headers.
     let output = sandbox
-        .command(&["local", "list"])
+        .command(args)
         .env_remove("AGENT")
         .env("CLAUDECODE", "1")
         .env("CLAUDE_CODE_SESSION_ID", "sess-should-never-hit-the-wire")
@@ -1090,12 +1104,17 @@ async fn parse_failures_reach_the_wire_as_outcomes_without_their_tokens() {
 /// Non-UTF-8 `DO_NOT_TRACK` values must still opt out (fail closed rather than treating as unset).
 #[tokio::test]
 async fn do_not_track_is_fully_silent() {
-    #[cfg_attr(not(unix), allow(unused_mut))]
+    #[cfg_attr(not(any(unix, windows)), allow(unused_mut))]
     let mut values = vec![std::ffi::OsString::from("1")];
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
         values.push(std::ffi::OsString::from_vec(vec![0xff, 0xfe]));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        values.push(std::ffi::OsString::from_wide(&[0xD800]));
     }
     let mut sandboxes = Vec::new();
     for value in values {
@@ -1103,7 +1122,7 @@ async fn do_not_track_is_fully_silent() {
         let args: &[&str] = if cfg!(unix) {
             &["local", "list"]
         } else {
-            &["--help"]
+            &["cloud", "use"]
         };
         let output = sandbox
             .command(args)
@@ -1142,7 +1161,7 @@ async fn disable_persists_and_silences() {
     let args: &[&str] = if cfg!(unix) {
         &["local", "list"]
     } else {
-        &["--help"]
+        &["cloud", "use"]
     };
     let output = sandbox.run(args);
     assert!(output.status.success());
@@ -1333,7 +1352,7 @@ async fn debug_mode_prints_payload_without_sending() {
     let (args, expected_command): (&[&str], &str) = if cfg!(unix) {
         (&["local", "list"], r#""command":"local list""#)
     } else {
-        (&["cloud", "--help"], r#""command":"cloud""#)
+        (&["cloud", "use"], r#""command":"cloud use""#)
     };
     let output = sandbox
         .command(args)
@@ -1391,11 +1410,15 @@ async fn parent_never_waits_for_a_slow_endpoint() {
     let args: &[&str] = if cfg!(unix) {
         &["local", "list"]
     } else {
-        &["cloud", "--help"]
+        &["cloud", "use"]
     };
     let started = Instant::now();
+    // Extend the child's HTTP timeout past our 5s parent bound so an inherited
+    // stdout/stderr pipe handle (which stalls `.output()` until the child exits)
+    // fails this test instead of hiding behind the default 2s SEND_TIMEOUT.
     let output = sandbox
         .command(args)
+        .env("CHCTL_TELEMETRY_SEND_TIMEOUT_MS", "8000")
         .env(
             "CHCTL_TELEMETRY_URL",
             format!("{}{}", mock.uri(), sandbox.endpoint_path),
@@ -1437,7 +1460,7 @@ async fn marker_lives_in_dot_clickhouse_telemetry_json() {
     let args: &[&str] = if cfg!(unix) {
         &["local", "list"]
     } else {
-        &["--help"]
+        &["cloud", "use"]
     };
     let output = sandbox.run(args);
     assert!(output.status.success());

@@ -1848,87 +1848,122 @@ async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
 
 #[cfg(not(unix))]
 #[test]
-fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() {
+fn windows_hides_and_rejects_cloud_clickhouse_client() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
 
-    let run = |args: &[&str]| {
-        Command::new(clickhousectl_binary())
+    let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+        let mut command = Command::new(clickhousectl_binary());
+        command
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
             .isolated_home(&home)
             .current_dir(dir.path())
             .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .expect("failed to spawn clickhousectl")
+            .stdin(Stdio::null());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        command.output().expect("failed to spawn clickhousectl")
     };
 
-    // `--help` must not list the `local` subcommand on Windows.
-    let help = run(&["--help"]);
+    // `cloud clickhouse --help` must not list `client` on Windows.
+    let help = run(&["cloud", "clickhouse", "--help"], &[]);
     assert_success(&help);
     let help_stdout = String::from_utf8_lossy(&help.stdout);
     assert!(
         !help_stdout
             .lines()
-            .any(|line| line.trim_start().starts_with("local")),
-        "top-level --help must not list `local` on Windows:\n{help_stdout}"
+            .any(|line| line.trim_start().starts_with("client")),
+        "cloud clickhouse --help must not list `client` on Windows:\n{help_stdout}"
+    );
+    assert!(
+        !help_stdout.contains("query, client,"),
+        "cloud clickhouse --help Reads list must not include `client` on Windows:\n{help_stdout}"
     );
 
-    // `local` commands exit 1 with their error on stderr.
+    // `cloud clickhouse client` (including `--help` and `-- --json`) exits 1 with
+    // human-readable stderr naming the runnable alternative.
     for args in [
-        &["local", "status"][..],
-        &["local", "clickhouse", "start", "--version", "25.12"][..],
+        &["cloud", "clickhouse", "client", "--clickhouse", "svc-1"][..],
+        &["cloud", "clickhouse", "client", "--help"][..],
+        &["cloud", "clickhouse", "client", "--", "--json"][..],
+        &[
+            "cloud",
+            "clickhouse",
+            "client",
+            "--org",
+            "my-org",
+            "--",
+            "--json",
+        ][..],
+        &[
+            "cloud",
+            "clickhouse",
+            "client",
+            "--clickhouse",
+            "svc-1",
+            "--",
+            "--json",
+        ][..],
     ] {
-        let output = run(args);
+        let output = run(args, &[]);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
-        assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("clickhousectl cloud clickhouse query"),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            serde_json::from_slice::<Value>(&output.stderr).is_err(),
+            "{args:?}: expected human stderr, got JSON: {stderr}"
+        );
     }
 
-    // `local status --json` exits 1 and writes an `unsupported_platform` JSON error envelope to stderr.
-    let local_json = run(&["local", "status", "--json"]);
-    assert_eq!(local_json.status.code(), Some(1), "{local_json:?}");
-    assert!(local_json.stdout.is_empty(), "{local_json:?}");
-    let local_err: Value = serde_json::from_slice(&local_json.stderr).unwrap_or_else(|e| {
-        panic!(
-            "stderr is not one JSON object ({e}): {}",
-            String::from_utf8_lossy(&local_json.stderr)
-        )
-    });
-    assert_eq!(local_err["error"]["code"], "unsupported_platform");
-
-    // `cloud clickhouse client` exits 1 and names the runnable alternative on stderr.
-    let client_human = run(&["cloud", "clickhouse", "client", "--clickhouse", "svc-1"]);
-    assert_eq!(client_human.status.code(), Some(1), "{client_human:?}");
-    assert!(client_human.stdout.is_empty(), "{client_human:?}");
-    let client_stderr = String::from_utf8_lossy(&client_human.stderr);
-    assert!(
-        client_stderr.contains("clickhousectl cloud clickhouse query"),
-        "{client_stderr}"
-    );
-
-    // `cloud clickhouse client` with `--json` (before or trailing) exits 1 with `unsupported_platform` JSON error envelope on stderr.
-    for args in [
-        &[
-            "cloud",
-            "--json",
-            "clickhouse",
-            "client",
-            "--clickhouse",
-            "svc-1",
-        ][..],
-        &[
-            "cloud",
-            "clickhouse",
-            "client",
-            "--clickhouse",
-            "svc-1",
-            "--json",
-        ][..],
+    // `cloud clickhouse client` with `--json` (before, leading, or trailing) or
+    // auto-JSON exits 1 with an `unsupported_platform` JSON error envelope on stderr.
+    for (args, env) in [
+        (
+            &[
+                "cloud",
+                "--json",
+                "clickhouse",
+                "client",
+                "--clickhouse",
+                "svc-1",
+            ][..],
+            &[][..],
+        ),
+        (
+            &[
+                "cloud",
+                "clickhouse",
+                "client",
+                "--json",
+                "--clickhouse",
+                "svc-1",
+            ][..],
+            &[][..],
+        ),
+        (
+            &[
+                "cloud",
+                "clickhouse",
+                "client",
+                "--clickhouse",
+                "svc-1",
+                "--json",
+            ][..],
+            &[][..],
+        ),
+        (
+            &["cloud", "clickhouse", "client", "--clickhouse", "svc-1"][..],
+            &[("AI_AGENT", "1")][..],
+        ),
     ] {
-        let client_json = run(args);
+        let client_json = run(args, env);
         assert_eq!(
             client_json.status.code(),
             Some(1),
@@ -1944,6 +1979,13 @@ fn windows_hides_local_from_help_and_rejects_local_and_native_client_commands() 
         assert_eq!(
             client_err["error"]["code"], "unsupported_platform",
             "{args:?}"
+        );
+        assert!(
+            client_err["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("clickhousectl cloud clickhouse query"),
+            "{args:?}: {client_err}"
         );
     }
 }

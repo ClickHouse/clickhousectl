@@ -121,5 +121,21 @@ esac
         self.assertEqual((self.remote / "win-x64.zip").read_bytes(), b"windows zip archive")
 
 
+class WorkflowYamlTests(unittest.TestCase):
+    def test_github_workflows_are_valid_yaml(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML not installed")
+        workflows_dir = SCRIPTS.parent / ".github" / "workflows"
+        files = sorted(workflows_dir.glob("*.yml"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(workflow=path.name):
+                data = yaml.safe_load(path.read_text(encoding="utf-8"))
+                self.assertIsInstance(data, dict)
+                self.assertIn("jobs", data)
+
+
 if __name__ == "__main__":
     unittest.main()

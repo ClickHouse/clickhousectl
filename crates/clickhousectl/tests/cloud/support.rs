@@ -111,7 +111,7 @@ pub(crate) fn take_next(stdout: &[u8]) -> (Value, Option<Value>) {
 pub(crate) const UPDATE_CHECK_TIMEOUT_ENV: &str = "CHCTL_UPDATE_CHECK_TIMEOUT_MS";
 
 /// Clears the inherited environment (credentials, proxies, agent env vars),
-/// keeping `SystemRoot` on Windows, and disables the background update check.
+/// keeping `SystemRoot`/`TEMP`/`TMP` on Windows, and disables the background update check.
 /// Callers must still set `HOME` (and `USERPROFILE`) via [`Self::isolated_home`].
 pub(crate) trait IsolatedEnv {
     fn isolated_env(&mut self) -> &mut Self;
@@ -122,15 +122,20 @@ impl IsolatedEnv for Command {
     fn isolated_env(&mut self) -> &mut Self {
         self.env_clear().env(UPDATE_CHECK_TIMEOUT_ENV, "0");
         #[cfg(windows)]
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            self.env("SystemRoot", system_root);
+        for var in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(var) {
+                self.env(var, value);
+            }
         }
         self
     }
 
     fn isolated_home(&mut self, dir: impl AsRef<Path>) -> &mut Self {
         let dir = dir.as_ref();
-        self.env("HOME", dir).env("USERPROFILE", dir)
+        self.env("HOME", dir)
+            .env("USERPROFILE", dir)
+            .env_remove("HOMEDRIVE")
+            .env_remove("HOMEPATH")
     }
 }
 
@@ -138,15 +143,20 @@ impl IsolatedEnv for tokio::process::Command {
     fn isolated_env(&mut self) -> &mut Self {
         self.env_clear().env(UPDATE_CHECK_TIMEOUT_ENV, "0");
         #[cfg(windows)]
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            self.env("SystemRoot", system_root);
+        for var in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(var) {
+                self.env(var, value);
+            }
         }
         self
     }
 
     fn isolated_home(&mut self, dir: impl AsRef<Path>) -> &mut Self {
         let dir = dir.as_ref();
-        self.env("HOME", dir).env("USERPROFILE", dir)
+        self.env("HOME", dir)
+            .env("USERPROFILE", dir)
+            .env_remove("HOMEDRIVE")
+            .env_remove("HOMEPATH")
     }
 }
 

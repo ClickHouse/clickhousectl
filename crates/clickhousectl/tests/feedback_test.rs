@@ -128,8 +128,10 @@ impl Sandbox {
             )
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0");
         #[cfg(windows)]
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", system_root);
+        for var in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(var) {
+                cmd.env(var, value);
+            }
         }
         cmd
     }

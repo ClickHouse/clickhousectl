@@ -153,6 +153,7 @@ jobs:
         env:
           EXPERIMENTAL: ${{ inputs.experimental }}
           EXPERIMENTAL_VERSION: ${{ inputs.experimental_version }}
+          CLICKHOUSECTL_NO_UPDATE_CHECK: "1"
         run: |
           binary="target/${TARGET}/release/clickhousectl.exe"
           version_out=$("$binary" --version)
@@ -160,6 +161,12 @@ jobs:
           if [ "$EXPERIMENTAL" = "true" ]; then
             printf '%s\n' "$version_out" | grep -qF "$EXPERIMENTAL_VERSION" \
               || { echo "::error::expected --version to contain ${EXPERIMENTAL_VERSION}, got: ${version_out}"; exit 1; }
+            update_out=$("$binary" update --check --json)
+            echo "$update_out"
+            printf '%s\n' "$update_out" | grep -q '"action": "up_to_date"' \
+              || { echo "::error::expected inert up_to_date response, got: ${update_out}"; exit 1; }
+            printf '%s\n' "$update_out" | grep -qF "$EXPERIMENTAL_VERSION" \
+              || { echo "::error::expected experimental version in update output, got: ${update_out}"; exit 1; }
           else
             if printf '%s\n' "$version_out" | grep -qi "experimental"; then
               echo "::error::standard release --version unexpectedly mentions experimental: ${version_out}" >&2
@@ -212,8 +219,8 @@ jobs:
           if (Test-Path $zipPath) { Remove-Item $zipPath }
           $zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
           try {
-            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "$dir/clickhousectl.exe"), "$dir/clickhousectl.exe", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
-            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "$dir/LICENSE"), "$dir/LICENSE", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path -LiteralPath "$dir/clickhousectl.exe").ProviderPath, "$dir/clickhousectl.exe", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path -LiteralPath "$dir/LICENSE").ProviderPath, "$dir/LICENSE", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
           } finally {
             $zip.Dispose()
           }

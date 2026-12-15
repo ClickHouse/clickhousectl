@@ -150,7 +150,21 @@ fn initial_entry<'a>(
 }
 
 fn is_relevant_env(key: &str) -> bool {
-    ENV_EXACT.contains(&key) || ENV_PREFIXES.iter().any(|p| key.starts_with(p))
+    #[cfg(windows)]
+    {
+        ENV_EXACT
+            .iter()
+            .any(|exact| key.eq_ignore_ascii_case(exact))
+            || ENV_PREFIXES.iter().any(|prefix| {
+                key.len() >= prefix.len()
+                    && key.is_char_boundary(prefix.len())
+                    && key[..prefix.len()].eq_ignore_ascii_case(prefix)
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        ENV_EXACT.contains(&key) || ENV_PREFIXES.iter().any(|p| key.starts_with(p))
+    }
 }
 
 /// One `write` of the whole line to an `O_APPEND` file, so concurrent
@@ -195,6 +209,7 @@ mod tests {
             ("DO_NOT_TRACK", "1"),
             ("PATH", "/usr/bin"),
             ("HOME", "/home/x"),
+            ("USERPROFILE", r"C:\Users\x"),
         ]);
         let entry = initial_entry(
             &argv,

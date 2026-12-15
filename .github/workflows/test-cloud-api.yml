@@ -24,6 +24,8 @@ on:
       - "crates/clickhousectl/Cargo.toml"
       - "npm/**"
       - "pypi/pyproject.toml"
+      - ".github/workflows/_build-binaries.yml"
+      - ".github/workflows/experimental-release.yml"
       - ".github/workflows/release.yml"
       - ".github/workflows/test-cloud-api.yml"
       - ".github/workflows/cloud-integration-decision.yml"

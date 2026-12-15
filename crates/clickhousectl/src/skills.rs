@@ -1,6 +1,9 @@
 use crate::cli::SkillsArgs;
 use crate::error::{Error, Result};
+use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -24,6 +27,14 @@ struct AgentSpec {
     name: &'static str,
     label: &'static str,
     install_dir: &'static str,
+}
+
+impl AgentSpec {
+    /// Join `<label>/skills` using native path separators so Windows output
+    /// never mixes `\` and `/`.
+    fn install_path(&self, root: &Path) -> PathBuf {
+        root.join(self.label).join("skills")
+    }
 }
 
 #[derive(Serialize)]
@@ -222,7 +233,7 @@ fn install_skill_files(
 
     for agent in selected {
         let summary = install_into_agent(root, agent, skill_files)?;
-        let skill_dir = root.join(agent.install_dir);
+        let skill_dir = agent.install_path(root);
         if !json {
             writeln!(
                 output,
@@ -527,13 +538,13 @@ fn interactive_select(
 }
 
 fn render_picker(
-    stdout: &mut dyn Write,
+    mut stdout: &mut dyn Write,
     detected: &[&'static AgentSpec],
     agents: &[&'static AgentSpec],
     selected: &[bool],
     cursor: usize,
 ) -> io::Result<()> {
-    write!(stdout, "\x1b[2J\x1b[H")?;
+    execute!(&mut stdout, Clear(ClearType::All), MoveTo(0, 0))?;
     write_line(
         stdout,
         &format!(
@@ -626,7 +637,7 @@ fn install_into_agent(
     };
 
     for file in skill_files {
-        let install_root = root.join(agent.install_dir);
+        let install_root = agent.install_path(root);
         let output_path = install_root
             .join(&file.skill_slug)
             .join(&file.relative_path);
@@ -714,7 +725,7 @@ fn interactive_scope_select(json: bool) -> Result<InstallScope> {
     ];
 
     loop {
-        write!(stdout, "\x1b[2J\x1b[H")?;
+        execute!(stdout, Clear(ClearType::All), MoveTo(0, 0))?;
         write_line(&mut stdout, "Installation scope")?;
         write_line(&mut stdout, "")?;
 
@@ -793,11 +804,17 @@ fn ui_output(json: bool) -> Box<dyn Write> {
 }
 
 impl TerminalUi {
-    fn new(stdout: &mut dyn Write, json: bool) -> Result<Self> {
+    fn new(mut stdout: &mut dyn Write, json: bool) -> Result<Self> {
         crossterm::terminal::enable_raw_mode()?;
-        // Restores the terminal if the escape write below fails.
+        // Restores the terminal if the setup write below fails.
         let ui = Self { json };
-        write!(stdout, "\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H")?;
+        execute!(
+            &mut stdout,
+            EnterAlternateScreen,
+            Hide,
+            Clear(ClearType::All),
+            MoveTo(0, 0)
+        )?;
         stdout.flush()?;
         Ok(ui)
     }
@@ -807,7 +824,7 @@ impl Drop for TerminalUi {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();
         let mut stdout = ui_output(self.json);
-        let _ = write!(stdout, "\x1b[?25h\x1b[?1049l");
+        let _ = execute!(stdout, Show, LeaveAlternateScreen);
         let _ = stdout.flush();
     }
 }
@@ -880,15 +897,13 @@ mod tests {
             assert_eq!(agents.len(), 2);
             for (result, key) in agents.iter().zip(["agents", "claude"]) {
                 assert_eq!(result["agent"], key);
-                let path = destination
-                    .path()
-                    .join(find_agent(key).unwrap().install_dir);
+                let path = find_agent(key).unwrap().install_path(destination.path());
                 assert_eq!(result["path"], path.to_str().unwrap());
                 assert_eq!(result["created_files"], expected.0);
                 assert_eq!(result["updated_files"], expected.1);
                 assert_eq!(result["unchanged_files"], expected.2);
                 assert_eq!(
-                    fs::read_to_string(path.join("example/SKILL.md")).unwrap(),
+                    fs::read_to_string(path.join("example").join("SKILL.md")).unwrap(),
                     contents
                 );
             }

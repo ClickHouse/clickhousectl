@@ -16,8 +16,10 @@ fn missing_selection_without_a_terminal_is_a_usage_error() {
             .env("USERPROFILE", dir.path())
             .env("DO_NOT_TRACK", "1");
         #[cfg(windows)]
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", system_root);
+        for var in ["SystemRoot", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(var) {
+                cmd.env(var, value);
+            }
         }
         let output = cmd
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")

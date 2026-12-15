@@ -122,6 +122,30 @@ impl CloudArgs {
     }
 }
 
+#[cfg(unix)]
+const CLOUD_CLICKHOUSE_AFTER_HELP: &str = "\
+CONTEXT FOR AGENTS:
+  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
+  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
+    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
+    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
+    jwt-provider list/get.
+    Other commands are writes: on OAuth, run `cloud access request` first.
+  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
+  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.";
+
+#[cfg(not(unix))]
+const CLOUD_CLICKHOUSE_AFTER_HELP: &str = "\
+CONTEXT FOR AGENTS:
+  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
+  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query,
+    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
+    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
+    jwt-provider list/get.
+    Other commands are writes: on OAuth, run `cloud access request` first.
+  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
+  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.";
+
 // Resource command groups naturally differ in size; clap owns their concrete layout.
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
@@ -173,16 +197,7 @@ CONTEXT FOR AGENTS:
 
     /// Manage ClickHouse services
     #[command(name = "clickhouse", visible_alias = "ch", alias = "service")]
-    #[command(after_help = "\
-CONTEXT FOR AGENTS:
-  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
-  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
-    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
-    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
-    jwt-provider list/get.
-    Other commands are writes: on OAuth, run `cloud access request` first.
-  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
-  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.")]
+    #[command(after_help = CLOUD_CLICKHOUSE_AFTER_HELP)]
     Service {
         #[command(subcommand)]
         command: ServiceCommands,

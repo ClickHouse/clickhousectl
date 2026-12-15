@@ -17,8 +17,10 @@ fn command(home: &Path, log: &Path, args: &[&str]) -> Command {
         .current_dir(home)
         .args(args);
     #[cfg(windows)]
-    if let Some(system_root) = std::env::var_os("SystemRoot") {
-        command.env("SystemRoot", system_root);
+    for var in ["SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(var) {
+            command.env(var, value);
+        }
     }
     command
 }

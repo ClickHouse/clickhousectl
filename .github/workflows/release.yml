@@ -117,18 +117,28 @@ jobs:
           done
           for archive in "${found_zip[@]}"; do
             dir=$(basename "$archive" .zip)
-            python3 -c 'import sys, zipfile
-archive, root = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(archive, "r") as zf:
-    infos = zf.infolist()
-    members = sorted(info.filename for info in infos)
-    expected = sorted([f"{root}/LICENSE", f"{root}/clickhousectl.exe"])
-    if members != expected or not all(
-        not info.is_dir() and info.file_size > 0 and (info.flag_bits & 0x1) == 0
-        for info in infos
-    ):
-        print(f"::error::unexpected members in {archive}: {members}", file=sys.stderr)
-        sys.exit(1)' "$archive" "$dir"
+            python3 - "$archive" "$dir" <<'PY'
+          import stat, sys, zipfile
+          archive, root = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(archive, "r") as zf:
+              infos = zf.infolist()
+              members = sorted(info.filename for info in infos)
+              expected = sorted([f"{root}/LICENSE", f"{root}/clickhousectl.exe"])
+              if (
+                  members != expected
+                  or zf.testzip() is not None
+                  or not all(
+                      not info.is_dir()
+                      and stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG)
+                      and (info.external_attr & 0x10) == 0
+                      and info.file_size > 0
+                      and (info.flag_bits & 0x1) == 0
+                      for info in infos
+                  )
+              ):
+                  print(f"::error::unexpected members in {archive}: {members}", file=sys.stderr)
+                  sys.exit(1)
+          PY
           done
           (cd assets && sha256sum clickhousectl-*.tar.gz clickhousectl-*.zip > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

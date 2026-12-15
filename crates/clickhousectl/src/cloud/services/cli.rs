@@ -26,6 +26,8 @@ const QUERY_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Run one SQL statement; a timeout may follow execution or wake delays, and is never retried.
   With an API key, first use binds the key to the service's Query API endpoint (a write).";
+// Subcommand variants naturally differ in size; clap owns their concrete layout.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum ServiceCommands {
     /// List services in the organization
@@ -639,6 +641,10 @@ pub struct UnsupportedClientArgs {
     /// Ignored arguments passed to `cloud clickhouse client` on Windows
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
     pub args: Vec<String>,
+
+    /// Whether `--json` appeared before `--` in the raw argv (set by `Cli::apply_raw_argv`).
+    #[arg(skip)]
+    pub explicit_json: bool,
 }
 
 #[cfg(not(unix))]
@@ -646,10 +652,7 @@ impl UnsupportedClientArgs {
     /// Whether `--json` was passed before `--`, so JSON callers get a
     /// structured error envelope even on the unsupported-platform stub.
     pub fn wants_json(&self) -> bool {
-        self.args
-            .iter()
-            .take_while(|arg| arg.as_str() != "--")
-            .any(|arg| arg == "--json")
+        self.explicit_json
     }
 }
 
@@ -2720,31 +2723,48 @@ mod tests {
             .unwrap();
         assert!(client_cmd.is_hide_set());
 
-        for extra in [
-            &[][..],
-            &["svc-1"][..],
-            &["--help"][..],
-            &[
-                "--clickhouse",
-                "prod",
-                "-v",
-                "25.12",
-                "--",
-                "--format",
-                "CSV",
-            ][..],
+        for (extra, expected_json) in [
+            (&[][..], false),
+            (&["svc-1"][..], false),
+            (&["--help"][..], false),
+            (&["--json"][..], true),
+            (&["--clickhouse", "prod", "--json"][..], true),
+            (&["--", "--json"][..], false),
+            (&["--org", "my-org", "--", "--json"][..], false),
+            (
+                &[
+                    "--clickhouse",
+                    "prod",
+                    "-v",
+                    "25.12",
+                    "--",
+                    "--format",
+                    "CSV",
+                    "--json",
+                ][..],
+                false,
+            ),
         ] {
             let args: Vec<&str> = ["clickhousectl", "cloud", "clickhouse", "client"]
                 .into_iter()
                 .chain(extra.iter().copied())
                 .collect();
+            let mut cli = Cli::try_parse_from(&args)
+                .unwrap_or_else(|error| panic!("{args:?} failed to parse: {error}"));
+            cli.apply_raw_argv(&args);
+            let crate::cli::Commands::Cloud(cloud) = cli.command else {
+                panic!("expected Commands::Cloud for {args:?}");
+            };
             assert!(
                 matches!(
-                    parse_service(&args),
-                    crate::cloud::cli::ServiceCommands::Client(_)
+                    cloud.command,
+                    crate::cloud::cli::CloudCommands::Service {
+                        command: crate::cloud::cli::ServiceCommands::Client(_)
+                    }
                 ),
                 "{args:?}"
             );
+            assert_eq!(cloud.wants_json(), expected_json, "{args:?}");
         }
     }
 

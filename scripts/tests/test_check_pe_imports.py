@@ -75,6 +75,9 @@ class CheckPeImportsTest(unittest.TestCase):
         for imports, delayed in [(["KERNEL32.dll", "VCRUNTIME140.dll"], []),
                                  (["KERNEL32.dll", "vcruntime140_1.dll"], []),
                                  (["KERNEL32.dll", "MSVCP140.dll"], []),
+                                 (["KERNEL32.dll", "CONCRT140.dll"], []),
+                                 (["KERNEL32.dll", "VCOMP140.dll"], []),
+                                 (["KERNEL32.dll", "ucrtbased.dll"], []),
                                  (["KERNEL32.dll"], ["VCRUNTIME140.dll"])]:
             with self.subTest(imports=imports, delayed=delayed):
                 result = self.run_check(pe_image(imports, delayed))
@@ -82,9 +85,25 @@ class CheckPeImportsTest(unittest.TestCase):
 
     def test_unreadable_images_fail(self):
         image = pe_image(["KERNEL32.dll"])
-        for data in [b"", b"not a PE file", image[:0x100], pe_image()]:
-            with self.subTest(size=len(data)):
-                self.assertEqual(self.run_check(data).returncode, 2)
+        # Truncated inside section table (headers end at 0x80 + 4 + 20 + 240 + 40 = 0x1B0).
+        truncated_section = image[:0x190]
+        # Valid first import descriptor (at 0x400..0x414) followed by a truncated second descriptor.
+        truncated_second_import = image[:SECTION_OFFSET + 25]
+        # Valid regular import, truncated inside the delay-import descriptor (starts at 0x500).
+        with_delay = pe_image(["KERNEL32.dll"], ["bcrypt.dll"])
+        truncated_delay = with_delay[:SECTION_OFFSET + 0x100 + 16]
+        for label, data in [
+            ("empty", b""),
+            ("non-pe", b"not a PE file"),
+            ("short-header", image[:0x100]),
+            ("no-imports", pe_image()),
+            ("truncated-section-table", truncated_section),
+            ("truncated-second-import", truncated_second_import),
+            ("truncated-delay-import", truncated_delay),
+        ]:
+            with self.subTest(case=label):
+                result = self.run_check(data)
+                self.assertEqual(result.returncode, 2, f"{label}: {result.stderr}")
 
 
 if __name__ == "__main__":

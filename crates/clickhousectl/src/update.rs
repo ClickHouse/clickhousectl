@@ -47,7 +47,7 @@ impl InstallChannel {
     fn current() -> Self {
         let exe = std::env::current_exe()
             .ok()
-            .map(|exe| fs::canonicalize(&exe).unwrap_or(exe));
+            .map(|exe| dunce::canonicalize(&exe).unwrap_or(exe));
         Self::detect(
             std::env::var_os(INSTALL_CHANNEL_ENV).as_deref(),
             exe.as_deref(),
@@ -104,10 +104,17 @@ impl PipTool {
             .components()
             .filter_map(|component| component.as_os_str().to_str())
             .collect();
+        let eq = |actual: &str, expected: &str| {
+            if cfg!(windows) {
+                actual.eq_ignore_ascii_case(expected)
+            } else {
+                actual == expected
+            }
+        };
         let under = |parent: &str, child: &str| {
             components
                 .windows(2)
-                .any(|pair| pair[0] == parent && pair[1] == child)
+                .any(|pair| eq(pair[0], parent) && eq(pair[1], child))
         };
         if under("uv", "tools") {
             Some(Self::Uv)
@@ -128,7 +135,13 @@ fn has_matching_dist_info_record(exe: &Path, version: &str) -> bool {
     let Some(bin_dir) = exe.parent() else {
         return false;
     };
-    if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+    let is_script_dir = bin_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("bin") || name.eq_ignore_ascii_case("scripts")
+        });
+    if !is_script_dir {
         return false;
     }
     let Some(prefix) = bin_dir.parent() else {
@@ -141,11 +154,12 @@ fn has_matching_dist_info_record(exe: &Path, version: &str) -> bool {
         return false;
     }
     let exe_size = exe_meta.len();
-    let canonical_exe = fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let canonical_exe = dunce::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
     let dist_info_name = format!("clickhousectl-{version}.dist-info");
     // Hash the binary lazily, only if a RECORD entry matches both path and size.
     let mut cached_sha256: Option<Option<String>> = None;
 
+    let mut pkg_dirs = Vec::new();
     for lib_name in ["lib", "lib64"] {
         let Ok(lib_entries) = fs::read_dir(prefix.join(lib_name)) else {
             continue;
@@ -160,21 +174,29 @@ fn has_matching_dist_info_record(exe: &Path, version: &str) -> bool {
             }
             let python_dir = lib_entry.path();
             for pkg_dir_name in ["site-packages", "dist-packages"] {
-                let pkg_dir = python_dir.join(pkg_dir_name);
-                let record_path = pkg_dir.join(&dist_info_name).join("RECORD");
-                let Ok(record) = fs::read_to_string(&record_path) else {
-                    continue;
-                };
-                if record_owns_exe(
-                    &record,
-                    &pkg_dir,
-                    &canonical_exe,
-                    exe_size,
-                    &mut cached_sha256,
-                ) {
-                    return true;
-                }
+                pkg_dirs.push(python_dir.join(pkg_dir_name));
             }
+        }
+    }
+    // Windows CPython/venv (`<prefix>\Lib\site-packages`) and `pip install --user`
+    // (`%APPDATA%\Python\PythonXY\site-packages`).
+    pkg_dirs.push(prefix.join("Lib").join("site-packages"));
+    pkg_dirs.push(prefix.join("lib").join("site-packages"));
+    pkg_dirs.push(prefix.join("site-packages"));
+
+    for pkg_dir in pkg_dirs {
+        let record_path = pkg_dir.join(&dist_info_name).join("RECORD");
+        let Ok(record) = fs::read_to_string(&record_path) else {
+            continue;
+        };
+        if record_owns_exe(
+            &record,
+            &pkg_dir,
+            &canonical_exe,
+            exe_size,
+            &mut cached_sha256,
+        ) {
+            return true;
         }
     }
     false
@@ -228,12 +250,25 @@ fn parse_record_line(line: &str) -> Option<(String, &str, &str)> {
 /// Normalize `..` lexically first to match how `pip` builds relative `RECORD`
 /// paths with `os.path.relpath`, falling back to direct canonicalization.
 fn record_path_matches_exe(pkg_dir: &Path, recorded_path: &str, canonical_exe: &Path) -> bool {
-    let joined = pkg_dir.join(recorded_path);
+    let recorded = Path::new(recorded_path);
+    let joined = if recorded.is_absolute() {
+        recorded.to_path_buf()
+    } else {
+        // PEP 376 RECORD entries use `/` separators; split explicitly so Windows
+        // paths join native components cleanly.
+        let mut path = dunce::simplified(pkg_dir).to_path_buf();
+        for segment in recorded_path.split(['/', '\\']) {
+            if !segment.is_empty() {
+                path.push(segment);
+            }
+        }
+        path
+    };
     let lexical = normalize_lexical(&joined);
-    if fs::canonicalize(&lexical).ok().as_deref() == Some(canonical_exe) {
+    if dunce::canonicalize(&lexical).ok().as_deref() == Some(canonical_exe) {
         return true;
     }
-    fs::canonicalize(&joined).ok().as_deref() == Some(canonical_exe)
+    dunce::canonicalize(&joined).ok().as_deref() == Some(canonical_exe)
 }
 
 fn normalize_lexical(path: &Path) -> PathBuf {
@@ -589,43 +624,66 @@ fn extract_binary_from_archive(archive_bytes: &[u8]) -> Result<Vec<u8>> {
     )))
 }
 
+/// Upper bound on an extracted `clickhousectl` release binary (512 MiB),
+/// matching `scripts/check-release-assets.py`.
+const MAX_ARCHIVE_BINARY: u64 = 512 * 1024 * 1024;
+
 /// Extract the `clickhousectl.exe` binary from a `.zip` release archive.
 ///
 /// The release workflow packages the binary at
 /// `clickhousectl-<target>-v<version>/clickhousectl.exe` inside the zip, so we
-/// match on the entry's file name rather than the full path.
+/// match on the entry's final segment while rejecting parent traversal and
+/// duplicate binary entries.
 fn extract_binary_from_zip(archive_bytes: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+
     let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))
         .map_err(|e| Error::Extract(format!("Failed to read release archive: {}", e)))?;
     let binary_name = ArchiveFormat::Zip.binary_name();
+    let mut extracted: Option<Vec<u8>> = None;
 
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| Error::Extract(format!("Failed to read archive entry: {}", e)))?;
         if !entry.is_file() {
             continue;
         }
-        let is_binary = {
-            let name = entry
-                .name()
-                .map_err(|e| Error::Extract(format!("Failed to read archive entry path: {}", e)))?;
-            // Zip entries normally use `/` separators, though Windows tools can
-            // emit `\`. Match the final path segment across both.
-            name.rsplit(['/', '\\']).next() == Some(binary_name)
-        };
-        if is_binary {
+        let name = entry
+            .name()
+            .map_err(|e| Error::Extract(format!("Failed to read archive entry path: {}", e)))?;
+        let segments: Vec<&str> = name.split(['/', '\\']).collect();
+        if segments.contains(&"..") {
+            return Err(Error::Extract(format!(
+                "Release archive entry '{}' contains a parent-directory segment",
+                name
+            )));
+        }
+        if segments.last().copied() == Some(binary_name) {
+            if extracted.is_some() {
+                return Err(Error::Extract(format!(
+                    "Release archive contained more than one {binary_name} binary"
+                )));
+            }
             let mut buf = Vec::new();
-            io::copy(&mut entry, &mut buf).map_err(|e| {
+            let mut limited = entry.take(MAX_ARCHIVE_BINARY + 1);
+            io::copy(&mut limited, &mut buf).map_err(|e| {
                 Error::Extract(format!("Failed to extract binary from archive: {}", e))
             })?;
-            return Ok(buf);
+            if buf.len() as u64 > MAX_ARCHIVE_BINARY {
+                return Err(Error::Extract(format!(
+                    "Release archive {binary_name} exceeds maximum allowed size"
+                )));
+            }
+            extracted = Some(buf);
         }
     }
 
-    Err(Error::Extract(format!(
-        "Release archive did not contain a {binary_name} binary"
-    )))
+    extracted.ok_or_else(|| {
+        Error::Extract(format!(
+            "Release archive did not contain a {binary_name} binary"
+        ))
+    })
 }
 
 /// Extract the `clickhousectl` binary from a release archive using the format
@@ -777,6 +835,17 @@ async fn replace_binary(
     binary: &[u8],
     probe_timeout: std::time::Duration,
 ) -> Result<()> {
+    replace_binary_with_probe(target, binary, |candidate| async move {
+        probe_binary(&candidate, probe_timeout).await
+    })
+    .await
+}
+
+async fn replace_binary_with_probe<F, Fut>(target: &Path, binary: &[u8], probe: F) -> Result<()>
+where
+    F: FnOnce(PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
     let dir = target.parent().ok_or_else(|| {
         Error::Download(format!(
             "Cannot replace {}: it has no parent directory",
@@ -808,7 +877,7 @@ async fn replace_binary(
     // write handle. The path is still removed on drop.
     let candidate = file.into_temp_path();
 
-    probe_binary(&candidate, probe_timeout).await?;
+    probe(candidate.to_path_buf()).await?;
 
     #[cfg(unix)]
     {
@@ -822,36 +891,153 @@ async fn replace_binary(
     }
     #[cfg(not(unix))]
     {
-        // Windows forbids overwriting a running `.exe`, but allows renaming it
-        // out of the way first.
-        let mut backup = target.as_os_str().to_os_string();
-        backup.push(".old");
-        let backup = PathBuf::from(backup);
-
-        let _ = fs::remove_file(&backup);
-        fs::rename(target, &backup).map_err(|e| {
-            Error::Download(format!(
-                "Failed to move existing binary {} to {}: {}. Check file permissions.",
-                target.display(),
-                backup.display(),
-                e
-            ))
-        })?;
-
-        if let Err(e) = candidate.persist(target) {
-            let _ = fs::rename(&backup, target);
-            return Err(Error::Download(format!(
-                "Failed to replace binary at {}: {}. Check file permissions.",
-                target.display(),
-                e.error
-            )));
-        }
-
-        // Best-effort cleanup: remains on disk if the current process still
-        // holds the renamed image open, and will be removed on the next update.
-        let _ = fs::remove_file(&backup);
+        replace_binary_windows(dir, target, candidate)?;
     }
     Ok(())
+}
+
+/// Swap a Windows executable in place: Windows forbids overwriting a running
+/// `.exe`, but allows renaming it out of the way first.
+#[cfg(not(unix))]
+fn replace_binary_windows(dir: &Path, target: &Path, candidate: tempfile::TempPath) -> Result<()> {
+    sweep_stale_windows_backups(dir, target);
+
+    let backup = choose_windows_backup_path(target);
+    fs::rename(target, &backup).map_err(|e| {
+        Error::Download(format!(
+            "Failed to move existing binary {} to {}: {}. Check file permissions.",
+            target.display(),
+            backup.display(),
+            e
+        ))
+    })?;
+
+    if let Err(e) = persist_windows_candidate(candidate, target) {
+        if let Err(rollback_err) = fs::rename(&backup, target) {
+            return Err(Error::Download(format!(
+                "Failed to replace binary at {}: {} (and restoring previous binary from {} also failed: {}). \
+                 Move {} back to {} manually.",
+                target.display(),
+                e,
+                backup.display(),
+                rollback_err,
+                backup.display(),
+                target.display(),
+            )));
+        }
+        return Err(Error::Download(format!(
+            "Failed to replace binary at {}: {}. Check file permissions.",
+            target.display(),
+            e
+        )));
+    }
+
+    // Best-effort cleanup: remains on disk if the current process still holds
+    // the renamed image mapped, and will be swept on the next update.
+    let _ = remove_file_clearing_readonly(&backup);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn remove_file_clearing_readonly(path: &Path) -> bool {
+    if fs::remove_file(path).is_ok() {
+        return true;
+    }
+    if let Ok(mut perms) = fs::metadata(path).map(|m| m.permissions())
+        && perms.readonly()
+    {
+        // Only compiled under `#[cfg(not(unix))]`, where `readonly` clears
+        // Windows `FILE_ATTRIBUTE_READONLY` rather than setting Unix 0o666.
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(path, perms);
+        return fs::remove_file(path).is_ok();
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn sweep_stale_windows_backups(dir: &Path, target: &Path) {
+    let Some(base_name) = target.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    let plain_old = format!("{base_name}.old");
+    let pid_prefix = format!("{base_name}.");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let is_backup = name == plain_old
+            || (name.starts_with(&pid_prefix)
+                && name.ends_with(".old")
+                && !name[pid_prefix.len()..name.len() - 4].is_empty()
+                && name[pid_prefix.len()..name.len() - 4]
+                    .chars()
+                    .all(|c| c.is_ascii_digit()));
+        if is_backup {
+            let _ = remove_file_clearing_readonly(&entry.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn choose_windows_backup_path(target: &Path) -> PathBuf {
+    let mut plain = target.as_os_str().to_os_string();
+    plain.push(".old");
+    let plain = PathBuf::from(plain);
+    if !plain.exists() || remove_file_clearing_readonly(&plain) {
+        return plain;
+    }
+    let pid = std::process::id();
+    for attempt in 0u32..100 {
+        let mut alt = target.as_os_str().to_os_string();
+        if attempt == 0 {
+            alt.push(format!(".{pid}.old"));
+        } else {
+            alt.push(format!(".{pid}{attempt}.old"));
+        }
+        let alt = PathBuf::from(alt);
+        if !alt.exists() || remove_file_clearing_readonly(&alt) {
+            return alt;
+        }
+    }
+    plain
+}
+
+#[cfg(not(unix))]
+fn persist_windows_candidate(mut candidate: tempfile::TempPath, target: &Path) -> io::Result<()> {
+    let mut attempts = 0;
+    loop {
+        match candidate.persist(target) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempts < 20 && is_windows_transient_lock(&e.error) => {
+                attempts += 1;
+                candidate = e.path;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn is_windows_transient_lock(error: &io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+
+    matches!(
+        error.raw_os_error(),
+        Some(code)
+            if code == ERROR_SHARING_VIOLATION as i32 || code == ERROR_ACCESS_DENIED as i32
+    )
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn is_windows_transient_lock(_error: &io::Error) -> bool {
+    false
 }
 
 /// Smoke-test `<binary> --version` offline (no network/telemetry) before swap.
@@ -870,6 +1056,11 @@ async fn probe_binary(binary: &Path, timeout: std::time::Duration) -> Result<()>
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = spawn_retrying_busy(&mut command).map_err(|e| failed(e.to_string()))?;
     match tokio::time::timeout(timeout, child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
@@ -898,9 +1089,20 @@ fn spawn_retrying_busy(command: &mut tokio::process::Command) -> io::Result<toki
     }
 }
 
+/// Retry briefly on Windows when AV real-time scanning or image teardown holds
+/// a transient lock on the freshly written `.exe`.
 #[cfg(not(unix))]
 fn spawn_retrying_busy(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
-    command.spawn()
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            Err(e) if is_windows_transient_lock(&e) && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Disables implicit update checks and notices (`DO_NOT_TRACK` truthiness);
@@ -1601,6 +1803,53 @@ mod tests {
 
         let err = extract_binary_from_zip(b"not a zip archive").unwrap_err();
         assert!(matches!(&err, Error::Extract(_)), "got: {err:?}");
+
+        let duplicate = build_zip_release_archive(&[
+            (
+                "clickhousectl-x86_64-pc-windows-msvc-v0.6.1/clickhousectl.exe",
+                Some(b"first"),
+            ),
+            ("other/clickhousectl.exe", Some(b"second")),
+        ]);
+        assert!(matches!(
+            extract_binary_from_zip(&duplicate).unwrap_err(),
+            Error::Extract(_)
+        ));
+
+        let traversal = build_zip_release_archive(&[("../clickhousectl.exe", Some(b"evil"))]);
+        assert!(matches!(
+            extract_binary_from_zip(&traversal).unwrap_err(),
+            Error::Extract(_)
+        ));
+    }
+
+    #[test]
+    fn windows_scripts_pip_layouts_detect_matching_dist_info_record() {
+        for (pkg_rel, record_rel) in [
+            ("Lib/site-packages", "../../Scripts/clickhousectl.exe"),
+            ("site-packages", "../Scripts/clickhousectl.exe"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("Scripts").join("clickhousectl.exe");
+            let pkg_dir = dir.path().join(pkg_rel);
+            let dist_info = pkg_dir.join("clickhousectl-1.2.3.dist-info");
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::create_dir_all(&dist_info).unwrap();
+            let payload = b"MZ fake clickhousectl binary";
+            fs::write(&exe, payload).unwrap();
+            let digest = file_sha256_record(&exe).unwrap();
+            fs::write(
+                dist_info.join("RECORD"),
+                format!("{record_rel},{digest},{}\n", payload.len()),
+            )
+            .unwrap();
+
+            assert_eq!(
+                PipTool::detect_from_exe(&exe, "1.2.3"),
+                Some(PipTool::Pip),
+                "layout {pkg_rel}"
+            );
+        }
     }
 
     #[test]
@@ -1752,6 +2001,84 @@ mod tests {
             assert!(matches!(&err, Error::Download(_)), "got: {err:?}");
             assert_eq!(fs::read(&target).unwrap(), b"old binary");
             assert_eq!(entries(dir.path()), ["clickhousectl"]);
+        }
+    }
+
+    #[cfg(not(unix))]
+    mod replace_windows {
+        use super::super::*;
+
+        fn entries(dir: &Path) -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+
+        #[tokio::test]
+        async fn swaps_binary_and_clears_readonly_stale_backups() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("clickhousectl.exe");
+            let stale = dir.path().join("clickhousectl.exe.old");
+            let stale_pid = dir.path().join("clickhousectl.exe.4242.old");
+            fs::write(&target, b"old binary").unwrap();
+            fs::write(&stale, b"stale old").unwrap();
+            fs::write(&stale_pid, b"stale pid old").unwrap();
+            let mut perms = fs::metadata(&stale).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&stale, perms).unwrap();
+
+            replace_binary_with_probe(&target, b"new binary", |candidate| {
+                assert_eq!(
+                    candidate.extension().and_then(|e| e.to_str()),
+                    Some("exe"),
+                    "Windows probe needs an .exe suffix"
+                );
+                async { Ok(()) }
+            })
+            .await
+            .unwrap();
+
+            assert_eq!(fs::read(&target).unwrap(), b"new binary");
+            assert_eq!(entries(dir.path()), ["clickhousectl.exe"]);
+        }
+
+        #[tokio::test]
+        async fn failed_probe_leaves_target_untouched() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("clickhousectl.exe");
+            fs::write(&target, b"old binary").unwrap();
+
+            let err = replace_binary_with_probe(&target, b"bad binary", |_| async {
+                Err(Error::Download("probe failed".into()))
+            })
+            .await
+            .unwrap_err();
+
+            assert!(matches!(err, Error::Download(_)));
+            assert_eq!(fs::read(&target).unwrap(), b"old binary");
+            assert_eq!(entries(dir.path()), ["clickhousectl.exe"]);
+        }
+
+        #[tokio::test]
+        async fn non_executable_bytes_fail_real_probe_without_replacing_target() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("clickhousectl.exe");
+            fs::write(&target, b"old binary").unwrap();
+
+            let err = replace_binary(
+                &target,
+                b"not a valid PE executable",
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+
+            assert!(matches!(err, Error::Download(_)));
+            assert_eq!(fs::read(&target).unwrap(), b"old binary");
+            assert_eq!(entries(dir.path()), ["clickhousectl.exe"]);
         }
     }
 

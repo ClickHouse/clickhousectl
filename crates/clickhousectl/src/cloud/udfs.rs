@@ -90,6 +90,12 @@ pub struct UdfArgs {
 const CREATE_USAGE: &str = "clickhousectl cloud udf create [OPTIONS] --name <NAME>
        clickhousectl cloud udf create [OPTIONS] --file <PATH> --artifact <PATH>";
 
+#[cfg(unix)]
+const UDF_DEPLOY_AFTER_HELP: &str = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed, all within --wait-timeout.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy --udf NAME --clickhouse <ID_OR_NAME>`.";
+
+#[cfg(not(unix))]
+const UDF_DEPLOY_AFTER_HELP: &str = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed, all within --wait-timeout.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `cloud udf deploy --udf NAME --clickhouse <ID_OR_NAME>`.";
+
 #[derive(Subcommand)]
 pub enum UdfCommands {
     /// List UDFs
@@ -110,9 +116,7 @@ pub enum UdfCommands {
     )]
     Create(UdfCreateArgs),
     /// Deploy a UDF directory and attach it to a service
-    #[command(
-        after_help = "CONTEXT FOR AGENTS:\n  Creates the UDF, or a new version when the name exists, from <project root>/clickhouse/udfs/NAME/ (or --dir PATH).\n  Waits for the build, attaches that exact version, then waits until it is deployed, all within --wait-timeout.\n  The service is checked first: an unknown or stopped one, or an idle one with --no-wake, fails before any upload.\n  Otherwise an idle service is woken when attaching.\n  Typical flow: `local udf deploy NAME` to test locally, then `cloud udf deploy --udf NAME --clickhouse <ID_OR_NAME>`."
-    )]
+    #[command(after_help = UDF_DEPLOY_AFTER_HELP)]
     Deploy(UdfDeployArgs),
     /// Delete a UDF
     #[command(
@@ -920,16 +924,25 @@ async fn open_artifact(artifact: &Artifact) -> CloudResult<tokio::fs::File> {
         ))
         .with_failure(ApiFailure::new(FailureKind::Io)),
     };
-    // Stat before opening: Windows refuses to open a directory, which would hide the shape error.
-    let metadata = tokio::fs::metadata(artifact.path())
-        .await
-        .map_err(read_error)?;
+    let file = match tokio::fs::File::open(artifact.path()).await {
+        Ok(file) => file,
+        Err(error) => {
+            // Windows refuses to open a directory with PermissionDenied, which
+            // would otherwise hide the nonempty-file shape error below.
+            if tokio::fs::metadata(artifact.path())
+                .await
+                .is_ok_and(|meta| !meta.is_file())
+            {
+                return Err(CloudError::new("UDF ZIP archive must be a nonempty file"));
+            }
+            return Err(read_error(error));
+        }
+    };
+    let metadata = file.metadata().await.map_err(read_error)?;
     if !metadata.is_file() || metadata.len() == 0 {
         return Err(CloudError::new("UDF ZIP archive must be a nonempty file"));
     }
-    tokio::fs::File::open(artifact.path())
-        .await
-        .map_err(read_error)
+    Ok(file)
 }
 
 async fn upload_artifact(

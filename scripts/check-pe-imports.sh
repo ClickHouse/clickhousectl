@@ -23,7 +23,7 @@ read_uints() {
     (( $1 >= 0 && $1 + $2 * $3 <= size )) || fail "truncated PE image"
     od -An -v -t "u$2" -j "$1" -N "$(( $2 * $3 ))" -- "$file"
 }
-read_uint() { read_uints "$1" "$2" 1 | tr -d ' \n'; }
+read_uint() { read_uints "$1" "$2" 1 | tr -d '[:space:]'; }
 
 [[ $(head -c 2 -- "$file") == MZ ]] || fail "missing MZ header"
 pe=$(read_uint 60 4)
@@ -39,15 +39,15 @@ esac
 directory_count=$(read_uint $(( directories - 4 )) 4)
 
 # Section headers: VirtualSize, VirtualAddress, SizeOfRawData, PointerToRawData.
-read -r -a table <<< "$(read_uints $(( optional + optional_size )) 4 $(( sections * 10 )) | tr '\n' ' ')"
+raw_table=$(read_uints $(( optional + optional_size )) 4 $(( sections * 10 )))
+read -r -a table <<< "${raw_table//$'\n'/ }"
 
 offset_of() {
-    local rva=$1 i base span
+    local rva=$1 i base raw_size
     for (( i = 0; i < sections; i++ )); do
         base=${table[i * 10 + 3]}
-        span=${table[i * 10 + 2]}
-        (( table[i * 10 + 4] > span )) && span=${table[i * 10 + 4]}
-        if (( rva >= base && rva < base + span )); then
+        raw_size=${table[i * 10 + 4]}
+        if (( raw_size > 0 && rva >= base && rva - base < raw_size )); then
             echo $(( rva - base + table[i * 10 + 5] ))
             return
         fi
@@ -56,8 +56,9 @@ offset_of() {
 }
 
 dll_name() {
-    local name
-    IFS= read -r -d '' name < <(dd if="$file" bs=1 skip="$(offset_of "$1")" count=256 2>/dev/null) || true
+    local name offset
+    offset=$(offset_of "$1")
+    IFS= read -r -d '' name < <(dd if="$file" bs=1 skip="$offset" count=256 2>/dev/null) || true
     [[ -n $name ]] || fail "empty import name"
     printf '%s\n' "$name"
 }
@@ -65,13 +66,14 @@ dll_name() {
 imports=()
 # list_dlls <directory index> <descriptor size> <name field index>
 list_dlls() {
-    local index=$1 width=$2 field=$3 rva at fields
+    local index=$1 width=$2 field=$3 rva at raw fields
     (( index < directory_count )) || return 0
     rva=$(read_uint $(( directories + index * 8 )) 4)
     (( rva != 0 )) || return 0
     at=$(offset_of "$rva")
     while :; do
-        read -r -a fields <<< "$(read_uints "$at" 4 $(( width / 4 )) | tr '\n' ' ')"
+        raw=$(read_uints "$at" 4 $(( width / 4 )))
+        read -r -a fields <<< "${raw//$'\n'/ }"
         (( fields[field] != 0 )) || return 0
         imports+=("$(dll_name "${fields[field]}")")
         at=$(( at + width ))
@@ -85,7 +87,7 @@ forbidden=0
 for dll in "${imports[@]}"; do
     printf '%s\n' "$dll"
     case ${dll,,} in
-        vcruntime*.dll | msvcp*.dll)
+        vcruntime*.dll | msvcp*.dll | concrt*.dll | vcomp*.dll | vccorlib*.dll | ucrtbased.dll | msvcr[0-9]*.dll)
             echo "::error::$file imports $dll from the Visual C++ redistributable" >&2
             forbidden=1
             ;;

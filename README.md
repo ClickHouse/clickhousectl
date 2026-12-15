@@ -63,7 +63,7 @@ clickhousectl update
 
 The Windows build has every command except `local` commands and `cloud clickhouse client`: run SQL with `cloud clickhouse query`, or run the Linux build in WSL to get every command.
 
-Install it with `cargo binstall clickhousectl` or `cargo install clickhousectl`, or download `clickhousectl-x86_64-pc-windows-msvc-vX.Y.Z.zip` (or `aarch64-pc-windows-msvc` for ARM64) from the [GitHub release](https://github.com/ClickHouse/clickhousectl/releases) or `https://builds.clickhouse.com/clickhousectl/`, extract `clickhousectl.exe`, and put its folder on your `PATH`. `clickhousectl update` then replaces it in place. The install script, npm, and PyPI packages (uv, pipx, pip) do not support Windows yet.
+Install it with `cargo binstall clickhousectl` or `cargo install clickhousectl`, or download `clickhousectl-x86_64-pc-windows-msvc-vX.Y.Z.zip` (or `aarch64-pc-windows-msvc` for ARM64) from the [GitHub release](https://github.com/ClickHouse/clickhousectl/releases) or `https://builds.clickhouse.com/clickhousectl/clickhousectl-<target>-vX.Y.Z.zip`, extract `clickhousectl.exe`, and put its folder on your `PATH`. `clickhousectl update` then replaces it in place. The install script, npm, and PyPI packages (uv, pipx, pip) do not support Windows yet.
 
 ### Shell completions and command search
 

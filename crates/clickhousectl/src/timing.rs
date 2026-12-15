@@ -35,6 +35,9 @@ pub const FEEDBACK_SEND_TIMEOUT_ENV: &str = "CHCTL_FEEDBACK_SEND_TIMEOUT_MS";
 /// Bounds the `feedback` whoami lookup for Cloud organization IDs.
 #[cfg(feature = "feedback")]
 pub const FEEDBACK_WHOAMI_TIMEOUT_ENV: &str = "CHCTL_FEEDBACK_WHOAMI_TIMEOUT_MS";
+/// Bounds the detached `telemetry send` child POST.
+#[cfg(feature = "telemetry")]
+pub const TELEMETRY_SEND_TIMEOUT_ENV: &str = "CHCTL_TELEMETRY_SEND_TIMEOUT_MS";
 
 /// Returns `env` parsed as whole milliseconds, or `default` on any missing or
 /// unparseable value so a stray override never fails a command.

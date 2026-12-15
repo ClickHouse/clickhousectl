@@ -167,11 +167,46 @@ CONTEXT FOR AGENTS:
 }
 
 #[cfg(not(unix))]
+pub(crate) fn argv_has_json_before_double_dash<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> bool {
+    argv.iter()
+        .skip(1)
+        .take_while(|arg| arg.as_ref() != "--")
+        .any(|arg| arg.as_ref() == "--json")
+}
+
+#[cfg(not(unix))]
+impl Cli {
+    /// Populate `--json` detection for hidden Windows catch-all stubs from raw
+    /// argv before `--`. Clap consumes a leading `--` before `trailing_var_arg`
+    /// captures its first token, so inspecting `args` alone cannot tell
+    /// `local -- --json` from `local --json`.
+    pub(crate) fn apply_raw_argv<S: AsRef<std::ffi::OsStr>>(&mut self, argv: &[S]) {
+        let explicit_json = argv_has_json_before_double_dash(argv);
+        match &mut self.command {
+            Commands::Local(args) => args.explicit_json = explicit_json,
+            Commands::Cloud(cloud) => {
+                if let crate::cloud::cli::CloudCommands::Service {
+                    command: crate::cloud::cli::ServiceCommands::Client(args),
+                } = &mut cloud.command
+                {
+                    args.explicit_json = explicit_json;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(not(unix))]
 #[derive(Args, Debug)]
 pub struct UnsupportedLocalArgs {
     /// Ignored arguments passed to `local` on Windows
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
     pub args: Vec<String>,
+
+    /// Whether `--json` appeared before `--` in the raw argv (set by [`Cli::apply_raw_argv`]).
+    #[arg(skip)]
+    pub explicit_json: bool,
 }
 
 #[cfg(not(unix))]
@@ -179,10 +214,7 @@ impl UnsupportedLocalArgs {
     /// Whether `--json` was passed before `--`, so JSON callers get a
     /// structured error envelope even on the unsupported-platform stub.
     pub fn wants_json(&self) -> bool {
-        self.args
-            .iter()
-            .take_while(|arg| arg.as_str() != "--")
-            .any(|arg| arg == "--json")
+        self.explicit_json
     }
 }
 
@@ -420,6 +452,26 @@ mod tests {
                         matches!(error.get(kind), Some(ContextValue::String(value)) if value == "1")
                     })
             };
+            let targets_hidden = |words: &[String]| {
+                let mut current = &root;
+                for word in words.iter().skip(1) {
+                    if word.starts_with('-') {
+                        continue;
+                    }
+                    let Some(next) = current.find_subcommand(word) else {
+                        break;
+                    };
+                    if next.is_hide_set() {
+                        return true;
+                    }
+                    current = next;
+                }
+                false
+            };
+            if targets_hidden(&words) {
+                failures.push(format!("{path}: `{span}` targets a hidden subcommand"));
+                continue;
+            }
             match Cli::try_parse_from(&words) {
                 Ok(_) => {}
                 Err(error) if names_a_flag && error.kind() == ErrorKind::InvalidValue => {}
@@ -1276,13 +1328,19 @@ mod tests {
             (&["clickhousectl", "local", "--help"][..], false),
             (&["clickhousectl", "local", "status", "--json"][..], true),
             (&["clickhousectl", "local", "--json", "status"][..], true),
+            (&["clickhousectl", "local", "--", "--json"][..], false),
+            (
+                &["clickhousectl", "local", "--", "status", "--json"][..],
+                false,
+            ),
             (
                 &["clickhousectl", "local", "status", "--", "--json"][..],
                 false,
             ),
         ] {
-            let cli = Cli::try_parse_from(argv)
+            let mut cli = Cli::try_parse_from(argv)
                 .unwrap_or_else(|error| panic!("{argv:?} failed to parse: {error}"));
+            cli.apply_raw_argv(argv);
             let Commands::Local(args) = cli.command else {
                 panic!("expected Commands::Local for {argv:?}");
             };

@@ -4,7 +4,7 @@
 
 ## Choose credentials
 
-| Mode | Scope and capabilities | Storage (mode `0600`, atomic write) |
+| Mode | Scope and capabilities | Storage (mode `0600` on Unix, owner-only ACL on Windows, atomic write) |
 | --- | --- | --- |
 | Browser OAuth | User identity, read-only Cloud operations (except [API-key-only routes](#authentication-precedence)) and SQL | `~/.clickhouse/tokens.json` (global) |
 | Scoped API key (`cloud access request`) | Short-lived, browser-approved, organization-scoped writes/reads | `.clickhouse/credentials.json` in project root |

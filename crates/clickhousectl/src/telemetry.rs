@@ -810,13 +810,44 @@ fn spawn_send_child(payload_json: &str) {
     let Some(exe) = EXE_PATH.get() else {
         return;
     };
-    let _ = Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .args(["telemetry", "send"])
         .env(PAYLOAD_ENV, payload_json)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::{
+            HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+        };
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+
+        // Rust's Windows `Command::spawn` passes `bInheritHandles = TRUE`, so
+        // `Stdio::null()` alone does not prevent the child from inheriting the
+        // parent's piped stdout/stderr handles and blocking captured callers
+        // until the POST finishes. Clear inheritance on our stdio handles right
+        // before spawning (this runs at process exit after flushing).
+        for handle in [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+            std::io::stderr().as_raw_handle(),
+        ] {
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                // SAFETY: `handle` is one of this process's live standard
+                // handles; clearing HANDLE_FLAG_INHERIT only prevents future
+                // child processes from inheriting it.
+                unsafe {
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+    }
+    let _ = command.spawn();
 }
 
 /// Hidden `telemetry send` child: fire one best-effort POST and exit.
@@ -825,9 +856,11 @@ pub async fn run_child_send() {
         return;
     };
     let url = std::env::var(URL_ENV).unwrap_or_else(|_| DEFAULT_ENDPOINT.to_string());
+    let timeout =
+        crate::timing::duration_override(crate::timing::TELEMETRY_SEND_TIMEOUT_ENV, SEND_TIMEOUT);
     // Plain `client_builder`, never `clickhouse_client_builder`: anonymous
     // telemetry must not send agent session/trace correlation headers.
-    let Ok(client) = crate::http::client_builder().timeout(SEND_TIMEOUT).build() else {
+    let Ok(client) = crate::http::client_builder().timeout(timeout).build() else {
         return;
     };
     let _ = client

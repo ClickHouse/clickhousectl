@@ -60,6 +60,21 @@ fn ignored_env_credentials_notice(
     Some(format!("note: {configured}; using {winner} — see --debug"))
 }
 
+/// Open an HTTP(S) URL in the user's browser. Refuses non-HTTP(S) schemes and
+/// local filesystem paths so an unexpected server response (or test fixture)
+/// never invokes the OS shell opener on a local path.
+pub(crate) fn open_browser_url(url: &str) -> std::io::Result<()> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a web URL"))?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not an http(s) URL",
+        ));
+    }
+    open::that(url)
+}
+
 pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
     let mut command = match args.command {
         CloudCommands::Auth { command } if !command.needs_client() => {
