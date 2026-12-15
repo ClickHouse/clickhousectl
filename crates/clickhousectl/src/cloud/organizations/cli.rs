@@ -63,6 +63,16 @@ CONTEXT FOR AGENTS:
         command: PreviewCommands,
     },
 
+    /// Inspect organization warehouses (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Beta read-only commands; only warehouses with at least one viewable service appear (archived excluded).
+  For full service configuration and lifecycle commands, use `cloud clickhouse get --clickhouse <ID_OR_NAME>`.")]
+    Warehouse {
+        #[command(subcommand)]
+        command: WarehouseCommands,
+    },
+
     /// Update organization settings
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
@@ -169,6 +179,7 @@ impl OrgCommands {
             OrgCommands::Byoc { command } => command.is_write(),
             OrgCommands::Role { command } => command.is_write(),
             OrgCommands::Preview { command } => command.is_write(),
+            OrgCommands::Warehouse { command } => command.is_write(),
             OrgCommands::Prometheus { command, .. } => {
                 command.as_ref().is_some_and(PrometheusCommands::is_write)
             }
@@ -318,6 +329,38 @@ impl PreviewCommands {
             Self::Update { .. } => true,
         }
     }
+}
+
+#[derive(Subcommand)]
+pub enum WarehouseCommands {
+    /// List warehouses (Beta)
+    List,
+
+    /// Get warehouse details (Beta)
+    Get {
+        #[command(flatten)]
+        target: WarehouseTarget,
+    },
+}
+
+impl WarehouseCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            Self::List | Self::Get { .. } => false,
+        }
+    }
+}
+
+/// `--warehouse <ID_OR_NAME>`: the warehouse a command acts on.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct WarehouseTarget {
+    /// Warehouse ID or exact name (from `cloud org warehouse list`)
+    #[arg(
+        long,
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    pub warehouse: String,
 }
 
 #[derive(Subcommand)]
@@ -2700,6 +2743,7 @@ mod tests {
                 "--byoc",
                 &["--mode", "never"],
             ),
+            (&["org", "warehouse", "get"], "--warehouse", &[]),
         ];
         for (prefix, flag, suffix) in cases {
             let parse = |selector: &[&str]| {
@@ -2771,5 +2815,60 @@ mod tests {
                 "{prefix:?}"
             );
         }
+    }
+
+    #[test]
+    fn org_warehouse_commands_parse_classify_as_reads_and_reject_empty_selector() {
+        let list = parse_cloud_command(&["clickhousectl", "cloud", "org", "warehouse", "list"]);
+        assert!(!list.is_write_command());
+        assert!(!list.is_api_key_only());
+        assert!(matches!(
+            list,
+            CloudCommands::Org {
+                command: OrgCommands::Warehouse {
+                    command: WarehouseCommands::List
+                }
+            }
+        ));
+
+        let get = parse_cloud_command(&[
+            "clickhousectl",
+            "cloud",
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            "analytics-wh",
+            "--org",
+            "org-1",
+        ]);
+        assert!(!get.is_write_command());
+        assert!(!get.is_api_key_only());
+        let CloudCommands::Org {
+            command:
+                OrgCommands::Warehouse {
+                    command: WarehouseCommands::Get { target },
+                },
+        } = get
+        else {
+            panic!("expected org warehouse get");
+        };
+        assert_eq!(target.warehouse, "analytics-wh");
+
+        let error = Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            "",
+        ])
+        .err()
+        .expect("empty --warehouse must fail");
+        assert!(matches!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidValue | clap::error::ErrorKind::ValueValidation
+        ));
     }
 }

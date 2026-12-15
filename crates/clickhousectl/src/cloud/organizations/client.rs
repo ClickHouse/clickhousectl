@@ -13,7 +13,7 @@ use clickhouse_cloud_api::models::{
     MemberNotificationSettingsPatchRequest, MemberNotificationSettingsPatchResponse,
     MemberPatchRequest, Notification, NotificationSetting, NotificationType,
     OrganizationPatchRequest, PublicPreview, PublicPreviewPatchRequest, RoleCreateRequest,
-    RoleUpdateRequest,
+    RoleUpdateRequest, Warehouse,
 };
 
 impl CloudClient {
@@ -753,5 +753,33 @@ impl CloudClient {
             status: response.status,
             request_id: response.request_id,
         })
+    }
+
+    pub(super) async fn list_warehouses(&self, org_id: &str) -> CloudResult<Vec<Warehouse>> {
+        Self::collect_cursor_pages("warehouse", |cursor| async move {
+            self.api()
+                .warehouse_get_list(org_id, Some(250), cursor.as_deref())
+                .await
+                .map_err(|error| self.convert_error_for_organization(error, org_id))
+        })
+        .await
+    }
+
+    pub(super) async fn get_warehouse(
+        &self,
+        org_id: &str,
+        warehouse_id: &str,
+    ) -> CloudResult<Warehouse> {
+        let response = self
+            .api()
+            .warehouse_get(org_id, warehouse_id)
+            .await
+            .map_err(|error| {
+                self.convert_error_for_lookup(
+                    error,
+                    ResourceLookup::in_org(ResourceKind::Warehouse, warehouse_id, org_id),
+                )
+            })?;
+        Self::unwrap_response(response)
     }
 }

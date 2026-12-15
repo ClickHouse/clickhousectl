@@ -482,6 +482,13 @@ fn render_enrollment_token(
         "  Expires: {}\n",
         or_absent(enrollment.expires_at.map(format_rfc3339))
     ));
+    if let Some(endpoint) = enrollment
+        .enroll_endpoint
+        .as_deref()
+        .filter(|endpoint| !endpoint.is_empty())
+    {
+        out.push_str(&format!("  Enroll endpoint: {endpoint}\n"));
+    }
     out.push('\n');
     out.push_str("Save the token now — it will not be shown again.\n");
     Ok(out)
@@ -1057,14 +1064,36 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn enrollment_token_render_needs_the_token_and_shows_its_expiry() {
-        let enrollment: ByocInfrastructureEnrollmentToken = serde_json::from_value(
-            serde_json::json!({"token": "enroll-secret", "expiresAt": "2026-11-23T16:00:00Z"}),
-        )
-        .unwrap();
+    fn enrollment_token_render_needs_the_token_and_shows_its_expiry_and_endpoint() {
+        let enrollment: ByocInfrastructureEnrollmentToken =
+            serde_json::from_value(serde_json::json!({
+                "token": "enroll-secret",
+                "expiresAt": "2026-11-23T16:00:00Z",
+                "enrollEndpoint": "https://enroll.byoc.clickhouse.cloud/v1/enroll"
+            }))
+            .unwrap();
         let rendered = render_enrollment_token("byoc-1", &enrollment).unwrap();
         assert!(rendered.contains("enroll-secret"), "{rendered}");
         assert!(rendered.contains("2026-11-23T16:00:00Z"), "{rendered}");
+        assert!(
+            rendered.contains("Enroll endpoint: https://enroll.byoc.clickhouse.cloud/v1/enroll"),
+            "{rendered}"
+        );
+
+        for empty_endpoint in [None, Some(String::new())] {
+            let without_endpoint = render_enrollment_token(
+                "byoc-1",
+                &ByocInfrastructureEnrollmentToken {
+                    enroll_endpoint: empty_endpoint,
+                    ..enrollment.clone()
+                },
+            )
+            .unwrap();
+            assert!(
+                !without_endpoint.contains("Enroll endpoint:"),
+                "{without_endpoint}"
+            );
+        }
 
         let error = render_enrollment_token(
             "byoc-1",

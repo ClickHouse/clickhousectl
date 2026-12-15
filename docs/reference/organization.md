@@ -47,6 +47,17 @@ clickhousectl cloud org prometheus discovery
 - `org preview list` (Beta) shows each preview feature ID, current state, and whether your organization can toggle it.
 - `org prometheus discovery` returns Prometheus HTTP service-discovery target groups. Bare `cloud org prometheus` calls the legacy metrics endpoint and prints raw Prometheus exposition text (ignoring `--json`).
 
+## Warehouses (Beta)
+
+```bash
+clickhousectl cloud org warehouse list
+clickhousectl cloud org warehouse get --warehouse <ID_OR_NAME>
+```
+
+- `org warehouse list` and `org warehouse get` are read-only Beta commands that support OAuth and API keys.
+- `org warehouse list` follows all pages and lists warehouses that contain at least one service you can view (archived warehouses are excluded).
+- `org warehouse get` takes a warehouse UUID or exact name via `--warehouse <ID_OR_NAME>` and prints warehouse details alongside its services summary table (primary flag, read-only flag, and state).
+
 ## Bring your own cloud (BYOC)
 
 BYOC infrastructure provisioning is asynchronous: run `byoc validate` (preflight only, requires API key), then `byoc create`, find infrastructure IDs in `org get`'s `byocConfig`, and poll `byoc get` / `byoc progress` before creating services with `cloud clickhouse profile list --byoc-id <BYOC_ID>`. Other BYOC commands select the infrastructure with `--byoc`, which takes its ID or exact display name.
@@ -67,7 +78,7 @@ clickhousectl cloud org byoc delete --byoc <ID_OR_NAME>
   clickhousectl cloud org byoc access update --byoc <ID_OR_NAME> --mode window \
     --start <RFC3339-time> --duration 14400
   ```
-- **Restricted EKS access (Beta):** Pass `--access-model restricted --restricted-facts <PATH|->` to `byoc validate` and `byoc create`. The JSON facts file requires at least `backupBucket`, `clusterName`, `dataBucket`, `imageMode`, and `storageRoleArn` (unknown or missing keys exit 2). Once roles are admitted, issue a one-time connector enrollment token (printed once; fails with 409 before admission; `--ttl-seconds` in whole minutes from `3600` to `86400`, default 4 hours):
+- **Restricted EKS access (Beta):** Pass `--access-model restricted --restricted-facts <PATH|->` to `byoc validate` and `byoc create`. The JSON facts file requires at least `backupBucket`, `clusterName`, `dataBucket`, `imageMode`, and `storageRoleArn` (unknown or missing keys exit 2). Once roles are admitted, issue a one-time connector enrollment token (printed once alongside its expiry and, when returned, `enrollEndpoint`; fails with 409 before admission; `--ttl-seconds` in whole minutes from `3600` to `86400`, default 4 hours):
   ```bash
   clickhousectl cloud org byoc validate --region us-east-1 --account-id <aws-account-id> \
     --access-model restricted --restricted-facts facts.json
