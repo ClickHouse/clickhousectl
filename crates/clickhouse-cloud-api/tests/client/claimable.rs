@@ -388,3 +388,48 @@ async fn claim_create_reports_an_already_claimed_organization() {
         "unexpected error: {err:?}"
     );
 }
+
+#[tokio::test]
+async fn claimable_methods_report_a_429_as_rate_limited_with_its_retry_after() {
+    let (s, c) = setup().await;
+
+    for (http_method, route) in [
+        ("POST", "/v1/claimable"),
+        ("POST", "/v1/claimable/claim/org-1"),
+        ("GET", "/v1/claimable/claim/org-1"),
+    ] {
+        Mock::given(method(http_method))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("Retry-After", "7")
+                    .set_body_json(serde_json::json!({
+                        "status": 429,
+                        "error": "Rate limit exceeded"
+                    })),
+            )
+            .mount(&s)
+            .await;
+    }
+
+    let errors = [
+        c.claimable_organization_create(&ClaimableOrganizationPostRequest::default())
+            .await
+            .unwrap_err(),
+        c.claim_create("org-1", &ClaimPostRequest::default())
+            .await
+            .unwrap_err(),
+        c.claim_get("org-1").await.unwrap_err(),
+    ];
+    for err in errors {
+        assert!(
+            matches!(
+                &err,
+                Error::RateLimited { message, retry_after: Some(delay) }
+                    if message == "Rate limit exceeded"
+                        && *delay == std::time::Duration::from_secs(7)
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+}
