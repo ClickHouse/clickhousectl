@@ -17,6 +17,28 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+`POST /v1/claimable` may ask for a proof of work. `claimable_challenge_create`
+posts a `ClaimableChallengePostRequest` to `POST /v1/claimable/challenge`
+without credentials. Its optional `algorithms` lists the algorithms the
+client can solve, best first; the server picks the first one it allows, or
+`vdf-wesolowski-rsa2048-v1` without a list. It returns
+`ApiResponse<ClaimableChallenge>`, a union on `algorithm`:
+`ClaimableChallenge::ClaimableVdfChallenge` has the signed `challenge`, the
+`seed`, the difficulty `t`, `not_before` (the earliest time to send the
+solution) and `expires_at`; a challenge of another algorithm is
+`ClaimableChallenge::Unknown`. The solution goes in the new optional
+`ClaimableOrganizationPostRequest::proof_of_work`, also a union on
+`algorithm` (`ClaimableProofOfWork::ClaimableVdfProofOfWork`: `algorithm`,
+`challenge`, `y`, `pi`). A 400 from `claimable_organization_create` whose
+message starts with a `proof_of_work_*` code is the new `Error::ProofOfWork`
+variant, with the `code` and the `Retry-After` delay; other 400s stay
+`Error::Api`. `claimable_challenge_create` does the same, e.g. for
+`proof_of_work_unsupported` when the server allows none of the listed
+algorithms. A 429 from it is now `Error::RateLimited`, as for other
+endpoints. Code that builds `ClaimableOrganizationPostRequest {}` as a struct
+literal must use `ClaimableOrganizationPostRequest::default()`. The
+endpoints are not yet available in production.
+
 The `claimable_organization_create` method creates an unclaimed organization
 without credentials: it sends no `Authorization` header of its own. It posts a
 `ClaimableOrganizationPostRequest` (an empty body) to `POST /v1/claimable` and

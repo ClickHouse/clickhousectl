@@ -120,8 +120,10 @@ pub use byoc::{
     ByocRestrictedFactsResponse,
 };
 pub use claimable::{
-    Claim, ClaimPostRequest, ClaimStatus, ClaimableOrganization, ClaimableOrganizationApiKey,
-    ClaimableOrganizationLimits, ClaimableOrganizationPostRequest,
+    Claim, ClaimPostRequest, ClaimStatus, ClaimableChallenge, ClaimableChallengePostRequest,
+    ClaimableOrganization, ClaimableOrganizationApiKey, ClaimableOrganizationLimits,
+    ClaimableOrganizationPostRequest, ClaimableProofOfWork, ClaimableVdfChallenge,
+    ClaimableVdfChallengeAlgorithm, ClaimableVdfProofOfWork, ClaimableVdfProofOfWorkAlgorithm,
 };
 pub use clickpipes::*;
 pub use clickstack::*;

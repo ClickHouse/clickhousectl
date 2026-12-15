@@ -65,6 +65,209 @@ async fn claimable_organization_create_posts_an_empty_body_without_auth() {
     assert!(!requests[0].headers.contains_key("authorization"));
 }
 
+#[tokio::test]
+async fn claimable_organization_create_sends_the_proof_of_work() {
+    let s = MockServer::start().await;
+    let c = Client::with_base_url(s.uri(), "", "");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .and(body_json(serde_json::json!({
+            "proofOfWork": {
+                "algorithm": "vdf-wesolowski-rsa2048-v1",
+                "challenge": "token-1",
+                "y": "aa",
+                "pi": "bb"
+            }
+        })))
+        .respond_with(ok_json(serde_json::json!({ "organizationId": "org-1" })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let request = ClaimableOrganizationPostRequest {
+        proof_of_work: Some(ClaimableProofOfWork::ClaimableVdfProofOfWork(
+            ClaimableVdfProofOfWork {
+                algorithm: ClaimableVdfProofOfWorkAlgorithm::VdfWesolowskiRsa2048V1,
+                challenge: "token-1".to_string(),
+                y: "aa".to_string(),
+                pi: "bb".to_string(),
+            },
+        )),
+    };
+    let org = c
+        .claimable_organization_create(&request)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(org.organization_id.as_deref(), Some("org-1"));
+}
+
+#[tokio::test]
+async fn claimable_organization_create_reports_a_proof_of_work_rejection() {
+    let s = MockServer::start().await;
+    let c = Client::with_base_url(s.uri(), "", "");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .insert_header("Retry-After", "4")
+                .set_body_json(serde_json::json!({
+                    "status": 400,
+                    "error": "BAD_REQUEST: proof_of_work_too_early: Send it again in 4 s."
+                })),
+        )
+        .mount(&s)
+        .await;
+
+    let err = c
+        .claimable_organization_create(&ClaimableOrganizationPostRequest::default())
+        .await
+        .unwrap_err();
+    match err {
+        Error::ProofOfWork {
+            code, retry_after, ..
+        } => {
+            assert_eq!(code, "proof_of_work_too_early");
+            assert_eq!(retry_after, Some(std::time::Duration::from_secs(4)));
+        }
+        other => panic!("expected Error::ProofOfWork, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn claimable_organization_create_keeps_other_400s_as_api_errors() {
+    let s = MockServer::start().await;
+    let c = Client::with_base_url(s.uri(), "", "");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "status": 400,
+            "error": "BAD_REQUEST: Invalid body"
+        })))
+        .mount(&s)
+        .await;
+
+    let err = c
+        .claimable_organization_create(&ClaimableOrganizationPostRequest::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Api { status: 400, .. }),
+        "expected Error::Api 400, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn claimable_challenge_create_sends_the_algorithms_without_auth() {
+    let s = MockServer::start().await;
+    let c = Client::with_base_url(s.uri(), "", "");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable/challenge"))
+        .and(body_json(serde_json::json!({
+            "algorithms": ["vdf-wesolowski-rsa2048-v1"]
+        })))
+        .respond_with(ok_json(serde_json::json!({
+            "challenge": "token-1",
+            "algorithm": "vdf-wesolowski-rsa2048-v1",
+            "seed": "ab",
+            "t": 10000000,
+            "notBefore": "2026-11-25T12:00:10Z",
+            "expiresAt": "2026-11-25T12:10:00Z"
+        })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let request = ClaimableChallengePostRequest {
+        algorithms: Some(vec!["vdf-wesolowski-rsa2048-v1".to_string()]),
+    };
+    let challenge = c
+        .claimable_challenge_create(&request)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    let ClaimableChallenge::ClaimableVdfChallenge(challenge) = challenge else {
+        panic!("expected a VDF challenge, got {challenge:?}");
+    };
+    assert_eq!(challenge.challenge.as_deref(), Some("token-1"));
+    assert_eq!(
+        challenge.algorithm,
+        Some(ClaimableVdfChallengeAlgorithm::VdfWesolowskiRsa2048V1)
+    );
+    assert_eq!(challenge.seed.as_deref(), Some("ab"));
+    assert_eq!(challenge.t, Some(10_000_000));
+    assert_eq!(
+        challenge.not_before,
+        Some("2026-11-25T12:00:10Z".parse().unwrap())
+    );
+    assert_eq!(
+        challenge.expires_at,
+        Some("2026-11-25T12:10:00Z".parse().unwrap())
+    );
+
+    let requests = s.received_requests().await.unwrap();
+    assert!(!requests[0].headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn claimable_challenge_create_posts_an_empty_body_by_default() {
+    let s = MockServer::start().await;
+    let c = Client::with_base_url(s.uri(), "", "");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable/challenge"))
+        .and(body_json(serde_json::json!({})))
+        .respond_with(ok_json(
+            serde_json::json!({ "algorithm": "vdf-new-v2", "rounds": 7 }),
+        ))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let challenge = c
+        .claimable_challenge_create(&ClaimableChallengePostRequest::default())
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(
+        challenge,
+        ClaimableChallenge::Unknown(serde_json::json!({ "algorithm": "vdf-new-v2", "rounds": 7 }))
+    );
+}
+
+#[tokio::test]
+async fn claimable_challenge_create_reports_an_unsupported_algorithm_list() {
+    let s = MockServer::start().await;
+    let c = Client::with_base_url(s.uri(), "", "");
+
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable/challenge"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "status": 400,
+            "error": "BAD_REQUEST: proof_of_work_unsupported: Update the client.",
+            "requestId": "stub-400"
+        })))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let request = ClaimableChallengePostRequest {
+        algorithms: Some(vec!["vdf-old-v0".to_string()]),
+    };
+    let err = c.claimable_challenge_create(&request).await.unwrap_err();
+    assert!(
+        matches!(&err, Error::ProofOfWork { code, .. } if code == "proof_of_work_unsupported"),
+        "expected Error::ProofOfWork proof_of_work_unsupported, got {err:?}"
+    );
+}
+
 // ===========================================================================
 // Claim
 // ===========================================================================

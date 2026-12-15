@@ -113,6 +113,9 @@ const OPTIONAL_REQUEST_SCHEMAS: &[&str] = &[
     // Optional request body with one property (`ttlSeconds`) that defaults to
     // four hours on the server when omitted.
     "ByocInfrastructureEnrollmentTokenPostRequest",
+    // `proofOfWork` is sent only after the server asks for one; the generated
+    // spec drops descriptions on `$ref` fields, so no "Optional" prefix shows.
+    "ClaimableOrganizationPostRequest",
 ];
 
 const OPTIONALITY_EXEMPTIONS: &[(&str, &str)] = &[
