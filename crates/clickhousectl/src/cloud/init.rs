@@ -13,12 +13,21 @@ use crate::cloud::output::{CloudErrorCode, CloudErrorDetail};
 use crate::failure::classify_api_error;
 use clap::Args;
 use clickhouse_cloud_api::meta::operations as op;
+use clickhouse_cloud_api::models::{
+    ApiResponse, ClaimableChallenge, ClaimableChallengePostRequest, ClaimableOrganization,
+    ClaimableOrganizationPostRequest, ClaimableProofOfWork, ClaimableVdfChallengeAlgorithm,
+    ClaimableVdfProofOfWork, ClaimableVdfProofOfWorkAlgorithm,
+};
+use std::time::Duration;
 
-pub(super) const PERMISSIONS: &[Permission] =
+pub(super) const PERMISSIONS: &[Permission] = &[Permission::api(
+    "init",
     &[
-        Permission::api("init", &[&op::CLAIMABLE_ORGANIZATION_CREATE])
-            .unauthenticated("None; creates a new organization without credentials."),
-    ];
+        &op::CLAIMABLE_ORGANIZATION_CREATE,
+        &op::CLAIMABLE_CHALLENGE_CREATE,
+    ],
+)
+.unauthenticated("None; creates a new organization without credentials.")];
 
 #[derive(Args, Debug)]
 pub struct InitArgs {
@@ -49,7 +58,8 @@ fn resolve_base_url(url: Option<&str>) -> String {
 ///    Inside the lock, also refuses a context file the org pin could not update.
 /// 2. Acquires the credential mutation lock.
 /// 3. Re-checks inside the lock (TOCTOU guard).
-/// 4. Calls `POST /v1/claimable` on the library client (no auth header sent).
+/// 4. Calls `POST /v1/claimable` on the library client (no auth header sent),
+///    solving a proof of work when the server asks for one.
 /// 5. Extracts required fields — fails fast if any are absent.
 /// 6. Persists via `save_claimable_credentials` (key secret never on stdout/stderr).
 /// 7. Prints the result.
@@ -91,12 +101,7 @@ async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<
         .to_string();
     let client = clickhouse_cloud_api::Client::with_base_url(&lib_url, "", "");
 
-    let response = client
-        .claimable_organization_create(
-            &clickhouse_cloud_api::models::ClaimableOrganizationPostRequest::default(),
-        )
-        .await
-        .map_err(convert_claimable_error)?;
+    let response = create_organization(&client, json).await?;
 
     let result = response
         .result
@@ -145,6 +150,214 @@ async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<
     print_init_result(&org_id, expires_at, &limits, json)?;
 
     Ok(())
+}
+
+/// What `cloud init` does after `POST /v1/claimable` rejects a proof of work.
+#[derive(Debug, PartialEq, Eq)]
+enum ProofOfWorkStep {
+    /// Get a challenge and solve it.
+    Solve,
+    /// Send the same solution again after this wait.
+    Resend(Duration),
+    /// Give up with this error.
+    Fail,
+}
+
+/// Bounds the retries, so a server that keeps rejecting can't loop forever.
+#[derive(Debug, Default)]
+struct ProofOfWorkAttempts {
+    solved: u32,
+    resent: u32,
+}
+
+const MAX_SOLVES: u32 = 2;
+const MAX_RESENDS: u32 = 3;
+/// The server's minimum solve time is at most 300 seconds.
+const MAX_SEND_WAIT: Duration = Duration::from_secs(300);
+const DEFAULT_RESEND_WAIT: Duration = Duration::from_secs(5);
+
+impl ProofOfWorkAttempts {
+    fn next_step(&mut self, code: &str, retry_after: Option<Duration>) -> ProofOfWorkStep {
+        match code {
+            "proof_of_work_required" if self.solved == 0 => {
+                self.solved += 1;
+                ProofOfWorkStep::Solve
+            }
+            "proof_of_work_expired" | "proof_of_work_reused" if self.solved < MAX_SOLVES => {
+                self.solved += 1;
+                ProofOfWorkStep::Solve
+            }
+            "proof_of_work_too_early" if self.resent < MAX_RESENDS => {
+                self.resent += 1;
+                let wait = retry_after
+                    .unwrap_or(DEFAULT_RESEND_WAIT)
+                    .min(MAX_SEND_WAIT);
+                ProofOfWorkStep::Resend(wait)
+            }
+            _ => ProofOfWorkStep::Fail,
+        }
+    }
+}
+
+/// Calls `POST /v1/claimable`. When the server asks for a proof of work, gets
+/// a challenge, solves it and sends the request again with the solution.
+async fn create_organization(
+    client: &clickhouse_cloud_api::Client,
+    json: bool,
+) -> CloudResult<ApiResponse<ClaimableOrganization>> {
+    let mut request = ClaimableOrganizationPostRequest::default();
+    let mut attempts = ProofOfWorkAttempts::default();
+    loop {
+        let error = match client.claimable_organization_create(&request).await {
+            Ok(response) => return Ok(response),
+            Err(error) => error,
+        };
+        let clickhouse_cloud_api::Error::ProofOfWork {
+            code, retry_after, ..
+        } = &error
+        else {
+            return Err(convert_claimable_error(error));
+        };
+        match attempts.next_step(code, *retry_after) {
+            ProofOfWorkStep::Solve => {
+                request.proof_of_work = Some(solve_challenge(client, json).await?);
+            }
+            ProofOfWorkStep::Resend(wait) => tokio::time::sleep(proof_of_work_wait(wait)).await,
+            ProofOfWorkStep::Fail => return Err(proof_of_work_rejected_error(error)),
+        }
+    }
+}
+
+fn proof_of_work_wait(wait: Duration) -> Duration {
+    crate::timing::duration_override(crate::timing::PROOF_OF_WORK_WAIT_ENV, wait)
+}
+
+/// How long to wait before sending a solution, so it doesn't arrive before the
+/// challenge's `notBefore`. A client clock ahead of the server's can still send
+/// it early: the server then answers `proof_of_work_too_early` and the
+/// solution is sent again.
+fn wait_until(not_before: Option<jiff::Timestamp>, now: jiff::Timestamp) -> Duration {
+    not_before
+        .and_then(|not_before| Duration::try_from(not_before.duration_since(now)).ok())
+        .unwrap_or(Duration::ZERO)
+        .min(MAX_SEND_WAIT)
+}
+
+/// Gets a challenge from `POST /v1/claimable/challenge`, solves it off the
+/// async runtime with a progress bar on stderr in human mode, and waits until
+/// the challenge's `notBefore`.
+async fn solve_challenge(
+    client: &clickhouse_cloud_api::Client,
+    json: bool,
+) -> CloudResult<ClaimableProofOfWork> {
+    let request = ClaimableChallengePostRequest {
+        algorithms: Some(vec![super::proof_of_work::ALGORITHM.to_string()]),
+    };
+    let challenge = client
+        .claimable_challenge_create(&request)
+        .await
+        .map_err(convert_challenge_error)?
+        .result
+        .ok_or_else(|| CloudError::new("proof-of-work challenge response was empty"))?;
+    let challenge = match challenge {
+        ClaimableChallenge::ClaimableVdfChallenge(challenge) => challenge,
+        ClaimableChallenge::Unknown(value) => {
+            let algorithm = value
+                .get("algorithm")
+                .and_then(|algorithm| algorithm.as_str())
+                .unwrap_or("unknown");
+            return Err(unknown_algorithm_error(algorithm));
+        }
+    };
+    let missing =
+        |field: &str| CloudError::new(format!("proof-of-work challenge response missing {field}"));
+    match challenge.algorithm {
+        Some(ClaimableVdfChallengeAlgorithm::VdfWesolowskiRsa2048V1) => {}
+        Some(ClaimableVdfChallengeAlgorithm::Unknown(algorithm)) => {
+            return Err(unknown_algorithm_error(&algorithm));
+        }
+        None => return Err(missing("algorithm")),
+    }
+    let token = challenge.challenge.ok_or_else(|| missing("challenge"))?;
+    let seed = challenge.seed.ok_or_else(|| missing("seed"))?;
+    let t = challenge.t.ok_or_else(|| missing("t"))?;
+
+    let progress = indicatif::ProgressBar::new(u64::try_from(t).unwrap_or(0).saturating_mul(2));
+    if json {
+        progress.set_draw_target(indicatif::ProgressDrawTarget::hidden());
+    }
+    progress.set_style(
+        indicatif::ProgressStyle::default_bar()
+            .template("Solving a one-time proof of work [{bar:30}] {percent}% ({eta} left)")
+            .expect("valid progress template")
+            .progress_chars("#>-"),
+    );
+    let bar = progress.clone();
+    let solution = tokio::task::spawn_blocking(move || {
+        super::proof_of_work::solve(&seed, t, |done| bar.set_position(done))
+    })
+    .await
+    .map_err(|error| CloudError::new(format!("proof-of-work solver failed: {error}")))?
+    .map_err(|error| {
+        CloudError::new(format!("cannot solve the proof-of-work challenge: {error}"))
+    })?;
+    progress.finish_and_clear();
+
+    let wait = proof_of_work_wait(wait_until(challenge.not_before, jiff::Timestamp::now()));
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+
+    Ok(ClaimableProofOfWork::ClaimableVdfProofOfWork(
+        ClaimableVdfProofOfWork {
+            algorithm: ClaimableVdfProofOfWorkAlgorithm::VdfWesolowskiRsa2048V1,
+            challenge: token,
+            y: solution.y,
+            pi: solution.pi,
+        },
+    ))
+}
+
+fn unknown_algorithm_error(algorithm: &str) -> CloudError {
+    proof_of_work_unsupported_error(format!(
+        "the server asks for a proof of work with algorithm {algorithm}, which this \
+         clickhousectl cannot solve. Update clickhousectl and run `cloud init` again"
+    ))
+}
+
+fn proof_of_work_unsupported_error(message: String) -> CloudError {
+    CloudError::new(message.clone()).with_details(CloudErrorDetail::new(
+        CloudErrorCode::ProofOfWorkUnsupported,
+        message,
+    ))
+}
+
+/// Errors from `POST /v1/claimable/challenge`: `proof_of_work_unsupported`
+/// means the server allows none of the algorithms this build can solve.
+fn convert_challenge_error(error: clickhouse_cloud_api::Error) -> CloudError {
+    match &error {
+        clickhouse_cloud_api::Error::ProofOfWork { code, .. }
+            if code == "proof_of_work_unsupported" =>
+        {
+            proof_of_work_unsupported_error(format!(
+                "the server needs a proof-of-work algorithm this clickhousectl cannot \
+                 solve: {error}. Update clickhousectl and run `cloud init` again"
+            ))
+        }
+        clickhouse_cloud_api::Error::ProofOfWork { .. } => proof_of_work_rejected_error(error),
+        _ => convert_claimable_error(error),
+    }
+}
+
+fn proof_of_work_rejected_error(error: clickhouse_cloud_api::Error) -> CloudError {
+    let failure = classify_api_error(&error);
+    let message = format!("the server rejected the proof of work: {error}");
+    CloudError::new(message.clone())
+        .with_failure(failure)
+        .with_details(CloudErrorDetail::new(
+            CloudErrorCode::ProofOfWorkRejected,
+            message,
+        ))
 }
 
 /// Returns an error when `creds` already has both `api_key` and `api_secret`
@@ -270,6 +483,85 @@ mod tests {
             error.message
         );
         assert_eq!(error.failure, Some(ApiFailure::new(FailureKind::Io)));
+    }
+
+    #[test]
+    fn proof_of_work_is_solved_once_when_required() {
+        let mut attempts = ProofOfWorkAttempts::default();
+        assert_eq!(
+            attempts.next_step("proof_of_work_required", None),
+            ProofOfWorkStep::Solve
+        );
+        assert_eq!(
+            attempts.next_step("proof_of_work_required", None),
+            ProofOfWorkStep::Fail
+        );
+    }
+
+    #[test]
+    fn an_expired_or_reused_challenge_gets_one_new_challenge() {
+        for code in ["proof_of_work_expired", "proof_of_work_reused"] {
+            let mut attempts = ProofOfWorkAttempts::default();
+            attempts.next_step("proof_of_work_required", None);
+            assert_eq!(
+                attempts.next_step(code, None),
+                ProofOfWorkStep::Solve,
+                "{code}"
+            );
+            assert_eq!(
+                attempts.next_step(code, None),
+                ProofOfWorkStep::Fail,
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_solution_sent_too_early_is_resent_after_the_retry_after_wait() {
+        let mut attempts = ProofOfWorkAttempts::default();
+        let code = "proof_of_work_too_early";
+        assert_eq!(
+            attempts.next_step(code, Some(Duration::from_secs(7))),
+            ProofOfWorkStep::Resend(Duration::from_secs(7))
+        );
+        assert_eq!(
+            attempts.next_step(code, None),
+            ProofOfWorkStep::Resend(DEFAULT_RESEND_WAIT)
+        );
+        assert_eq!(
+            attempts.next_step(code, Some(Duration::from_secs(3600))),
+            ProofOfWorkStep::Resend(MAX_SEND_WAIT)
+        );
+        assert_eq!(attempts.next_step(code, None), ProofOfWorkStep::Fail);
+    }
+
+    #[test]
+    fn the_solution_waits_until_not_before_and_at_most_the_maximum() {
+        let now: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
+        let at = |at: &str| Some(at.parse::<jiff::Timestamp>().unwrap());
+        assert_eq!(
+            wait_until(at("2026-12-15T12:00:07.5Z"), now),
+            Duration::from_millis(7500)
+        );
+        assert_eq!(wait_until(at("2026-12-15T11:59:00Z"), now), Duration::ZERO);
+        assert_eq!(wait_until(None, now), Duration::ZERO);
+        assert_eq!(wait_until(at("2026-12-15T13:00:00Z"), now), MAX_SEND_WAIT);
+    }
+
+    #[test]
+    fn a_wrong_invalid_or_unknown_rejection_fails_at_once() {
+        for code in [
+            "proof_of_work_wrong",
+            "proof_of_work_invalid",
+            "proof_of_work_new_code",
+        ] {
+            let mut attempts = ProofOfWorkAttempts::default();
+            assert_eq!(
+                attempts.next_step(code, None),
+                ProofOfWorkStep::Fail,
+                "{code}"
+            );
+        }
     }
 
     #[test]

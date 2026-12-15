@@ -86,6 +86,16 @@ pub enum CloudErrorCode {
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "claimable_unavailable")]
     ClaimableUnavailable,
+    /// `POST /v1/claimable` asked for a proof of work this build cannot
+    /// solve: update clickhousectl.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "proof_of_work_unsupported")]
+    ProofOfWorkUnsupported,
+    /// `POST /v1/claimable` rejected the proof of work, after one retry with a
+    /// new challenge where that can help. The message has the server's code.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "proof_of_work_rejected")]
+    ProofOfWorkRejected,
     /// `cloud claim` found no organisation to claim: the project has no saved
     /// key pair or `organization_id` from `cloud init`, or the API refused the
     /// key for that organisation.
@@ -168,6 +178,10 @@ impl CloudErrorCode {
         Self::AlreadyInitialized,
         #[cfg(feature = "experimental-claimable")]
         Self::ClaimableUnavailable,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ProofOfWorkUnsupported,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ProofOfWorkRejected,
         #[cfg(feature = "experimental-claimable")]
         Self::NotClaimable,
         #[cfg(feature = "experimental-claimable")]
@@ -814,6 +828,10 @@ mod tests {
                 "already_initialized",
                 #[cfg(feature = "experimental-claimable")]
                 "claimable_unavailable",
+                #[cfg(feature = "experimental-claimable")]
+                "proof_of_work_unsupported",
+                #[cfg(feature = "experimental-claimable")]
+                "proof_of_work_rejected",
                 #[cfg(feature = "experimental-claimable")]
                 "not_claimable",
                 #[cfg(feature = "experimental-claimable")]

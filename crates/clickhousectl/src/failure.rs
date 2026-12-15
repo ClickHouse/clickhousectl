@@ -171,6 +171,7 @@ pub fn classify_api_error(error: &clickhouse_cloud_api::Error) -> ApiFailure {
             ApiFailure::with_status(status_kind(*status), *status)
         }
         E::RateLimited { .. } => ApiFailure::with_status(FailureKind::RateLimited, 429),
+        E::ProofOfWork { .. } => ApiFailure::with_status(FailureKind::Http4xx, 400),
         E::Sql { status, .. } => ApiFailure::with_status(FailureKind::SqlError, *status),
         E::Http(error) => ApiFailure::new(if error.is_timeout() {
             FailureKind::Timeout
@@ -422,6 +423,15 @@ mod tests {
                 },
                 FailureKind::Http4xx,
                 Some(401),
+            ),
+            (
+                E::ProofOfWork {
+                    code: "proof_of_work_wrong".into(),
+                    message: "BAD_REQUEST: proof_of_work_wrong: The solution is wrong.".into(),
+                    retry_after: None,
+                },
+                FailureKind::Http4xx,
+                Some(400),
             ),
             (
                 E::Api {

@@ -20,6 +20,8 @@ pub mod organizations;
 pub mod output;
 pub(crate) mod permissions;
 pub mod postgres;
+#[cfg(feature = "experimental-claimable")]
+mod proof_of_work;
 pub mod query_api_endpoints;
 pub(crate) mod saved_key;
 pub mod saved_queries;
