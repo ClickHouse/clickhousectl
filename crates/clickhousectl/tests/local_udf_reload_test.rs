@@ -1,6 +1,8 @@
 //! Subprocess coverage for `local udf` against a running server.
 //! Re-executes this test binary (`fake_clickhouse_process`) as a fake ClickHouse server.
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;

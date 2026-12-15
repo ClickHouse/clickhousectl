@@ -3,6 +3,7 @@ mod client;
 mod endpoints;
 mod jwt_provider;
 mod lifecycle;
+#[cfg(unix)]
 mod native_client;
 mod query;
 pub mod query_key;
@@ -191,6 +192,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
             "Changing --deletion-protection also needs control-plane:service:delete on the service.",
         ),
     SERVICE_QUERY,
+    #[cfg(unix)]
     Permission::api("clickhouse client", &[])
         .when(&[
             Conditional::new("service ID", &[&op::INSTANCE_GET]),
@@ -223,7 +225,18 @@ const SERVICE_QUERY: Permission = Permission::api("clickhouse query", &[])
          OAuth: read-only SQL.",
     );
 
+#[cfg(unix)]
 pub(crate) use native_client::service_client;
+
+#[cfg(not(unix))]
+pub(crate) fn service_client_unsupported() -> crate::error::Error {
+    crate::error::Error::CloudDetailed(Box::new(crate::cloud::output::CloudErrorDetail::new(
+        crate::cloud::output::CloudErrorCode::UnsupportedPlatform,
+        "clickhousectl cloud clickhouse client is not supported on Windows because there is \
+             no native Windows clickhouse client binary. Use `clickhousectl cloud clickhouse \
+             query` or run the Unix build in WSL.",
+    )))
+}
 
 pub use cli::{
     JwtProviderCommands, PrivateEndpointCommands, QueryEndpointCommands,

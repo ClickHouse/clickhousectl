@@ -1,6 +1,8 @@
 //! Subprocess coverage for `local udf deploy|list|remove|reload` against stopped servers.
 //! Running-server behavior is covered in `local_udf_reload_test.rs`.
 
+#![cfg(unix)]
+
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

@@ -26,7 +26,7 @@ async fn saved_key_is_sent_only_to_its_saved_api() {
         Command::new(clickhousectl_binary())
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
             .env("CLICKHOUSE_CLOUD_API_SECRET", "env-secret")
             .current_dir(dir.path())
@@ -76,7 +76,7 @@ async fn saved_key_is_found_from_a_project_subdirectory() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .current_dir(&sub)
         .args(["cloud", "--json", "org", "list"])
         .output()
@@ -118,8 +118,9 @@ async fn corrupt_credentials_file_fails_closed_and_is_reported_by_status() {
     let error: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(error["error"]["code"], "other");
     let message = error["error"]["message"].as_str().unwrap();
+    let credentials_path = dunce::canonicalize(credentials_dir.join("credentials.json")).unwrap();
     assert!(
-        message.contains(".clickhouse/credentials.json"),
+        message.contains(&credentials_path.display().to_string()),
         "{message}"
     );
 
@@ -131,7 +132,7 @@ async fn corrupt_credentials_file_fails_closed_and_is_reported_by_status() {
     let status: Value = serde_json::from_slice(&output.stdout).unwrap();
     let warning = status["credentials_warning"].as_str().unwrap();
     assert!(
-        warning.contains(".clickhouse/credentials.json"),
+        warning.contains(&credentials_path.display().to_string()),
         "{warning}"
     );
     let sources = status["sources"].as_array().unwrap();
@@ -229,7 +230,7 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
             command
                 .isolated_env()
                 .env("DO_NOT_TRACK", "1")
-                .env("HOME", dir.path().join("home"))
+                .isolated_home(dir.path().join("home"))
                 .current_dir(dir.path())
                 .arg("cloud")
                 .args(args);
@@ -259,7 +260,9 @@ async fn a_401_on_the_saved_key_names_the_file_and_the_way_out() {
         );
         let key_line = format!(
             "  Key: {}",
-            dir.path().join(".clickhouse/credentials.json").display()
+            dunce::canonicalize(dir.path().join(".clickhouse").join("credentials.json"))
+                .unwrap()
+                .display()
         );
         assert!(message.lines().any(|line| line == key_line), "{message}");
         let recovery = if oauth {
@@ -310,7 +313,7 @@ async fn credentials_file_reports_that_environment_credentials_are_ignored() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "env-secret")
         .current_dir(dir.path())
@@ -366,7 +369,7 @@ async fn cloud_command_survives_closed_stderr_with_credential_notice_and_debug()
     command.isolated_env();
     let mut child = command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "env-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "env-secret")
         .current_dir(dir.path())
@@ -430,7 +433,7 @@ async fn dotenv_creds_produce_basic_auth_request() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home.path())
+        .isolated_home(home.path())
         .args(["cloud", "--url", &url, "--json", "org", "list"])
         .current_dir(dir.path())
         .output()
@@ -482,7 +485,7 @@ async fn agent_session_and_trace_headers_are_forwarded() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", cwd.path())
+        .isolated_home(cwd.path())
         .current_dir(cwd.path())
         .args(["cloud", "--url", &url, "--json", "org", "list"])
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
@@ -1662,7 +1665,7 @@ async fn closed_stdout_large_cloud_list_succeeds_in_human_and_json_modes() {
         let mut command = Command::new(clickhousectl_binary());
         command
             .isolated_env()
-            .env("HOME", home.path())
+            .isolated_home(home.path())
             .env("DO_NOT_TRACK", "1")
             .current_dir(project.path())
             .args([
@@ -1706,7 +1709,7 @@ async fn closed_stdout_keeps_a_genuine_cloud_failure_and_error_envelope() {
         let mut command = Command::new(clickhousectl_binary());
         command
             .isolated_env()
-            .env("HOME", home.path())
+            .isolated_home(home.path())
             .env("DO_NOT_TRACK", "1")
             .current_dir(home.path())
             .args([
@@ -1798,7 +1801,7 @@ async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
         Command::new(clickhousectl_binary())
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .arg("cloud")
             .args(args)
@@ -1841,4 +1844,148 @@ async fn a_401_on_the_saved_key_refreshes_a_lapsed_oauth_login_first() {
         "{message}"
     );
     assert_eq!(saved_access_token(&token_path), "refreshed-access");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn windows_hides_and_rejects_cloud_clickhouse_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+        let mut command = Command::new(clickhousectl_binary());
+        command
+            .isolated_env()
+            .env("DO_NOT_TRACK", "1")
+            .isolated_home(&home)
+            .current_dir(dir.path())
+            .args(args)
+            .stdin(Stdio::null());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        command.output().expect("failed to spawn clickhousectl")
+    };
+
+    // `cloud clickhouse --help` must not list `client` on Windows.
+    let help = run(&["cloud", "clickhouse", "--help"], &[]);
+    assert_success(&help);
+    let help_stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        !help_stdout
+            .lines()
+            .any(|line| line.trim_start().starts_with("client")),
+        "cloud clickhouse --help must not list `client` on Windows:\n{help_stdout}"
+    );
+    assert!(
+        !help_stdout.contains("query, client,"),
+        "cloud clickhouse --help Reads list must not include `client` on Windows:\n{help_stdout}"
+    );
+
+    // `cloud clickhouse client` (including `--help` and `-- --json`) exits 1 with
+    // human-readable stderr naming the runnable alternative.
+    for args in [
+        &["cloud", "clickhouse", "client", "--clickhouse", "svc-1"][..],
+        &["cloud", "clickhouse", "client", "--help"][..],
+        &["cloud", "clickhouse", "client", "--", "--json"][..],
+        &[
+            "cloud",
+            "clickhouse",
+            "client",
+            "--org",
+            "my-org",
+            "--",
+            "--json",
+        ][..],
+        &[
+            "cloud",
+            "clickhouse",
+            "client",
+            "--clickhouse",
+            "svc-1",
+            "--",
+            "--json",
+        ][..],
+    ] {
+        let output = run(args, &[]);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("clickhousectl cloud clickhouse query"),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            serde_json::from_slice::<Value>(&output.stderr).is_err(),
+            "{args:?}: expected human stderr, got JSON: {stderr}"
+        );
+    }
+
+    // `cloud clickhouse client` with `--json` (before, leading, or trailing) or
+    // auto-JSON exits 1 with an `unsupported_platform` JSON error envelope on stderr.
+    for (args, env) in [
+        (
+            &[
+                "cloud",
+                "--json",
+                "clickhouse",
+                "client",
+                "--clickhouse",
+                "svc-1",
+            ][..],
+            &[][..],
+        ),
+        (
+            &[
+                "cloud",
+                "clickhouse",
+                "client",
+                "--json",
+                "--clickhouse",
+                "svc-1",
+            ][..],
+            &[][..],
+        ),
+        (
+            &[
+                "cloud",
+                "clickhouse",
+                "client",
+                "--clickhouse",
+                "svc-1",
+                "--json",
+            ][..],
+            &[][..],
+        ),
+        (
+            &["cloud", "clickhouse", "client", "--clickhouse", "svc-1"][..],
+            &[("AI_AGENT", "1")][..],
+        ),
+    ] {
+        let client_json = run(args, env);
+        assert_eq!(
+            client_json.status.code(),
+            Some(1),
+            "{args:?}: {client_json:?}"
+        );
+        assert!(client_json.stdout.is_empty(), "{args:?}: {client_json:?}");
+        let client_err: Value = serde_json::from_slice(&client_json.stderr).unwrap_or_else(|e| {
+            panic!(
+                "{args:?}: stderr is not one JSON object ({e}): {}",
+                String::from_utf8_lossy(&client_json.stderr)
+            )
+        });
+        assert_eq!(
+            client_err["error"]["code"], "unsupported_platform",
+            "{args:?}"
+        );
+        assert!(
+            client_err["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("clickhousectl cloud clickhouse query"),
+            "{args:?}: {client_err}"
+        );
+    }
 }

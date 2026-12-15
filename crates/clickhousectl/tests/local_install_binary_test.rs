@@ -1,5 +1,7 @@
 //! Subprocess coverage for `local install --binary` using the compiled fake in `support/fake_clickhouse.rs`.
 
+#![cfg(unix)]
+
 #[path = "support/fake_clickhouse.rs"]
 #[allow(dead_code)] // Only `install` is used here.
 mod fake_clickhouse;

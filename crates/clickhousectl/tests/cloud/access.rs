@@ -13,9 +13,9 @@ use crate::support::*;
 fn access_roles_command(dir: &Path, json: bool) -> Command {
     let mut command = Command::new(clickhousectl_binary());
     command
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.join("home"))
+        .isolated_home(dir.join("home"))
         .current_dir(dir)
         .args(["cloud", "access", "roles", "--policies"]);
     if json {
@@ -133,9 +133,9 @@ async fn access_roles_defaults_to_the_compact_summary() {
     let dir = tempfile::tempdir().unwrap();
     write_oauth_tokens(&access_credentials(dir.path()), &server.uri());
     let output = Command::new(clickhousectl_binary())
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .current_dir(dir.path())
         .args([
             "cloud",
@@ -556,7 +556,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                 }
 
                 let mut command = Command::new(clickhousectl_binary());
-                command.env_clear().env("DO_NOT_TRACK", "1").env("HOME", dir.path().join("home"))
+                command.isolated_env().env("DO_NOT_TRACK", "1").isolated_home(dir.path().join("home"))
                     .env("PATH", dir.path().join("empty-path")).current_dir(dir.path())
                     .args(["cloud", "access", "request", "--org", "c0000000-0000-4000-8000-00000000000c", "--debug", "--purpose", "test purpose"])
                     .stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -675,7 +675,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                     if json {
                         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
                         assert_eq!(result.as_object().unwrap().len(), 12);
-                        assert_eq!(result["activeIn"], dir.path().canonicalize().unwrap().display().to_string());
+                        assert_eq!(result["activeIn"], dunce::canonicalize(dir.path()).unwrap().display().to_string());
                         assert_eq!(result["keyExpiresAtUtc"], if expiry {serde_json::json!("2026-11-09T13:37:36Z")} else {Value::Null});
                         if scenario == "grants-many" {
                             assert!(result["grantedRoles"].as_array().unwrap().iter().all(|role| role["name"].is_null()));
@@ -684,7 +684,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         }
                         assert_eq!(result["requestId"], "request-1");
                         assert_eq!(result["organizationId"], "c0000000-0000-4000-8000-00000000000c");
-                        assert_eq!(result["credentialsPath"], credentials_path.canonicalize().unwrap().display().to_string());
+                        assert_eq!(result["credentialsPath"], dunce::canonicalize(&credentials_path).unwrap().display().to_string());
                         assert_eq!(result["requestedRoleIds"], if proposed {serde_json::json!([A, B])} else {serde_json::json!([])});
                         if scenario == "grants-many" {
                             assert_eq!(result["grantedRoleIds"].as_array().unwrap().len(), 101);
@@ -695,7 +695,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         assert_eq!(result["keyExpiresAt"], if expiry {serde_json::json!(1794231456974_i64)} else {Value::Null});
                     } else {
                         let stdout = String::from_utf8_lossy(&output.stdout);
-                        let canonical = credentials_path.canonicalize().unwrap();
+                        let canonical = dunce::canonicalize(&credentials_path).unwrap();
                         assert!(stdout.starts_with(&format!("Approved. Key saved: {}\n", canonical.display())), "{stdout}");
                         if scenario != "grants-many" {
                             assert!(stdout.contains(&format!("  Granted: Service Admin ({B}), {C}\n")), "{stdout}");
@@ -703,7 +703,7 @@ async fn access_request_authorization_code_handoff_keeps_stdout_final_and_creden
                         if proposed { assert!(stdout.contains("  Requested: Member, Service Admin; the approver changed the roles."), "{stdout}"); }
                         else { assert!(stdout.contains("  Requested: none; the approver changed the roles."), "{stdout}"); }
                         assert_eq!(stdout.contains("  Expires: 2026-11-09T13:37:36Z ("), expiry, "{stdout}");
-                        assert!(stdout.contains(&format!("  Active in {} and below.", dir.path().canonicalize().unwrap().display())), "{stdout}");
+                        assert!(stdout.contains(&format!("  Active in {} and below.", dunce::canonicalize(dir.path()).unwrap().display())), "{stdout}");
                     }
                     let stored: Value = serde_json::from_slice(&std::fs::read(&credentials_path).unwrap()).unwrap();
                     assert_eq!(stored["api_key"], "issued-key");
@@ -766,9 +766,9 @@ fn access_command(dir: &Path) -> Command {
 fn access_command_without_purpose(dir: &Path) -> Command {
     let mut command = Command::new(clickhousectl_binary());
     command
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.join("home"))
+        .isolated_home(dir.join("home"))
         .current_dir(dir)
         .args(["cloud", "access", "request", "--json", "--debug"]);
     command
@@ -806,7 +806,11 @@ fn assert_access_debug_diagnostics(output: &std::process::Output, api_url: &str)
         1,
         "{stderr}"
     );
-    assert!(stderr.contains("home/.clickhouse/tokens.json)"), "{stderr}");
+    let tokens = Path::new("home").join(".clickhouse").join("tokens.json");
+    assert!(
+        stderr.contains(&format!("{})", tokens.display())),
+        "{stderr}"
+    );
     assert_eq!(stderr.matches("[debug] api url:").count(), 1, "{stderr}");
     assert!(
         stderr
@@ -867,9 +871,9 @@ async fn access_request_perms_files_canonical_proposal_once_without_grant_or_sub
         let before = std::fs::read(&credentials_path).unwrap();
         let mut command = Command::new(clickhousectl_binary());
         command
-            .env_clear()
+            .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .args([
                 "cloud",
@@ -994,9 +998,9 @@ async fn access_request_perms_usage_validation_precedes_oauth_and_network() {
         assert_access_output_has_no_credentials(&output);
     }
     let output = Command::new(clickhousectl_binary())
-        .env_clear()
+        .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path().join("home"))
+        .isolated_home(dir.path().join("home"))
         .current_dir(dir.path())
         .args([
             "cloud",
@@ -1498,9 +1502,9 @@ fn access_organization_conflicts_fail_usage_before_authentication() {
         vec!["cloud", "--org=same", "access", "request", "--org=same"],
     ] {
         let output = Command::new(clickhousectl_binary())
-            .env_clear()
+            .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path())
+            .isolated_home(dir.path())
             .current_dir(dir.path())
             .args(args)
             .output()
@@ -1557,9 +1561,9 @@ async fn forbidden_under_a_granted_key_names_what_the_role_lacks() {
     .unwrap();
     let run = |args: &[&str]| {
         Command::new(clickhousectl_binary())
-            .env_clear()
+            .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .args(["cloud", "--org", "c0000000-0000-4000-8000-00000000000c"])
             .args(args)
@@ -1646,7 +1650,7 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
             command
                 .isolated_env()
                 .env("DO_NOT_TRACK", "1")
-                .env("HOME", dir.path().join("home"))
+                .isolated_home(dir.path().join("home"))
                 .current_dir(dir.path())
                 .args(["cloud", "org", "list"]);
             if json {
@@ -1674,7 +1678,10 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
         assert!(message.contains("expired 2026-01-02T17:45Z"), "{message}");
         let key_line = format!(
             "  Key: {} (from `cloud access request`, role Service API Reader)",
-            project.join("credentials.json").display()
+            dunce::canonicalize(&project)
+                .unwrap()
+                .join("credentials.json")
+                .display()
         );
         assert!(message.lines().any(|line| line == key_line), "{message}");
         assert!(
@@ -1708,7 +1715,7 @@ async fn an_expired_saved_grant_is_refused_before_any_request() {
             let output = Command::new(clickhousectl_binary())
                 .isolated_env()
                 .env("DO_NOT_TRACK", "1")
-                .env("HOME", dir.path().join("home"))
+                .isolated_home(dir.path().join("home"))
                 .current_dir(dir.path())
                 .args([
                     "cloud",
@@ -1757,7 +1764,7 @@ async fn an_expired_saved_grant_refreshes_a_lapsed_oauth_login_before_refusing()
         let output = Command::new(clickhousectl_binary())
             .isolated_env()
             .env("DO_NOT_TRACK", "1")
-            .env("HOME", dir.path().join("home"))
+            .isolated_home(dir.path().join("home"))
             .current_dir(dir.path())
             .args(["cloud", "org", "list", "--json"])
             .stdin(Stdio::null())

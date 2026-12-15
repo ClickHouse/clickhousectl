@@ -49,7 +49,7 @@ async fn run_key_create_with_requests(
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .args(&args)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
@@ -226,7 +226,7 @@ async fn invoke_key_update(server: &MockServer, flags: &[&str]) -> std::process:
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", project.path())
+        .isolated_home(project.path())
         .env("CLICKHOUSE_CLOUD_API_KEY", "expiry-test-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "expiry-test-secret")
         .current_dir(project.path())
@@ -702,17 +702,25 @@ async fn key_pagination_human_continuation_preserves_shell_tokens_and_page_conte
         } else {
             let (_, flags) = stdout.split_once("with --org=").unwrap();
             let (flags, _) = flags.split_once(" to continue").unwrap();
-            let roundtrip = Command::new("sh")
-                .args(["-c", &format!("printf '%s\\n' --org={flags}")])
-                .output()
-                .unwrap();
-            assert!(roundtrip.status.success());
-            assert_eq!(
-                String::from_utf8(roundtrip.stdout).unwrap(),
-                format!(
-                    "--org=a0000000-0000-4000-8000-000000000001\n--limit=25\n--cursor={cursor}\n"
-                )
-            );
+            let quoted = format!("--org={flags}");
+            let expected = vec![
+                "--org=a0000000-0000-4000-8000-000000000001".to_string(),
+                "--limit=25".to_string(),
+                format!("--cursor={cursor}"),
+            ];
+            assert_eq!(shlex::split(&quoted).unwrap(), expected);
+            #[cfg(unix)]
+            {
+                let roundtrip = Command::new("sh")
+                    .args(["-c", &format!("printf '%s\\n' {quoted}")])
+                    .output()
+                    .unwrap();
+                assert!(roundtrip.status.success());
+                assert_eq!(
+                    String::from_utf8(roundtrip.stdout).unwrap(),
+                    format!("{}\n", expected.join("\n"))
+                );
+            }
         }
         assert_eq!(mock.received_requests().await.unwrap().len(), 1);
     }

@@ -576,6 +576,9 @@ fn invoke_postgres_cli(
     Ok(Command::new(binary)
         .current_dir(workdir)
         .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env_remove("HOMEDRIVE")
+        .env_remove("HOMEPATH")
         .env("DO_NOT_TRACK", "1")
         .env("CLICKHOUSECTL_NO_UPDATE_CHECK", "1")
         // Isolate from coding-agent auto-JSON and developer project dir.

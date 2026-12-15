@@ -1,6 +1,8 @@
 //! Subprocess coverage for the cross-project `local remove` running-server guard.
 //! Process discovery is host-wide, so each fixture uses a unique version to isolate parallel tests.
 
+#![cfg(unix)]
+
 #[path = "support/fake_clickhouse.rs"]
 mod fake_clickhouse;
 

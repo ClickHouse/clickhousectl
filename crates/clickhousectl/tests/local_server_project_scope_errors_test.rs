@@ -1,5 +1,7 @@
 //! Project-scope diagnostics for local clickhouse list, stop, and remove.
 
+#![cfg(unix)]
+
 #[path = "support/server_process.rs"]
 mod server_process;
 

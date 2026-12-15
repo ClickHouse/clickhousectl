@@ -68,7 +68,7 @@ jobs:
           pattern: clickhousectl-*-${{ needs.preflight.outputs.archive_tag }}
           merge-multiple: true
           digest-mismatch: error
-      - name: Check the four archives and their members, write SHA256SUMS
+      - name: Check the six archives and their members, write SHA256SUMS
         env:
           ARCHIVE_TAG: ${{ needs.preflight.outputs.archive_tag }}
         run: |
@@ -81,14 +81,31 @@ jobs:
               exit 1
             fi
           done
-          found=(assets/clickhousectl-*.tar.gz)
-          if [ "${#found[@]}" -ne 4 ]; then
-            echo "::error::expected 4 archives, found ${#found[@]}: ${found[*]}"
+          for target in aarch64-pc-windows-msvc x86_64-pc-windows-msvc; do
+            archive="assets/clickhousectl-${target}-${ARCHIVE_TAG}.zip"
+            if [ ! -f "$archive" ]; then
+              echo "::error::missing ${archive}"
+              exit 1
+            fi
+          done
+          found_tar=(assets/clickhousectl-*.tar.gz)
+          if [ "${#found_tar[@]}" -ne 4 ]; then
+            echo "::error::expected 4 tar.gz archives, found ${#found_tar[@]}: ${found_tar[*]}"
+            exit 1
+          fi
+          found_zip=(assets/clickhousectl-*.zip)
+          if [ "${#found_zip[@]}" -ne 2 ]; then
+            echo "::error::expected 2 zip archives, found ${#found_zip[@]}: ${found_zip[*]}"
+            exit 1
+          fi
+          found_all=(assets/*)
+          if [ "${#found_all[@]}" -ne 6 ]; then
+            echo "::error::expected 6 archives, found ${#found_all[@]}: ${found_all[*]}"
             exit 1
           fi
           # package-npm.py and package-wheels.py accept only these members, so
           # reject anything else here, before any publisher runs.
-          for archive in "${found[@]}"; do
+          for archive in "${found_tar[@]}"; do
             dir=$(basename "$archive" .tar.gz)
             members=$(tar -tzf "$archive" | LC_ALL=C sort)
             expected=$(printf '%s\n' "${dir}/" "${dir}/LICENSE" "${dir}/clickhousectl")
@@ -98,13 +115,39 @@ jobs:
               exit 1
             fi
           done
-          (cd assets && sha256sum clickhousectl-*.tar.gz > SHA256SUMS)
+          for archive in "${found_zip[@]}"; do
+            dir=$(basename "$archive" .zip)
+            python3 - "$archive" "$dir" <<'PY'
+          import stat, sys, zipfile
+          archive, root = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(archive, "r") as zf:
+              infos = zf.infolist()
+              members = sorted(info.filename for info in infos)
+              expected = sorted([f"{root}/LICENSE", f"{root}/clickhousectl.exe"])
+              if (
+                  members != expected
+                  or zf.testzip() is not None
+                  or not all(
+                      not info.is_dir()
+                      and stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG)
+                      and (info.external_attr & 0x10) == 0
+                      and info.file_size > 0
+                      and (info.flag_bits & 0x1) == 0
+                      for info in infos
+                  )
+              ):
+                  print(f"::error::unexpected members in {archive}: {members}", file=sys.stderr)
+                  sys.exit(1)
+          PY
+          done
+          (cd assets && sha256sum clickhousectl-*.tar.gz clickhousectl-*.zip > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
         with:
           name: release-assets-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             assets/clickhousectl-*.tar.gz
+            assets/clickhousectl-*.zip
             assets/SHA256SUMS
           if-no-files-found: error
 
@@ -144,7 +187,16 @@ jobs:
 
       - name: Verify the release checksums
         working-directory: artifacts
-        run: sha256sum --check --strict SHA256SUMS
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
+            test -f "clickhousectl-${target}-${GITHUB_REF_NAME}.tar.gz"
+          done
+          for target in aarch64-pc-windows-msvc x86_64-pc-windows-msvc; do
+            test -f "clickhousectl-${target}-${GITHUB_REF_NAME}.zip"
+          done
+          test "$(wc -l < SHA256SUMS)" -eq 6
+          sha256sum --check --strict SHA256SUMS
 
       # Verifiable with `gh attestation verify <archive> -R ClickHouse/clickhousectl`.
       - name: Attest build provenance
@@ -192,7 +244,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --generate-notes release/clickhousectl-*.tar.gz release/SHA256SUMS
+        run: gh release create "$TAG" --verify-tag --generate-notes release/clickhousectl-*.tar.gz release/clickhousectl-*.zip release/SHA256SUMS
 
   # `clickhousectl update` and install.sh read the latest version from
   # builds.clickhouse.com/clickhousectl/latest.txt rather than the

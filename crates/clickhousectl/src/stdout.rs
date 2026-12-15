@@ -63,6 +63,7 @@ impl<W: Write> Write for PipeWriter<W> {
 
 // Docker forwards native-client output asynchronously while feeding stdin.
 // Keep the writer asynchronous so backpressure cannot stall that input task.
+#[cfg(unix)]
 impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PipeWriter<W> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
@@ -105,6 +106,7 @@ impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PipeWriter<W> {
     }
 }
 
+#[cfg(unix)]
 pub(crate) fn async_stdout() -> impl tokio::io::AsyncWrite + Unpin {
     PipeWriter {
         inner: tokio::io::stdout(),
@@ -209,6 +211,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl tokio::io::AsyncWrite for Fails {
         fn poll_write(
             mut self: std::pin::Pin<&mut Self>,
@@ -231,6 +234,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn async_forwarding_suppresses_only_broken_pipe() {
         use tokio::io::AsyncWriteExt;

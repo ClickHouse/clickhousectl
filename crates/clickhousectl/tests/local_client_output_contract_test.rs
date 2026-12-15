@@ -1,5 +1,7 @@
 //! Local clients hand SQL formatting to the native child in every wrapper output mode.
 
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};

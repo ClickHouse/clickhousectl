@@ -8,13 +8,13 @@ description: Releases a new `clickhousectl` and `clickhouse-cloud-api` version: 
 One `vX.Y.Z` tag drives `.github/workflows/release.yml`:
 
 1. **Check release versions (`preflight`):** verifies the tag is `vX.Y.Z` and all manifests + `Cargo.lock` match `X.Y.Z`.
-2. **Build (`build`, `_build-binaries.yml`):** builds all 4 `.tar.gz` archives (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl`), verifies compiled features (rejects `CLICKHOUSECTL_DEBUG_LOG`), and smoke-tests the Linux archives. macOS binaries are not Developer ID signed or notarized.
-3. **Assemble (`assemble-release`):** no protected environment or manual approval. Downloads the build archives, fails unless exactly those 4 exist and each holds only the binary and `LICENSE`, writes `SHA256SUMS`, and uploads one artifact `release-assets-<run-id>-<attempt>`. It also runs on `workflow_dispatch` from a branch; publishers do not.
+2. **Build (`build`, `_build-binaries.yml`):** builds all 6 archives (4 `.tar.gz` for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-musl` and 2 `.zip` for `aarch64-pc-windows-msvc`, `x86_64-pc-windows-msvc`), verifies compiled features (rejects `CLICKHOUSECTL_DEBUG_LOG`), and smoke-tests the Linux and Windows archives. Windows jobs (`windows-latest`, `windows-11-arm`) also fail if the `.exe` imports the Visual C++ redistributable (`scripts/check-pe-imports.sh`) and run `--version` from the extracted `.zip`. macOS binaries are not Developer ID signed or notarized.
+3. **Assemble (`assemble-release`):** no protected environment or manual approval. Downloads the build archives, fails unless exactly those 6 exist and each holds only the binary and `LICENSE`, writes `SHA256SUMS`, and uploads one artifact `release-assets-<run-id>-<attempt>`. It also runs on `workflow_dispatch` from a branch; publishers do not.
 4. **Publish from that exact assembled artifact (by artifact ID):**
-   - **Upload to builds.clickhouse.com (`upload-builds`):** verifies `SHA256SUMS`, signs build provenance attestation, and runs `scripts/upload-release-assets.sh` via OIDC (`arn:aws:iam::542516086801:role/external-s3-upload`) to upload all 4 `.tar.gz` archives and `clickhousectl-vX.Y.Z-SHA256SUMS` to `s3://clickhouse-builds/clickhousectl/`.
-   - **Create Release (`release`):** creates the GitHub release with all 4 `.tar.gz` archives and `SHA256SUMS` in one step (runs after S3 upload so a release is never visible without its archives).
+   - **Upload to builds.clickhouse.com (`upload-builds`):** verifies `SHA256SUMS`, signs build provenance attestation, and runs `scripts/upload-release-assets.sh` via OIDC (`arn:aws:iam::542516086801:role/external-s3-upload`) to upload all 6 archives and `clickhousectl-vX.Y.Z-SHA256SUMS` to `s3://clickhouse-builds/clickhousectl/`.
+   - **Create Release (`release`):** creates the GitHub release with all 6 archives and `SHA256SUMS` in one step (runs after S3 upload so a release is never visible without its archives).
    - **Publish latest.txt (`publish-latest`):** updates `s3://clickhouse-builds/clickhousectl/latest.txt` only forwards (re-running an older tag leaves a newer tag untouched) and verifies read-back through `builds.clickhouse.com`.
-   - **Registries:** `publish-crates` (`release-publishing` env, token; skips `clickhouse-cloud-api` if already published), `publish-npm` (OIDC; repackages the exact assembled binaries into `clickhousectl-{darwin,linux}-{arm64,x64}` and skips already-published platform packages whose provenance and binary match), and `build-wheels` -> `publish-pypi` (`pypi` env, OIDC; repackages the exact assembled binaries into PEP 427 wheels).
+   - **Registries:** `publish-crates` (`release-publishing` env, token; skips `clickhouse-cloud-api` if already published), `publish-npm` (OIDC; repackages the exact assembled binaries into `clickhousectl-{darwin,linux}-{arm64,x64}` and skips already-published platform packages whose provenance and binary match), and `build-wheels` -> `publish-pypi` (`pypi` env, OIDC; repackages the exact assembled binaries into PEP 427 wheels). Neither npm nor PyPI packages the Windows archives.
 
 `clickhousectl update` and `install.sh` read `latest.txt` from `builds.clickhouse.com` (falling back to GitHub `releases/latest` only if missing/invalid), download archives from `builds.clickhouse.com`, and verify them against the GitHub release's `SHA256SUMS`. Treat a failed `publish-latest` as a failed release.
 
@@ -60,6 +60,9 @@ No signing handoff or environment approval is needed. Every downstream job must 
 ```bash
 for t in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
   curl -fsSI "https://builds.clickhouse.com/clickhousectl/clickhousectl-$t-vX.Y.Z.tar.gz" >/dev/null && echo "ok $t" || echo "MISSING $t"
+done
+for t in aarch64-pc-windows-msvc x86_64-pc-windows-msvc; do
+  curl -fsSI "https://builds.clickhouse.com/clickhousectl/clickhousectl-$t-vX.Y.Z.zip" >/dev/null && echo "ok $t" || echo "MISSING $t"
 done
 curl -fsS "https://builds.clickhouse.com/clickhousectl/latest.txt?t=$(date +%s)"   # must print vX.Y.Z
 (cd "$(mktemp -d)" && gh release download vX.Y.Z -R ClickHouse/clickhousectl && sha256sum -c SHA256SUMS && gh attestation verify clickhousectl-x86_64-unknown-linux-musl-vX.Y.Z.tar.gz -R ClickHouse/clickhousectl)

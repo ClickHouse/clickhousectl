@@ -1,5 +1,7 @@
 //! Subprocess coverage for non-TTY Docker pull reporting.
 
+#![cfg(unix)]
+
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};

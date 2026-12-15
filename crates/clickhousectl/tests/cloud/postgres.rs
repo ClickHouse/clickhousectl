@@ -57,7 +57,7 @@ async fn postgres_metrics_sends_exact_query_supports_oauth_and_preserves_json() 
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -225,7 +225,7 @@ fn invoke_postgres_logs(
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(home)
         .args(["cloud", "--url", &mock.uri()]);
     if json {
@@ -444,7 +444,7 @@ async fn postgres_slow_query_list_sends_exact_query_supports_oauth_and_preserves
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -627,7 +627,7 @@ async fn postgres_blocking_query_list_sends_exact_query_supports_oauth_and_prese
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -806,7 +806,7 @@ async fn postgres_slow_query_get_has_distinct_query_and_preserves_recent_executi
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -963,7 +963,7 @@ async fn postgres_prometheus_service_uses_oauth_and_returns_a_json_string() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -1026,7 +1026,7 @@ async fn postgres_prometheus_org_preserves_raw_text_and_agent_mode_is_json() {
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
         .env("AI_AGENT", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())
@@ -2076,7 +2076,7 @@ fn spawn_postgres_switchover_human(mock: &MockServer, project_dir: &Path) -> std
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", project_dir.join("home"))
+        .isolated_home(project_dir.join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project_dir)
@@ -2126,7 +2126,6 @@ async fn postgres_switchover_human_output_survives_a_closed_stdout() {
 
 #[tokio::test]
 async fn postgres_certs_reset_password_and_restart_reach_their_routes() {
-    use std::os::unix::fs::PermissionsExt;
     let mock = MockServer::start().await;
     let service =
         format!("/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}");
@@ -2170,10 +2169,14 @@ async fn postgres_certs_reset_password_and_restart_reach_their_routes() {
     );
     assert_success(&certs);
     assert_eq!(std::fs::read_to_string(&ca_path).unwrap(), pem);
-    assert_eq!(
-        std::fs::metadata(&ca_path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&ca_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     assert_eq!(
         serde_json::from_slice::<Value>(&certs.stdout).unwrap(),
         serde_json::json!({"path": ca})
@@ -2628,7 +2631,7 @@ fn invoke_pgbouncer_cli(mock: &MockServer, args: &[&str]) -> std::process::Outpu
     let mut command = Command::new(clickhousectl_binary());
     command.isolated_env();
     command
-        .env("HOME", directory.path())
+        .isolated_home(directory.path())
         .env("DO_NOT_TRACK", "1")
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
@@ -2809,7 +2812,7 @@ async fn postgres_config_get_honors_human_explicit_json_and_agent_output() {
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
         .env("AI_AGENT", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(project.path())
@@ -3002,7 +3005,7 @@ fn postgres_query_command(root: &Path, control: &MockServer, query_host: &str) -
     let mut command = Command::new(clickhousectl_binary());
     command
         .isolated_env()
-        .env("HOME", root.join("home"))
+        .isolated_home(root.join("home"))
         .env("DO_NOT_TRACK", "1")
         .env("CLICKHOUSE_CLOUD_QUERY_HOST", query_host)
         .current_dir(root)
@@ -3742,7 +3745,7 @@ fn invoke_pg_wait(mock: &MockServer, args: &[&str], human: bool) -> std::process
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path())
+        .isolated_home(dir.path())
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .env("CHCTL_WAIT_POLL_INTERVAL_MS", "50")

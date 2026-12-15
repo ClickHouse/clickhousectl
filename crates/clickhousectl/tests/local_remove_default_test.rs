@@ -1,5 +1,7 @@
 //! Subprocess coverage for the `local remove` default-version guard.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};

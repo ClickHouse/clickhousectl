@@ -1,5 +1,7 @@
 //! Subprocess coverage for local client selector and native binary selection.
 
+#![cfg(unix)]
+
 #[path = "support/server_process.rs"]
 mod server_process;
 

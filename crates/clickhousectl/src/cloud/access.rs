@@ -720,7 +720,7 @@ async fn request(
     }
     let saved_requested_role_ids = pending.requested_role_ids.clone();
 
-    approval_handoff(&created.approval_url, |url| open::that(url));
+    approval_handoff(&created.approval_url, super::open_browser_url);
     eprintln!(
         "Waiting for approval (up to {} seconds; server expiry may be sooner)...",
         args.timeout_seconds

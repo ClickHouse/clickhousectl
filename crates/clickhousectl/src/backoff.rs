@@ -73,6 +73,7 @@ impl Backoff {
 
     /// The next exponential delay, but at least `floor` (a server's
     /// `Retry-After`), still within the cap and the deadline.
+    #[cfg(any(unix, test))]
     pub fn next_delay_at_least(&mut self, floor: Option<Duration>) -> Duration {
         let delay = self.advance().max(floor.unwrap_or_default()).min(self.cap);
         self.clamp(delay)

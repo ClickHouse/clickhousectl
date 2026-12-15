@@ -10,10 +10,14 @@ import re
 import stat
 import sys
 import tarfile
+import zipfile
+import zlib
 
 ARCHES = ("arm64", "x86_64")
-TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin",
-           "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl")
+UNIX_TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin",
+                "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl")
+WINDOWS_TARGETS = ("aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc")
+TARGETS = UNIX_TARGETS + WINDOWS_TARGETS
 MAX_JSON = 64 * 1024
 MAX_BINARY = 512 * 1024 * 1024
 
@@ -134,11 +138,14 @@ def verify_macos(args):
 def verify_archives(args):
     manifest = manifest_file(args.manifest, args.ref)
     tag = args.ref.removeprefix("refs/tags/")
-    names = {f"clickhousectl-{target}-{tag}.tar.gz" for target in TARGETS}
+    names = (
+        {f"clickhousectl-{target}-{tag}.tar.gz" for target in UNIX_TARGETS}
+        | {f"clickhousectl-{target}-{tag}.zip" for target in WINDOWS_TARGETS}
+    )
     present = {p.name for p in args.directory.iterdir()}
     require(present == names or present == names | {"SHA256SUMS"}, "invalid archive inventory")
     sums = {}
-    for target in TARGETS:
+    for target in UNIX_TARGETS:
         root = f"clickhousectl-{target}-{tag}"
         path = args.directory / f"{root}.tar.gz"
         # Open without following links, and reject special files before parsing.
@@ -172,6 +179,47 @@ def verify_archives(args):
                     else:
                         raise Rejected("unexpected archive member")
                 require(found == {root, f"{root}/clickhousectl", f"{root}/LICENSE"}, "missing archive member")
+    for target in WINDOWS_TARGETS:
+        root = f"clickhousectl-{target}-{tag}"
+        path = args.directory / f"{root}.zip"
+        # Open without following links, and reject special files before parsing.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_size > 0, "invalid archive file")
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+            sums[path.name] = digest.hexdigest()
+            stream.seek(0)
+            with zipfile.ZipFile(stream, "r") as archive:
+                seen = set()
+                files = set()
+                for member in archive.infolist():
+                    # Only directories and regular files pass the type checks below,
+                    # which also reject symlinks and other special members.
+                    file_type = stat.S_IFMT(member.external_attr >> 16)
+                    require((member.flag_bits & 0x1) == 0, "encrypted archive member")
+                    if member.is_dir():
+                        require(member.filename == f"{root}/", "unexpected archive member")
+                        require(file_type in (0, stat.S_IFDIR) and member.file_size == 0, "invalid archive root")
+                        require(root not in seen, "duplicate archive member")
+                        seen.add(root)
+                        continue
+                    name = member.filename
+                    require(name not in seen, "duplicate archive member")
+                    seen.add(name)
+                    require(name in (f"{root}/clickhousectl.exe", f"{root}/LICENSE"), "unexpected archive member")
+                    require(file_type in (0, stat.S_IFREG) and (member.external_attr & 0x10) == 0
+                            and 0 < member.file_size <= MAX_BINARY, "invalid archive member")
+                    size = 0
+                    with archive.open(member, "r") as contents:
+                        for chunk in iter(lambda: contents.read(1024 * 1024), b""):
+                            size += len(chunk)
+                            require(size <= MAX_BINARY, "invalid archive member")
+                    require(size == member.file_size, "invalid archive member")
+                    files.add(name)
+                require(files == {f"{root}/clickhousectl.exe", f"{root}/LICENSE"}, "missing archive member")
     if "SHA256SUMS" in present:
         raw = read_file(args.directory / "SHA256SUMS", MAX_JSON).decode("ascii")
         lines = raw.splitlines()
@@ -198,7 +246,7 @@ def main():
     args = parser.parse_args()
     try:
         (verify_macos if args.command == "verify-macos" else verify_archives)(args)
-    except (Rejected, OSError, ValueError, RecursionError, tarfile.TarError) as error:
+    except (Rejected, OSError, ValueError, RecursionError, tarfile.TarError, zipfile.BadZipFile, zlib.error) as error:
         print(f"release assets rejected: {error}", file=sys.stderr)
         return 1
     return 0

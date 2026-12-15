@@ -52,6 +52,26 @@ pub struct CloudArgs {
 }
 
 impl CloudArgs {
+    /// Whether `--json` was explicitly requested for this Cloud invocation.
+    /// On Windows, also inspects trailing arguments captured by the
+    /// unsupported `cloud clickhouse client` stub before `--`.
+    pub fn wants_json(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.json
+        }
+        #[cfg(not(unix))]
+        {
+            self.json
+                || matches!(
+                    &self.command,
+                    CloudCommands::Service {
+                        command: ServiceCommands::Client(args),
+                    } if args.wants_json()
+                )
+        }
+    }
+
     /// `cloud use --clear` takes no organization selector. `--org` is global,
     /// so clap cannot see a clash given at another depth.
     pub fn has_use_clear_selector_conflict(&self) -> bool {
@@ -101,6 +121,30 @@ impl CloudArgs {
         command.reverse_private_endpoint_create_validation_error()
     }
 }
+
+#[cfg(unix)]
+const CLOUD_CLICKHOUSE_AFTER_HELP: &str = "\
+CONTEXT FOR AGENTS:
+  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
+  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
+    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
+    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
+    jwt-provider list/get.
+    Other commands are writes: on OAuth, run `cloud access request` first.
+  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
+  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.";
+
+#[cfg(not(unix))]
+const CLOUD_CLICKHOUSE_AFTER_HELP: &str = "\
+CONTEXT FOR AGENTS:
+  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
+  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query,
+    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
+    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
+    jwt-provider list/get.
+    Other commands are writes: on OAuth, run `cloud access request` first.
+  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
+  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.";
 
 // Resource command groups naturally differ in size; clap owns their concrete layout.
 #[allow(clippy::large_enum_variant)]
@@ -153,16 +197,7 @@ CONTEXT FOR AGENTS:
 
     /// Manage ClickHouse services
     #[command(name = "clickhouse", visible_alias = "ch", alias = "service")]
-    #[command(after_help = "\
-CONTEXT FOR AGENTS:
-  Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
-  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
-    query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
-    snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
-    jwt-provider list/get.
-    Other commands are writes: on OAuth, run `cloud access request` first.
-  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
-  Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.")]
+    #[command(after_help = CLOUD_CLICKHOUSE_AFTER_HELP)]
     Service {
         #[command(subcommand)]
         command: ServiceCommands,
@@ -557,8 +592,11 @@ pub(crate) mod tests {
     fn no_cloud_command_takes_a_positional_argument() {
         fn walk(command: &clap::Command, path: &str, found: &mut Vec<String>) {
             for arg in command.get_positionals() {
-                // `clickhouse client -- <NATIVE_ARGS>...` passes arguments through.
-                let trailing = path == "clickhouse client" && arg.is_last_set();
+                // `clickhouse client -- <NATIVE_ARGS>...` passes arguments through; on
+                // Windows the hidden unsupported stub captures every argument instead.
+                let stub =
+                    cfg!(not(unix)) && command.is_hide_set() && arg.is_trailing_var_arg_set();
+                let trailing = path == "clickhouse client" && (arg.is_last_set() || stub);
                 if !trailing {
                     found.push(format!("cloud {path} <{}>", arg.get_id()));
                 }
@@ -1128,6 +1166,42 @@ pub(crate) mod tests {
         }
     }
 
+    /// Names listed in the `Commands:` section of a rendered help screen,
+    /// including the aliases clap shows beside each command.
+    fn listed_command_names(help: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut in_commands = false;
+        for line in help.lines() {
+            if line == "Commands:" {
+                in_commands = true;
+                continue;
+            }
+            if !in_commands {
+                continue;
+            }
+            if line.trim().is_empty() {
+                break;
+            }
+            let entry = line.trim_start();
+            if let Some(name) = entry.split_whitespace().next() {
+                names.push(name.trim_end_matches(',').to_string());
+            }
+            // clap renders shown aliases as `[alias: a]` or `[aliases: a, b]`.
+            if let Some((_, aliases)) = entry
+                .rsplit_once("[alias: ")
+                .or_else(|| entry.rsplit_once("[aliases: "))
+            {
+                names.extend(
+                    aliases
+                        .trim_end_matches(']')
+                        .split(", ")
+                        .map(str::to_string),
+                );
+            }
+        }
+        names
+    }
+
     #[test]
     fn cloud_help_shows_clickhouse_ch_and_pg_but_hides_service() {
         let cli = Cli::command();
@@ -1144,7 +1218,7 @@ pub(crate) mod tests {
             .err()
             .expect("--help should stop parsing")
             .to_string();
-        let names = crate::local::cli::tests::listed_command_names(&help);
+        let names = listed_command_names(&help);
         for shown in ["clickhouse", "ch", "postgres", "pg"] {
             assert!(names.iter().any(|name| name == shown), "{shown}: {names:?}");
         }

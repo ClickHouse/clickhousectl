@@ -1,5 +1,7 @@
 //! Subprocess coverage for the stable local structured-error contract.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

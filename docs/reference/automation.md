@@ -145,7 +145,7 @@ Every dispatched command except `update`, `completions`, and `telemetry status` 
 
 ## Cloud error codes
 
-All 31 `CloudErrorCode` values (`update` and `skills` share the generic/update codes):
+All 32 `CloudErrorCode` values (`update` and `skills` share the generic/update codes; the Windows build has 27, without the five local client codes):
 
 | Code | Meaning / Recovery |
 | --- | --- |
@@ -173,12 +173,13 @@ All 31 `CloudErrorCode` values (`update` and `skills` share the generic/update c
 | `clickpipe_start_no_effect` | `clickpipe start` hit `Completed` pipe; nothing to retry (no `command`) |
 | `package_managed` | `update` detected npm/pip/uv/pipx install; `command` gives the package-manager upgrade command |
 | `verification_failed` | `update` archive missing from `SHA256SUMS` or digest mismatch; binary untouched |
-| `invalid_version`, `version_not_installed`, `version_selection_required`, `binary_not_launchable`, `unsupported_client_version` | Local ClickHouse client binary errors in `cloud clickhouse client` (same semantics and `command` recovery as `local client`) |
+| `invalid_version`, `version_not_installed`, `version_selection_required`, `binary_not_launchable`, `unsupported_client_version` | Local ClickHouse client binary errors in `cloud clickhouse client` (same semantics and `command` recovery as `local client`); macOS and Linux only |
+| `unsupported_platform` | Command not available on this OS, such as `local` or `cloud clickhouse client` on Windows (exit 1), or no `update` build for this OS/arch |
 | `other` | Fallback for uncategorized runtime errors |
 
 ## Local error codes
 
-All 46 `LocalErrorCode` values:
+All 46 `LocalErrorCode` values, on macOS and Linux (on Windows, every `local` command exits 1 with the Cloud code `unsupported_platform`):
 
 | Code | Meaning |
 | --- | --- |

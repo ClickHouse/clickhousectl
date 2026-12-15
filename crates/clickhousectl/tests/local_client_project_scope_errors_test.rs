@@ -1,5 +1,7 @@
 //! Managed local-client project-scope diagnostics.
 
+#![cfg(unix)]
+
 #[path = "support/server_process.rs"]
 mod server_process;
 

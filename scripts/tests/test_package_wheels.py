@@ -186,5 +186,31 @@ class PackageWheelsTest(unittest.TestCase):
             mod.build_wheels(self.assets, self.tag, self.out, root=self.repo)
 
 
+    def test_accepts_windows_zip_entries_in_checksums_and_rejects_unknown_entries(self):
+        existing = (self.assets / "SHA256SUMS").read_text(encoding="utf-8")
+        windows_lines = "".join(
+            f"{_sha256(target.encode())}  clickhousectl-{target}-{self.tag}.zip\n"
+            for target in mod.OPTIONAL_WINDOWS_TARGETS
+        )
+        (self.assets / "SHA256SUMS").write_text(existing + windows_lines, encoding="utf-8")
+
+        wheels = mod.build_wheels(self.assets, self.tag, self.out, root=self.repo)
+        self.assertEqual(len(wheels), len(mod.TARGETS))
+
+        # Any unexpected archive filename (wrong target, wrong tag, or extra file) must fail closed.
+        for bad_name in (
+            f"clickhousectl-x86_64-pc-windows-gnu-{self.tag}.zip",
+            "clickhousectl-x86_64-pc-windows-msvc-v9.9.9.zip",
+            f"clickhousectl-x86_64-pc-windows-msvc-{self.tag}.tar.gz",
+            "unexpected.zip",
+        ):
+            with self.subTest(bad_name=bad_name):
+                (self.assets / "SHA256SUMS").write_text(
+                    existing + f"{'0' * 64}  {bad_name}\n", encoding="utf-8"
+                )
+                with self.assertRaises(mod.PackageError):
+                    mod.build_wheels(self.assets, self.tag, self.out, root=self.repo)
+
+
 if __name__ == "__main__":
     unittest.main()

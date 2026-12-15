@@ -1,5 +1,7 @@
 //! Subprocess coverage for offline local-first `local install` no-ops.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};

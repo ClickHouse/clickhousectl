@@ -6,7 +6,6 @@
 
 use serde_json::Value;
 use std::fmt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// Matches the `udfs/` entry of the `local init` scaffold.
@@ -31,6 +30,7 @@ pub struct UdfDirArg {
 }
 
 impl UdfDirArg {
+    #[cfg(unix)]
     pub fn is_default(&self) -> bool {
         self.dir.is_none()
     }
@@ -53,6 +53,7 @@ pub enum UdfRuntimeKind {
     Native,
 }
 
+#[cfg(unix)]
 impl UdfRuntimeKind {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -332,11 +333,13 @@ pub fn collect_source_entries_for(
                 if !metadata.is_dir() {
                     continue;
                 }
+                let relative = PathBuf::from(arch);
+                let mode = entry_mode(&metadata, &relative, true);
                 entries.push(SourceEntry {
-                    relative: PathBuf::from(arch),
+                    relative,
                     absolute: arch_dir.clone(),
                     is_dir: true,
-                    mode: metadata.permissions().mode() & 0o7777,
+                    mode,
                 });
                 walk(dir, &arch_dir, Path::new(arch), false, &mut entries)?;
             }
@@ -369,6 +372,44 @@ fn has_file(entries: &[SourceEntry], relative: &Path) -> bool {
     entries
         .iter()
         .any(|entry| !entry.is_dir && entry.relative == relative)
+}
+
+/// Default Unix permission bits for a UDF entry on platforms without POSIX
+/// mode bits (Windows): directories and every regular file under a native
+/// architecture directory (`amd64/`, `arm64/`, at any depth) get `0o755`, all
+/// other files get `0o644`. There is no exec bit to read, and a native
+/// architecture directory holds binaries: a missing exec bit fails at runtime
+/// in Cloud, while an extra one is harmless.
+#[cfg(any(not(unix), test))]
+fn default_unix_mode(relative: &Path, is_dir: bool) -> u32 {
+    if is_dir || is_under_native_arch_dir(relative) {
+        0o755
+    } else {
+        0o644
+    }
+}
+
+#[cfg(any(not(unix), test))]
+fn is_under_native_arch_dir(relative: &Path) -> bool {
+    let mut components = relative.components();
+    let (Some(std::path::Component::Normal(arch)), Some(_)) =
+        (components.next(), components.next())
+    else {
+        return false;
+    };
+    arch.to_str()
+        .is_some_and(|arch| NATIVE_ARCH_DIRS.contains(&arch))
+}
+
+#[cfg(unix)]
+fn entry_mode(metadata: &std::fs::Metadata, _relative: &Path, _is_dir: bool) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn entry_mode(_metadata: &std::fs::Metadata, relative: &Path, is_dir: bool) -> u32 {
+    default_unix_mode(relative, is_dir)
 }
 
 fn walk(
@@ -407,7 +448,7 @@ fn walk(
                 format!("contains a symbolic link at {}", relative.display()),
             ));
         }
-        let mode = metadata.permissions().mode() & 0o7777;
+        let mode = entry_mode(&metadata, &relative, file_type.is_dir());
         if file_type.is_dir() {
             if EXCLUDED_DIRS.contains(&name_text.as_ref()) {
                 continue;
@@ -465,7 +506,15 @@ mod tests {
     fn listed(entries: &[SourceEntry]) -> Vec<(String, bool)> {
         entries
             .iter()
-            .map(|entry| (entry.relative.display().to_string(), entry.is_dir))
+            .map(|entry| {
+                let normalized = entry
+                    .relative
+                    .components()
+                    .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                (normalized, entry.is_dir)
+            })
             .collect()
     }
 
@@ -489,6 +538,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn resolve_source_dir_accepts_only_a_real_directory() {
         let tmp = tempfile::tempdir().unwrap();
@@ -638,8 +688,10 @@ mod tests {
         assert_eq!(strip_function_name(&mut json!(1)), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn python_entries_are_sorted_and_skip_definition_hidden_and_cache_entries() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         write(&dir.join("udf.json"), "{}");
@@ -672,6 +724,7 @@ mod tests {
         assert_eq!(tool.absolute, dir.join("bin/tool"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn python_entries_reject_symlinks_empty_dirs_and_a_missing_entrypoint() {
         let tmp = tempfile::tempdir().unwrap();
@@ -707,6 +760,7 @@ mod tests {
         assert!(!reason.contains(NATIVE_ENTRYPOINT), "{reason}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn native_entries_are_only_the_architecture_directories() {
         let tmp = tempfile::tempdir().unwrap();
@@ -735,6 +789,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn native_entries_require_both_binaries_and_reject_links_inside() {
         let tmp = tempfile::tempdir().unwrap();
@@ -796,5 +851,32 @@ mod tests {
         );
         std::fs::remove_file(dir.join("amd64/main")).unwrap();
         assert!(collect_source_entries_for(&dir, UdfRuntimeKind::Native, &["arm64"]).is_ok());
+    }
+
+    #[test]
+    fn default_unix_mode_marks_directories_and_native_arch_files_executable() {
+        assert_eq!(default_unix_mode(Path::new("amd64"), true), 0o755);
+        assert_eq!(default_unix_mode(Path::new("lib"), true), 0o755);
+        for executable in [
+            PathBuf::from("amd64").join("main"),
+            PathBuf::from("arm64").join("main"),
+            PathBuf::from("amd64").join("model.bin"),
+            PathBuf::from("arm64").join("nested").join("helper"),
+        ] {
+            assert_eq!(
+                default_unix_mode(&executable, false),
+                0o755,
+                "{executable:?}"
+            );
+        }
+        for plain in [
+            PathBuf::from("main.py"),
+            PathBuf::from("amd64"),
+            PathBuf::from("lib").join("helper.py"),
+            PathBuf::from("other").join("main"),
+            PathBuf::from("lib").join("amd64").join("main"),
+        ] {
+            assert_eq!(default_unix_mode(&plain, false), 0o644, "{plain:?}");
+        }
     }
 }

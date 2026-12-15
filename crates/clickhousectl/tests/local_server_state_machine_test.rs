@@ -1,6 +1,8 @@
 //! End-to-end coverage for the project-local ClickHouse server state machine (`support/fake_clickhouse.rs`).
 //! Global listings are filtered by project because process discovery sees parallel test fixtures.
 
+#![cfg(unix)]
+
 #[path = "support/fake_clickhouse.rs"]
 mod fake_clickhouse;
 

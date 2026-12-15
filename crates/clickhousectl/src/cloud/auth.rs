@@ -273,7 +273,7 @@ pub async fn run(
                 println!("Opening ClickHouse Cloud sign-up page...");
             }
             let report = SignupReport {
-                browser_opened: open::that(&url).is_ok(),
+                browser_opened: super::open_browser_url(&url).is_ok(),
                 url,
             };
             report.write(&mut crate::stdout::stdout(), json)
@@ -1431,7 +1431,7 @@ pub async fn device_auth_login(api_url: &str, json: bool) -> CloudResult<TokenSt
     say(&format!("  URL:  {verification_url}"));
     say("");
 
-    if open::that(verification_url).is_ok() {
+    if super::open_browser_url(verification_url).is_ok() {
         say("Browser opened. Waiting for authentication...");
     } else {
         say("Open the URL above in your browser. Waiting for authentication...");
@@ -1945,7 +1945,7 @@ mod tests {
             "expected path to end with .clickhouse/tokens.json, got {}",
             path.display()
         );
-        let home = dirs::home_dir().expect("home dir should be resolvable");
+        let home = crate::paths::home_dir().expect("home dir should be resolvable");
         assert!(
             path.starts_with(home.join(".clickhouse")),
             "expected path under {}/.clickhouse, got {}",

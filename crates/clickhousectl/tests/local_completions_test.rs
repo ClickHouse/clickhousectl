@@ -1,6 +1,8 @@
 //! Shell completion via `CHCTL_COMPLETE` must answer from the command tree and local state
 //! without writing telemetry, update cache, or project state.
 
+#![cfg(unix)]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;

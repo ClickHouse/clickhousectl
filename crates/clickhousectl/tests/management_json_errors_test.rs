@@ -1,6 +1,23 @@
 //! Runtime failures for `update` and `skills` in JSON mode emit one error object on stderr.
 
+use std::path::Path;
 use std::process::Command;
+
+fn isolated_command(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_clickhousectl"));
+    command
+        .env_clear()
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("DO_NOT_TRACK", "1");
+    #[cfg(windows)]
+    for var in ["SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(var) {
+            command.env(var, value);
+        }
+    }
+    command
+}
 
 fn closed_proxy() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -27,11 +44,8 @@ fn update_and_skills_network_failures_print_a_json_error_envelope() {
     ];
     for (args, code, agent) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_clickhousectl"));
+        let mut command = isolated_command(dir.path());
         command
-            .env_clear()
-            .env("HOME", dir.path())
-            .env("DO_NOT_TRACK", "1")
             .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
             .env("HTTPS_PROXY", &proxy)
             .env("HTTP_PROXY", &proxy)
@@ -57,10 +71,7 @@ fn update_and_skills_network_failures_print_a_json_error_envelope() {
 fn update_refuses_an_npm_install_without_a_request() {
     let proxy = closed_proxy();
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_clickhousectl"))
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("DO_NOT_TRACK", "1")
+    let output = isolated_command(dir.path())
         .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
         .env("HTTPS_PROXY", &proxy)
         .env("HTTP_PROXY", &proxy)
@@ -89,10 +100,7 @@ fn a_stalled_skills_download_times_out() {
         drop(held);
     });
     let dir = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_clickhousectl"))
-        .env_clear()
-        .env("HOME", dir.path())
-        .env("DO_NOT_TRACK", "1")
+    let output = isolated_command(dir.path())
         .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
         .env("CHCTL_SKILLS_DOWNLOAD_TIMEOUT_MS", "200")
         .env("HTTPS_PROXY", &proxy)
@@ -117,10 +125,7 @@ fn experimental_update_is_inert_without_network_access() {
         vec!["update", "--json"],
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_clickhousectl"))
-            .env_clear()
-            .env("HOME", dir.path())
-            .env("DO_NOT_TRACK", "1")
+        let output = isolated_command(dir.path())
             .env("HTTPS_PROXY", &proxy)
             .env("HTTP_PROXY", &proxy)
             .current_dir(dir.path())
@@ -140,5 +145,92 @@ fn experimental_update_is_inert_without_network_access() {
             "{args:?}: {body}"
         );
         assert!(!dir.path().join(".clickhouse/last_update_check").exists());
+    }
+}
+
+#[cfg(not(unix))]
+#[test]
+fn windows_hides_local_from_help_and_rejects_local_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let run = |args: &[&str], extra_env: &[(&str, &str)]| {
+        let mut command = isolated_command(&home);
+        command
+            .env("CHCTL_UPDATE_CHECK_TIMEOUT_MS", "0")
+            .current_dir(dir.path())
+            .args(args)
+            .stdin(std::process::Stdio::null());
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        command.output().expect("failed to spawn clickhousectl")
+    };
+
+    // `--help` must not list the `local` subcommand on Windows.
+    let help = run(&["--help"], &[]);
+    assert!(help.status.success(), "{help:?}");
+    let help_stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        !help_stdout
+            .lines()
+            .any(|line| line.trim_start().starts_with("local")),
+        "top-level --help must not list `local` on Windows:\n{help_stdout}"
+    );
+
+    // `local` commands (including `--help` and `-- --json`) exit 1 with human stderr.
+    for (args, env) in [
+        (&["local", "status"][..], &[][..]),
+        (
+            &["local", "clickhouse", "start", "--version", "25.12"][..],
+            &[][..],
+        ),
+        (&["local", "--help"][..], &[][..]),
+        (&["local", "--", "--json"][..], &[][..]),
+        (&["local", "status", "--", "--json"][..], &[][..]),
+        (
+            &["local", "status"][..],
+            &[("AI_AGENT", "1"), ("CLICKHOUSECTL_AUTO_JSON", "0")][..],
+        ),
+    ] {
+        let output = run(args, env);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(!output.stderr.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&output.stderr).is_err(),
+            "{args:?}: expected human stderr, got JSON: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    // Explicit `--json` before `--` or agent auto-JSON emits one `unsupported_platform` JSON object.
+    for (args, env) in [
+        (&["local", "status", "--json"][..], &[][..]),
+        (&["local", "--json", "status"][..], &[][..]),
+        (&["local", "status"][..], &[("AI_AGENT", "1")][..]),
+    ] {
+        let output = run(args, env);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        let envelope: serde_json::Value =
+            serde_json::from_slice(&output.stderr).unwrap_or_else(|error| {
+                panic!(
+                    "{args:?}: stderr is not one JSON object ({error}): {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+        assert_eq!(
+            envelope["error"]["code"], "unsupported_platform",
+            "{args:?}"
+        );
+        assert!(
+            !envelope["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty(),
+            "{args:?}: {envelope}"
+        );
     }
 }

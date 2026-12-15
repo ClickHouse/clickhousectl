@@ -38,7 +38,7 @@ clickhousectl cloud clickhouse client --clickhouse <ID_OR_NAME>
 clickhousectl cloud clickhouse client --clickhouse analytics -q "SELECT version()" -- --format CSV
 ```
 
-Requires an installed ClickHouse `25.12` or newer (`--version`, default, or sole installed version). CLI credentials only look up the service host and port; arguments after `--` go to `clickhouse client` unchanged. Direct connections must satisfy the service IP allowlist.
+Requires an installed ClickHouse `25.12` or newer (`--version`, default, or sole installed version), so it runs on macOS and Linux only; on Windows, use `cloud clickhouse query` or WSL. CLI credentials only look up the service host and port; arguments after `--` go to `clickhouse client` unchanged. Direct connections must satisfy the service IP allowlist.
 
 ### Write connection settings to `.env`
 

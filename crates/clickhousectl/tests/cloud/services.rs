@@ -39,7 +39,7 @@ fn invoke_service_wake(mock: &MockServer, json: bool) -> std::process::Output {
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "wake-test-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "wake-test-secret")
         .current_dir(dir.path())
@@ -314,7 +314,7 @@ async fn scaling_schedule_get_uses_oauth_and_preserves_the_full_response() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -390,7 +390,7 @@ async fn scaling_schedule_set_reads_stdin_and_sends_the_exact_complete_body() {
     let mut child = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "schedule-test-key")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "schedule-test-secret")
         .current_dir(project.path())
@@ -673,7 +673,7 @@ fn spawn_service_delete_with_env(
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", project_dir.join("home"))
+        .isolated_home(project_dir.join("home"))
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         // A forced delete of a running service polls the stop; keep the
@@ -1281,7 +1281,7 @@ async fn run_service_reset_password(
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home.path())
+        .isolated_home(home.path())
         .current_dir(home.path())
         .args(&args)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
@@ -1961,7 +1961,7 @@ fn invoke_service_settings_with_oauth(
     command.isolated_env();
     command
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args(args)
         .output()
@@ -2218,7 +2218,7 @@ async fn service_settings_set_reads_a_map_from_stdin() {
     let mut child = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", cwd.path())
+        .isolated_home(cwd.path())
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(cwd.path())
@@ -2469,7 +2469,7 @@ async fn upgrade_window_get_supports_oauth_and_preserves_sparse_json() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -2828,7 +2828,7 @@ async fn replica_aware_routing_get_supports_oauth_and_human_output() {
     let output = Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", &home)
+        .isolated_home(&home)
         .current_dir(project.path())
         .args([
             "cloud",
@@ -2987,7 +2987,7 @@ fn invoke_cli_in_dir(
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", home)
+        .isolated_home(home)
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .current_dir(dir)
@@ -3364,7 +3364,7 @@ fn invoke_wait(
     Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
-        .env("HOME", dir.path())
+        .isolated_home(dir.path())
         .env("CLICKHOUSE_CLOUD_API_KEY", "fake-key-for-tests")
         .env("CLICKHOUSE_CLOUD_API_SECRET", "fake-secret-for-tests")
         .env("CHCTL_WAIT_POLL_INTERVAL_MS", "50")

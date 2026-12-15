@@ -21,6 +21,7 @@ mod failure;
 mod feedback;
 mod http;
 mod init;
+#[cfg(unix)]
 mod local;
 mod paths;
 mod search;
@@ -31,6 +32,7 @@ mod timing;
 mod udf;
 mod update;
 mod user_agent;
+#[cfg(unix)]
 mod version_manager;
 
 use clap::error::ErrorKind;
@@ -39,7 +41,32 @@ use cli::{Cli, Commands, SkillsArgs, UpdateArgs};
 
 use error::{Error, Result};
 
+/// Stack for the thread that runs the CLI on Windows, matching the main-thread
+/// default on Linux and macOS.
+#[cfg(windows)]
+const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() {
+    // Windows gives the main thread 1 MiB, less than a debug build needs to
+    // construct the clap command tree, so the CLI runs on its own thread there.
+    // The main thread only waits, so completion still runs effectively
+    // single-threaded.
+    #[cfg(windows)]
+    {
+        let cli = std::thread::Builder::new()
+            .name("clickhousectl".into())
+            .stack_size(CLI_STACK_BYTES)
+            .spawn(run_cli)
+            .expect("failed to start the CLI thread");
+        if let Err(panic) = cli.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[cfg(not(windows))]
+    run_cli();
+}
+
+fn run_cli() {
     // Runs before `.env`, telemetry, and tokio so Tab completion stays offline
     // and side-effect-free. One of two exemptions from the single-exit tail below.
     completions::complete_if_requested();
@@ -75,10 +102,16 @@ async fn run_main() {
             #[cfg(feature = "telemetry")]
             let mut invocation = telemetry::capture(&cmd, &matches);
             // Stashed for `finalize_before_exec` when `exec()` bypasses the tail below.
-            #[cfg(feature = "telemetry")]
+            #[cfg(all(feature = "telemetry", unix))]
             telemetry::stash_invocation(invocation.clone());
             #[cfg(not(feature = "telemetry"))]
             let invocation = ();
+            #[cfg(not(unix))]
+            let mut cli = Cli::from_arg_matches(&matches)
+                .expect("Cli::from_arg_matches must accept matches from Cli::command()");
+            #[cfg(not(unix))]
+            cli.apply_raw_argv(&argv);
+            #[cfg(unix)]
             let cli = Cli::from_arg_matches(&matches)
                 .expect("Cli::from_arg_matches must accept matches from Cli::command()");
             if let Some(("cloud", mut current)) = matches.subcommand() {
@@ -98,6 +131,7 @@ async fn run_main() {
                         exit_code: e.exit_code(),
                         is_child_exit: false,
                         defer_telemetry_notice: false,
+                        #[cfg(unix)]
                         local_failure: None,
                     }
                 }
@@ -106,6 +140,7 @@ async fn run_main() {
                 exit_code,
                 is_child_exit,
                 defer_telemetry_notice,
+                #[cfg(unix)]
                 local_failure,
             } = run_result;
             #[cfg(feature = "telemetry")]
@@ -113,12 +148,17 @@ async fn run_main() {
                 if is_child_exit {
                     invocation.mark_child_exit();
                 }
+                #[cfg(unix)]
                 if let Some(code) = local_failure {
                     invocation.mark_local_failure(code);
                 }
             }
             #[cfg(not(feature = "telemetry"))]
-            let _ = (is_child_exit, local_failure);
+            {
+                let _ = is_child_exit;
+                #[cfg(unix)]
+                let _ = local_failure;
+            }
             (
                 exit_code,
                 invocation,
@@ -192,6 +232,7 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
         return Ok(());
     }
 
+    #[cfg(unix)]
     if let Commands::Local(args) = &cli.command {
         let Some(message) = args.postgres_start_validation_error() else {
             return Ok(());
@@ -342,13 +383,15 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
     let show_notice = should_show_update_notice(&cli.command);
     #[cfg(feature = "debug-log")]
     debug_log::set_json_output(debug_log_json_flag(&cli.command).map(json_output));
+    #[cfg(unix)]
     let is_local = matches!(cli.command, Commands::Local(_));
+    #[cfg(unix)]
     let local_json = match &cli.command {
         Commands::Local(args) => json_output(args.json),
         _ => false,
     };
     let cloud_json = match &cli.command {
-        Commands::Cloud(args) => json_output(args.json),
+        Commands::Cloud(args) => json_output(args.wants_json()),
         _ => false,
     };
     let management_json = management_error_json(&cli.command);
@@ -361,6 +404,7 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
         let _ = tokio::time::timeout(update::BACKGROUND_JOIN_TIMEOUT, handle).await;
     }
 
+    #[cfg(unix)]
     let (exit_code, is_child_exit, defer_telemetry_notice, local_failure) = match result {
         Ok(()) => (0, false, false, None),
         Err(e) => {
@@ -393,6 +437,29 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
             )
         }
     };
+    #[cfg(not(unix))]
+    let (exit_code, is_child_exit, defer_telemetry_notice) = match result {
+        Ok(()) => (0, false, false),
+        Err(e) => {
+            let is_child_exit = matches!(&e, Error::ChildExit(_));
+            // All Cloud runtime failures share one envelope, including auth
+            // and cancellation. Usage failures keep clap formatting; child
+            // output and exit statuses pass through intact.
+            let is_usage_error = matches!(&e, Error::Usage(_));
+            let structured_cloud_error =
+                (cloud_json || management_json) && !is_child_exit && !is_usage_error;
+            if !is_child_exit {
+                match &e {
+                    Error::Usage(error) => stdout::record(error.print()),
+                    // `update`, `skills`, `search`, and the Windows `local` stub share
+                    // the Cloud envelope's generic codes (#1233).
+                    _ if cloud_json || management_json => cloud::output::print_error(&e),
+                    _ => eprintln!("Error: {e}"),
+                }
+            }
+            (e.exit_code(), is_child_exit, structured_cloud_error)
+        }
+    };
 
     // Print after command output and errors so notices never interleave.
     if show_notice {
@@ -403,6 +470,7 @@ async fn run_parsed(cli: Cli, read_only_telemetry_status: bool) -> RunOutcome {
         exit_code,
         is_child_exit,
         defer_telemetry_notice,
+        #[cfg(unix)]
         local_failure,
     }
 }
@@ -411,6 +479,7 @@ struct RunOutcome {
     exit_code: i32,
     is_child_exit: bool,
     defer_telemetry_notice: bool,
+    #[cfg(unix)]
     local_failure: Option<local::output::LocalErrorCode>,
 }
 
@@ -432,9 +501,20 @@ fn is_read_only_telemetry_status(_command: &Commands) -> bool {
     false
 }
 
-/// `update` checks explicitly; `completions` runs during shell startup.
+/// `update` checks explicitly; `completions` runs during shell startup; on
+/// Windows, the hidden `local` stub always exits immediately with an error.
 fn skips_update_check(cmd: &Commands) -> bool {
-    matches!(cmd, Commands::Update(_) | Commands::Completions(_))
+    #[cfg(unix)]
+    {
+        matches!(cmd, Commands::Update(_) | Commands::Completions(_))
+    }
+    #[cfg(not(unix))]
+    {
+        matches!(
+            cmd,
+            Commands::Update(_) | Commands::Completions(_) | Commands::Local(_)
+        )
+    }
 }
 
 /// Explicit `--json` flag, or `None` for commands that never print update
@@ -442,8 +522,11 @@ fn skips_update_check(cmd: &Commands) -> bool {
 fn command_json_flag(cmd: &Commands) -> Option<bool> {
     match cmd {
         Commands::Update(_) | Commands::Completions(_) => None,
+        #[cfg(unix)]
         Commands::Local(args) => Some(args.json),
-        Commands::Cloud(args) => Some(args.json),
+        #[cfg(not(unix))]
+        Commands::Local(args) => Some(args.wants_json()),
+        Commands::Cloud(args) => Some(args.wants_json()),
         Commands::Skills(args) => Some(args.json),
         Commands::Search(args) => Some(args.json),
         #[cfg(feature = "telemetry")]
@@ -470,7 +553,11 @@ fn management_error_json(cmd: &Commands) -> bool {
         Commands::Update(args) => json_output(args.json),
         Commands::Skills(args) => json_output(args.json),
         Commands::Search(args) => json_output(args.json),
-        Commands::Local(_) | Commands::Cloud(_) | Commands::Completions(_) => false,
+        #[cfg(not(unix))]
+        Commands::Local(args) => json_output(args.wants_json()),
+        #[cfg(unix)]
+        Commands::Local(_) => false,
+        Commands::Cloud(_) | Commands::Completions(_) => false,
         #[cfg(feature = "telemetry")]
         Commands::Telemetry(_) => false,
         #[cfg(feature = "feedback")]
@@ -508,14 +595,17 @@ fn resolve_json(flag: bool, auto_json_env: Option<&str>, agent_detected: bool) -
 
 async fn run(cmd: Commands) -> Result<()> {
     match cmd {
+        #[cfg(unix)]
         Commands::Local(args) => local::run(args.command, json_output(args.json)).await,
+        #[cfg(not(unix))]
+        Commands::Local(_) => Err(Error::LocalUnsupportedOnWindows),
         Commands::Skills(args) => run_skills(args).await,
         Commands::Search(args) => {
             let json = json_output(args.json);
             search::run(args, json)
         }
         Commands::Cloud(args) => {
-            let json = json_output(args.json);
+            let json = json_output(args.wants_json());
             cloud::run(*args, json).await
         }
         Commands::Update(args) => run_update(args).await,
@@ -661,7 +751,16 @@ mod tests {
     }
 
     fn parse(args: &[&str]) -> Commands {
-        Cli::try_parse_from(args).unwrap().command
+        #[cfg(not(unix))]
+        {
+            let mut cli = Cli::try_parse_from(args).unwrap();
+            cli.apply_raw_argv(args);
+            cli.command
+        }
+        #[cfg(unix)]
+        {
+            Cli::try_parse_from(args).unwrap().command
+        }
     }
 
     fn parse_and_validate(args: &[&str]) -> std::result::Result<Cli, clap::Error> {
@@ -991,6 +1090,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_postgres_start_env_relationship_errors_are_clap_usage_errors() {
         for (extra, identifiers) in [
@@ -1057,6 +1157,7 @@ mod tests {
             command_json_flag(&parse(&["clickhousectl", "cloud", "clickhouse", "list"])),
             Some(false)
         );
+        #[cfg(unix)]
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "local", "list"])),
             Some(false)
@@ -1071,10 +1172,108 @@ mod tests {
             ])),
             Some(true)
         );
+        #[cfg(unix)]
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "local", "--json", "list"])),
             Some(true)
         );
+        #[cfg(not(unix))]
+        {
+            assert_eq!(
+                command_json_flag(&parse(&["clickhousectl", "local", "status"])),
+                Some(false)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&["clickhousectl", "local", "status", "--json"])),
+                Some(true)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&["clickhousectl", "local", "--", "--json"])),
+                Some(false)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "local",
+                    "status",
+                    "--",
+                    "--json"
+                ])),
+                Some(false)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    "client",
+                    "--clickhouse",
+                    "svc-1"
+                ])),
+                Some(false)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "--json",
+                    "clickhouse",
+                    "client",
+                    "--clickhouse",
+                    "svc-1"
+                ])),
+                Some(true)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    "client",
+                    "--clickhouse",
+                    "svc-1",
+                    "--json"
+                ])),
+                Some(true)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    "client",
+                    "--",
+                    "--json"
+                ])),
+                Some(false)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    "client",
+                    "--org",
+                    "org-1",
+                    "--",
+                    "--json"
+                ])),
+                Some(false)
+            );
+            assert_eq!(
+                command_json_flag(&parse(&[
+                    "clickhousectl",
+                    "cloud",
+                    "clickhouse",
+                    "client",
+                    "--clickhouse",
+                    "svc-1",
+                    "--",
+                    "--json"
+                ])),
+                Some(false)
+            );
+        }
         assert_eq!(
             command_json_flag(&parse(&["clickhousectl", "skills"])),
             Some(false)
@@ -1105,6 +1304,7 @@ mod tests {
             "completions",
             "zsh"
         ])));
+        #[cfg(unix)]
         assert!(!skips_update_check(&parse(&[
             "clickhousectl",
             "local",
@@ -1164,6 +1364,7 @@ mod tests {
             "clickhouse",
             "list"
         ])));
+        #[cfg(unix)]
         assert!(!should_show_update_notice(&parse(&[
             "clickhousectl",
             "local",

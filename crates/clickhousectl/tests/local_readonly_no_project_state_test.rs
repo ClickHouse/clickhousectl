@@ -1,5 +1,7 @@
 //! Read-only and lookup local commands must not create `.clickhouse/` state, while still recovering running instances.
 
+#![cfg(unix)]
+
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
