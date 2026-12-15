@@ -49,7 +49,7 @@ CONTEXT FOR AGENTS:
   Opens the ClickHouse Cloud sign-up page in a browser; a human must finish it.
   Next: `cloud auth login`";
 
-const OAUTH_WRITE_ACCESS: &str = "none: OAuth is read-only. Run `clickhousectl cloud access roles`, then \
+const OAUTH_WRITE_ACCESS: &str = "none: OAuth is read-only. Run `clickhousectl cloud access plan --for \"<command>\"`, then \
      `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`; the user approves it in their browser.";
 
 #[derive(Subcommand)]

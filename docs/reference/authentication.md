@@ -102,6 +102,7 @@ A value with the resource's ID shape is always used as an ID, so a resource whos
 
 ```bash
 clickhousectl cloud use --org <ID_OR_NAME>
+clickhousectl cloud access plan --for "clickhouse create --wait" --for "clickhouse query"
 clickhousectl cloud access roles
 clickhousectl cloud access roles --org <ID_OR_NAME> --policies --json
 clickhousectl cloud access request --purpose "Create analytics service"
@@ -109,6 +110,13 @@ clickhousectl cloud access request --org <ID_OR_NAME> \
   --perms role:<role-uuid>,role:<another-role-uuid> \
   --key-name agent-key --purpose "CI deploy" --json
 ```
+
+### Plan roles for intended commands (`cloud access plan`)
+
+- Uses refreshed OAuth identity regardless of saved API keys.
+- Pass each Cloud command the task will run with repeatable `--for <COMMAND>` (prefixes such as `clickhousectl cloud`, aliases such as `ch`/`pg`, and optional flags such as `--wait`, `--force`, or `--deletion-protection` are accepted).
+- Resolves required permissions, non-flag conditionals (such as `clickhouse query` first-use endpoint creation), and passed flag/name conditionals against your caller-assignable roles, then prints the narrowest `clickhousectl cloud access request` command.
+- JSON output returns `organizationId`, `status` (`ready`, `not_needed`, `uncovered`, or `ambiguous`), optional `command` and `requestedRoleIds`, `roles`, `commands`, `uncovered`, and `notes` (plus `candidates` when multiple resource-scoped role options tie).
 
 ### Discover assignable roles (`cloud access roles`)
 

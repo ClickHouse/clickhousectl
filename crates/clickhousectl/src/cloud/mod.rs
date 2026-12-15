@@ -186,7 +186,8 @@ const OAUTH_API_KEY_ONLY_REFUSED: &str =
 
 fn oauth_refused(refusal: &str, path: Option<&str>, searched: Option<&str>) -> String {
     let mut message = String::from(refusal);
-    if let Some(path) = path
+    let known_path = path.filter(|path| permissions::declared_needs(path).is_some());
+    if let Some(path) = known_path
         && let Some(needs) = permissions::declared_needs(path)
         && !needs.is_empty()
     {
@@ -198,9 +199,15 @@ fn oauth_refused(refusal: &str, path: Option<&str>, searched: Option<&str>) -> S
              its project: cd there and rerun."
         ));
     }
-    message.push_str(
-        "\n  Get a key (user approves in browser):\n    clickhousectl cloud access roles\n    ",
-    );
+    let plan_cmd = match known_path {
+        Some(path) => format!(
+            "clickhousectl cloud access plan --for \"{path}\"  # repeat --for for other commands in the task"
+        ),
+        None => "clickhousectl cloud access plan --for \"<command>\"".to_string(),
+    };
+    message.push_str(&format!(
+        "\n  Get a key (user approves in browser):\n    {plan_cmd}\n    "
+    ));
     message.push_str(grant::ACCESS_REQUEST);
     message
 }
@@ -411,7 +418,9 @@ mod runtime_tests {
             lines[1].contains("(Removing IPs/endpoints/tags): control-plane:service:view"),
             "{message}"
         );
-        assert!(message.contains("    clickhousectl cloud access roles\n"));
+        assert!(message.contains(
+            "    clickhousectl cloud access plan --for \"clickhouse update\"  # repeat --for for other commands in the task\n"
+        ));
         assert!(message.contains(
             "    clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\""
         ));
@@ -419,6 +428,7 @@ mod runtime_tests {
         for path in [None, Some("no such command")] {
             let message = oauth_refused(OAUTH_WRITE_REFUSED, path, Some("/work/dir"));
             assert!(!message.contains("needs:"), "{message}");
+            assert!(message.contains("cloud access plan --for \"<command>\""));
             assert!(message.contains("cloud access request"));
         }
         assert!(
@@ -451,7 +461,7 @@ mod runtime_tests {
              No API key in this directory or above. A key you already requested is active only \
              in its project: cd there and rerun.\n  \
              Get a key (user approves in browser):\n    \
-             clickhousectl cloud access roles\n    \
+             clickhousectl cloud access plan --for \"<command>\"\n    \
              clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\""
         );
         let message = oauth_refused(OAUTH_WRITE_REFUSED, Some("clickhouse update"), None);

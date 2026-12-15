@@ -169,7 +169,8 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse create", &[&op::INSTANCE_CREATE])
         .when(&[
-            Conditional::new("Dynamic BYOC profile", &[&op::SERVICE_PROFILES_LIST]),
+            Conditional::new("Dynamic BYOC profile", &[&op::SERVICE_PROFILES_LIST])
+                .when_any_flag(&["byoc-id", "profile"]),
             Conditional::flag("wait", &[&op::INSTANCE_GET]),
         ])
         .authorization(
