@@ -113,6 +113,9 @@ const OPTIONAL_REQUEST_SCHEMAS: &[&str] = &[
     // Optional request body with one property (`ttlSeconds`) that defaults to
     // four hours on the server when omitted.
     "ByocInfrastructureEnrollmentTokenPostRequest",
+    // Schema has no `required[]`: both `candidate` (default `auto`) and
+    // `verification` (default `rowCount`) are optional on the wire.
+    "SchemaAdvisorStartPromotionBody",
 ];
 
 const OPTIONALITY_EXEMPTIONS: &[(&str, &str)] = &[
