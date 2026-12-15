@@ -787,15 +787,45 @@ pub(crate) async fn mount_cursor_page(
     body: Value,
     expected: u64,
 ) {
+    mount_cursor_page_with_limit(mock, route, cursor, None, body, expected).await;
+}
+
+/// Mounts one page that must be requested with exactly this cursor and `limit`
+/// (`None` requires both query parameters to be absent).
+pub(crate) async fn mount_cursor_page_with_limit(
+    mock: &MockServer,
+    route: &str,
+    cursor: Option<&str>,
+    limit: Option<&str>,
+    body: Value,
+    expected: u64,
+) {
     let matcher = Mock::given(method("GET")).and(path(route));
     let matcher = match cursor {
         Some(cursor) => matcher.and(query_param("cursor", cursor)),
         None => matcher.and(wiremock::matchers::query_param_is_missing("cursor")),
     };
+    let matcher = match limit {
+        Some(limit) => matcher.and(query_param("limit", limit)),
+        None => matcher.and(wiremock::matchers::query_param_is_missing("limit")),
+    };
     matcher
-        .and(wiremock::matchers::query_param_is_missing("limit"))
         .respond_with(ResponseTemplate::new(200).set_body_json(body))
         .expect(expected)
         .mount(mock)
         .await;
+}
+
+/// The next-page command that human list output ends with, split as a shell would,
+/// without its leading `clickhousectl cloud`, so a test can assert its identifiers
+/// and run it through `invoke_cli_with_cloud_credentials`. The command is the
+/// backquoted text, so cursors in tests must not contain a backquote.
+pub(crate) fn continuation_hint_command(stdout: &str) -> Vec<String> {
+    let (_, command) = stdout
+        .split_once("`clickhousectl cloud ")
+        .unwrap_or_else(|| panic!("no continuation command in {stdout}"));
+    let (command, _) = command
+        .split_once('`')
+        .unwrap_or_else(|| panic!("unterminated continuation command in {stdout}"));
+    shlex::split(command).unwrap_or_else(|| panic!("command does not split: {command}"))
 }
