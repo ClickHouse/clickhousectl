@@ -11,7 +11,7 @@ pub enum OrgCommands {
 CONTEXT FOR AGENTS:
   Returns one page by default; use --all to fetch every page.
   JSON pages expose result, nextCursor and limit when provided; --all gives {result}.")]
-    List(#[command(flatten)] PageArgs),
+    List(PageArgs),
 
     /// Get organization details
     Get,
@@ -231,7 +231,7 @@ CONTEXT FOR AGENTS:
   Returns one page by default; use --all to fetch every page.
   JSON pages expose result, nextCursor and limit when provided; --all gives {result}.
   Role name lookup for get, update and delete always searches every page.")]
-    List(#[command(flatten)] PageArgs),
+    List(PageArgs),
 
     /// Get organization role details
     Get {
