@@ -44,6 +44,73 @@ pub struct NoCloudConnectionArgs {
 impl NoCloudConnectionArgs {
     /// The flags these args block, in help order.
     pub const FLAGS: [&'static str; 3] = ["--org", "--api-key", "--api-secret"];
+
+    pub fn passed(&self) -> [bool; 3] {
+        [
+            self.org.is_some(),
+            self.api_key.is_some(),
+            self.api_secret.is_some(),
+        ]
+    }
+}
+
+#[cfg(feature = "experimental-claimable")]
+#[derive(Args, Debug)]
+pub struct TrialArgs {
+    #[command(subcommand)]
+    pub command: TrialCommands,
+
+    // Hidden twins of the global --org/--api-key/--api-secret: they keep
+    // those flags out of `trial --help`; `no_connection_flag_conflict` rejects them.
+    #[command(flatten)]
+    pub no_connection: NoCloudConnectionArgs,
+}
+
+#[cfg(feature = "experimental-claimable")]
+impl TrialArgs {
+    pub fn is_write(&self) -> bool {
+        match self.command {
+            TrialCommands::Start(_) | TrialCommands::Claim(_) => true,
+            TrialCommands::Status(_) => false,
+        }
+    }
+}
+
+#[cfg(feature = "experimental-claimable")]
+#[derive(Subcommand, Debug)]
+pub enum TrialCommands {
+    /// Start a temporary ClickHouse Cloud organization without an account
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Creates a temporary ClickHouse Cloud org with no account or sign-in required.
+  Saves the org's API key and pins the org for this project (once per project).
+  Query API (`cloud clickhouse query`) is unavailable until claimed: connect directly over HTTPS
+  (`--dotenv` / `:8443`) to query before claiming, or run `cloud trial claim` (user opens browser)
+  to lift restrictions and unlock $300 in credits.
+  Typical flow: `cloud trial start` -> `cloud clickhouse create --name X --dotenv --wait`.")]
+    Start(crate::cloud::init::InitArgs),
+
+    /// Check the trial organization's claim state and time remaining
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Reports `state`: `unclaimed` (no claim started yet), `pending` (link made, not used yet),
+  `claimed` (`claimed_at` when known), or `denied` (the claim was refused).
+  While not claimed, also reports `expires_at`, `remaining`, and `remaining_seconds`.
+  Checks once and exits 0 in all four states, so read `state`, not the exit code.
+  For `unclaimed` or `denied`, run `cloud trial claim` (user opens browser) to claim and unlock $300 in credits.")]
+    Status(crate::cloud::claim::ClaimStatusArgs),
+
+    /// Get a link to claim the trial organization into a Cloud account
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Prints a one-time link for a person to claim the org, lift trial restrictions, and unlock $300 in credits.
+  Each run makes a new link (replacing any earlier one). Opens a browser only at a terminal.
+  --wait blocks until claimed, printing the link first (with --json, as a `claim_link` event on stderr).
+  It stops at `denied` or at expiry (`claim_expired`). Already claimed fails with `already_claimed`.
+  After expiry, run `cloud trial start` in another directory.
+  Typical flow: `cloud trial start` -> `cloud trial claim --wait` (or `cloud trial claim`, then `cloud trial status`).")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the organization is claimed (progress on stderr)")))]
+    Claim(crate::cloud::claim::ClaimArgs),
 }
 
 #[derive(Args)]
@@ -97,16 +164,36 @@ impl CloudArgs {
     /// typed before or after the subcommand.
     #[cfg(feature = "experimental-claimable")]
     pub fn no_connection_flag_conflict(&self) -> Option<(&'static [&'static str], &'static str)> {
-        let command: &'static [&'static str] = match &self.command {
-            CloudCommands::Init(_) => &["init"],
-            CloudCommands::Claim(args) if args.command.is_some() => &["claim", "status"],
-            CloudCommands::Claim(_) => &["claim"],
+        let (command, group_nc, leaf_nc): (
+            &'static [&'static str],
+            &NoCloudConnectionArgs,
+            &NoCloudConnectionArgs,
+        ) = match &self.command {
+            CloudCommands::Trial(trial) => match &trial.command {
+                TrialCommands::Start(args) => (
+                    &["trial", "start"],
+                    &trial.no_connection,
+                    &args.no_connection,
+                ),
+                TrialCommands::Status(args) => (
+                    &["trial", "status"],
+                    &trial.no_connection,
+                    &args.no_connection,
+                ),
+                TrialCommands::Claim(args) => (
+                    &["trial", "claim"],
+                    &trial.no_connection,
+                    &args.no_connection,
+                ),
+            },
             _ => return None,
         };
+        let g = group_nc.passed();
+        let l = leaf_nc.passed();
         let passed = [
-            self.org.is_some(),
-            self.api_key.is_some(),
-            self.api_secret.is_some(),
+            self.org.is_some() || g[0] || l[0],
+            self.api_key.is_some() || g[1] || l[1],
+            self.api_secret.is_some() || g[2] || l[2],
         ];
         NoCloudConnectionArgs::FLAGS
             .into_iter()
@@ -161,28 +248,17 @@ impl CloudArgs {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum CloudCommands {
-    /// Create a new unclaimed organization (experimental)
+    /// Try out ClickHouse Cloud without creating an account
     #[cfg(feature = "experimental-claimable")]
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Initializes a new organization to provision services in, with no registered user or sign-in.
-  A person can claim the org later (`cloud claim`); unclaimed, it is deleted at the printed expiry.
-  Saves the org's API key for this project (once per project); later cloud commands use it.
-  Typical flow: `init` -> `cloud clickhouse create --name X`.")]
-    Init(crate::cloud::init::InitArgs),
-
-    /// Get a link to claim the organization `init` created (experimental)
-    #[cfg(feature = "experimental-claimable")]
-    #[command(after_help = "\
-CONTEXT FOR AGENTS:
-  Prints a one-time link for a person to claim the org into their Cloud account; pass it on.
-  Each run makes a new link and the previous one stops working. Opens a browser only at a terminal.
-  --wait then blocks until the person claims it, printing the link first (with --json, as a
-  `claim_link` event on stderr). It stops at `denied` or at the org's expiry (`claim_expired`).
-  A claimed org fails with `already_claimed`; run `cloud init` in another directory after expiry.
-  Typical flow: `init` -> `claim --wait` (or `claim`, then `claim status`).")]
-    #[command(mut_arg("wait", |arg| arg.help("Wait until the organization is claimed (progress on stderr)")))]
-    Claim(crate::cloud::claim::ClaimArgs),
+  `start`: create a temporary ClickHouse Cloud org with no account; saves API key and pins org here.
+  `status`: check live claim state (`unclaimed`, `pending`, `claimed`, `denied`) and time remaining.
+  `claim`: print a one-time link for the user to claim the org, lift restrictions, and unlock $300 in credits.
+  Unclaimed orgs cannot use the Query API (`cloud clickhouse query`): connect directly over HTTPS (:8443)
+  with credentials from `cloud clickhouse create --dotenv`, or claim the org first.
+  Typical flow: `cloud trial start` -> `cloud clickhouse create --name X --dotenv --wait` -> `cloud trial claim`.")]
+    Trial(TrialArgs),
 
     /// Manage authentication (OAuth login, API keys)
     Auth {
@@ -389,11 +465,8 @@ impl CloudCommands {
     /// Exhaustively matched with no wildcard so new commands must be classified.
     pub fn is_write_command(&self) -> bool {
         match self {
-            // Creates an organization and its API key.
             #[cfg(feature = "experimental-claimable")]
-            CloudCommands::Init(_) => true,
-            #[cfg(feature = "experimental-claimable")]
-            CloudCommands::Claim(args) => args.is_write(),
+            CloudCommands::Trial(args) => args.is_write(),
             CloudCommands::Auth { command } => command.is_write(),
             // Writes only the project's own pin file, never Cloud state.
             CloudCommands::Use(_) => false,
@@ -506,8 +579,8 @@ pub(crate) mod tests {
             assert_eq!(selector.get_long(), Some("org"));
             for child in command
                 .get_subcommands()
-                // `init` and `claim` block the selector; their own tests cover it.
-                .filter(|child| !matches!(child.get_name(), "help" | "init" | "claim"))
+                // `trial` blocks the selector; its own tests cover it.
+                .filter(|child| !matches!(child.get_name(), "help" | "trial"))
             {
                 walk(child);
             }
@@ -824,27 +897,35 @@ pub(crate) mod tests {
 
     #[cfg(feature = "experimental-claimable")]
     #[test]
-    fn init_is_a_write_and_keeps_only_connection_free_globals_visible() {
-        let cli = Cli::try_parse_from(["chctl", "cloud", "init"]).unwrap();
-        let Commands::Cloud(cloud) = cli.command else {
-            panic!("cloud")
-        };
-        assert!(cloud.command.is_write_command());
-        assert!(matches!(cloud.command, super::CloudCommands::Init(_)));
+    fn trial_subcommands_classify_writes_and_keep_only_connection_free_globals_visible() {
+        assert_write(&["chctl", "cloud", "trial", "start"], true);
+        assert_write(&["chctl", "cloud", "trial", "status"], false);
+        assert_write(&["chctl", "cloud", "trial", "claim"], true);
+        assert!(Cli::try_parse_from(["chctl", "cloud", "trial"]).is_err());
 
         let mut command = Cli::command();
         command.build();
-        let init = command
+        let trial = command
             .find_subcommand("cloud")
-            .and_then(|cloud| cloud.find_subcommand("init"))
+            .and_then(|cloud| cloud.find_subcommand("trial"))
             .unwrap();
-        for id in ["api_key", "api_secret", "org"] {
-            let arg = init.get_arguments().find(|arg| arg.get_id() == id).unwrap();
-            assert!(arg.is_hide_set() && !arg.is_global_set(), "{id}");
-        }
-        for id in ["url", "json", "debug"] {
-            let arg = init.get_arguments().find(|arg| arg.get_id() == id).unwrap();
-            assert!(arg.is_global_set(), "{id}");
+        let start = trial.find_subcommand("start").unwrap();
+        let status = trial.find_subcommand("status").unwrap();
+        let claim = trial.find_subcommand("claim").unwrap();
+        for (name, sub) in [
+            ("trial", trial),
+            ("trial start", start),
+            ("trial status", status),
+            ("trial claim", claim),
+        ] {
+            for id in ["api_key", "api_secret", "org"] {
+                let arg = sub.get_arguments().find(|arg| arg.get_id() == id).unwrap();
+                assert!(arg.is_hide_set() && !arg.is_global_set(), "{name} {id}");
+            }
+            for id in ["url", "json", "debug"] {
+                let arg = sub.get_arguments().find(|arg| arg.get_id() == id).unwrap();
+                assert!(arg.is_global_set(), "{name} {id}");
+            }
         }
     }
 

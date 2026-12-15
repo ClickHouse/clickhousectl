@@ -316,9 +316,97 @@ pub fn forbidden_message(
     lines.join("\n")
 }
 
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn is_query_api_command(path: &str) -> bool {
+    path == "clickhouse query"
+        || path.starts_with("clickhouse query-endpoint")
+        || path.starts_with("query-api-endpoint")
+}
+
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn trial_query_api_forbidden_message(
+    api_reason: Option<&str>,
+    https_url: Option<&str>,
+) -> String {
+    let endpoint = https_url.unwrap_or("https://<host>:8443/");
+    let headline = match api_reason {
+        Some(reason) => format!(
+            "FORBIDDEN ({reason}): the ClickHouse Cloud Query API is disabled on unclaimed trial \
+             organizations."
+        ),
+        None => "FORBIDDEN: the ClickHouse Cloud Query API is disabled on unclaimed trial \
+                 organizations."
+            .to_string(),
+    };
+    format!(
+        "{headline}\n  \
+         To run SQL now: connect directly over HTTPS ({endpoint} with user `default` and the \
+         password from `clickhousectl cloud clickhouse create --dotenv`).\n  \
+         To claim the organization and unlock the Query API, automatic backups, and $300 in \
+         credits: run `clickhousectl cloud trial claim` (user opens browser)."
+    )
+}
+
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn trial_forbidden_message(path: Option<&str>, api_message: &str) -> String {
+    let trimmed = api_message.trim();
+    let api_reason =
+        (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("FORBIDDEN")).then_some(trimmed);
+    if path.is_some_and(is_query_api_command) {
+        return trial_query_api_forbidden_message(api_reason, None);
+    }
+    let subject = match path {
+        Some(path) => format!("`cloud {path}`"),
+        None => "This operation".to_string(),
+    };
+    let headline = match api_reason {
+        Some(reason) => {
+            format!(
+                "FORBIDDEN ({reason}): {subject} is restricted on an unclaimed trial organization."
+            )
+        }
+        None => format!("FORBIDDEN: {subject} is restricted on an unclaimed trial organization."),
+    };
+    format!(
+        "{headline}\n  \
+         Fix: run `clickhousectl cloud trial claim` (user opens browser) to claim the \
+         organization, lift trial restrictions, and unlock $300 in credits."
+    )
+}
+
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn explain_forbidden_for_trial(error: CloudError, path: Option<&str>) -> CloudError {
+    if error.kind == crate::cloud::client::CloudErrorKind::Auth
+        || error.failure.and_then(|failure| failure.http_status) != Some(403)
+        || error.message.contains("clickhousectl cloud trial claim")
+    {
+        return error;
+    }
+    let message = trial_forbidden_message(path, &error.message);
+    let details = error.details.map(|mut details| {
+        details.message = message.clone();
+        details
+    });
+    CloudError {
+        message,
+        details,
+        ..error
+    }
+}
+
 /// Expand a bare API-key HTTP 403 `FORBIDDEN` into a permission diagnostic,
-/// leaving detailed 403s and other errors unchanged.
+/// leaving detailed 403s and other errors unchanged. On an unclaimed trial
+/// organization, any HTTP 403 gets trial-specific guidance instead of
+/// suggesting OAuth `cloud access request`.
 pub fn explain_forbidden(client: &CloudClient, error: CloudError) -> CloudError {
+    #[cfg(feature = "experimental-claimable")]
+    if !client.is_bearer_auth()
+        && error.kind != crate::cloud::client::CloudErrorKind::Auth
+        && error.failure.and_then(|failure| failure.http_status) == Some(403)
+        && crate::cloud::credentials::active_unclaimed_trial(client.auth_source()).is_some()
+    {
+        return explain_forbidden_for_trial(error, crate::cloud::permissions::running_command());
+    }
     if client.is_bearer_auth()
         || error.failure.and_then(|failure| failure.http_status) != Some(403)
         || error.message.trim() != "FORBIDDEN"
@@ -738,5 +826,97 @@ mod tests {
         assert!(grant_of(&credentials).is_some());
         credentials.api_key = Some("other".into());
         assert!(grant_of(&credentials).is_none());
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn trial_forbidden_for_query_api_explains_https_and_claiming_without_access_request() {
+        use crate::failure::{ApiFailure, FailureKind};
+        let forbidden = |msg: &str| {
+            CloudError::new(msg).with_failure(ApiFailure::with_status(FailureKind::Http4xx, 403))
+        };
+        for path in [
+            Some("clickhouse query"),
+            Some("clickhouse query-endpoint create"),
+            Some("query-api-endpoint list"),
+        ] {
+            let err = explain_forbidden_for_trial(forbidden("FORBIDDEN"), path);
+            for needle in [
+                "Query API is disabled on unclaimed trial organizations",
+                "https://<host>:8443/",
+                "default",
+                "cloud clickhouse create --dotenv",
+                "clickhousectl cloud trial claim",
+                "user opens browser",
+                "automatic backups",
+                "$300",
+            ] {
+                assert!(
+                    err.message.contains(needle),
+                    "{path:?} missing `{needle}`: {}",
+                    err.message
+                );
+            }
+            assert!(
+                !err.message.contains("cloud access roles"),
+                "{}",
+                err.message
+            );
+            assert!(
+                !err.message.contains("cloud access request"),
+                "{}",
+                err.message
+            );
+        }
+
+        // Already-explained trial error is not double-wrapped.
+        let once = explain_forbidden_for_trial(forbidden("FORBIDDEN"), Some("clickhouse query"));
+        let expected = once.message.clone();
+        let twice = explain_forbidden_for_trial(once, Some("clickhouse query"));
+        assert_eq!(twice.message, expected);
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn trial_forbidden_for_other_commands_points_to_trial_claim_not_access_request() {
+        use crate::failure::{ApiFailure, FailureKind};
+        let forbidden = CloudError::new("FORBIDDEN: backups disabled")
+            .with_failure(ApiFailure::with_status(FailureKind::Http4xx, 403));
+        let err = explain_forbidden_for_trial(forbidden, Some("clickhouse backup-config update"));
+        assert!(
+            err.message.contains("FORBIDDEN: backups disabled"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("`cloud clickhouse backup-config update` is restricted on an unclaimed trial organization"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("clickhousectl cloud trial claim"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("$300"), "{}", err.message);
+        assert!(
+            !err.message.contains("cloud access roles"),
+            "{}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("cloud access request"),
+            "{}",
+            err.message
+        );
+
+        // Non-403 errors are untouched.
+        let non_403 = CloudError::new("BAD_REQUEST")
+            .with_failure(ApiFailure::with_status(FailureKind::Http4xx, 400));
+        assert_eq!(
+            explain_forbidden_for_trial(non_403, Some("clickhouse query")).message,
+            "BAD_REQUEST"
+        );
     }
 }

@@ -1,4 +1,4 @@
-//! `cloud init` subprocess + wiremock tests (src/cloud/init.rs).
+//! `cloud trial start` subprocess + wiremock tests (src/cloud/init.rs).
 //!
 //! These tests exercise the full binary against a mock server and assert:
 //! - correct HTTP wiring (no Authorization header on POST /v1/claimable)
@@ -6,7 +6,7 @@
 //! - stdout / stderr content (org_id present, key_secret absent)
 //! - credentials file written correctly
 //! - guard behavior when credentials already exist
-//! - incomplete 2xx responses save nothing and leave `cloud init` rerunnable
+//! - incomplete 2xx responses save nothing and leave `cloud trial start` rerunnable
 
 #![cfg(feature = "experimental-claimable")]
 
@@ -45,7 +45,7 @@ fn claimable_response() -> Value {
     })
 }
 
-/// Spawn `cloud --url <mock> init [extra_args...]` with no credentials and no
+/// Spawn `cloud --url <mock> trial start [extra_args...]` with no credentials and no
 /// ambient API key env vars. Returns (output, project_dir) so the caller can
 /// inspect the credentials file. The project_dir is kept alive for the caller.
 fn invoke_init(
@@ -65,7 +65,7 @@ fn invoke_init_with_env(
     (output, project_dir)
 }
 
-/// Spawn `cloud --url <mock> init [extra_args...]` in `project_dir`, with
+/// Spawn `cloud --url <mock> trial start [extra_args...]` in `project_dir`, with
 /// `project_dir/home` as `HOME`, so a second run sees the first one's state.
 fn invoke_init_in(
     mock: &MockServer,
@@ -76,7 +76,7 @@ fn invoke_init_in(
     let home = project_dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let url = mock.uri();
-    let mut args = vec!["cloud", "--url", &url, "init"];
+    let mut args = vec!["cloud", "--url", &url, "trial", "start"];
     args.extend(extra_args);
 
     Command::new(clickhousectl_binary())
@@ -158,6 +158,10 @@ async fn cloud_init_happy_path() {
     assert!(
         !stderr.contains("very-secret-value"),
         "key_secret leaked to stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("clickhousectl cloud trial claim"),
+        "missing trial claim hint on stderr: {stderr}"
     );
 
     // Credentials file has organization_id + api_key + api_secret + expires_at.
@@ -321,7 +325,7 @@ async fn cloud_init_already_initialized_exit_1() {
 }
 
 // A 2xx response missing a field the project needs: the organization exists,
-// nothing is saved, and the error names `cloud init` as the way out.
+// nothing is saved, and the error names `cloud trial start` as the way out.
 #[tokio::test]
 async fn cloud_init_partial_response_saves_nothing_and_names_the_recovery() {
     for field in [
@@ -338,7 +342,10 @@ async fn cloud_init_partial_response_saves_nothing_and_names_the_recovery() {
         assert_eq!(output.status.code(), Some(1), "{field}: {output:?}");
         let error = cloud_runtime_error(&output);
         assert_eq!(error["code"], "claimable_response_incomplete", "{field}");
-        assert_eq!(error["command"], "clickhousectl cloud init", "{field}");
+        assert_eq!(
+            error["command"], "clickhousectl cloud trial start",
+            "{field}"
+        );
         assert_nothing_saved_and_no_secret(&output, project_dir.path());
     }
 }
@@ -487,7 +494,7 @@ async fn cloud_init_overwrites_stale_pin_from_previous_cloud_use() {
         .env("HOME", &home)
         .env("CLICKHOUSECTL_PROJECT_DIR", project_dir.path())
         .current_dir(project_dir.path())
-        .args(["cloud", "--url", &url, "init"])
+        .args(["cloud", "--url", &url, "trial", "start"])
         .output()
         .expect("failed to spawn clickhousectl");
 
@@ -522,14 +529,17 @@ async fn cloud_init_from_the_home_directory_is_refused_before_any_request() {
         .env("DO_NOT_TRACK", "1")
         .env("HOME", home.path())
         .current_dir(home.path())
-        .args(["cloud", "--url", &url, "--json", "init"])
+        .args(["cloud", "--url", &url, "--json", "trial", "start"])
         .output()
         .expect("failed to spawn clickhousectl");
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("CLICKHOUSECTL_PROJECT_DIR"), "{stderr}");
-    assert!(stderr.contains("clickhousectl cloud init"), "{stderr}");
+    assert!(
+        stderr.contains("clickhousectl cloud trial start"),
+        "{stderr}"
+    );
     assert!(!state.join("credentials.json").exists());
     assert!(!state.join("context.json").exists());
 }
@@ -557,7 +567,7 @@ async fn cloud_init_refuses_a_context_file_it_could_not_pin_into_before_any_requ
         .env("HOME", &home)
         .env("CLICKHOUSECTL_PROJECT_DIR", project_dir.path())
         .current_dir(project_dir.path())
-        .args(["cloud", "--url", &url, "init"])
+        .args(["cloud", "--url", &url, "trial", "start"])
         .output()
         .expect("failed to spawn clickhousectl");
 

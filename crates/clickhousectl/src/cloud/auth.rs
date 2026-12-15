@@ -44,6 +44,15 @@ CONTEXT FOR AGENTS:
   In JSON mode the device code and URL go to stderr; stdout holds only the JSON report.
   Prints the verified identity.";
 
+#[cfg(feature = "experimental-claimable")]
+const SIGNUP_AFTER_HELP: &str = "\
+CONTEXT FOR AGENTS:
+  Opens the ClickHouse Cloud sign-up page in a browser; a human must finish it.
+  To try ClickHouse Cloud without an account first, use `cloud trial start` instead
+  (claim later with `cloud trial claim`).
+  Next: `cloud auth login`";
+
+#[cfg(not(feature = "experimental-claimable"))]
 const SIGNUP_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Opens the ClickHouse Cloud sign-up page in a browser; a human must finish it.
@@ -319,6 +328,11 @@ pub async fn run(
                 }
             };
             let saved_grant = saved.as_ref().and_then(crate::cloud::grant::grant_of);
+            #[cfg(feature = "experimental-claimable")]
+            let saved_trial = saved
+                .as_ref()
+                .and_then(credentials::Credentials::unclaimed_trial)
+                .map(|(_, expires_at)| UnclaimedTrialStatus::new(expires_at, now));
             let saved_key = match saved.as_ref() {
                 _ if credentials_warning.is_some() => SavedKeyState::Unreadable,
                 Some(creds) if creds.api_credentials().is_some() => {
@@ -333,6 +347,8 @@ pub async fn run(
                         api_url: creds.api_base_url(),
                         grant_scope,
                         expired,
+                        #[cfg(feature = "experimental-claimable")]
+                        trial: saved_trial.clone(),
                     }
                 }
                 Some(creds) if creds.api_key.is_some() || creds.api_secret.is_some() => {
@@ -367,6 +383,10 @@ pub async fn run(
             }
 
             let saved_has_grant = saved_grant.is_some();
+            #[cfg(feature = "experimental-claimable")]
+            let saved_is_trial = saved_trial.is_some();
+            #[cfg(not(feature = "experimental-claimable"))]
+            let saved_is_trial = false;
 
             let mut key_roles = KeyRoles::Unknown;
             let identity = match active {
@@ -380,7 +400,8 @@ pub async fn run(
                         Ok(client) => {
                             let verification = classify_whoami(client.get_whoami().await);
                             let ungranted_key = source != AuthSource::OAuthTokens
-                                && !(source == AuthSource::CredentialsFile && saved_has_grant);
+                                && !(source == AuthSource::CredentialsFile
+                                    && (saved_has_grant || saved_is_trial));
                             if ungranted_key && let Verification::Verified(whoami) = &verification {
                                 key_roles = lookup_key_roles(&client, whoami).await;
                             }
@@ -415,6 +436,14 @@ pub async fn run(
                 .filter(|_| active == Some(AuthSource::CredentialsFile))
             {
                 Some(grant) if json => Some(crate::cloud::grant::status_write_access(grant, now)),
+                _ => write_access,
+            };
+            #[cfg(feature = "experimental-claimable")]
+            let write_access = match saved_trial
+                .as_ref()
+                .filter(|_| active == Some(AuthSource::CredentialsFile))
+            {
+                Some(trial) if json => Some(trial.write_access()),
                 _ => write_access,
             };
 
@@ -522,6 +551,54 @@ enum OAuthState {
     NotConfigured,
 }
 
+#[cfg(feature = "experimental-claimable")]
+#[derive(Debug, Clone)]
+struct UnclaimedTrialStatus {
+    expires_at: jiff::Timestamp,
+    remaining: String,
+    expired_at: Option<String>,
+}
+
+#[cfg(feature = "experimental-claimable")]
+impl UnclaimedTrialStatus {
+    fn new(expires_at: jiff::Timestamp, now: jiff::Timestamp) -> Self {
+        let rem = credentials::trial_remaining(expires_at, now);
+        let expired_at = (expires_at <= now).then(|| {
+            expires_at
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .strftime("%Y-%m-%dT%H:%MZ")
+                .to_string()
+        });
+        Self {
+            expires_at,
+            remaining: rem.human,
+            expired_at,
+        }
+    }
+
+    fn scope(&self) -> String {
+        match &self.expired_at {
+            Some(expired) => format!("unclaimed trial organization (expired {expired})"),
+            None => format!(
+                "unclaimed trial organization, expires in {}",
+                self.remaining
+            ),
+        }
+    }
+
+    fn write_access(&self) -> String {
+        let verb = if self.expired_at.is_some() {
+            "expired"
+        } else {
+            "expires"
+        };
+        format!(
+            "API key for unclaimed trial organization; {verb} {:.0}",
+            self.expires_at
+        )
+    }
+}
+
 #[derive(Debug)]
 enum SavedKeyState {
     Unreadable,
@@ -531,6 +608,8 @@ enum SavedKeyState {
         api_url: String,
         grant_scope: Option<String>,
         expired: Option<String>,
+        #[cfg(feature = "experimental-claimable")]
+        trial: Option<UnclaimedTrialStatus>,
     },
 }
 
@@ -725,16 +804,25 @@ impl StatusFacts {
                 api_url,
                 grant_scope,
                 expired,
+                #[cfg(feature = "experimental-claimable")]
+                trial,
             } => {
                 let status = match expired {
                     Some(time) => format!("Expired {time}"),
                     None => self.key_status(CredentialsFile, ""),
                 };
+                #[cfg(feature = "experimental-claimable")]
+                let trial_scope = trial
+                    .as_ref()
+                    .filter(|_| self.in_use(CredentialsFile))
+                    .map(UnclaimedTrialStatus::scope);
+                #[cfg(not(feature = "experimental-claimable"))]
+                let trial_scope: Option<String> = None;
                 AuthRow::new(
                     "API key",
                     status,
-                    grant_scope
-                        .clone()
+                    trial_scope
+                        .or_else(|| grant_scope.clone())
                         .unwrap_or_else(|| self.key_scope(CredentialsFile)),
                     self.in_use(CredentialsFile),
                     Some(api_url.clone()),
@@ -796,6 +884,38 @@ impl StatusFacts {
     }
 
     fn summary(&self) -> String {
+        #[cfg(feature = "experimental-claimable")]
+        if let (
+            Some(AuthSource::CredentialsFile),
+            SavedKeyState::Complete {
+                trial: Some(trial), ..
+            },
+        ) = (self.active, &self.saved_key)
+        {
+            return match &trial.expired_at {
+                Some(_) => format!(
+                    "Authenticated to an unclaimed trial organization that expired at {}. Run \
+                     `clickhousectl cloud trial claim` (user opens browser) to check or claim it, \
+                     or start a new trial in another directory with \
+                     `clickhousectl cloud trial start`.",
+                    trial.expires_at
+                ),
+                None if self.verification == "rejected" => format!(
+                    "Authenticated to an unclaimed trial organization ({} left, expires {}), but \
+                     the API rejected the saved key. Run `clickhousectl cloud trial claim` (user \
+                     opens browser) or start a new trial in another directory with \
+                     `clickhousectl cloud trial start`.",
+                    trial.remaining, trial.expires_at
+                ),
+                None => format!(
+                    "Authenticated to an unclaimed trial organization ({} left, expires {}). Run \
+                     `clickhousectl cloud trial claim` (user opens browser) to keep it, lift trial \
+                     restrictions, and unlock $300 in credits.",
+                    trial.remaining, trial.expires_at
+                ),
+            };
+        }
+
         let failure = match (self.active, &self.saved_key) {
             (None, _) => return "Not logged in: `cloud auth login` (needs the user).".into(),
             (Some(AuthSource::CliFlags), _) => {
@@ -2393,6 +2513,8 @@ mod tests {
             api_url: "https://api.example/v1".into(),
             grant_scope: Some("Service API Reader".into()),
             expired: expired.map(String::from),
+            #[cfg(feature = "experimental-claimable")]
+            trial: None,
         }
     }
 
@@ -2603,6 +2725,8 @@ mod tests {
             api_url: "https://api.example/v1".into(),
             grant_scope: None,
             expired: None,
+            #[cfg(feature = "experimental-claimable")]
+            trial: None,
         };
         let flags = StatusFacts {
             active: Some(AuthSource::CliFlags),
@@ -2634,6 +2758,8 @@ mod tests {
                 api_url: "https://api.example/v1".into(),
                 grant_scope: None,
                 expired: None,
+                #[cfg(feature = "experimental-claimable")]
+                trial: None,
             },
             in_use_key_scope: "no roles".into(),
             ..granted
@@ -2692,5 +2818,80 @@ mod tests {
             classify_whoami(Err(server_error)),
             Verification::Unavailable(_)
         ));
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn auth_status_describes_unclaimed_trial_scope_and_summary() {
+        let now: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
+        let future: jiff::Timestamp = "2026-12-17T11:59:30Z".parse().unwrap();
+        let facts = StatusFacts {
+            active: Some(AuthSource::CredentialsFile),
+            verification: "verified",
+            saved_key: SavedKeyState::Complete {
+                api_url: "https://api.example/v1".into(),
+                grant_scope: None,
+                expired: None,
+                trial: Some(UnclaimedTrialStatus::new(future, now)),
+            },
+            ..status_facts()
+        };
+        let cells = status_cells(&facts);
+        let api_key = cell(&cells, "API key");
+        assert_eq!(api_key.1, "Valid");
+        assert_eq!(
+            api_key.2,
+            "unclaimed trial organization, expires in 47h 59m"
+        );
+        assert_eq!(api_key.3, "yes");
+        let summary = facts.summary();
+        assert!(
+            summary.contains("unclaimed trial organization"),
+            "{summary}"
+        );
+        assert!(summary.contains("47h 59m left"), "{summary}");
+        assert!(
+            summary.contains("clickhousectl cloud trial claim"),
+            "{summary}"
+        );
+        assert!(summary.contains("browser"), "{summary}");
+        assert!(summary.contains("$300"), "{summary}");
+        assert!(!summary.contains("cloud access request"), "{summary}");
+
+        let past: jiff::Timestamp = "2026-12-15T10:30:00Z".parse().unwrap();
+        let expired_facts = StatusFacts {
+            active: Some(AuthSource::CredentialsFile),
+            verification: "rejected",
+            saved_key: SavedKeyState::Complete {
+                api_url: "https://api.example/v1".into(),
+                grant_scope: None,
+                expired: None,
+                trial: Some(UnclaimedTrialStatus::new(past, now)),
+            },
+            ..status_facts()
+        };
+        let expired_cells = status_cells(&expired_facts);
+        let expired_key = cell(&expired_cells, "API key");
+        assert_eq!(
+            expired_key.2,
+            "unclaimed trial organization (expired 2026-12-15T10:30Z)"
+        );
+        let expired_summary = expired_facts.summary();
+        assert!(
+            expired_summary.contains("expired at 2026-12-15T10:30:00Z"),
+            "{expired_summary}"
+        );
+        assert!(
+            expired_summary.contains("clickhousectl cloud trial claim"),
+            "{expired_summary}"
+        );
+        assert!(
+            expired_summary.contains("clickhousectl cloud trial start"),
+            "{expired_summary}"
+        );
+        assert!(
+            !expired_summary.contains("cloud access request"),
+            "{expired_summary}"
+        );
     }
 }

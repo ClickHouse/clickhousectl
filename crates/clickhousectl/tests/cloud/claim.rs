@@ -1,4 +1,4 @@
-//! `cloud claim` and `cloud claim status` subprocess + wiremock tests
+//! `cloud trial claim`, `cloud trial status`, and unclaimed trial UX subprocess + wiremock tests
 //! (src/cloud/claim.rs).
 //!
 //! The project's credentials file is written with `api_url` = the mock URI,
@@ -20,7 +20,7 @@ const CLAIM_PATH: &str = "/v1/claimable/claim/org-claimable-1";
 const KEY_SECRET: &str = "very-secret-value";
 const CLAIM_URL: &str = "https://console.example/claim/one-time-token";
 
-/// A project directory whose credentials are what `cloud init` saved against
+/// A project directory whose credentials are what `cloud trial start` saved against
 /// `mock`, plus a service query key record that every write must keep.
 fn claimable_project(mock: &MockServer) -> tempfile::TempDir {
     let project_dir = tempfile::tempdir().unwrap();
@@ -38,7 +38,7 @@ fn claimable_project(mock: &MockServer) -> tempfile::TempDir {
     project_dir
 }
 
-fn invoke_claim(project_dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+fn invoke_cloud(project_dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     let home = project_dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
     Command::new(clickhousectl_binary())
@@ -48,10 +48,22 @@ fn invoke_claim(project_dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std:
         .env("CLICKHOUSECTL_PROJECT_DIR", project_dir)
         .envs(env.iter().copied())
         .current_dir(project_dir)
-        .args(["cloud", "claim"])
+        .arg("cloud")
         .args(args)
         .output()
         .expect("failed to spawn clickhousectl")
+}
+
+fn invoke_claim(project_dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+    let mut full = vec!["trial", "claim"];
+    full.extend_from_slice(args);
+    invoke_cloud(project_dir, &full, env)
+}
+
+fn invoke_status(project_dir: &Path, args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+    let mut full = vec!["trial", "status"];
+    full.extend_from_slice(args);
+    invoke_cloud(project_dir, &full, env)
 }
 
 fn read_credentials(project_dir: &Path) -> Value {
@@ -114,7 +126,7 @@ async fn claim_posts_with_the_saved_key_and_saves_the_new_expiry() {
             "expires_at": "2099-12-31T23:59:59Z",
             "browser_opened": false,
             "next": {
-                "command": "clickhousectl cloud claim status --json",
+                "command": "clickhousectl cloud trial status --json",
                 "field": "state",
                 "until": ["claimed"],
                 "fail_on": ["denied"],
@@ -243,7 +255,7 @@ async fn claim_of_a_claimed_org_keeps_the_credentials_and_exits_1() {
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_secret_absent(&output);
 
-    // `claim status` removes the expiry once it sees `claimed`; a 409 with no
+    // `trial status` removes the expiry once it sees `claimed`; a 409 with no
     // saved expiry still reads as claimed.
     let mut creds = read_credentials(project_dir.path());
     creds.as_object_mut().unwrap().remove("expires_at");
@@ -302,7 +314,7 @@ async fn claim_of_an_expired_org_keeps_the_credentials_and_exits_1() {
     mock.verify().await;
 }
 
-/// Claimed in the browser after the saved expiry, before any `claim status`.
+/// Claimed in the browser after the saved expiry, before any `trial status`.
 #[tokio::test]
 async fn claim_past_the_expiry_of_a_claimed_org_is_already_claimed_and_removes_the_expiry() {
     let mock = MockServer::start().await;
@@ -390,13 +402,17 @@ async fn http_errors_do_not_repeat_a_body_that_echoes_the_secret_or_a_link() {
     }
     let project_dir = claimable_project(&mock);
 
-    for args in [
-        &["--json"][..],
-        &[][..],
-        &["status", "--json"][..],
-        &["status"][..],
+    for (sub, args) in [
+        ("claim", &["--json"][..]),
+        ("claim", &[][..]),
+        ("status", &["--json"][..]),
+        ("status", &[][..]),
     ] {
-        let output = invoke_claim(project_dir.path(), args, &[]);
+        let output = if sub == "claim" {
+            invoke_claim(project_dir.path(), args, &[])
+        } else {
+            invoke_status(project_dir.path(), args, &[])
+        };
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         assert_secret_absent(&output);
         for stream in [&output.stdout, &output.stderr] {
@@ -468,7 +484,7 @@ async fn claim_without_saved_credentials_fails_before_any_request() {
     assert!(!project_dir.path().join(".clickhouse").exists());
 }
 
-// ── cloud claim status ──────────────────────────────────────────────────────
+// ── cloud trial status ──────────────────────────────────────────────────────
 
 async fn mount_claim_status(mock: &MockServer, status: u16, body: Value) {
     Mock::given(method("GET"))
@@ -490,16 +506,21 @@ fn status_report(output: &std::process::Output) -> Value {
 }
 
 #[tokio::test]
-async fn claim_status_before_any_claim_is_unclaimed_and_keeps_the_expiry() {
+async fn claim_status_before_any_claim_is_unclaimed_and_reports_expiry_and_remaining() {
     let mock = MockServer::start().await;
     mount_claim_status(&mock, 404, error_body(404)).await;
     let project_dir = claimable_project(&mock);
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json"], &[]);
 
-    assert_eq!(
-        status_report(&output),
-        serde_json::json!({"organization_id": ORG_ID, "state": "unclaimed"})
+    let report = status_report(&output);
+    assert_eq!(report["organization_id"], ORG_ID);
+    assert_eq!(report["state"], "unclaimed");
+    assert_eq!(report["expires_at"], "2099-01-01T00:00:00Z");
+    assert!(report["remaining"].is_string(), "{report}");
+    assert!(
+        report["remaining_seconds"].as_i64().unwrap() > 0,
+        "{report}"
     );
     assert_eq!(
         read_credentials(project_dir.path())["expires_at"],
@@ -509,15 +530,23 @@ async fn claim_status_before_any_claim_is_unclaimed_and_keeps_the_expiry() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method.as_str(), "GET");
 
-    // Human mode: the state on stdout, the pointer to `cloud claim` on stderr.
-    let output = invoke_claim(project_dir.path(), &["status"], &[]);
+    // Human mode: state + expiry + remaining on stdout, reminder on stderr.
+    let output = invoke_status(project_dir.path(), &[], &[]);
     assert_success(&output);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("unclaimed"));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("clickhousectl cloud claim"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("unclaimed"), "{stdout}");
+    assert!(stdout.contains("2099-01-01T00:00:00Z"), "{stdout}");
+    assert!(stdout.contains("remaining"), "{stdout}");
+    assert!(
+        stderr.contains("clickhousectl cloud trial claim"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("$300"), "{stderr}");
 }
 
 #[tokio::test]
-async fn claim_status_reports_a_pending_claim() {
+async fn claim_status_reports_a_pending_claim_with_expiry_and_reminder() {
     let mock = MockServer::start().await;
     mount_claim_status(
         &mock,
@@ -527,21 +556,34 @@ async fn claim_status_reports_a_pending_claim() {
     .await;
     let project_dir = claimable_project(&mock);
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json", "--debug"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json", "--debug"], &[]);
 
-    assert_eq!(
-        status_report(&output),
-        serde_json::json!({"organization_id": ORG_ID, "state": "pending"})
+    let report = status_report(&output);
+    assert_eq!(report["organization_id"], ORG_ID);
+    assert_eq!(report["state"], "pending");
+    assert_eq!(report["expires_at"], "2099-01-01T00:00:00Z");
+    assert!(
+        report["remaining_seconds"].as_i64().unwrap() > 0,
+        "{report}"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains(&mock.uri()));
     assert_eq!(
         read_credentials(project_dir.path())["expires_at"],
         "2099-01-01T00:00:00Z"
     );
+
+    let output = invoke_status(project_dir.path(), &[], &[]);
+    assert_success(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("clickhousectl cloud trial claim"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("$300"), "{stderr}");
 }
 
 #[tokio::test]
-async fn claim_status_reports_a_denied_claim() {
+async fn claim_status_reports_a_denied_claim_and_expired_remaining_clamped_to_zero() {
     let mock = MockServer::start().await;
     mount_claim_status(
         &mock,
@@ -550,18 +592,28 @@ async fn claim_status_reports_a_denied_claim() {
     )
     .await;
     let project_dir = claimable_project(&mock);
+    let path = project_dir.path().join(".clickhouse/credentials.json");
+    let mut creds = read_credentials(project_dir.path());
+    creds["expires_at"] = "2000-01-01T00:00:00Z".into();
+    std::fs::write(&path, creds.to_string()).unwrap();
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json"], &[]);
     assert_eq!(
         status_report(&output),
-        serde_json::json!({"organization_id": ORG_ID, "state": "denied"})
+        serde_json::json!({
+            "organization_id": ORG_ID,
+            "state": "denied",
+            "expires_at": "2000-01-01T00:00:00Z",
+            "remaining": "expired",
+            "remaining_seconds": 0,
+        })
     );
 
-    // Human mode: the state on stdout, the pointer to `cloud claim` on stderr.
-    let output = invoke_claim(project_dir.path(), &["status"], &[]);
+    let output = invoke_status(project_dir.path(), &[], &[]);
     assert_success(&output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("denied"));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("clickhousectl cloud claim"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("expired"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("clickhousectl cloud trial claim"));
     assert_secret_absent(&output);
 }
 
@@ -579,7 +631,7 @@ async fn claim_status_of_a_claimed_org_removes_the_expiry_and_is_repeatable() {
     let project_dir = claimable_project(&mock);
 
     for _ in 0..2 {
-        let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+        let output = invoke_status(project_dir.path(), &["--json"], &[]);
         assert_eq!(
             status_report(&output),
             serde_json::json!({
@@ -608,7 +660,7 @@ async fn claim_status_of_a_claimed_org_without_a_time_omits_claimed_at() {
     .await;
     let project_dir = claimable_project(&mock);
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json"], &[]);
 
     assert_eq!(
         status_report(&output),
@@ -632,7 +684,7 @@ async fn claim_status_with_an_unknown_state_fails_naming_it() {
     .await;
     let project_dir = claimable_project(&mock);
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json"], &[]);
 
     assert_eq!(output.status.code(), Some(1));
     let error = cloud_runtime_error(&output);
@@ -649,7 +701,7 @@ async fn claim_status_refused_by_the_api_is_not_claimable() {
     mount_claim_status(&mock, 403, error_body(403)).await;
     let project_dir = claimable_project(&mock);
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json"], &[]);
 
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(cloud_runtime_error(&output)["code"], "not_claimable");
@@ -662,9 +714,9 @@ async fn claim_status_without_saved_credentials_fails_before_any_request() {
     let project_dir = tempfile::tempdir().unwrap();
     let url = mock.uri();
 
-    let output = invoke_claim(
+    let output = invoke_status(
         project_dir.path(),
-        &["status", "--url", &url, "--json"],
+        &["--url", &url, "--json"],
         &[
             ("CLICKHOUSE_CLOUD_API_KEY", "ambient-key"),
             ("CLICKHOUSE_CLOUD_API_SECRET", "ambient-secret"),
@@ -683,7 +735,7 @@ async fn claim_status_without_a_result_fails_and_keeps_the_expiry() {
     mount_claim_status(&mock, 200, claim_status_body(Value::Null)).await;
     let project_dir = claimable_project(&mock);
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json"], &[]);
 
     assert_eq!(output.status.code(), Some(1));
     assert!(cloud_runtime_error(&output)["message"].is_string());
@@ -711,7 +763,7 @@ async fn claim_status_waits_for_the_credentials_lock_before_its_request() {
     lock.lock().unwrap();
 
     let dir = project_dir.path().to_path_buf();
-    let child = std::thread::spawn(move || invoke_claim(&dir, &["status", "--json"], &[]));
+    let child = std::thread::spawn(move || invoke_status(&dir, &["--json"], &[]));
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert!(!child.is_finished());
     assert!(mock.received_requests().await.unwrap().is_empty());
@@ -745,7 +797,7 @@ async fn claim_status_of_a_claimed_org_fails_when_the_expiry_cannot_be_removed()
     std::fs::write(dot_dir.join(".gitignore"), "*\n").unwrap();
     std::fs::set_permissions(&dot_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    let output = invoke_claim(project_dir.path(), &["status", "--json"], &[]);
+    let output = invoke_status(project_dir.path(), &["--json"], &[]);
     std::fs::set_permissions(&dot_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     assert_eq!(output.status.code(), Some(1));
@@ -888,7 +940,7 @@ async fn claim_wait_stops_with_claim_expired_once_the_org_expiry_passes() {
         last["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("clickhousectl cloud init")
+            .contains("clickhousectl cloud trial start")
     );
 }
 
@@ -941,4 +993,380 @@ async fn claim_wait_in_human_mode_prints_the_link_before_the_wait_ends() {
     assert!(stdout.contains(CLAIM_URL));
     assert!(stdout.contains(ORG_ID));
     assert_secret_absent(&output);
+}
+
+// ── Unclaimed trial notice, auth status, and 403 handling ────────────────────
+
+#[tokio::test]
+async fn cloud_commands_emit_stderr_trial_notice_without_polluting_json_stdout() {
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": "00000000-0000-4000-8000-000000000001", "name": "Trial Org"}],
+            "status": 200,
+        })))
+        .mount(&mock)
+        .await;
+    let project_dir = claimable_project(&mock);
+
+    // Unclaimed trial: stderr has one-line Note, stdout is pure valid JSON.
+    let output = invoke_cloud(project_dir.path(), &["org", "list", "--json"], &[]);
+    assert_success(&output);
+    let parsed: Value = serde_json::from_slice(&output.stdout).expect("pure JSON stdout");
+    let orgs = parsed
+        .as_array()
+        .or_else(|| parsed["result"].as_array())
+        .unwrap_or_else(|| panic!("expected org list array in JSON stdout: {parsed}"));
+    assert_eq!(orgs[0]["name"], "Trial Org");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Note: using an unclaimed trial organization"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("clickhousectl cloud trial claim"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("$300"), "{stderr}");
+    assert_secret_absent(&output);
+
+    // Expired trial: stderr has Warning.
+    let creds_path = project_dir.path().join(".clickhouse/credentials.json");
+    let mut creds = read_credentials(project_dir.path());
+    creds["expires_at"] = "2000-01-01T00:00:00Z".into();
+    std::fs::write(&creds_path, creds.to_string()).unwrap();
+    let expired_output = invoke_cloud(project_dir.path(), &["org", "list", "--json"], &[]);
+    assert_success(&expired_output);
+    let _: Value = serde_json::from_slice(&expired_output.stdout).expect("pure JSON stdout");
+    let expired_stderr = String::from_utf8_lossy(&expired_output.stderr);
+    assert!(
+        expired_stderr
+            .contains("Warning: unclaimed trial organization expired at 2000-01-01T00:00:00Z"),
+        "{expired_stderr}"
+    );
+
+    // CLI flags outranking saved key: no trial notice.
+    let url = mock.uri();
+    let flags_output = invoke_cloud(
+        project_dir.path(),
+        &[
+            "--url",
+            &url,
+            "--api-key",
+            "flag-key",
+            "--api-secret",
+            "flag-secret",
+            "org",
+            "list",
+            "--json",
+        ],
+        &[],
+    );
+    assert_success(&flags_output);
+    let flags_stderr = String::from_utf8_lossy(&flags_output.stderr);
+    assert!(!flags_stderr.contains("unclaimed trial"), "{flags_stderr}");
+
+    // Claimed org (expires_at removed): no trial notice.
+    creds.as_object_mut().unwrap().remove("expires_at");
+    std::fs::write(&creds_path, creds.to_string()).unwrap();
+    let claimed_output = invoke_cloud(project_dir.path(), &["org", "list", "--json"], &[]);
+    assert_success(&claimed_output);
+    let claimed_stderr = String::from_utf8_lossy(&claimed_output.stderr);
+    assert!(
+        !claimed_stderr.contains("unclaimed trial"),
+        "{claimed_stderr}"
+    );
+}
+
+#[tokio::test]
+async fn auth_status_reports_unclaimed_trial_scope_and_summary() {
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "actorType": "apiKey",
+                "keyId": "11111111-2222-4333-8444-555555555555",
+                "name": "trial-key",
+                "organizationId": "00000000-0000-4000-8000-000000000001",
+            },
+            "status": 200,
+        })))
+        .mount(&mock)
+        .await;
+    let project_dir = claimable_project(&mock);
+
+    let output = invoke_cloud(project_dir.path(), &["auth", "status", "--json"], &[]);
+    assert_success(&output);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let api_key_row = report["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["type"] == "API key")
+        .unwrap();
+    assert!(
+        api_key_row["scope"]
+            .as_str()
+            .unwrap()
+            .starts_with("unclaimed trial organization, expires in "),
+        "{api_key_row}"
+    );
+    let summary = report["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("unclaimed trial organization"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("clickhousectl cloud trial claim"),
+        "{summary}"
+    );
+    assert!(summary.contains("$300"), "{summary}");
+    assert!(!summary.contains("cloud access request"), "{summary}");
+}
+
+#[tokio::test]
+async fn forbidden_on_unclaimed_trial_points_to_trial_claim_not_access_request() {
+    const TRIAL_ORG_UUID: &str = "00000000-0000-4000-8000-000000000001";
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/organizations/{TRIAL_ORG_UUID}/keys")))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "status": 403,
+            "error": "FORBIDDEN",
+            "requestId": "stub-403",
+        })))
+        .mount(&mock)
+        .await;
+    let project_dir = claimable_project(&mock);
+    let creds_path = project_dir.path().join(".clickhouse/credentials.json");
+    let mut creds = read_credentials(project_dir.path());
+    creds["organization_id"] = TRIAL_ORG_UUID.into();
+    std::fs::write(&creds_path, creds.to_string()).unwrap();
+
+    let output = invoke_cloud(
+        project_dir.path(),
+        &[
+            "key",
+            "create",
+            "--name",
+            "k",
+            "--org",
+            TRIAL_ORG_UUID,
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`cloud key create` is restricted on an unclaimed trial organization"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("clickhousectl cloud trial claim"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("$300"), "{stderr}");
+    assert!(!stderr.contains("cloud access roles"), "{stderr}");
+    assert!(!stderr.contains("cloud access request"), "{stderr}");
+}
+
+#[tokio::test]
+async fn query_403_on_unclaimed_trial_explains_https_workaround_and_trial_claim() {
+    const TRIAL_ORG_UUID: &str = "00000000-0000-4000-8000-000000000001";
+    const SVC_UUID: &str = "22222222-3333-4444-8555-666666666666";
+    const KEY_UUID: &str = "11111111-2222-4333-8444-555555555555";
+
+    let control = MockServer::start().await;
+    let query_host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/organizations/{TRIAL_ORG_UUID}/services/{SVC_UUID}"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "id": SVC_UUID,
+                "name": "trial-svc",
+                "state": "running",
+                "endpoints": [
+                    {"protocol": "https", "host": "trial-svc.clickhouse.cloud", "port": 8443}
+                ]
+            },
+            "status": 200,
+        })))
+        .mount(&control)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/service/{SVC_UUID}/run")))
+        .respond_with(ResponseTemplate::new(403).set_body_string("FORBIDDEN"))
+        .mount(&query_host)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "actorType": "apiKey",
+                "keyId": KEY_UUID,
+                "name": "trial-key",
+                "organizationId": TRIAL_ORG_UUID,
+            },
+            "status": 200,
+        })))
+        .mount(&control)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/organizations/{TRIAL_ORG_UUID}/services/{SVC_UUID}/serviceQueryEndpoint"
+        )))
+        .respond_with(ResponseTemplate::new(404).set_body_json(error_body(404)))
+        .mount(&control)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/v1/organizations/{TRIAL_ORG_UUID}/services/{SVC_UUID}/serviceQueryEndpoint"
+        )))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "status": 403,
+            "error": "FORBIDDEN",
+            "requestId": "stub-bind-403",
+        })))
+        .mount(&control)
+        .await;
+
+    let project_dir = claimable_project(&control);
+    let creds_path = project_dir.path().join(".clickhouse/credentials.json");
+    let mut creds = read_credentials(project_dir.path());
+    creds["organization_id"] = TRIAL_ORG_UUID.into();
+    std::fs::write(&creds_path, creds.to_string()).unwrap();
+
+    let output = invoke_cloud(
+        project_dir.path(),
+        &[
+            "clickhouse",
+            "query",
+            "--org",
+            TRIAL_ORG_UUID,
+            "--clickhouse",
+            SVC_UUID,
+            "--query",
+            "SELECT 1",
+        ],
+        &[("CLICKHOUSE_CLOUD_QUERY_HOST", &query_host.uri())],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for needle in [
+        "Query API is disabled on unclaimed trial organizations",
+        "https://trial-svc.clickhouse.cloud:8443/",
+        "default",
+        "cloud clickhouse create --dotenv",
+        "clickhousectl cloud trial claim",
+        "automatic backups",
+        "$300",
+    ] {
+        assert!(
+            stderr.contains(needle),
+            "missing `{needle}` in stderr:\n{stderr}"
+        );
+    }
+    assert!(!stderr.contains("cloud access roles"), "{stderr}");
+    assert!(!stderr.contains("cloud access request"), "{stderr}");
+    assert!(!stderr.contains("query-endpoint create"), "{stderr}");
+}
+
+#[tokio::test]
+async fn query_endpoint_get_403_on_unclaimed_trial_explains_https_workaround_and_trial_claim() {
+    const TRIAL_ORG_UUID: &str = "00000000-0000-4000-8000-000000000001";
+    const SVC_UUID: &str = "22222222-3333-4444-8555-666666666666";
+    const KEY_UUID: &str = "11111111-2222-4333-8444-555555555555";
+
+    let control = MockServer::start().await;
+    let query_host = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/organizations/{TRIAL_ORG_UUID}/services/{SVC_UUID}"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "id": SVC_UUID,
+                "name": "trial-svc",
+                "state": "running",
+                "endpoints": [
+                    {"protocol": "https", "host": "trial-svc.clickhouse.cloud", "port": 8443}
+                ]
+            },
+            "status": 200,
+        })))
+        .mount(&control)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/service/{SVC_UUID}/run")))
+        .respond_with(ResponseTemplate::new(403).set_body_string("FORBIDDEN"))
+        .mount(&query_host)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/whoami"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "actorType": "apiKey",
+                "keyId": KEY_UUID,
+                "name": "trial-key",
+                "organizationId": TRIAL_ORG_UUID,
+            },
+            "status": 200,
+        })))
+        .mount(&control)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/v1/organizations/{TRIAL_ORG_UUID}/services/{SVC_UUID}/serviceQueryEndpoint"
+        )))
+        .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+            "status": 403,
+            "error": "FORBIDDEN",
+            "requestId": "stub-get-403",
+        })))
+        .mount(&control)
+        .await;
+
+    let project_dir = claimable_project(&control);
+    let creds_path = project_dir.path().join(".clickhouse/credentials.json");
+    let mut creds = read_credentials(project_dir.path());
+    creds["organization_id"] = TRIAL_ORG_UUID.into();
+    std::fs::write(&creds_path, creds.to_string()).unwrap();
+
+    let output = invoke_cloud(
+        project_dir.path(),
+        &[
+            "clickhouse",
+            "query",
+            "--org",
+            TRIAL_ORG_UUID,
+            "--clickhouse",
+            SVC_UUID,
+            "--query",
+            "SELECT 1",
+        ],
+        &[("CLICKHOUSE_CLOUD_QUERY_HOST", &query_host.uri())],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for needle in [
+        "Query API is disabled on unclaimed trial organizations",
+        "https://trial-svc.clickhouse.cloud:8443/",
+        "default",
+        "cloud clickhouse create --dotenv",
+        "clickhousectl cloud trial claim",
+        "automatic backups",
+        "$300",
+    ] {
+        assert!(
+            stderr.contains(needle),
+            "missing `{needle}` in stderr:\n{stderr}"
+        );
+    }
+    assert!(!stderr.contains("cloud access roles"), "{stderr}");
+    assert!(!stderr.contains("cloud access request"), "{stderr}");
 }
