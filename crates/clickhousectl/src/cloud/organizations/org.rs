@@ -163,7 +163,7 @@ pub(super) async fn org_list(client: &CloudClient, page: PageArgs, json: bool) -
     if json {
         println!("{}", serde_json::to_string_pretty(&orgs)?);
     } else {
-        print_org_table(orgs.result, page.all);
+        print_org_table(orgs.result, &page, orgs.next_cursor.as_deref());
         print_continuation_hint(
             "organizations",
             &["org", "list"],
@@ -175,9 +175,13 @@ pub(super) async fn org_list(client: &CloudClient, page: PageArgs, json: bool) -
     Ok(())
 }
 
-fn print_org_table(orgs: Vec<clickhouse_cloud_api::models::Organization>, all: bool) {
+fn print_org_table(
+    orgs: Vec<clickhouse_cloud_api::models::Organization>,
+    page: &PageArgs,
+    next_cursor: Option<&str>,
+) {
     if orgs.is_empty() {
-        print_empty("organizations", all);
+        print_empty("organizations", page, next_cursor);
         return;
     }
     #[derive(Tabled)]

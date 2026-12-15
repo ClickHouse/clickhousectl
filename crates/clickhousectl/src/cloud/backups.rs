@@ -185,7 +185,7 @@ pub async fn run_snapshot(
             if json {
                 println!("{}", serde_json::to_string_pretty(&snapshots)?);
             } else if snapshots.result.is_empty() {
-                print_empty("snapshots", page.all);
+                print_empty("snapshots", &page, snapshots.next_cursor.as_deref());
             } else {
                 #[derive(Tabled)]
                 struct Row {

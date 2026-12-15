@@ -1806,6 +1806,44 @@ async fn org_list_empty_page_with_a_cursor_still_offers_the_next_page() {
 }
 
 #[tokio::test]
+async fn org_list_empty_first_and_last_page_says_no_organizations_found() {
+    let mock = MockServer::start().await;
+    mount_cursor_page(
+        &mock,
+        "/v1/organizations",
+        None,
+        serde_json::json!({"result": []}),
+        1,
+    )
+    .await;
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list"]);
+    assert_success(&human);
+    assert_eq!(
+        String::from_utf8(human.stdout).unwrap(),
+        "No organizations found\n"
+    );
+}
+
+#[tokio::test]
+async fn org_list_empty_page_reached_with_a_cursor_says_on_this_page() {
+    let mock = MockServer::start().await;
+    mount_cursor_page(
+        &mock,
+        "/v1/organizations",
+        Some("p2"),
+        serde_json::json!({"result": []}),
+        1,
+    )
+    .await;
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list", "--cursor", "p2"]);
+    assert_success(&human);
+    assert_eq!(
+        String::from_utf8(human.stdout).unwrap(),
+        "No organizations found on this page\n"
+    );
+}
+
+#[tokio::test]
 async fn org_list_all_prints_nothing_when_a_later_page_fails() {
     // Org, role and snapshot --all share `collect_cursor_pages`; one command covers it.
     let mock = MockServer::start().await;

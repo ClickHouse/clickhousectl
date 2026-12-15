@@ -132,9 +132,10 @@ pub(super) fn print_continuation_hint(
     }
 }
 
-/// The empty state of a list: the whole list with `--all`, otherwise this page.
-pub(super) fn print_empty(plural_noun: &str, all: bool) {
-    if all {
+/// The empty state of a list: the whole list when `--all` was passed or the
+/// one page read is both the first and the last, otherwise only this page.
+pub(super) fn print_empty(plural_noun: &str, page: &PageArgs, next_cursor: Option<&str>) {
+    if page.all || (page.cursor.is_none() && next_cursor.is_none()) {
         println!("No {plural_noun} found");
     } else {
         println!("No {plural_noun} found on this page");

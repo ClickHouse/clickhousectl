@@ -85,7 +85,7 @@ pub(super) async fn role_list(client: &CloudClient, page: PageArgs, json: bool) 
     if json {
         println!("{}", serde_json::to_string_pretty(&roles)?);
     } else {
-        print_role_table(roles.result, page.all);
+        print_role_table(roles.result, &page, roles.next_cursor.as_deref());
         print_continuation_hint(
             "organization roles",
             &["org", "role", "list"],
@@ -97,9 +97,13 @@ pub(super) async fn role_list(client: &CloudClient, page: PageArgs, json: bool) 
     Ok(())
 }
 
-fn print_role_table(roles: Vec<clickhouse_cloud_api::models::RBACRole>, all: bool) {
+fn print_role_table(
+    roles: Vec<clickhouse_cloud_api::models::RBACRole>,
+    page: &PageArgs,
+    next_cursor: Option<&str>,
+) {
     if roles.is_empty() {
-        print_empty("organization roles", all);
+        print_empty("organization roles", page, next_cursor);
         return;
     }
     #[derive(Tabled)]
