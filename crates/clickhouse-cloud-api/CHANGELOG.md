@@ -28,6 +28,13 @@ no longer accepts or returns it. Struct-literal callers must drop the field.
 (`enrollEndpoint`), the URL the connector redeems the enrollment token at.
 Struct-literal callers need `enroll_endpoint: None` or `..Default::default()`.
 
+`ClickPipeMutateMySQLSource`, `ClickPipeMySQLSource` and
+`ClickPipePatchMySQLSource` gain `skip_binlog_retention_check: Option<bool>`
+(`skipBinlogRetentionCheck`) to bypass the 72-hour MySQL binlog retention
+check. Struct-literal callers need `skip_binlog_retention_check: None` (or
+`..Default::default()` on `ClickPipeMySQLSource` and
+`ClickPipePatchMySQLSource`).
+
 Two beta warehouse methods are added to `Client`:
 - `warehouse_get_list(organization_id, limit, cursor)` returns
   `ApiResponse<Vec<Warehouse>>`, ordered oldest first, with `limit`,

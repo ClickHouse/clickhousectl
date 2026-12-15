@@ -322,6 +322,7 @@ fn build_mysql_request(
         tls_host: args.tls_host.clone(),
         ca_certificate,
         disable_tls: if args.disable_tls { Some(true) } else { None },
+        skip_binlog_retention_check: None,
         skip_cert_verification: if args.skip_cert_verification {
             Some(true)
         } else {
@@ -813,6 +814,7 @@ mod tests {
         assert_eq!(source.tls_host, None);
         assert_eq!(source.ca_certificate, None);
         assert_eq!(source.disable_tls, None);
+        assert_eq!(source.skip_binlog_retention_check, None);
         assert_eq!(source.skip_cert_verification, None);
         assert_eq!(source.server_id, None);
         assert_eq!(source.settings.replication_mode.to_string(), "cdc");
@@ -901,6 +903,7 @@ mod tests {
         assert_eq!(source.tls_host.as_deref(), Some("database.internal"));
         assert_eq!(source.ca_certificate.as_deref(), Some("MYSQL_CA"));
         assert_eq!(source.disable_tls, None);
+        assert_eq!(source.skip_binlog_retention_check, None);
         assert_eq!(source.skip_cert_verification, Some(true));
         assert_eq!(source.server_id, Some(4_294_967_295));
         assert_eq!(source.settings.replication_mode.to_string(), "cdc_only");
