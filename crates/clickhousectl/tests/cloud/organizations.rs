@@ -2914,3 +2914,46 @@ async fn org_warehouse_get_supports_uuid_name_lookup_and_404_envelope() {
         format!("clickhousectl cloud org warehouse list --org {ORG}")
     );
 }
+
+#[tokio::test]
+async fn org_warehouse_list_and_name_lookup_classify_404_as_missing_organization() {
+    const MISSING_ORG: &str = "a0000000-0000-4000-8000-0000000000ff";
+    let list_path = format!("/v1/organizations/{MISSING_ORG}/warehouses");
+
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .and(query_param("limit", "250"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404,
+            "error": "Organization not found"
+        })))
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    for args in [
+        &["org", "warehouse", "list", "--org", MISSING_ORG][..],
+        &[
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            "analytics-wh",
+            "--org",
+            MISSING_ORG,
+        ][..],
+    ] {
+        let output = invoke_cli_with_cloud_credentials(&mock, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = cloud_runtime_error(&output);
+        assert_eq!(error["code"], "resource_not_found", "{args:?}: {error}");
+        assert_eq!(
+            error["command"], "clickhousectl cloud org list",
+            "{args:?}: {error}"
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(MISSING_ORG), "{args:?}: {message}");
+    }
+}

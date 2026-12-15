@@ -760,7 +760,9 @@ impl CloudClient {
             self.api()
                 .warehouse_get_list(org_id, Some(250), cursor.as_deref())
                 .await
-                .map_err(|error| self.convert_error_for_organization(error, org_id))
+                .map_err(|error| {
+                    self.convert_error_for_resource(error, ResourceLookup::organization(org_id))
+                })
         })
         .await
     }
