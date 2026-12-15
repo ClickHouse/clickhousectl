@@ -5,8 +5,10 @@ mod jwt_provider;
 mod lifecycle;
 mod native_client;
 mod query;
+mod query_advisor;
 pub mod query_key;
 mod scaling_schedule;
+mod schema_advisor;
 mod settings;
 mod upgrade_window;
 
@@ -165,6 +167,137 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse jwt-provider delete", &[&op::JWT_PROVIDER_DELETE])
         .when(&[CLICKHOUSE_BY_NAME]),
+    Permission::api(
+        "clickhouse query-advisor list",
+        &[&op::QUERY_ADVISOR_LIST_RECOMMENDATIONS],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse query-advisor get",
+        &[&op::QUERY_ADVISOR_GET_RECOMMENDATION],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse query-advisor dismiss",
+        &[&op::QUERY_ADVISOR_RECOMMENDATION_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor recommendation list",
+        &[&op::SCHEMA_ADVISOR_LIST_TABLE_RECOMMENDATIONS],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor recommendation get",
+        &[&op::SCHEMA_ADVISOR_GET_TABLE_RECOMMENDATION],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor recommendation dismiss",
+        &[&op::SCHEMA_ADVISOR_RECOMMENDATION_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor recommendation generate-plan",
+        &[&op::SCHEMA_ADVISOR_GENERATE_PLAN_FROM_RECOMMENDATION],
+    )
+    .when(&[
+        CLICKHOUSE_BY_NAME,
+        CONFIRM_SERVICE,
+        Conditional::flag("wait", &[&op::SCHEMA_ADVISOR_GET_PLAN]),
+    ]),
+    Permission::api(
+        "clickhouse schema-advisor plan list",
+        &[&op::SCHEMA_ADVISOR_LIST_PLANS],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor plan get",
+        &[&op::SCHEMA_ADVISOR_GET_PLAN],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor plan generate",
+        &[&op::SCHEMA_ADVISOR_GENERATE_PLAN],
+    )
+    .when(&[
+        CLICKHOUSE_BY_NAME,
+        CONFIRM_SERVICE,
+        Conditional::flag("wait", &[&op::SCHEMA_ADVISOR_GET_PLAN]),
+    ]),
+    Permission::api(
+        "clickhouse schema-advisor plan approve",
+        &[&op::SCHEMA_ADVISOR_PLAN_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor plan dismiss",
+        &[&op::SCHEMA_ADVISOR_PLAN_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor benchmark list",
+        &[&op::SCHEMA_ADVISOR_LIST_BENCHMARKS],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor benchmark get",
+        &[&op::SCHEMA_ADVISOR_GET_BENCHMARK],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor benchmark start",
+        &[&op::SCHEMA_ADVISOR_START_BENCHMARK],
+    )
+    .when(&[
+        CLICKHOUSE_BY_NAME,
+        CONFIRM_SERVICE,
+        Conditional::flag("wait", &[&op::SCHEMA_ADVISOR_GET_BENCHMARK]),
+    ]),
+    Permission::api(
+        "clickhouse schema-advisor benchmark cancel",
+        &[&op::SCHEMA_ADVISOR_UPDATE_BENCHMARK_STATUS],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor promotion get",
+        &[&op::SCHEMA_ADVISOR_GET_PROMOTION],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor promotion start",
+        &[&op::SCHEMA_ADVISOR_START_PROMOTION],
+    )
+    .when(&[
+        CLICKHOUSE_BY_NAME,
+        CONFIRM_SERVICE,
+        Conditional::flag("wait", &[&op::SCHEMA_ADVISOR_GET_PROMOTION]),
+    ]),
+    Permission::api(
+        "clickhouse schema-advisor promotion cancel",
+        &[&op::SCHEMA_ADVISOR_PROMOTION_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor finalization get",
+        &[&op::SCHEMA_ADVISOR_GET_FINALIZATION],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor finalization apply",
+        &[&op::SCHEMA_ADVISOR_FINALIZATION_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor finalization materialize",
+        &[&op::SCHEMA_ADVISOR_FINALIZATION_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
+    Permission::api(
+        "clickhouse schema-advisor finalization cleanup",
+        &[&op::SCHEMA_ADVISOR_FINALIZATION_STATUS_UPDATE],
+    )
+    .when(&[CLICKHOUSE_BY_NAME, CONFIRM_SERVICE]),
     Permission::api("clickhouse prometheus", &[&op::INSTANCE_PROMETHEUS_GET])
         .when(&[CLICKHOUSE_BY_NAME]),
     Permission::api("clickhouse create", &[&op::INSTANCE_CREATE])
@@ -226,9 +359,11 @@ const SERVICE_QUERY: Permission = Permission::api("clickhouse query", &[])
 pub(crate) use native_client::service_client;
 
 pub use cli::{
-    JwtProviderCommands, PrivateEndpointCommands, QueryEndpointCommands,
-    ReplicaAwareRoutingCommands, ScalingScheduleCommands, ServiceCommands, ServiceProfileCommands,
-    ServiceSettingsCommands, UpgradeWindowCommands,
+    JwtProviderCommands, PrivateEndpointCommands, QueryAdvisorCommands, QueryEndpointCommands,
+    ReplicaAwareRoutingCommands, ScalingScheduleCommands, SchemaAdvisorBenchmarkCommands,
+    SchemaAdvisorCommands, SchemaAdvisorFinalizationCommands, SchemaAdvisorPlanCommands,
+    SchemaAdvisorPromotionCommands, SchemaAdvisorRecommendationCommands, ServiceCommands,
+    ServiceProfileCommands, ServiceSettingsCommands, UpgradeWindowCommands,
 };
 
 use crate::cloud::client::{CloudClient, Result as CloudResult};
@@ -247,7 +382,14 @@ use lifecycle::{
     service_stop, service_update, service_wake,
 };
 use query::{ServiceQueryOptions, service_query};
+use query_advisor::{query_advisor_dismiss, query_advisor_get, query_advisor_list};
 use scaling_schedule::{scaling_schedule_delete, scaling_schedule_get, scaling_schedule_set};
+use schema_advisor::{
+    FinalizationAction, PlanStatusAction, benchmark_cancel, benchmark_get, benchmark_list,
+    benchmark_start, finalization_get, finalization_update, plan_generate, plan_get, plan_list,
+    plan_update_status, promotion_cancel, promotion_get, promotion_start, recommendation_dismiss,
+    recommendation_generate_plan, recommendation_get, recommendation_list,
+};
 use settings::{
     service_setting_get, service_setting_unset, service_settings_list, service_settings_schema,
     service_settings_set,
@@ -620,6 +762,269 @@ pub async fn run(client: &CloudClient, command: ServiceCommands, json: bool) -> 
                 )
                 .await
             }
+        },
+        ServiceCommands::QueryAdvisor { command } => match command {
+            QueryAdvisorCommands::List {
+                service,
+                normalized_query_hash,
+            } => {
+                query_advisor_list(
+                    client,
+                    &service.resolve(client).await?,
+                    normalized_query_hash.as_deref(),
+                    json,
+                )
+                .await
+            }
+            QueryAdvisorCommands::Get {
+                service,
+                recommendation_id,
+            } => {
+                query_advisor_get(
+                    client,
+                    &service.resolve(client).await?,
+                    &recommendation_id,
+                    json,
+                )
+                .await
+            }
+            QueryAdvisorCommands::Dismiss {
+                service,
+                recommendation_id,
+            } => {
+                query_advisor_dismiss(
+                    client,
+                    &service.resolve(client).await?,
+                    &recommendation_id,
+                    json,
+                )
+                .await
+            }
+        },
+        ServiceCommands::SchemaAdvisor { command } => match command {
+            SchemaAdvisorCommands::Recommendation { command } => match command {
+                SchemaAdvisorRecommendationCommands::List {
+                    service,
+                    table_name,
+                } => {
+                    recommendation_list(
+                        client,
+                        &service.resolve(client).await?,
+                        table_name.as_deref(),
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorRecommendationCommands::Get {
+                    service,
+                    recommendation_id,
+                } => {
+                    recommendation_get(
+                        client,
+                        &service.resolve(client).await?,
+                        &recommendation_id,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorRecommendationCommands::Dismiss {
+                    service,
+                    recommendation_id,
+                } => {
+                    recommendation_dismiss(
+                        client,
+                        &service.resolve(client).await?,
+                        &recommendation_id,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorRecommendationCommands::GeneratePlan {
+                    service,
+                    recommendation_id,
+                    wait,
+                } => {
+                    recommendation_generate_plan(
+                        client,
+                        &service.resolve(client).await?,
+                        &recommendation_id,
+                        wait,
+                        json,
+                    )
+                    .await
+                }
+            },
+            SchemaAdvisorCommands::Plan { command } => match command {
+                SchemaAdvisorPlanCommands::List { service } => {
+                    plan_list(client, &service.resolve(client).await?, json).await
+                }
+                SchemaAdvisorPlanCommands::Get { service, plan_id } => {
+                    plan_get(client, &service.resolve(client).await?, &plan_id, json).await
+                }
+                SchemaAdvisorPlanCommands::Generate {
+                    service,
+                    table,
+                    prompt,
+                    database,
+                    wait,
+                } => {
+                    plan_generate(
+                        client,
+                        &service.resolve(client).await?,
+                        table,
+                        prompt,
+                        database,
+                        wait,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorPlanCommands::Approve { service, plan_id } => {
+                    plan_update_status(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        PlanStatusAction::Approve,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorPlanCommands::Dismiss { service, plan_id } => {
+                    plan_update_status(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        PlanStatusAction::Dismiss,
+                        json,
+                    )
+                    .await
+                }
+            },
+            SchemaAdvisorCommands::Benchmark { command } => match command {
+                SchemaAdvisorBenchmarkCommands::List { service, plan_id } => {
+                    benchmark_list(client, &service.resolve(client).await?, &plan_id, json).await
+                }
+                SchemaAdvisorBenchmarkCommands::Get {
+                    service,
+                    plan_id,
+                    benchmark_id,
+                } => {
+                    benchmark_get(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        &benchmark_id,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorBenchmarkCommands::Start {
+                    service,
+                    plan_id,
+                    target,
+                    wait,
+                } => {
+                    benchmark_start(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        target,
+                        wait,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorBenchmarkCommands::Cancel {
+                    service,
+                    plan_id,
+                    benchmark_id,
+                } => {
+                    benchmark_cancel(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        &benchmark_id,
+                        json,
+                    )
+                    .await
+                }
+            },
+            SchemaAdvisorCommands::Promotion { command } => match command {
+                SchemaAdvisorPromotionCommands::Get { service, plan_id } => {
+                    promotion_get(client, &service.resolve(client).await?, &plan_id, json).await
+                }
+                SchemaAdvisorPromotionCommands::Start {
+                    service,
+                    plan_id,
+                    candidate,
+                    verification,
+                    wait,
+                } => {
+                    promotion_start(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        candidate,
+                        verification,
+                        wait,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorPromotionCommands::Cancel { service, plan_id } => {
+                    promotion_cancel(client, &service.resolve(client).await?, &plan_id, json).await
+                }
+            },
+            SchemaAdvisorCommands::Finalization { command } => match command {
+                SchemaAdvisorFinalizationCommands::Get { service, plan_id } => {
+                    finalization_get(client, &service.resolve(client).await?, &plan_id, json).await
+                }
+                SchemaAdvisorFinalizationCommands::Apply {
+                    service,
+                    plan_id,
+                    expected_sql,
+                } => {
+                    finalization_update(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        FinalizationAction::Apply,
+                        expected_sql,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorFinalizationCommands::Materialize {
+                    service,
+                    plan_id,
+                    expected_sql,
+                } => {
+                    finalization_update(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        FinalizationAction::Materialize,
+                        expected_sql,
+                        json,
+                    )
+                    .await
+                }
+                SchemaAdvisorFinalizationCommands::Cleanup {
+                    service,
+                    plan_id,
+                    expected_sql,
+                } => {
+                    finalization_update(
+                        client,
+                        &service.resolve(client).await?,
+                        &plan_id,
+                        FinalizationAction::Cleanup,
+                        expected_sql,
+                        json,
+                    )
+                    .await
+                }
+            },
         },
         ServiceCommands::Prometheus {
             service,

@@ -8,9 +8,19 @@ use crate::cloud::output::or_absent;
 use crate::cloud::types::DeleteResponse;
 use clickhouse_cloud_api::models::{
     InstanceServiceQueryApiEndpointsPostRequest, JwtProvider, JwtProviderPostRequest,
-    JwtProviderPutRequest, ReplicaAwareRouting, ReplicaAwareRoutingPatchRequest, ScalingSchedule,
-    ScalingSchedulePostRequest, ServicPrivateEndpointePostRequest, Service,
-    ServiceClickhouseSetting, ServiceClickhouseSettingsList, ServiceClickhouseSettingsPatchRequest,
+    JwtProviderPutRequest, QueryAdvisorRecommendation,
+    QueryAdvisorRecommendationStatusPatchRequest, ReplicaAwareRouting,
+    ReplicaAwareRoutingPatchRequest, ScalingSchedule, ScalingSchedulePostRequest,
+    SchemaAdvisorBenchmarkListItem, SchemaAdvisorBenchmarkResponse,
+    SchemaAdvisorBenchmarkStatusPatchRequest, SchemaAdvisorFinalization,
+    SchemaAdvisorFinalizationStatusPatchRequest, SchemaAdvisorGeneratePlanRequest,
+    SchemaAdvisorGetPlanResponse, SchemaAdvisorPlanListItem, SchemaAdvisorPlanStatusPatchRequest,
+    SchemaAdvisorPromotionRun, SchemaAdvisorPromotionStatusPatchRequest,
+    SchemaAdvisorStartBenchmarkBody, SchemaAdvisorStartBenchmarkResult,
+    SchemaAdvisorStartPlanGenerationResult, SchemaAdvisorStartPromotionBody,
+    SchemaAdvisorTableRecommendationResponse, SchemaAdvisorTableRecommendationStatusPatchRequest,
+    ServicPrivateEndpointePostRequest, Service, ServiceClickhouseSetting,
+    ServiceClickhouseSettingsList, ServiceClickhouseSettingsPatchRequest,
     ServiceClickhouseSettingsPatchResponse, ServiceClickhouseSettingsSchema,
     ServicePasswordPatchRequest, ServicePatchRequest, ServicePostRequest, ServiceProfile,
     ServiceReplicaScalingPatchRequest, ServiceStatePatchRequestCommand, UpgradeWindow,
@@ -766,5 +776,401 @@ impl CloudClient {
                     ResourceLookup::in_org(ResourceKind::Service, service_id, org_id),
                 )
             })
+    }
+
+    // Query Advisor
+
+    pub async fn list_query_advisor_recommendations(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        normalized_query_hash: Option<&str>,
+    ) -> crate::cloud::client::Result<Vec<QueryAdvisorRecommendation>> {
+        Self::collect_cursor_pages("Query Advisor recommendation", |cursor| async move {
+            self.request_on_service(
+                org_id,
+                service_id,
+                self.api().query_advisor_list_recommendations(
+                    org_id,
+                    service_id,
+                    Some(100),
+                    cursor.as_deref(),
+                    normalized_query_hash,
+                ),
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn get_query_advisor_recommendation(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        recommendation_id: &str,
+    ) -> crate::cloud::client::Result<QueryAdvisorRecommendation> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .query_advisor_get_recommendation(org_id, service_id, recommendation_id),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn update_query_advisor_recommendation_status(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        recommendation_id: &str,
+        request: &QueryAdvisorRecommendationStatusPatchRequest,
+    ) -> crate::cloud::client::Result<QueryAdvisorRecommendation> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api().query_advisor_recommendation_status_update(
+                    org_id,
+                    service_id,
+                    recommendation_id,
+                    request,
+                ),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    // Schema Advisor
+
+    pub async fn list_schema_advisor_table_recommendations(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        table_name: Option<&str>,
+    ) -> crate::cloud::client::Result<Vec<SchemaAdvisorTableRecommendationResponse>> {
+        Self::collect_cursor_pages("Schema Advisor recommendation", |cursor| async move {
+            self.request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_list_table_recommendations(
+                    org_id,
+                    service_id,
+                    Some(100),
+                    cursor.as_deref(),
+                    table_name,
+                ),
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn get_schema_advisor_table_recommendation(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        recommendation_id: &str,
+    ) -> crate::cloud::client::Result<SchemaAdvisorTableRecommendationResponse> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_get_table_recommendation(
+                    org_id,
+                    service_id,
+                    recommendation_id,
+                ),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn update_schema_advisor_table_recommendation_status(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        recommendation_id: &str,
+        request: &SchemaAdvisorTableRecommendationStatusPatchRequest,
+    ) -> crate::cloud::client::Result<SchemaAdvisorTableRecommendationResponse> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_recommendation_status_update(
+                    org_id,
+                    service_id,
+                    recommendation_id,
+                    request,
+                ),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn generate_schema_advisor_plan_from_recommendation(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        recommendation_id: &str,
+    ) -> crate::cloud::client::Result<SchemaAdvisorStartPlanGenerationResult> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_generate_plan_from_recommendation(
+                    org_id,
+                    service_id,
+                    recommendation_id,
+                ),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn list_schema_advisor_plans(
+        &self,
+        org_id: &str,
+        service_id: &str,
+    ) -> crate::cloud::client::Result<Vec<SchemaAdvisorPlanListItem>> {
+        Self::collect_cursor_pages("Schema Advisor plan", |cursor| async move {
+            self.request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_list_plans(
+                    org_id,
+                    service_id,
+                    Some(100),
+                    cursor.as_deref(),
+                ),
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn generate_schema_advisor_plan(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        request: &SchemaAdvisorGeneratePlanRequest,
+    ) -> crate::cloud::client::Result<SchemaAdvisorStartPlanGenerationResult> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_generate_plan(org_id, service_id, request),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn get_schema_advisor_plan(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+    ) -> crate::cloud::client::Result<SchemaAdvisorGetPlanResponse> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_get_plan(org_id, service_id, plan_id),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn update_schema_advisor_plan_status(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+        request: &SchemaAdvisorPlanStatusPatchRequest,
+    ) -> crate::cloud::client::Result<SchemaAdvisorGetPlanResponse> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_plan_status_update(org_id, service_id, plan_id, request),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn list_schema_advisor_benchmarks(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+    ) -> crate::cloud::client::Result<Vec<SchemaAdvisorBenchmarkListItem>> {
+        Self::collect_cursor_pages("Schema Advisor benchmark", |cursor| async move {
+            self.request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_list_benchmarks(
+                    org_id,
+                    service_id,
+                    plan_id,
+                    Some(100),
+                    cursor.as_deref(),
+                ),
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn start_schema_advisor_benchmark(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+        request: &SchemaAdvisorStartBenchmarkBody,
+    ) -> crate::cloud::client::Result<SchemaAdvisorStartBenchmarkResult> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_start_benchmark(org_id, service_id, plan_id, request),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn get_schema_advisor_benchmark(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+        benchmark_id: &str,
+    ) -> crate::cloud::client::Result<SchemaAdvisorBenchmarkResponse> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_get_benchmark(org_id, service_id, plan_id, benchmark_id),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn update_schema_advisor_benchmark_status(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+        benchmark_id: &str,
+        request: &SchemaAdvisorBenchmarkStatusPatchRequest,
+    ) -> crate::cloud::client::Result<SchemaAdvisorBenchmarkResponse> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_update_benchmark_status(
+                    org_id,
+                    service_id,
+                    plan_id,
+                    benchmark_id,
+                    request,
+                ),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn get_schema_advisor_promotion(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+    ) -> crate::cloud::client::Result<SchemaAdvisorPromotionRun> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_get_promotion(org_id, service_id, plan_id),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn start_schema_advisor_promotion(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+        request: &SchemaAdvisorStartPromotionBody,
+    ) -> crate::cloud::client::Result<SchemaAdvisorPromotionRun> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_start_promotion(org_id, service_id, plan_id, request),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn update_schema_advisor_promotion_status(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+        request: &SchemaAdvisorPromotionStatusPatchRequest,
+    ) -> crate::cloud::client::Result<SchemaAdvisorPromotionRun> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_promotion_status_update(org_id, service_id, plan_id, request),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn get_schema_advisor_finalization(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+    ) -> crate::cloud::client::Result<SchemaAdvisorFinalization> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api()
+                    .schema_advisor_get_finalization(org_id, service_id, plan_id),
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub async fn update_schema_advisor_finalization_status(
+        &self,
+        org_id: &str,
+        service_id: &str,
+        plan_id: &str,
+        request: &SchemaAdvisorFinalizationStatusPatchRequest,
+    ) -> crate::cloud::client::Result<SchemaAdvisorFinalization> {
+        let response = self
+            .request_on_service(
+                org_id,
+                service_id,
+                self.api().schema_advisor_finalization_status_update(
+                    org_id, service_id, plan_id, request,
+                ),
+            )
+            .await?;
+        Self::unwrap_response(response)
     }
 }

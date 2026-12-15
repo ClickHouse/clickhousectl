@@ -552,6 +552,35 @@ CONTEXT FOR AGENTS:
         command: JwtProviderCommands,
     },
 
+    /// Inspect and manage Query Advisor recommendations (Beta)
+    #[command(
+        name = "query-advisor",
+        after_help = "\
+CONTEXT FOR AGENTS:
+  `list` returns active recommendations across all pages; `get` still returns dismissed ones.
+  Typical flow: `list` -> `get --recommendation-id <ID>` -> `dismiss --recommendation-id <ID>`."
+    )]
+    QueryAdvisor {
+        #[command(subcommand)]
+        command: QueryAdvisorCommands,
+    },
+
+    /// Optimize table schemas with Schema Advisor (Beta)
+    #[command(
+        name = "schema-advisor",
+        after_help = "\
+CONTEXT FOR AGENTS:
+  Lifecycle: `recommendation` or `plan generate` -> `plan approve` -> optional `benchmark` ->
+    `promotion` (cutover plans only) -> `finalization`.
+  Async starts (`recommendation generate-plan`, `plan generate`, `benchmark start`,
+    `promotion start`) return on acceptance; pass --wait or poll `next`.
+  `finalization apply` and `finalization cleanup` modify or drop tables and require --clickhouse."
+    )]
+    SchemaAdvisor {
+        #[command(subcommand)]
+        command: SchemaAdvisorCommands,
+    },
+
     /// Get Prometheus metrics
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
@@ -990,6 +1019,522 @@ impl JwtProviderCommands {
     }
 }
 
+#[derive(Subcommand)]
+pub enum QueryAdvisorCommands {
+    /// List active Query Advisor recommendations (Beta)
+    List {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Filter by exact normalizedQueryHash
+        #[arg(long, value_name = "HASH", value_parser = NonEmptyStringValueParser::new())]
+        normalized_query_hash: Option<String>,
+    },
+
+    /// Get a Query Advisor recommendation (Beta)
+    Get {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Recommendation ID (from `cloud clickhouse query-advisor list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        recommendation_id: String,
+    },
+
+    /// Dismiss a Query Advisor recommendation (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Hides the recommendation from `cloud clickhouse query-advisor list`.
+  `cloud clickhouse query-advisor get --recommendation-id <ID>` still returns it as dismissed.")]
+    Dismiss {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Recommendation ID (from `cloud clickhouse query-advisor list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        recommendation_id: String,
+    },
+}
+
+impl QueryAdvisorCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            QueryAdvisorCommands::List { .. } | QueryAdvisorCommands::Get { .. } => false,
+            QueryAdvisorCommands::Dismiss { .. } => true,
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaAdvisorBenchmarkTarget {
+    #[value(name = "source")]
+    Source,
+    #[value(name = "ephemeral")]
+    Ephemeral,
+}
+
+impl SchemaAdvisorBenchmarkTarget {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Ephemeral => "ephemeral",
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaAdvisorPromotionCandidate {
+    #[value(name = "auto")]
+    Auto,
+    #[value(name = "reuseBenchmark")]
+    ReuseBenchmark,
+    #[value(name = "create")]
+    Create,
+}
+
+impl SchemaAdvisorPromotionCandidate {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ReuseBenchmark => "reuseBenchmark",
+            Self::Create => "create",
+        }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaAdvisorPromotionVerification {
+    #[value(name = "rowCount")]
+    RowCount,
+    #[value(name = "checksum")]
+    Checksum,
+}
+
+impl SchemaAdvisorPromotionVerification {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::RowCount => "rowCount",
+            Self::Checksum => "checksum",
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SchemaAdvisorCommands {
+    /// Manage table schema recommendations (Beta)
+    Recommendation {
+        #[command(subcommand)]
+        command: SchemaAdvisorRecommendationCommands,
+    },
+
+    /// Manage Schema Advisor optimization plans (Beta)
+    Plan {
+        #[command(subcommand)]
+        command: SchemaAdvisorPlanCommands,
+    },
+
+    /// Run and inspect Schema Advisor benchmarks (Beta)
+    Benchmark {
+        #[command(subcommand)]
+        command: SchemaAdvisorBenchmarkCommands,
+    },
+
+    /// Manage Schema Advisor table promotions (Beta)
+    Promotion {
+        #[command(subcommand)]
+        command: SchemaAdvisorPromotionCommands,
+    },
+
+    /// Inspect and execute Schema Advisor finalization (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Always run `get` first: `apply`, `materialize`, and `cleanup` require --expected-sql with the
+    exact SQL from `get` (`applySql`, `materializeSql`, or `cleanupSql`).
+  `apply` and `cleanup` modify or drop tables and require --clickhouse (ignoring `cloud use`).")]
+    Finalization {
+        #[command(subcommand)]
+        command: SchemaAdvisorFinalizationCommands,
+    },
+}
+
+impl SchemaAdvisorCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            SchemaAdvisorCommands::Recommendation { command } => command.is_write(),
+            SchemaAdvisorCommands::Plan { command } => command.is_write(),
+            SchemaAdvisorCommands::Benchmark { command } => command.is_write(),
+            SchemaAdvisorCommands::Promotion { command } => command.is_write(),
+            SchemaAdvisorCommands::Finalization { command } => command.is_write(),
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SchemaAdvisorRecommendationCommands {
+    /// List active table schema recommendations (Beta)
+    List {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Filter by table name
+        #[arg(long, value_name = "NAME", value_parser = NonEmptyStringValueParser::new())]
+        table_name: Option<String>,
+    },
+
+    /// Get a table schema recommendation (Beta)
+    Get {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Recommendation ID (from `cloud clickhouse schema-advisor recommendation list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        recommendation_id: String,
+    },
+
+    /// Dismiss a table schema recommendation (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Hides the recommendation from `cloud clickhouse schema-advisor recommendation list`.
+  `cloud clickhouse schema-advisor recommendation get --recommendation-id <ID>` still returns it.")]
+    Dismiss {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Recommendation ID (from `cloud clickhouse schema-advisor recommendation list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        recommendation_id: String,
+    },
+
+    /// Generate an optimization plan from a recommendation (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Starts asynchronous plan generation; pass --wait or poll `next` until `ready` or `plan_waiting_for_approval`.
+  If status is `plan_waiting_for_approval`, run `cloud clickhouse schema-advisor plan approve`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until plan generation finishes")))]
+    GeneratePlan {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Recommendation ID (from `cloud clickhouse schema-advisor recommendation list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        recommendation_id: String,
+
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+}
+
+impl SchemaAdvisorRecommendationCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            SchemaAdvisorRecommendationCommands::List { .. }
+            | SchemaAdvisorRecommendationCommands::Get { .. } => false,
+            SchemaAdvisorRecommendationCommands::Dismiss { .. }
+            | SchemaAdvisorRecommendationCommands::GeneratePlan { .. } => true,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SchemaAdvisorPlanCommands {
+    /// List Schema Advisor plans (Beta)
+    List {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+    },
+
+    /// Get a Schema Advisor plan (Beta)
+    Get {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+    },
+
+    /// Generate a Schema Advisor plan from a prompt (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Starts asynchronous plan generation; pass --wait or poll `next` until `ready` or `plan_waiting_for_approval`.
+  If status is `plan_waiting_for_approval`, run `cloud clickhouse schema-advisor plan approve`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until plan generation finishes")))]
+    Generate {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Source table to optimize
+        #[arg(long, value_name = "TABLE", value_parser = NonEmptyStringValueParser::new())]
+        table: String,
+
+        /// Natural-language description of the desired optimization
+        #[arg(long, value_name = "PROMPT", value_parser = NonEmptyStringValueParser::new())]
+        prompt: String,
+
+        /// Source database (default: default)
+        #[arg(long, value_name = "DATABASE", value_parser = NonEmptyStringValueParser::new())]
+        database: Option<String>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+
+    /// Approve a Schema Advisor plan (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Approves a plan in `plan_waiting_for_approval` so it can be benchmarked or promoted.")]
+    Approve {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+    },
+
+    /// Dismiss a Schema Advisor plan (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Hides the plan from `cloud clickhouse schema-advisor plan list` and drops its sandbox tables.")]
+    Dismiss {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+    },
+}
+
+impl SchemaAdvisorPlanCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            SchemaAdvisorPlanCommands::List { .. } | SchemaAdvisorPlanCommands::Get { .. } => false,
+            SchemaAdvisorPlanCommands::Generate { .. }
+            | SchemaAdvisorPlanCommands::Approve { .. }
+            | SchemaAdvisorPlanCommands::Dismiss { .. } => true,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SchemaAdvisorBenchmarkCommands {
+    /// List benchmarks for a Schema Advisor plan (Beta)
+    List {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+    },
+
+    /// Get a Schema Advisor benchmark and impact analysis (Beta)
+    Get {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+
+        /// Benchmark ID (from `cloud clickhouse schema-advisor benchmark list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        benchmark_id: String,
+    },
+
+    /// Start a benchmark for an approved Schema Advisor plan (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Starts asynchronous impact analysis; pass --wait or poll `next` until `completed`.
+  `source` runs on the live service; `ephemeral` restores a temporary service from the latest backup.
+  A failed or cancelled run can be started again; a completed one cannot.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the benchmark finishes")))]
+    Start {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+
+        /// Where to run the benchmark
+        #[arg(long, value_name = "TARGET", value_enum)]
+        target: SchemaAdvisorBenchmarkTarget,
+
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+
+    /// Cancel a running Schema Advisor benchmark (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Cancellation finishes asynchronously; check `cloud clickhouse schema-advisor benchmark get`.")]
+    Cancel {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+
+        /// Benchmark ID (from `cloud clickhouse schema-advisor benchmark list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        benchmark_id: String,
+    },
+}
+
+impl SchemaAdvisorBenchmarkCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            SchemaAdvisorBenchmarkCommands::List { .. }
+            | SchemaAdvisorBenchmarkCommands::Get { .. } => false,
+            SchemaAdvisorBenchmarkCommands::Start { .. }
+            | SchemaAdvisorBenchmarkCommands::Cancel { .. } => true,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SchemaAdvisorPromotionCommands {
+    /// Get a Schema Advisor plan's promotion run (Beta)
+    Get {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+    },
+
+    /// Start copying the source table into a candidate table (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Only cutover plans are promoted; apply in-place plans directly with `cloud clickhouse schema-advisor finalization`.
+  Starts asynchronous table copy; pass --wait or poll `next` until `completed`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the promotion finishes")))]
+    Start {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+
+        /// Candidate table selection mode (default: auto)
+        #[arg(long, value_name = "MODE", value_enum)]
+        candidate: Option<SchemaAdvisorPromotionCandidate>,
+
+        /// Data verification mode (default: rowCount)
+        #[arg(long, value_name = "MODE", value_enum)]
+        verification: Option<SchemaAdvisorPromotionVerification>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+
+    /// Cancel a running Schema Advisor promotion (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Cancellation finishes asynchronously; check `cloud clickhouse schema-advisor promotion get`.")]
+    Cancel {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+    },
+}
+
+impl SchemaAdvisorPromotionCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            SchemaAdvisorPromotionCommands::Get { .. } => false,
+            SchemaAdvisorPromotionCommands::Start { .. }
+            | SchemaAdvisorPromotionCommands::Cancel { .. } => true,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum SchemaAdvisorFinalizationCommands {
+    /// Get finalization state and SQL for a Schema Advisor plan (Beta)
+    Get {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+    },
+
+    /// Apply a Schema Advisor plan to the live table (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Modifies or exchanges the live table; on an applied cutover plan, swaps the tables back.
+  Pass --expected-sql with exact `applySql` from `cloud clickhouse schema-advisor finalization get`.")]
+    Apply {
+        #[command(flatten)]
+        service: ExplicitClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+
+        /// Exact applySql from `cloud clickhouse schema-advisor finalization get`
+        #[arg(long, value_name = "SQL", value_parser = NonEmptyStringValueParser::new())]
+        expected_sql: String,
+    },
+
+    /// Materialize existing rows for an applied in-place plan (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  In-place plans only, once applied; track progress in `cloud clickhouse schema-advisor finalization get`.
+  Pass --expected-sql with exact `materializeSql` from `cloud clickhouse schema-advisor finalization get`.")]
+    Materialize {
+        #[command(flatten)]
+        service: ClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+
+        /// Exact materializeSql from `cloud clickhouse schema-advisor finalization get`
+        #[arg(long, value_name = "SQL", value_parser = NonEmptyStringValueParser::new())]
+        expected_sql: String,
+    },
+
+    /// Drop sandbox tables for a finalized Schema Advisor plan (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Irreversible: drops the plan's sandbox tables once the change is live.
+  Pass --expected-sql with exact `cleanupSql` from `cloud clickhouse schema-advisor finalization get`.")]
+    Cleanup {
+        #[command(flatten)]
+        service: ExplicitClickHouseSelector,
+
+        /// Plan ID (from `cloud clickhouse schema-advisor plan list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        plan_id: String,
+
+        /// Exact cleanupSql from `cloud clickhouse schema-advisor finalization get`
+        #[arg(long, value_name = "SQL", value_parser = NonEmptyStringValueParser::new())]
+        expected_sql: String,
+    },
+}
+
+impl SchemaAdvisorFinalizationCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            SchemaAdvisorFinalizationCommands::Get { .. } => false,
+            SchemaAdvisorFinalizationCommands::Apply { .. }
+            | SchemaAdvisorFinalizationCommands::Materialize { .. }
+            | SchemaAdvisorFinalizationCommands::Cleanup { .. } => true,
+        }
+    }
+}
+
 impl ReplicaAwareRoutingCommands {
     fn is_write(&self) -> bool {
         match self {
@@ -1070,6 +1615,8 @@ impl ServiceCommands {
             ServiceCommands::UpgradeWindow { command } => command.is_write(),
             ServiceCommands::ReplicaAwareRouting { command } => command.is_write(),
             ServiceCommands::JwtProvider { command } => command.is_write(),
+            ServiceCommands::QueryAdvisor { command } => command.is_write(),
+            ServiceCommands::SchemaAdvisor { command } => command.is_write(),
         }
     }
 }
@@ -3576,6 +4123,24 @@ mod tests {
             (&["query-endpoint", "delete"], &[]),
             (&["scaling-schedule", "delete"], &[]),
             (&["upgrade-window", "delete"], &[]),
+            (
+                &["schema-advisor", "finalization", "apply"],
+                &[
+                    "--plan-id",
+                    "plan-1",
+                    "--expected-sql",
+                    "EXCHANGE TABLES a AND b",
+                ],
+            ),
+            (
+                &["schema-advisor", "finalization", "cleanup"],
+                &[
+                    "--plan-id",
+                    "plan-1",
+                    "--expected-sql",
+                    "DROP TABLE a_sandbox",
+                ],
+            ),
         ];
         for (path, rest) in explicit {
             assert_eq!(
@@ -3621,6 +4186,80 @@ mod tests {
                 &["--http-enabled", "true"],
             ),
             (&["jwt-provider", "list"], &[]),
+            (&["query-advisor", "list"], &[]),
+            (&["query-advisor", "get"], &["--recommendation-id", "rec-1"]),
+            (
+                &["query-advisor", "dismiss"],
+                &["--recommendation-id", "rec-1"],
+            ),
+            (&["schema-advisor", "recommendation", "list"], &[]),
+            (
+                &["schema-advisor", "recommendation", "get"],
+                &["--recommendation-id", "rec-1"],
+            ),
+            (
+                &["schema-advisor", "recommendation", "dismiss"],
+                &["--recommendation-id", "rec-1"],
+            ),
+            (
+                &["schema-advisor", "recommendation", "generate-plan"],
+                &["--recommendation-id", "rec-1"],
+            ),
+            (&["schema-advisor", "plan", "list"], &[]),
+            (&["schema-advisor", "plan", "get"], &["--plan-id", "plan-1"]),
+            (
+                &["schema-advisor", "plan", "generate"],
+                &["--table", "events", "--prompt", "optimize PK"],
+            ),
+            (
+                &["schema-advisor", "plan", "approve"],
+                &["--plan-id", "plan-1"],
+            ),
+            (
+                &["schema-advisor", "plan", "dismiss"],
+                &["--plan-id", "plan-1"],
+            ),
+            (
+                &["schema-advisor", "benchmark", "list"],
+                &["--plan-id", "plan-1"],
+            ),
+            (
+                &["schema-advisor", "benchmark", "get"],
+                &["--plan-id", "plan-1", "--benchmark-id", "bench-1"],
+            ),
+            (
+                &["schema-advisor", "benchmark", "start"],
+                &["--plan-id", "plan-1", "--target", "source"],
+            ),
+            (
+                &["schema-advisor", "benchmark", "cancel"],
+                &["--plan-id", "plan-1", "--benchmark-id", "bench-1"],
+            ),
+            (
+                &["schema-advisor", "promotion", "get"],
+                &["--plan-id", "plan-1"],
+            ),
+            (
+                &["schema-advisor", "promotion", "start"],
+                &["--plan-id", "plan-1"],
+            ),
+            (
+                &["schema-advisor", "promotion", "cancel"],
+                &["--plan-id", "plan-1"],
+            ),
+            (
+                &["schema-advisor", "finalization", "get"],
+                &["--plan-id", "plan-1"],
+            ),
+            (
+                &["schema-advisor", "finalization", "materialize"],
+                &[
+                    "--plan-id",
+                    "plan-1",
+                    "--expected-sql",
+                    "ALTER TABLE t MATERIALIZE INDEX idx",
+                ],
+            ),
         ];
         for (path, rest) in pinnable {
             for selector in [&[][..], &["--clickhouse", "analytics"]] {
@@ -3735,5 +4374,410 @@ mod tests {
         };
         assert!(force && wait.wait);
         assert_eq!(wait.wait_timeout, Some(120));
+    }
+
+    #[test]
+    fn parses_query_advisor_commands_and_classifies_writes() {
+        let ServiceCommands::QueryAdvisor {
+            command:
+                QueryAdvisorCommands::List {
+                    service,
+                    normalized_query_hash,
+                },
+        } = parse_service(&[
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "query-advisor",
+            "list",
+            "--clickhouse",
+            "svc-1",
+            "--normalized-query-hash",
+            "abc123",
+            "--org",
+            "org-1",
+        ])
+        else {
+            panic!("expected query-advisor list");
+        };
+        assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
+        assert_eq!(normalized_query_hash.as_deref(), Some("abc123"));
+
+        let empty_hash = Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "clickhouse",
+            "query-advisor",
+            "list",
+            "--normalized-query-hash",
+            "",
+        ])
+        .err()
+        .expect("empty normalized-query-hash must fail");
+        assert_eq!(empty_hash.kind(), clap::error::ErrorKind::InvalidValue);
+
+        for (args, write) in [
+            (vec!["list"], false),
+            (vec!["get", "--recommendation-id", "rec-1"], false),
+            (vec!["dismiss", "--recommendation-id", "rec-1"], true),
+        ] {
+            let mut full = vec!["clickhousectl", "cloud", "clickhouse", "query-advisor"];
+            full.extend(args);
+            assert_write(&full, write);
+        }
+    }
+
+    #[test]
+    fn parses_schema_advisor_commands_enums_wait_and_classifies_writes() {
+        // Every read/write classification across all 5 Schema Advisor sub-groups.
+        for (args, write) in [
+            (vec!["recommendation", "list"], false),
+            (
+                vec!["recommendation", "list", "--table-name", "default.events"],
+                false,
+            ),
+            (
+                vec!["recommendation", "get", "--recommendation-id", "rec-1"],
+                false,
+            ),
+            (
+                vec!["recommendation", "dismiss", "--recommendation-id", "rec-1"],
+                true,
+            ),
+            (
+                vec![
+                    "recommendation",
+                    "generate-plan",
+                    "--recommendation-id",
+                    "rec-1",
+                ],
+                true,
+            ),
+            (vec!["plan", "list"], false),
+            (vec!["plan", "get", "--plan-id", "plan-1"], false),
+            (
+                vec![
+                    "plan",
+                    "generate",
+                    "--table",
+                    "events",
+                    "--prompt",
+                    "optimize PK",
+                    "--database",
+                    "analytics",
+                ],
+                true,
+            ),
+            (vec!["plan", "approve", "--plan-id", "plan-1"], true),
+            (vec!["plan", "dismiss", "--plan-id", "plan-1"], true),
+            (vec!["benchmark", "list", "--plan-id", "plan-1"], false),
+            (
+                vec![
+                    "benchmark",
+                    "get",
+                    "--plan-id",
+                    "plan-1",
+                    "--benchmark-id",
+                    "bench-1",
+                ],
+                false,
+            ),
+            (
+                vec![
+                    "benchmark",
+                    "start",
+                    "--plan-id",
+                    "plan-1",
+                    "--target",
+                    "ephemeral",
+                ],
+                true,
+            ),
+            (
+                vec![
+                    "benchmark",
+                    "cancel",
+                    "--plan-id",
+                    "plan-1",
+                    "--benchmark-id",
+                    "bench-1",
+                ],
+                true,
+            ),
+            (vec!["promotion", "get", "--plan-id", "plan-1"], false),
+            (vec!["promotion", "start", "--plan-id", "plan-1"], true),
+            (vec!["promotion", "cancel", "--plan-id", "plan-1"], true),
+            (vec!["finalization", "get", "--plan-id", "plan-1"], false),
+            (
+                vec![
+                    "finalization",
+                    "apply",
+                    "--clickhouse",
+                    "svc-1",
+                    "--plan-id",
+                    "plan-1",
+                    "--expected-sql",
+                    "EXCHANGE TABLES a AND b",
+                ],
+                true,
+            ),
+            (
+                vec![
+                    "finalization",
+                    "materialize",
+                    "--plan-id",
+                    "plan-1",
+                    "--expected-sql",
+                    "ALTER TABLE t MATERIALIZE INDEX idx",
+                ],
+                true,
+            ),
+            (
+                vec![
+                    "finalization",
+                    "cleanup",
+                    "--clickhouse",
+                    "svc-1",
+                    "--plan-id",
+                    "plan-1",
+                    "--expected-sql",
+                    "DROP TABLE a_sandbox",
+                ],
+                true,
+            ),
+        ] {
+            let mut full = vec!["clickhousectl", "cloud", "clickhouse", "schema-advisor"];
+            full.extend(args);
+            assert_write(&full, write);
+        }
+
+        // ValueEnum variants on `benchmark start` and `promotion start`.
+        for (raw, expected) in [
+            ("source", SchemaAdvisorBenchmarkTarget::Source),
+            ("ephemeral", SchemaAdvisorBenchmarkTarget::Ephemeral),
+        ] {
+            let ServiceCommands::SchemaAdvisor {
+                command:
+                    SchemaAdvisorCommands::Benchmark {
+                        command: SchemaAdvisorBenchmarkCommands::Start { target, .. },
+                    },
+            } = parse_service(&[
+                "clickhousectl",
+                "cloud",
+                "clickhouse",
+                "schema-advisor",
+                "benchmark",
+                "start",
+                "--plan-id",
+                "plan-1",
+                "--target",
+                raw,
+            ])
+            else {
+                panic!("expected benchmark start");
+            };
+            assert_eq!(target, expected);
+        }
+        assert_eq!(
+            Cli::try_parse_from([
+                "clickhousectl",
+                "cloud",
+                "clickhouse",
+                "schema-advisor",
+                "benchmark",
+                "start",
+                "--plan-id",
+                "plan-1",
+                "--target",
+                "invalid",
+            ])
+            .err()
+            .unwrap()
+            .kind(),
+            clap::error::ErrorKind::InvalidValue
+        );
+
+        for (candidate_raw, candidate_expected, verification_raw, verification_expected) in [
+            (
+                "auto",
+                SchemaAdvisorPromotionCandidate::Auto,
+                "rowCount",
+                SchemaAdvisorPromotionVerification::RowCount,
+            ),
+            (
+                "reuseBenchmark",
+                SchemaAdvisorPromotionCandidate::ReuseBenchmark,
+                "checksum",
+                SchemaAdvisorPromotionVerification::Checksum,
+            ),
+            (
+                "create",
+                SchemaAdvisorPromotionCandidate::Create,
+                "rowCount",
+                SchemaAdvisorPromotionVerification::RowCount,
+            ),
+        ] {
+            let ServiceCommands::SchemaAdvisor {
+                command:
+                    SchemaAdvisorCommands::Promotion {
+                        command:
+                            SchemaAdvisorPromotionCommands::Start {
+                                candidate,
+                                verification,
+                                ..
+                            },
+                    },
+            } = parse_service(&[
+                "clickhousectl",
+                "cloud",
+                "clickhouse",
+                "schema-advisor",
+                "promotion",
+                "start",
+                "--plan-id",
+                "plan-1",
+                "--candidate",
+                candidate_raw,
+                "--verification",
+                verification_raw,
+            ])
+            else {
+                panic!("expected promotion start");
+            };
+            assert_eq!(candidate, Some(candidate_expected));
+            assert_eq!(verification, Some(verification_expected));
+        }
+
+        // Empty non-empty string flags rejected.
+        for bad_args in [
+            vec!["recommendation", "list", "--table-name", ""],
+            vec!["plan", "generate", "--table", "", "--prompt", "optimize"],
+            vec!["plan", "generate", "--table", "events", "--prompt", ""],
+            vec![
+                "plan",
+                "generate",
+                "--table",
+                "events",
+                "--prompt",
+                "optimize",
+                "--database",
+                "",
+            ],
+            vec![
+                "finalization",
+                "apply",
+                "--clickhouse",
+                "svc-1",
+                "--plan-id",
+                "plan-1",
+                "--expected-sql",
+                "",
+            ],
+        ] {
+            let mut full = vec!["clickhousectl", "cloud", "clickhouse", "schema-advisor"];
+            full.extend(bad_args);
+            let error = Cli::try_parse_from(&full).err().unwrap();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::InvalidValue,
+                "{full:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn schema_advisor_async_commands_support_wait_and_reject_orphan_wait_timeout() {
+        use clap::error::ErrorKind;
+
+        let async_commands: [&[&str]; 4] = [
+            &[
+                "schema-advisor",
+                "recommendation",
+                "generate-plan",
+                "--recommendation-id",
+                "rec-1",
+            ],
+            &[
+                "schema-advisor",
+                "plan",
+                "generate",
+                "--table",
+                "events",
+                "--prompt",
+                "optimize PK",
+            ],
+            &[
+                "schema-advisor",
+                "benchmark",
+                "start",
+                "--plan-id",
+                "plan-1",
+                "--target",
+                "source",
+            ],
+            &[
+                "schema-advisor",
+                "promotion",
+                "start",
+                "--plan-id",
+                "plan-1",
+            ],
+        ];
+
+        let advisor_wait = |command: ServiceCommands| match command {
+            ServiceCommands::SchemaAdvisor {
+                command:
+                    SchemaAdvisorCommands::Recommendation {
+                        command: SchemaAdvisorRecommendationCommands::GeneratePlan { wait, .. },
+                    },
+            }
+            | ServiceCommands::SchemaAdvisor {
+                command:
+                    SchemaAdvisorCommands::Plan {
+                        command: SchemaAdvisorPlanCommands::Generate { wait, .. },
+                    },
+            }
+            | ServiceCommands::SchemaAdvisor {
+                command:
+                    SchemaAdvisorCommands::Benchmark {
+                        command: SchemaAdvisorBenchmarkCommands::Start { wait, .. },
+                    },
+            }
+            | ServiceCommands::SchemaAdvisor {
+                command:
+                    SchemaAdvisorCommands::Promotion {
+                        command: SchemaAdvisorPromotionCommands::Start { wait, .. },
+                    },
+            } => wait,
+            _ => panic!("expected an async schema-advisor command"),
+        };
+
+        for command in async_commands {
+            let parse = |extra: &[&str]| parse_wait(&[command, extra].concat()).map(advisor_wait);
+            assert_eq!(parse(&[]).unwrap(), WaitArgs::default(), "{command:?}");
+            assert_eq!(
+                parse(&["--wait"]).unwrap(),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: None
+                },
+                "{command:?}"
+            );
+            assert_eq!(
+                parse(&["--wait", "--wait-timeout", "45"]).unwrap(),
+                WaitArgs {
+                    wait: true,
+                    wait_timeout: Some(45)
+                },
+                "{command:?}"
+            );
+            let error = parse(&["--wait-timeout", "45"]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                ErrorKind::MissingRequiredArgument,
+                "{command:?}"
+            );
+            assert!(error.to_string().contains("--wait"), "{error}");
+        }
     }
 }

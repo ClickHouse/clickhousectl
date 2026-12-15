@@ -107,6 +107,34 @@ clickhousectl cloud clickhouse jwt-provider create --clickhouse <ID_OR_NAME> --n
 
 **`jwt-provider update` replaces the complete provider configuration**, including `--roles-claim` (omitting it removes the stored claim). Read `jwt-provider get` first; run `jwt-provider create --help` for full constraints.
 
+### Query Advisor and Schema Advisor (Beta)
+
+Inspect query recommendations and run the Schema Advisor optimization lifecycle on a service:
+
+```bash
+clickhousectl cloud clickhouse query-advisor list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query-advisor get --clickhouse <ID_OR_NAME> --recommendation-id <ID>
+clickhousectl cloud clickhouse query-advisor dismiss --clickhouse <ID_OR_NAME> --recommendation-id <ID>
+
+clickhousectl cloud clickhouse schema-advisor recommendation list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse schema-advisor recommendation generate-plan \
+  --clickhouse <ID_OR_NAME> --recommendation-id <ID> --wait
+clickhousectl cloud clickhouse schema-advisor plan generate \
+  --clickhouse <ID_OR_NAME> --table events --prompt "Optimize primary key for user_id filters" --wait
+clickhousectl cloud clickhouse schema-advisor plan approve --clickhouse <ID_OR_NAME> --plan-id <ID>
+clickhousectl cloud clickhouse schema-advisor benchmark start \
+  --clickhouse <ID_OR_NAME> --plan-id <ID> --target ephemeral --wait
+clickhousectl cloud clickhouse schema-advisor promotion start \
+  --clickhouse <ID_OR_NAME> --plan-id <ID> --wait
+clickhousectl cloud clickhouse schema-advisor finalization get --clickhouse <ID_OR_NAME> --plan-id <ID>
+clickhousectl cloud clickhouse schema-advisor finalization apply \
+  --clickhouse <ID_OR_NAME> --plan-id <ID> --expected-sql "<applySql>"
+```
+
+- **Pagination:** All advisor `list` commands drain every page automatically. Filter `query-advisor list` with `--normalized-query-hash` and `schema-advisor recommendation list` with `--table-name`. Dismissed recommendations are hidden from `list` but still returned by `get`.
+- **Asynchronous steps:** `schema-advisor recommendation generate-plan`, `plan generate`, `benchmark start`, and `promotion start` return upon acceptance; pass `--wait` (bounded by `--wait-timeout`) or poll `next`. Plans that finish in `plan_waiting_for_approval` need `plan approve` before benchmarking or promotion. Only cutover plans are promoted; apply in-place plans with `finalization apply` directly, then run `finalization materialize`.
+- **Finalization safety:** Always read `finalization get` first and pass its exact `applySql`, `materializeSql`, or `cleanupSql` via `--expected-sql` (stale SQL is rejected with `FINALIZATION_SQL_CHANGED`). `finalization apply` and `finalization cleanup` modify or drop tables, so they require `--clickhouse` and ignore the `cloud use` service pin. On an already-applied cutover plan, `finalization apply` swaps the tables back.
+
 ## Back up and restore
 
 ```bash

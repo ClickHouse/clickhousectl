@@ -159,9 +159,9 @@ CONTEXT FOR AGENTS:
   Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
     query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
     snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
-    jwt-provider list/get.
+    jwt-provider list/get, query-advisor list/get, schema-advisor list/get commands.
     Other commands are writes: on OAuth, run `cloud access request` first.
-  create, start, wake, stop and delete return on acceptance; --wait blocks until they finish.
+  Async commands (create, start, wake, stop, delete, schema-advisor generate/start) take --wait.
   Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.")]
     Service {
         #[command(subcommand)]
@@ -470,13 +470,16 @@ pub(crate) mod tests {
     const SELECTOR_FLAGS: &[&str] = &[
         "activity-id",
         "backup-id",
+        "benchmark-id",
         "email",
         "endpoint-id",
         "invitation-id",
         "jwt-provider",
+        "plan-id",
         "preview-id",
         "query-id",
         "quota",
+        "recommendation-id",
         "setting",
         "snapshot-id",
         "udf",

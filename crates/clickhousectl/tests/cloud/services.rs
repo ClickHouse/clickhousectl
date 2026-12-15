@@ -3688,3 +3688,981 @@ async fn service_create_wait_keeps_the_one_time_password() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(TEST_SERVICE_ID), "{stderr}");
 }
+
+// Query Advisor and Schema Advisor wiring tests (src/cloud/services/{query,schema}_advisor.rs).
+
+#[tokio::test]
+async fn query_advisor_list_get_and_dismiss_wire_through_cli() {
+    let mock = MockServer::start().await;
+    let base = format!("{}/queryAdvisor/recommendations", wait_service_path());
+
+    // Paginated list with --normalized-query-hash
+    Mock::given(method("GET"))
+        .and(path(&base))
+        .and(query_param("limit", "100"))
+        .and(query_param("normalizedQueryHash", "hash-42"))
+        .and(wiremock::matchers::query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": "qrec-1", "kind": "json_extract", "severity": "high", "normalizedQueryHash": "hash-42", "status": "active"}],
+            "nextCursor": "qrec-page-2",
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&base))
+        .and(query_param("limit", "100"))
+        .and(query_param("normalizedQueryHash", "hash-42"))
+        .and(query_param("cursor", "qrec-page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": "qrec-2", "kind": "select_star", "severity": "low", "normalizedQueryHash": "hash-42", "status": "active"}],
+            "nextCursor": null,
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(format!("{base}/qrec-1")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"id": "qrec-1", "kind": "json_extract", "severity": "high", "status": "active"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{base}/qrec-1/status")))
+        .and(body_json(serde_json::json!({"command": "dismiss"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"id": "qrec-1", "status": "dismissed"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let list_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "query-advisor",
+            "list",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--normalized-query-hash",
+            "hash-42",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&list_out);
+    let list: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["id"], "qrec-1");
+    assert_eq!(list[1]["id"], "qrec-2");
+
+    let get_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "query-advisor",
+            "get",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--recommendation-id",
+            "qrec-1",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&get_out);
+    let rec: Value = serde_json::from_slice(&get_out.stdout).unwrap();
+    assert_eq!(rec["id"], "qrec-1");
+
+    let dismiss_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "query-advisor",
+            "dismiss",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--recommendation-id",
+            "qrec-1",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&dismiss_out);
+    let dismissed: Value = serde_json::from_slice(&dismiss_out.stdout).unwrap();
+    assert_eq!(dismissed["status"], "dismissed");
+}
+
+#[tokio::test]
+async fn schema_advisor_recommendation_family_wires_list_get_dismiss_and_generate_plan() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mock = MockServer::start().await;
+    let rec_base = format!("{}/schemaAdvisor/recommendations", wait_service_path());
+    let plan_id = "11111111-2222-4333-8444-555555555555";
+    let plan_path = format!("{}/schemaAdvisor/plans/{plan_id}", wait_service_path());
+
+    Mock::given(method("GET"))
+        .and(path(&rec_base))
+        .and(query_param("limit", "100"))
+        .and(query_param("tableName", "default.events"))
+        .and(wiremock::matchers::query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": "srec-1", "tableName": "default.events", "kind": "change_pk", "status": "active"}],
+            "nextCursor": "srec-page-2",
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&rec_base))
+        .and(query_param("limit", "100"))
+        .and(query_param("tableName", "default.events"))
+        .and(query_param("cursor", "srec-page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": "srec-2", "tableName": "default.events", "kind": "add_index", "status": "active"}],
+            "nextCursor": null,
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path(format!("{rec_base}/srec-1")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"id": "srec-1", "tableName": "default.events", "status": "active"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{rec_base}/srec-1/status")))
+        .and(body_json(serde_json::json!({"command": "dismiss"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"id": "srec-1", "status": "dismissed"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(format!("{rec_base}/srec-1/plans")))
+        .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id},
+            "status": 202,
+        })))
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    let poll_index = AtomicUsize::new(0);
+    let poll_responses = [
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "planning"},
+            "status": 200,
+        })),
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "plan_waiting_for_approval", "title": "Optimize PK"},
+            "status": 200,
+        })),
+    ];
+    Mock::given(method("GET"))
+        .and(path(&plan_path))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = poll_index.fetch_add(1, Ordering::SeqCst);
+            poll_responses[at.min(poll_responses.len() - 1)].clone()
+        })
+        .mount(&mock)
+        .await;
+
+    let list_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "recommendation",
+            "list",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--table-name",
+            "default.events",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&list_out);
+    let recs: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    assert_eq!(recs.as_array().unwrap().len(), 2);
+
+    let get_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "recommendation",
+            "get",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--recommendation-id",
+            "srec-1",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&get_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&get_out.stdout).unwrap()["id"],
+        "srec-1"
+    );
+
+    let dismiss_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "recommendation",
+            "dismiss",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--recommendation-id",
+            "srec-1",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&dismiss_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&dismiss_out.stdout).unwrap()["status"],
+        "dismissed"
+    );
+
+    // Without --wait: prints planId and next hint
+    let accepted_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "recommendation",
+            "generate-plan",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--recommendation-id",
+            "srec-1",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&accepted_out);
+    let (accepted, next) = take_next(&accepted_out.stdout);
+    assert_eq!(accepted["planId"], plan_id);
+    assert_eq!(next.unwrap()["field"], "status");
+
+    // With --wait: polls until plan_waiting_for_approval and prints full plan without next
+    let waited_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "recommendation",
+            "generate-plan",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--recommendation-id",
+            "srec-1",
+            "--wait",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&waited_out);
+    let (plan, next) = take_next(&waited_out.stdout);
+    assert_eq!(plan["planId"], plan_id);
+    assert_eq!(plan["status"], "plan_waiting_for_approval");
+    assert_eq!(plan["title"], "Optimize PK");
+    assert!(next.is_none());
+}
+
+#[tokio::test]
+async fn schema_advisor_plan_family_wires_list_generate_wait_get_approve_and_dismiss() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mock = MockServer::start().await;
+    let plans_base = format!("{}/schemaAdvisor/plans", wait_service_path());
+    let plan_id = "22222222-2222-4333-8444-555555555555";
+    let plan_path = format!("{plans_base}/{plan_id}");
+
+    Mock::given(method("GET"))
+        .and(path(&plans_base))
+        .and(query_param("limit", "100"))
+        .and(wiremock::matchers::query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"planId": plan_id, "status": "ready"}],
+            "nextCursor": "plans-p2",
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&plans_base))
+        .and(query_param("limit", "100"))
+        .and(query_param("cursor", "plans-p2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"planId": "33333333-2222-4333-8444-555555555555", "status": "complete"}],
+            "nextCursor": null,
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(&plans_base))
+        .and(body_json(serde_json::json!({
+            "database": "analytics",
+            "table": "events",
+            "prompt": "optimize PK",
+        })))
+        .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id},
+            "status": 202,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let poll_index = AtomicUsize::new(0);
+    let poll_responses = [
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "planning"},
+            "status": 200,
+        })),
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "ready", "title": "Reorder PK"},
+            "status": 200,
+        })),
+    ];
+    Mock::given(method("GET"))
+        .and(path(&plan_path))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = poll_index.fetch_add(1, Ordering::SeqCst);
+            poll_responses[at.min(poll_responses.len() - 1)].clone()
+        })
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{plan_path}/status")))
+        .and(body_json(serde_json::json!({"command": "approve"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "ready"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{plan_path}/status")))
+        .and(body_json(serde_json::json!({"command": "dismiss"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "dismissed"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let list_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "plan",
+            "list",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&list_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&list_out.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let gen_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "plan",
+            "generate",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--table",
+            "events",
+            "--prompt",
+            "optimize PK",
+            "--database",
+            "analytics",
+            "--wait",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&gen_out);
+    let (plan, next) = take_next(&gen_out.stdout);
+    assert_eq!(plan["planId"], plan_id);
+    assert_eq!(plan["status"], "ready");
+    assert!(next.is_none());
+    let (events, error) = wait_events_and_error(&gen_out.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["event"], "wait_start");
+    assert_eq!(events[0]["id"], plan_id);
+
+    let get_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "plan",
+            "get",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&get_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&get_out.stdout).unwrap()["status"],
+        "ready"
+    );
+
+    let approve_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "plan",
+            "approve",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&approve_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&approve_out.stdout).unwrap()["status"],
+        "ready"
+    );
+
+    let dismiss_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "plan",
+            "dismiss",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&dismiss_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&dismiss_out.stdout).unwrap()["status"],
+        "dismissed"
+    );
+}
+
+#[tokio::test]
+async fn schema_advisor_benchmark_family_wires_list_start_wait_get_and_cancel() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mock = MockServer::start().await;
+    let plan_id = "44444444-2222-4333-8444-555555555555";
+    let bench_id = "55555555-2222-4333-8444-555555555555";
+    let bench_base = format!(
+        "{}/schemaAdvisor/plans/{plan_id}/benchmarks",
+        wait_service_path()
+    );
+    let bench_path = format!("{bench_base}/{bench_id}");
+
+    Mock::given(method("GET"))
+        .and(path(&bench_base))
+        .and(query_param("limit", "100"))
+        .and(wiremock::matchers::query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"benchmarkId": bench_id, "status": "completed"}],
+            "nextCursor": null,
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(&bench_base))
+        .and(body_json(serde_json::json!({"target": "ephemeral"})))
+        .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+            "result": {"benchmarkId": bench_id},
+            "status": 202,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let poll_index = AtomicUsize::new(0);
+    let poll_responses = [
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"benchmarkId": bench_id, "target": "ephemeral", "status": "running"},
+            "status": 200,
+        })),
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "benchmarkId": bench_id,
+                "target": "ephemeral",
+                "status": "completed",
+                "summaries": [{"queryTemplateId": "q1", "correctness": "matched"}],
+            },
+            "status": 200,
+        })),
+    ];
+    Mock::given(method("GET"))
+        .and(path(&bench_path))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = poll_index.fetch_add(1, Ordering::SeqCst);
+            poll_responses[at.min(poll_responses.len() - 1)].clone()
+        })
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{bench_path}/status")))
+        .and(body_json(serde_json::json!({"command": "cancel"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"benchmarkId": bench_id, "status": "cancelled"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let list_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "benchmark",
+            "list",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&list_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&list_out.stdout).unwrap()[0]["benchmarkId"],
+        bench_id
+    );
+
+    let start_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "benchmark",
+            "start",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+            "--target",
+            "ephemeral",
+            "--wait",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&start_out);
+    let (bench, next) = take_next(&start_out.stdout);
+    assert_eq!(bench["benchmarkId"], bench_id);
+    assert_eq!(bench["status"], "completed");
+    assert_eq!(bench["summaries"][0]["correctness"], "matched");
+    assert!(next.is_none());
+    let (events, error) = wait_events_and_error(&start_out.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["event"], "wait_start");
+    assert_eq!(events[0]["id"], bench_id);
+
+    let get_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "benchmark",
+            "get",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+            "--benchmark-id",
+            bench_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&get_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&get_out.stdout).unwrap()["status"],
+        "completed"
+    );
+
+    let cancel_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "benchmark",
+            "cancel",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+            "--benchmark-id",
+            bench_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&cancel_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cancel_out.stdout).unwrap()["status"],
+        "cancelled"
+    );
+}
+
+#[tokio::test]
+async fn schema_advisor_promotion_family_wires_start_wait_get_and_cancel() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mock = MockServer::start().await;
+    let plan_id = "66666666-2222-4333-8444-555555555555";
+    let promo_path = format!(
+        "{}/schemaAdvisor/plans/{plan_id}/promotion",
+        wait_service_path()
+    );
+
+    Mock::given(method("POST"))
+        .and(path(&promo_path))
+        .and(body_json(serde_json::json!({
+            "candidate": "reuseBenchmark",
+            "verification": "checksum",
+        })))
+        .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "queued"},
+            "status": 202,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let poll_index = AtomicUsize::new(0);
+    let poll_responses = [
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "copying", "rowsCopied": "1000"},
+            "status": 200,
+        })),
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "planId": plan_id,
+                "status": "completed",
+                "rowsCopied": "5000",
+                "verification": {"mode": "checksum", "result": "matched"},
+            },
+            "status": 200,
+        })),
+    ];
+    Mock::given(method("GET"))
+        .and(path(&promo_path))
+        .respond_with(move |_: &wiremock::Request| {
+            let at = poll_index.fetch_add(1, Ordering::SeqCst);
+            poll_responses[at.min(poll_responses.len() - 1)].clone()
+        })
+        .mount(&mock)
+        .await;
+
+    Mock::given(method("PATCH"))
+        .and(path(format!("{promo_path}/status")))
+        .and(body_json(serde_json::json!({"command": "cancel"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"planId": plan_id, "status": "cancelled"},
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let start_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "promotion",
+            "start",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+            "--candidate",
+            "reuseBenchmark",
+            "--verification",
+            "checksum",
+            "--wait",
+        ],
+        &[],
+        false,
+    );
+    assert_success(&start_out);
+    let (promo, next) = take_next(&start_out.stdout);
+    assert_eq!(promo["planId"], plan_id);
+    assert_eq!(promo["status"], "completed");
+    assert_eq!(promo["rowsCopied"], "5000");
+    assert!(next.is_none());
+    let (events, error) = wait_events_and_error(&start_out.stderr);
+    assert!(error.is_none());
+    assert_eq!(events[0]["event"], "wait_start");
+    assert_eq!(events[0]["id"], plan_id);
+
+    let get_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "promotion",
+            "get",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&get_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&get_out.stdout).unwrap()["status"],
+        "completed"
+    );
+
+    let cancel_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "promotion",
+            "cancel",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&cancel_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cancel_out.stdout).unwrap()["status"],
+        "cancelled"
+    );
+}
+
+#[tokio::test]
+async fn schema_advisor_finalization_family_wires_all_actions_and_requires_explicit_selector() {
+    let mock = MockServer::start().await;
+    let plan_id = "77777777-2222-4333-8444-555555555555";
+    let fin_path = format!(
+        "{}/schemaAdvisor/plans/{plan_id}/finalization",
+        wait_service_path()
+    );
+    let status_path = format!("{fin_path}/status");
+
+    Mock::given(method("GET"))
+        .and(path(&fin_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "planId": plan_id,
+                "mode": "cutover",
+                "status": "not_applied",
+                "applySql": "EXCHANGE TABLES default.events AND default.events_cand",
+                "cleanupSql": "DROP TABLE default.events_cand",
+            },
+            "status": 200,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    for (cmd, sql, resulting_status) in [
+        (
+            "apply",
+            "EXCHANGE TABLES default.events AND default.events_cand",
+            "applied",
+        ),
+        (
+            "materialize",
+            "ALTER TABLE default.events MATERIALIZE INDEX idx",
+            "applied",
+        ),
+        ("cleanup", "DROP TABLE default.events_cand", "cleaned_up"),
+    ] {
+        Mock::given(method("PATCH"))
+            .and(path(&status_path))
+            .and(body_json(serde_json::json!({
+                "command": cmd,
+                "expectedSql": sql,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {"planId": plan_id, "status": resulting_status},
+                "status": 200,
+            })))
+            .expect(1)
+            .mount(&mock)
+            .await;
+    }
+
+    let get_out = invoke_wait(
+        &mock,
+        &[
+            "clickhouse",
+            "schema-advisor",
+            "finalization",
+            "get",
+            "--clickhouse",
+            TEST_SERVICE_ID,
+            "--plan-id",
+            plan_id,
+        ],
+        &[],
+        false,
+    );
+    assert_success(&get_out);
+    let fin: Value = serde_json::from_slice(&get_out.stdout).unwrap();
+    assert_eq!(fin["mode"], "cutover");
+    assert_eq!(fin["status"], "not_applied");
+
+    for (subcmd, sql, expected_status) in [
+        (
+            "apply",
+            "EXCHANGE TABLES default.events AND default.events_cand",
+            "applied",
+        ),
+        (
+            "materialize",
+            "ALTER TABLE default.events MATERIALIZE INDEX idx",
+            "applied",
+        ),
+        ("cleanup", "DROP TABLE default.events_cand", "cleaned_up"),
+    ] {
+        let out = invoke_wait(
+            &mock,
+            &[
+                "clickhouse",
+                "schema-advisor",
+                "finalization",
+                subcmd,
+                "--clickhouse",
+                TEST_SERVICE_ID,
+                "--plan-id",
+                plan_id,
+                "--expected-sql",
+                sql,
+            ],
+            &[],
+            false,
+        );
+        assert_success(&out);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["status"],
+            expected_status
+        );
+    }
+
+    // Even with a pinned service in .clickhouse/context.json, `apply` and `cleanup`
+    // must exit 2 without --clickhouse and send no HTTP requests.
+    let before = mock.received_requests().await.unwrap().len();
+    let project = tempfile::tempdir().unwrap();
+    let state = project.path().join(".clickhouse");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("context.json"),
+        serde_json::json!({
+            "version": 1,
+            "api_url": format!("{}/v1", mock.uri()),
+            "org": {"id": WAIT_ORG_ID},
+            "clickhouse": {"id": TEST_SERVICE_ID},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for (subcmd, sql) in [
+        (
+            "apply",
+            "EXCHANGE TABLES default.events AND default.events_cand",
+        ),
+        ("cleanup", "DROP TABLE default.events_cand"),
+    ] {
+        let output = cloud_runtime_error_command(project.path(), &mock.uri(), "explicit")
+            .args([
+                "clickhouse",
+                "schema-advisor",
+                "finalization",
+                subcmd,
+                "--plan-id",
+                plan_id,
+                "--expected-sql",
+                sql,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{subcmd}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("--clickhouse"),
+            "{subcmd}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert_eq!(mock.received_requests().await.unwrap().len(), before);
+}
