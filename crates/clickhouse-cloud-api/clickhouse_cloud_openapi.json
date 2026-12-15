@@ -29451,7 +29451,7 @@
     "/v1/claimable/challenge": {
       "post": {
         "summary": "Get a proof-of-work challenge for creating an unclaimed organization",
-        "description": "Returns a challenge to solve before `POST /v1/claimable`, when that endpoint asks for a proof of work. Takes no credentials. Solving takes about 25 seconds on a fast laptop at the default difficulty, and the work is sequential: more cores or a GPU do not help. A challenge expires at `expiresAt`, works once, and a solution sent before `notBefore` is rejected. `algorithm` selects the shape of the challenge and of the solution; a client must not solve an algorithm it does not know.\n\nTo solve `vdf-wesolowski-rsa2048-v1`, compute a Wesolowski verifiable delay function over the RSA-2048 challenge number `N`:\n1. `x`: SHA-256 of the ASCII string `clickhouse-claimable-vdf-v1/x`, one counter byte (0 to 7) and the 32 seed bytes, for each counter; the 8 digests in order, read as a big-endian number, mod `N`, normalized.\n2. `y = x^(2^t) mod N`: `t` squarings in a row, normalized.\n3. `ℓ`: SHA-256 of the ASCII string `clickhouse-claimable-vdf-v1/prime`, `x` and `y` (256 bytes each) and `t` (8 bytes), all big-endian. Take the first 16 bytes as a big-endian number, set its top bit (2^127) and bottom bit, then step by 2 until the number has no prime factor below 1000 (or is one) and passes Miller-Rabin with each of the first 20 primes as base.\n4. `pi = x^floor(2^t / ℓ) mod N`, normalized.\nNormalized means the smaller of `v` and `N - v`. The server accepts the solution when `pi^ℓ · x^(2^t mod ℓ) mod N`, normalized, equals `y`.",
+        "description": "Returns a challenge to solve before `POST /v1/claimable`, when that endpoint asks for a proof of work. Takes no credentials. Solving takes about 5 seconds on a typical machine at the default difficulty, and the work is sequential: more cores or a GPU do not help. A challenge expires at `expiresAt`, works once, and a solution sent before `notBefore` is rejected. `algorithm` selects the shape of the challenge and of the solution; a client must not solve an algorithm it does not know.\n\nTo solve `vdf-wesolowski-rsa2048-v1`, compute a Wesolowski verifiable delay function over the RSA-2048 challenge number `N`:\n1. `x`: SHA-256 of the ASCII string `clickhouse-claimable-vdf-v1/x`, one counter byte (0 to 7) and the 32 seed bytes, for each counter; the 8 digests in order, read as a big-endian number, mod `N`, normalized.\n2. `y = x^(2^t) mod N`: `t` squarings in a row, normalized.\n3. `ℓ`: SHA-256 of the ASCII string `clickhouse-claimable-vdf-v1/prime`, `x` and `y` (256 bytes each) and `t` (8 bytes), all big-endian. Take the first 16 bytes as a big-endian number, set its top bit (2^127) and bottom bit, then step by 2 until the number has no prime factor below 1000 (or is one) and passes Miller-Rabin with each of the first 20 primes as base.\n4. `pi = x^floor(2^t / ℓ) mod N`, normalized.\nNormalized means the smaller of `v` and `N - v`. The server accepts the solution when `pi^ℓ · x^(2^t mod ℓ) mod N`, normalized, equals `y`.",
         "operationId": "claimableChallengeCreate",
         "parameters": [],
         "requestBody": {
@@ -50734,7 +50734,7 @@
           "t": {
             "description": "Number of squarings: the difficulty.",
             "type": "integer",
-            "example": 10000000
+            "example": 1500000
           }
         },
         "required": [
