@@ -573,9 +573,12 @@ impl CloudClient {
     }
 }
 
+/// The HTTP status of a failed request. A 429 arrives as `RateLimited`, and
+/// must still get the fixed message: its body could echo the secret too.
 fn api_status(error: &clickhouse_cloud_api::Error) -> Option<u16> {
     match error {
         clickhouse_cloud_api::Error::Api { status, .. } => Some(*status),
+        clickhouse_cloud_api::Error::RateLimited { .. } => Some(429),
         _ => None,
     }
 }
@@ -970,6 +973,27 @@ mod tests {
             let error = convert_get(status);
             assert_eq!(error.kind, CloudErrorKind::Generic, "{status}");
             assert!(error.details.is_none(), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_rate_limit_drops_the_response_text_and_keeps_its_retry_after() {
+        let client = CloudClient::for_tests("http://127.0.0.1:1/v1", None);
+        let rate_limited = || clickhouse_cloud_api::Error::RateLimited {
+            message: "slow down by-the-api".into(),
+            retry_after: Some(std::time::Duration::from_secs(7)),
+        };
+        for error in [
+            client.convert_claim_create_error(rate_limited(), "org-1"),
+            client.convert_claim_get_error(rate_limited(), "org-1"),
+        ] {
+            assert!(!error.message.contains("by-the-api"));
+            assert!(error.message.contains("org-1"));
+            assert!(error.details.is_none());
+            assert_eq!(error.retry_after, Some(std::time::Duration::from_secs(7)));
+            let failure = error.failure.unwrap();
+            assert_eq!(failure.kind, FailureKind::RateLimited);
+            assert_eq!(failure.http_status, Some(429));
         }
     }
 
