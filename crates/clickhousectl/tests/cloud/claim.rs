@@ -435,7 +435,7 @@ async fn claim_against_a_stalled_api_times_out_and_keeps_the_expiry() {
     let output = invoke_claim(
         project_dir.path(),
         &["--json"],
-        &[("CHCTL_CLAIM_TIMEOUT_MS", "50")],
+        &[("CHCTL_CLAIMABLE_TIMEOUT_MS", "50")],
     );
 
     assert_eq!(output.status.code(), Some(1));

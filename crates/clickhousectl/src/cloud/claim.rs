@@ -108,19 +108,24 @@ fn lock_claimable_credentials() -> CloudResult<(std::fs::File, Option<Credential
     Ok((lock, credentials::try_load_credentials()?))
 }
 
-/// Bounds each claim request, body included. The handlers hold the
-/// credentials lock across it, so a stalled API must not block every other
-/// credential write for the project.
-const CLAIM_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Bounds each `cloud init` and claim request, body included. The handlers
+/// hold the credentials lock across it, so a stalled API must not block every
+/// other credential write for the project.
+const CLAIMABLE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub(super) fn claimable_request_timeout() -> std::time::Duration {
+    crate::timing::duration_override(
+        crate::timing::CLAIMABLE_TIMEOUT_ENV,
+        CLAIMABLE_REQUEST_TIMEOUT,
+    )
+}
 
 fn saved_claim_client(
     creds: &Credentials,
     url: Option<&str>,
     debug: bool,
 ) -> CloudResult<CloudClient> {
-    let timeout =
-        crate::timing::duration_override(crate::timing::CLAIM_TIMEOUT_ENV, CLAIM_REQUEST_TIMEOUT);
-    let client = CloudClient::for_saved_credentials(creds, url, timeout)?;
+    let client = CloudClient::for_saved_credentials(creds, url, claimable_request_timeout())?;
     if debug {
         eprintln!("[debug] api url: {}", client.base_url());
     }
