@@ -1031,9 +1031,27 @@ async fn cloud_commands_emit_stderr_trial_notice_without_polluting_json_stdout()
     assert!(stderr.contains("$300"), "{stderr}");
     assert_secret_absent(&output);
 
-    // Expired trial: stderr has Warning.
+    // Expiring soon (< 6h left): stderr escalates to WARNING with deletion risk.
     let creds_path = project_dir.path().join(".clickhouse/credentials.json");
     let mut creds = read_credentials(project_dir.path());
+    let soon_ts = (jiff::Timestamp::now() + jiff::SignedDuration::from_mins(42)).to_string();
+    creds["expires_at"] = soon_ts.into();
+    std::fs::write(&creds_path, creds.to_string()).unwrap();
+    let soon_output = invoke_cloud(project_dir.path(), &["org", "list", "--json"], &[]);
+    assert_success(&soon_output);
+    let _: Value = serde_json::from_slice(&soon_output.stdout).expect("pure JSON stdout");
+    let soon_stderr = String::from_utf8_lossy(&soon_output.stderr);
+    assert!(
+        soon_stderr.contains("WARNING: unclaimed trial organization expires in "),
+        "{soon_stderr}"
+    );
+    assert!(soon_stderr.contains("permanently deleted"), "{soon_stderr}");
+    assert!(
+        soon_stderr.contains("clickhousectl cloud trial claim"),
+        "{soon_stderr}"
+    );
+
+    // Expired trial: stderr has WARNING.
     creds["expires_at"] = "2000-01-01T00:00:00Z".into();
     std::fs::write(&creds_path, creds.to_string()).unwrap();
     let expired_output = invoke_cloud(project_dir.path(), &["org", "list", "--json"], &[]);
@@ -1042,7 +1060,7 @@ async fn cloud_commands_emit_stderr_trial_notice_without_polluting_json_stdout()
     let expired_stderr = String::from_utf8_lossy(&expired_output.stderr);
     assert!(
         expired_stderr
-            .contains("Warning: unclaimed trial organization expired at 2000-01-01T00:00:00Z"),
+            .contains("WARNING: unclaimed trial organization expired at 2000-01-01T00:00:00Z"),
         "{expired_stderr}"
     );
 

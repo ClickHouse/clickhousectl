@@ -290,20 +290,47 @@ fn status_reminder(report: &ClaimStatusReport<'_>) -> Option<String> {
         return None;
     }
     let expired = report.remaining_seconds == Some(0);
+    let expiring_soon = report
+        .remaining_seconds
+        .is_some_and(|secs| secs > 0 && secs <= credentials::TRIAL_EXPIRY_WARNING_SECS);
     let remaining_clause = match report.remaining.as_deref() {
         Some(rem) if !expired => format!(" ({rem} remaining)"),
         _ => String::new(),
     };
     let text = if expired {
         let prefix = match report.state {
-            ClaimState::Unclaimed => "No claim has been started and the trial has expired.",
-            ClaimState::Pending => "Claim is pending, but the trial has expired.",
-            ClaimState::Denied => "The claim was denied and the trial has expired.",
+            ClaimState::Unclaimed => {
+                "WARNING: no claim has been started and the trial has expired."
+            }
+            ClaimState::Pending => "WARNING: claim is pending, but the trial has expired.",
+            ClaimState::Denied => "WARNING: the claim was denied and the trial has expired.",
             ClaimState::Claimed => unreachable!(),
         };
         format!(
             "{prefix} Run `clickhousectl cloud trial claim` (opens browser for the user) or start \
              a new trial in another directory with `clickhousectl cloud trial start`."
+        )
+    } else if expiring_soon {
+        let rem = report.remaining.as_deref().unwrap_or("soon");
+        let prefix = match report.state {
+            ClaimState::Unclaimed => format!(
+                "WARNING: unclaimed trial organization expires in {rem} — this organization, its \
+                 services, and all data will be permanently deleted unless claimed."
+            ),
+            ClaimState::Pending => format!(
+                "WARNING: claim is still pending and the trial expires in {rem} — this \
+                 organization, its services, and all data will be permanently deleted unless \
+                 claimed."
+            ),
+            ClaimState::Denied => format!(
+                "WARNING: the claim was denied and the trial expires in {rem} — this organization, \
+                 its services, and all data will be permanently deleted unless claimed."
+            ),
+            ClaimState::Claimed => unreachable!(),
+        };
+        format!(
+            "{prefix} Run `clickhousectl cloud trial claim` (opens browser for the user) to keep \
+             it, lift trial restrictions, and unlock $300 in credits."
         )
     } else {
         match report.state {
@@ -1158,7 +1185,8 @@ mod tests {
     #[test]
     fn status_reminder_covers_unclaimed_pending_denied_and_omits_claimed() {
         let now: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
-        let future: jiff::Timestamp = "2026-12-15T12:52:00Z".parse().unwrap();
+        let later: jiff::Timestamp = "2026-12-17T11:52:00Z".parse().unwrap();
+        let soon: jiff::Timestamp = "2026-12-15T12:52:00Z".parse().unwrap();
         let past: jiff::Timestamp = "2026-12-15T11:00:00Z".parse().unwrap();
 
         for status in [
@@ -1166,14 +1194,28 @@ mod tests {
             Some(api_status("pending", None)),
             Some(api_status("denied", None)),
         ] {
-            let report = ClaimStatusReport::new("org-1", status, Some(future), now).unwrap();
+            let report = ClaimStatusReport::new("org-1", status.clone(), Some(later), now).unwrap();
             let reminder = status_reminder(&report).unwrap();
-            assert!(reminder.contains("52m remaining"), "{reminder}");
+            assert!(!reminder.starts_with("WARNING:"), "{reminder}");
+            assert!(reminder.contains("47h 52m remaining"), "{reminder}");
             assert!(
                 reminder.contains("clickhousectl cloud trial claim"),
                 "{reminder}"
             );
             assert!(reminder.contains("$300"), "{reminder}");
+
+            let soon_report = ClaimStatusReport::new("org-1", status, Some(soon), now).unwrap();
+            let soon_reminder = status_reminder(&soon_report).unwrap();
+            assert!(soon_reminder.starts_with("WARNING:"), "{soon_reminder}");
+            assert!(soon_reminder.contains("52m"), "{soon_reminder}");
+            assert!(
+                soon_reminder.contains("permanently deleted"),
+                "{soon_reminder}"
+            );
+            assert!(
+                soon_reminder.contains("clickhousectl cloud trial claim"),
+                "{soon_reminder}"
+            );
         }
 
         let expired_report = ClaimStatusReport::new("org-1", None, Some(past), now).unwrap();
@@ -1188,13 +1230,9 @@ mod tests {
             "{expired_reminder}"
         );
 
-        let claimed_report = ClaimStatusReport::new(
-            "org-1",
-            Some(api_status("claimed", None)),
-            Some(future),
-            now,
-        )
-        .unwrap();
+        let claimed_report =
+            ClaimStatusReport::new("org-1", Some(api_status("claimed", None)), Some(soon), now)
+                .unwrap();
         assert!(status_reminder(&claimed_report).is_none());
     }
 

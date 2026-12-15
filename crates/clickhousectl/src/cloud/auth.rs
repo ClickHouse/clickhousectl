@@ -281,6 +281,12 @@ pub async fn run(
             if !json {
                 println!("Opening ClickHouse Cloud sign-up page...");
             }
+            #[cfg(feature = "experimental-claimable")]
+            eprintln!(
+                "Note: to try ClickHouse Cloud immediately without creating an account, run \
+                 `clickhousectl cloud trial start` instead (claim later with \
+                 `clickhousectl cloud trial claim`)."
+            );
             let report = SignupReport {
                 browser_opened: open::that(&url).is_ok(),
                 url,
@@ -556,6 +562,7 @@ enum OAuthState {
 struct UnclaimedTrialStatus {
     expires_at: jiff::Timestamp,
     remaining: String,
+    expiring_soon: bool,
     expired_at: Option<String>,
 }
 
@@ -571,6 +578,7 @@ impl UnclaimedTrialStatus {
         });
         Self {
             expires_at,
+            expiring_soon: rem.expiring_soon(),
             remaining: rem.human,
             expired_at,
         }
@@ -579,6 +587,10 @@ impl UnclaimedTrialStatus {
     fn scope(&self) -> String {
         match &self.expired_at {
             Some(expired) => format!("unclaimed trial organization (expired {expired})"),
+            None if self.expiring_soon => format!(
+                "unclaimed trial organization, expires in {} (claim soon)",
+                self.remaining
+            ),
             None => format!(
                 "unclaimed trial organization, expires in {}",
                 self.remaining
@@ -894,23 +906,31 @@ impl StatusFacts {
         {
             return match &trial.expired_at {
                 Some(_) => format!(
-                    "Authenticated to an unclaimed trial organization that expired at {}. Run \
+                    "WARNING: authenticated to an unclaimed trial organization that expired at \
+                     {:.0} — this organization and its services may be deleted. Run \
                      `clickhousectl cloud trial claim` (user opens browser) to check or claim it, \
                      or start a new trial in another directory with \
                      `clickhousectl cloud trial start`.",
                     trial.expires_at
                 ),
                 None if self.verification == "rejected" => format!(
-                    "Authenticated to an unclaimed trial organization ({} left, expires {}), but \
-                     the API rejected the saved key. Run `clickhousectl cloud trial claim` (user \
-                     opens browser) or start a new trial in another directory with \
+                    "Authenticated to an unclaimed trial organization ({} left, expires {:.0}), \
+                     but the API rejected the saved key. Run `clickhousectl cloud trial claim` \
+                     (user opens browser) or start a new trial in another directory with \
                      `clickhousectl cloud trial start`.",
                     trial.remaining, trial.expires_at
                 ),
+                None if trial.expiring_soon => format!(
+                    "WARNING: authenticated to an unclaimed trial organization expiring in {} \
+                     ({:.0}) — this organization, its services, and all data will be permanently \
+                     deleted unless claimed. Run `clickhousectl cloud trial claim` (user opens \
+                     browser) to keep it, lift trial restrictions, and unlock $300 in credits.",
+                    trial.remaining, trial.expires_at
+                ),
                 None => format!(
-                    "Authenticated to an unclaimed trial organization ({} left, expires {}). Run \
-                     `clickhousectl cloud trial claim` (user opens browser) to keep it, lift trial \
-                     restrictions, and unlock $300 in credits.",
+                    "Authenticated to an unclaimed trial organization ({} left, expires {:.0}). \
+                     Run `clickhousectl cloud trial claim` (user opens browser) to keep it, lift \
+                     trial restrictions, and unlock $300 in credits.",
                     trial.remaining, trial.expires_at
                 ),
             };

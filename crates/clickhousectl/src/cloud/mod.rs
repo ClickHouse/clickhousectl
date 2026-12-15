@@ -241,18 +241,28 @@ fn oauth_refused(refusal: &str, path: Option<&str>, searched: Option<&str>) -> S
 fn unclaimed_trial_notice(expires_at: jiff::Timestamp, now: jiff::Timestamp) -> String {
     if expires_at <= now {
         format!(
-            "Warning: unclaimed trial organization expired at {expires_at}. Run \
-             `clickhousectl cloud trial claim` or start a new trial in another directory with \
-             `clickhousectl cloud trial start`."
+            "WARNING: unclaimed trial organization expired at {expires_at:.0} — this organization \
+             and its services may be deleted. Run `clickhousectl cloud trial claim` or start a \
+             new trial in another directory with `clickhousectl cloud trial start`."
         )
     } else {
         let remaining = credentials::trial_remaining(expires_at, now);
-        format!(
-            "Note: using an unclaimed trial organization ({} left, expires {expires_at}). Run \
-             `clickhousectl cloud trial claim` (user opens browser) to claim it, lift restrictions, \
-             and unlock $300 in credits.",
-            remaining.human
-        )
+        if remaining.expiring_soon() {
+            format!(
+                "WARNING: unclaimed trial organization expires in {} ({expires_at:.0}) — this \
+                 organization, its services, and all data will be permanently deleted unless \
+                 claimed. Run `clickhousectl cloud trial claim` (user opens browser) to keep it, \
+                 lift restrictions, and unlock $300 in credits.",
+                remaining.human
+            )
+        } else {
+            format!(
+                "Note: using an unclaimed trial organization ({} left, expires {expires_at:.0}). \
+                 Run `clickhousectl cloud trial claim` (user opens browser) to claim it, lift \
+                 restrictions, and unlock $300 in credits.",
+                remaining.human
+            )
+        }
     }
 }
 
@@ -523,24 +533,42 @@ mod runtime_tests {
 
     #[cfg(feature = "experimental-claimable")]
     #[test]
-    fn unclaimed_trial_notice_formats_unexpired_and_expired_single_line() {
+    fn unclaimed_trial_notice_formats_note_urgent_warning_and_expired_single_line() {
         let now: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
-        let future: jiff::Timestamp = "2026-12-17T11:12:00Z".parse().unwrap();
+        let future: jiff::Timestamp = "2026-12-17T11:12:00.762843173Z".parse().unwrap();
         let active = unclaimed_trial_notice(future, now);
         assert!(!active.contains('\n'), "{active}");
-        assert!(active.starts_with("Note: using an unclaimed trial organization (47h 12m left, expires 2026-12-17T11:12:00Z)."), "{active}");
+        assert!(
+            active.starts_with("Note: using an unclaimed trial organization (47h 12m left, expires 2026-12-17T11:12:00Z)."),
+            "{active}"
+        );
         assert!(
             active.contains("clickhousectl cloud trial claim"),
             "{active}"
         );
         assert!(active.contains("$300"), "{active}");
 
-        let past: jiff::Timestamp = "2026-12-15T11:00:00Z".parse().unwrap();
+        let soon: jiff::Timestamp = "2026-12-15T12:41:00.999999999Z".parse().unwrap();
+        let urgent = unclaimed_trial_notice(soon, now);
+        assert!(!urgent.contains('\n'), "{urgent}");
+        assert!(
+            urgent.starts_with(
+                "WARNING: unclaimed trial organization expires in 41m (2026-12-15T12:41:00Z)"
+            ),
+            "{urgent}"
+        );
+        assert!(urgent.contains("permanently deleted"), "{urgent}");
+        assert!(
+            urgent.contains("clickhousectl cloud trial claim"),
+            "{urgent}"
+        );
+
+        let past: jiff::Timestamp = "2026-12-15T11:00:00.123456789Z".parse().unwrap();
         let expired = unclaimed_trial_notice(past, now);
         assert!(!expired.contains('\n'), "{expired}");
         assert!(
             expired.starts_with(
-                "Warning: unclaimed trial organization expired at 2026-12-15T11:00:00Z."
+                "WARNING: unclaimed trial organization expired at 2026-12-15T11:00:00Z"
             ),
             "{expired}"
         );

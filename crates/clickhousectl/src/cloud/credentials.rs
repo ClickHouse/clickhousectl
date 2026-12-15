@@ -89,11 +89,23 @@ pub(crate) fn active_unclaimed_trial(
     Some((org_id.to_owned(), expires_at))
 }
 
+/// Threshold below which unclaimed trial notices escalate from an informational
+/// `Note:` to an urgent deletion `WARNING:` (6 hours).
+#[cfg(feature = "experimental-claimable")]
+pub(crate) const TRIAL_EXPIRY_WARNING_SECS: i64 = 6 * 3600;
+
 #[cfg(feature = "experimental-claimable")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TrialRemaining {
     pub(crate) human: String,
     pub(crate) seconds: i64,
+}
+
+#[cfg(feature = "experimental-claimable")]
+impl TrialRemaining {
+    pub(crate) fn expiring_soon(&self) -> bool {
+        self.seconds > 0 && self.seconds <= TRIAL_EXPIRY_WARNING_SECS
+    }
 }
 
 #[cfg(feature = "experimental-claimable")]
