@@ -46,6 +46,10 @@ deserializes. It answers 404 until a claim is started, and when the key belongs
 to another organization. The endpoints are not yet available in production. No
 existing API changes.
 
+## 1.0.1
+
+No changes to this crate; released in lockstep with `clickhousectl` 1.0.1.
+
 ## 1.0.0
 
 The vendored OpenAPI snapshot is refreshed from the live spec.

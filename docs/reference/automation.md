@@ -22,6 +22,7 @@ Cloud JSON follows each endpoint's API shape (usually camelCase, sometimes snake
 | `cloud clickhouse create` | `service`, one-time `password` (omitted with `--dotenv`, replaced by `dotenv`), plus `next` (absent after a completed `--wait`) |
 | `cloud clickhouse dotenv` | `{file, service, vars}` (never a password) |
 | `cloud key list` / `cloud udf * list` | `{result, ...pagination}`; `cloud key list --all` returns a combined array |
+| `cloud org list` / `cloud org role list` / `cloud clickhouse snapshot list` | `{result, limit?, nextCursor?}` (snapshots also `totalCount`); `--all` returns `{result}` |
 | `cloud clickhouse settings list` / `cloud clickpipe settings get` | `{settings}` preserving types / snake_case settings object |
 | `cloud clickhouse query` | ClickHouse format (default `JSONEachRow` in JSON mode; `--format` overrides auto-JSON and conflicts with `--json`); empty statements print `OK` to **stderr** |
 | `cloud postgres query` | NDJSON stream of arrays (column names, types, rows); success may be empty |
@@ -33,7 +34,7 @@ Cloud JSON follows each endpoint's API shape (usually camelCase, sometimes snake
 | `cloud udf deploy` | `{action, udf, attachment}` |
 | `local client`, `local postgres client` | Native client output and exit code, even in JSON mode |
 
-**Pagination:** `cloud org list`, `cloud clickhouse snapshot list`, `cloud clickpipe list`, and name lookups (`--name`, `--org`, `--clickhouse`, `--postgres`, `--saved-query`, `--endpoint`, `--clickpipe`) drain all pages automatically. Other paginated commands return one page with `nextCursor` (or `pagination.nextCursor` on `cloud query-api-endpoint list`): pass the cursor unchanged (even if empty or starting with `-`) until it is absent.
+**Pagination:** `cloud clickpipe list` and name lookups (`--name`, `--org`, `--clickhouse`, `--postgres`, `--role`, `--saved-query`, `--endpoint`, `--clickpipe`) drain all pages automatically. Other paginated commands return one page with `nextCursor` (or `pagination.nextCursor` on `cloud query-api-endpoint list`): pass the cursor unchanged (even if empty or starting with `-`) until it is absent. `cloud org list`, `cloud org role list`, `cloud clickhouse snapshot list` and `cloud key list` also take `--all` to read every page, with `--limit` setting each page's size. On these commands `--limit` is at least 1, `--all` conflicts with `--cursor`, and human output ends with the full `clickhousectl cloud ...` command for the next page, with resolved IDs for `--org` and `--clickhouse` and no credentials (`cloud key list` prints the flags to rerun with instead), or with `--json` guidance when a value cannot be shown safely in a shell.
 
 **Non-interactive safety:** Destructive `cloud` and `local` commands never prompt for confirmation (there are no `--yes`/`--no-input` flags). Only `skills` (without `--agent`/`--all`/`--detected-only`) and `cloud auth login --interactive` prompt on a TTY and exit 2 without one.
 
