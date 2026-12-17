@@ -3,6 +3,8 @@ pub mod activity;
 pub mod api_keys;
 pub mod auth;
 pub mod backups;
+#[cfg(feature = "experimental-claimable")]
+pub mod claim;
 pub mod cli;
 pub mod clickpipe_endpoints;
 pub mod clickpipes;
@@ -12,6 +14,8 @@ pub(crate) mod config;
 pub mod context;
 pub mod credentials;
 pub(crate) mod grant;
+#[cfg(feature = "experimental-claimable")]
+pub mod init;
 pub mod organizations;
 pub mod output;
 pub mod pagination;
@@ -62,6 +66,23 @@ fn ignored_env_credentials_notice(
 }
 
 pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
+    // `init` creates an org without credentials: skip resolution, refresh and
+    // the OAuth write gate entirely.
+    #[cfg(feature = "experimental-claimable")]
+    if let CloudCommands::Init(init_args) = args.command {
+        return init::run(init_args, args.url.as_deref(), args.debug, json)
+            .await
+            .map_err(cloud_error_to_top_level);
+    }
+    // `claim` authenticates only with the project's saved key: skip the
+    // precedence ladder, refresh and environment credentials.
+    #[cfg(feature = "experimental-claimable")]
+    if let CloudCommands::Claim(claim_args) = args.command {
+        return claim::run(claim_args, args.url.as_deref(), args.debug, json)
+            .await
+            .map_err(cloud_error_to_top_level);
+    }
+
     let mut command = match args.command {
         CloudCommands::Auth { command } if !command.needs_client() => {
             return auth::run(
@@ -232,6 +253,12 @@ fn cloud_error_to_top_level(e: CloudError) -> Error {
 
 async fn dispatch(client: &CloudClient, command: CloudCommands, json: bool) -> client::Result<()> {
     match command {
+        #[cfg(feature = "experimental-claimable")]
+        CloudCommands::Init(_) => unreachable!("`cloud init` returns before client construction"),
+        #[cfg(feature = "experimental-claimable")]
+        CloudCommands::Claim(_) => {
+            unreachable!("`cloud claim` returns before client construction")
+        }
         CloudCommands::Auth { command } => auth::run_with_client(client, command, json).await,
         CloudCommands::Use(args) => context::run(client, args, json).await,
         CloudCommands::Access { .. } => unreachable!("handled above"),

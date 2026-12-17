@@ -40,6 +40,10 @@ use cli::{Cli, Commands, SkillsArgs, UpdateArgs};
 use error::{Error, Result};
 
 fn main() {
+    // A read keeps the marker in the binary: `#[used]` alone does not stop
+    // GNU ld's `--gc-sections` from dropping it in the musl builds.
+    #[cfg(feature = "experimental")]
+    std::hint::black_box(&build_info::EXPERIMENTAL_BUILD_MARKER);
     // Runs before `.env`, telemetry, and tokio so Tab completion stays offline
     // and side-effect-free. One of two exemptions from the single-exit tail below.
     completions::complete_if_requested();
@@ -207,6 +211,21 @@ fn validate_post_parse(cli: &Cli, cmd: &mut clap::Command) -> std::result::Resul
     let Commands::Cloud(args) = &cli.command else {
         return Ok(());
     };
+    #[cfg(feature = "experimental-claimable")]
+    if let Some((path, flag)) = args.no_connection_flag_conflict() {
+        let mut command = cmd
+            .find_subcommand_mut("cloud")
+            .expect("cloud command must exist");
+        for name in path {
+            command = command
+                .find_subcommand_mut(name)
+                .expect("no-connection cloud command must exist");
+        }
+        return Err(command.error(
+            ErrorKind::ArgumentConflict,
+            format!("{flag} cannot be used with `cloud {}`", path.join(" ")),
+        ));
+    }
     if args.has_use_clear_selector_conflict() {
         let use_command = cmd
             .find_subcommand_mut("cloud")
@@ -742,6 +761,69 @@ mod tests {
                 message.contains("clickhousectl cloud clickhouse query"),
                 "{message}"
             );
+        }
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn cloud_init_and_claim_commands_reject_credential_and_org_flags_at_either_depth() {
+        for (flag, value) in [
+            ("--org", "org-1"),
+            ("--api-key", "key"),
+            ("--api-secret", "secret"),
+        ] {
+            for command in [&["init"][..], &["claim"], &["claim", "status"]] {
+                for args in [
+                    [&["clickhousectl", "cloud", flag, value][..], command].concat(),
+                    [&["clickhousectl", "cloud"][..], command, &[flag, value]].concat(),
+                ] {
+                    let error = parse_and_validate(&args)
+                        .err()
+                        .unwrap_or_else(|| panic!("{args:?} should be rejected"));
+                    assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{args:?}");
+                    assert_eq!(error.exit_code(), 2);
+                    let message = error.to_string();
+                    assert!(message.contains(flag), "{message}");
+                    assert!(
+                        message.contains(&format!("clickhousectl cloud {}", command.join(" "))),
+                        "{message}"
+                    );
+                }
+            }
+        }
+        for args in [
+            &["clickhousectl", "cloud", "init"][..],
+            &[
+                "clickhousectl",
+                "cloud",
+                "--url",
+                "http://x",
+                "init",
+                "--json",
+            ][..],
+            &["clickhousectl", "cloud", "init", "--debug"][..],
+            &[
+                "clickhousectl",
+                "cloud",
+                "--url",
+                "http://x",
+                "claim",
+                "--no-browser",
+                "--json",
+                "--debug",
+            ][..],
+            &[
+                "clickhousectl",
+                "cloud",
+                "--url",
+                "http://x",
+                "claim",
+                "status",
+                "--json",
+                "--debug",
+            ][..],
+        ] {
+            assert!(parse_and_validate(args).is_ok(), "{args:?}");
         }
     }
 

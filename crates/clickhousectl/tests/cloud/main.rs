@@ -8,10 +8,14 @@ mod activity;
 mod api_keys;
 mod auth;
 mod backups;
+#[cfg(feature = "experimental-claimable")]
+mod claim;
 mod clickpipes;
 mod clickstack;
 mod client;
 mod context;
+#[cfg(feature = "experimental-claimable")]
+mod init;
 mod organizations;
 mod permissions;
 mod postgres;
