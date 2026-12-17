@@ -86,6 +86,12 @@ pub enum CloudErrorCode {
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "claimable_unavailable")]
     ClaimableUnavailable,
+    /// `POST /v1/claimable` answered 2xx, but the response lacks a field the
+    /// project needs or could not be read: the organisation exists, nothing was
+    /// saved, and running `command` again creates a new one.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "claimable_response_incomplete")]
+    ClaimableResponseIncomplete,
     /// `cloud claim` found no organisation to claim: the project has no saved
     /// key pair or `organization_id` from `cloud init`, or the API refused the
     /// key for that organisation.
@@ -168,6 +174,8 @@ impl CloudErrorCode {
         Self::AlreadyInitialized,
         #[cfg(feature = "experimental-claimable")]
         Self::ClaimableUnavailable,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ClaimableResponseIncomplete,
         #[cfg(feature = "experimental-claimable")]
         Self::NotClaimable,
         #[cfg(feature = "experimental-claimable")]
@@ -814,6 +822,8 @@ mod tests {
                 "already_initialized",
                 #[cfg(feature = "experimental-claimable")]
                 "claimable_unavailable",
+                #[cfg(feature = "experimental-claimable")]
+                "claimable_response_incomplete",
                 #[cfg(feature = "experimental-claimable")]
                 "not_claimable",
                 #[cfg(feature = "experimental-claimable")]

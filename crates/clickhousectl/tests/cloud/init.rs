@@ -6,6 +6,7 @@
 //! - stdout / stderr content (org_id present, key_secret absent)
 //! - credentials file written correctly
 //! - guard behavior when credentials already exist
+//! - incomplete 2xx responses save nothing and leave `cloud init` rerunnable
 
 #![cfg(feature = "experimental-claimable")]
 
@@ -60,24 +61,56 @@ fn invoke_init_with_env(
     env: &[(&str, &str)],
 ) -> (std::process::Output, tempfile::TempDir) {
     let project_dir = tempfile::tempdir().unwrap();
-    let home = project_dir.path().join("home");
+    let output = invoke_init_in(mock, project_dir.path(), extra_args, env);
+    (output, project_dir)
+}
+
+/// Spawn `cloud --url <mock> init [extra_args...]` in `project_dir`, with
+/// `project_dir/home` as `HOME`, so a second run sees the first one's state.
+fn invoke_init_in(
+    mock: &MockServer,
+    project_dir: &Path,
+    extra_args: &[&str],
+    env: &[(&str, &str)],
+) -> std::process::Output {
+    let home = project_dir.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let url = mock.uri();
     let mut args = vec!["cloud", "--url", &url, "init"];
     args.extend(extra_args);
 
-    let output = Command::new(clickhousectl_binary())
+    Command::new(clickhousectl_binary())
         .isolated_env()
         .env("DO_NOT_TRACK", "1")
         .env("HOME", home)
-        .env("CLICKHOUSECTL_PROJECT_DIR", project_dir.path())
+        .env("CLICKHOUSECTL_PROJECT_DIR", project_dir)
         .envs(env.iter().copied())
-        .current_dir(project_dir.path())
+        .current_dir(project_dir)
         .args(&args)
         .output()
-        .expect("failed to spawn clickhousectl");
+        .expect("failed to spawn clickhousectl")
+}
 
-    (output, project_dir)
+/// `claimable_response()` without the field at `pointer` (under `result`).
+fn claimable_response_without(pointer: &str) -> Value {
+    let mut body = claimable_response();
+    let (parent, key) = pointer.rsplit_once('/').unwrap();
+    body.pointer_mut(&format!("/result{parent}"))
+        .and_then(Value::as_object_mut)
+        .unwrap()
+        .remove(key)
+        .unwrap_or_else(|| panic!("{pointer} not in the response"));
+    body
+}
+
+/// Nothing of the response reached the project, and the secret no stream.
+fn assert_nothing_saved_and_no_secret(output: &std::process::Output, project_dir: &Path) {
+    let state = project_dir.join(".clickhouse");
+    assert!(!state.join("credentials.json").exists());
+    assert!(!state.join("context.json").exists());
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("very-secret-value"));
+    }
 }
 
 /// Read the credentials file written inside `project_dir/.clickhouse/`.
@@ -266,17 +299,7 @@ async fn cloud_init_already_initialized_exit_1() {
     assert_success(&first_output);
 
     // Second run: same project directory already has credentials.
-    let url = mock.uri();
-    let home = project_dir.path().join("home");
-    let second_output = Command::new(clickhousectl_binary())
-        .isolated_env()
-        .env("DO_NOT_TRACK", "1")
-        .env("HOME", &home)
-        .env("CLICKHOUSECTL_PROJECT_DIR", project_dir.path())
-        .current_dir(project_dir.path())
-        .args(["cloud", "--url", &url, "init", "--json"])
-        .output()
-        .expect("failed to spawn clickhousectl (second run)");
+    let second_output = invoke_init_in(&mock, project_dir.path(), &["--json"], &[]);
 
     // Exit 1 on second run.
     assert_eq!(
@@ -295,6 +318,66 @@ async fn cloud_init_already_initialized_exit_1() {
     // Wiremock verifies that exactly 1 POST was sent (enforced by `.expect(1)`
     // above; `MockServer::verify` runs on drop, but we can be explicit).
     mock.verify().await;
+}
+
+// A 2xx response missing a field the project needs: the organization exists,
+// nothing is saved, and the error names `cloud init` as the way out.
+#[tokio::test]
+async fn cloud_init_partial_response_saves_nothing_and_names_the_recovery() {
+    for field in [
+        "/organizationId",
+        "/apiKey/keyId",
+        "/apiKey/keySecret",
+        "/expiresAt",
+    ] {
+        let mock = MockServer::start().await;
+        mount_claimable(&mock, 200, claimable_response_without(field)).await;
+
+        let (output, project_dir) = invoke_init(&mock, &["--json"]);
+
+        assert_eq!(output.status.code(), Some(1), "{field}: {output:?}");
+        let error = cloud_runtime_error(&output);
+        assert_eq!(error["code"], "claimable_response_incomplete", "{field}");
+        assert_eq!(error["command"], "clickhousectl cloud init", "{field}");
+        assert_nothing_saved_and_no_secret(&output, project_dir.path());
+    }
+}
+
+#[tokio::test]
+async fn cloud_init_partial_response_in_human_mode_keeps_the_secret_out() {
+    let mock = MockServer::start().await;
+    mount_claimable(&mock, 200, claimable_response_without("/expiresAt")).await;
+
+    let (output, project_dir) = invoke_init(&mock, &[]);
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_nothing_saved_and_no_secret(&output, project_dir.path());
+}
+
+#[tokio::test]
+async fn cloud_init_after_a_partial_response_succeeds_in_the_same_directory() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(claimable_response_without("/apiKey/keyId")),
+        )
+        .up_to_n_times(1)
+        .mount(&mock)
+        .await;
+    mount_claimable(&mock, 200, claimable_response()).await;
+    let project_dir = tempfile::tempdir().unwrap();
+
+    let first = invoke_init_in(&mock, project_dir.path(), &["--json"], &[]);
+    assert_eq!(first.status.code(), Some(1), "{first:?}");
+
+    let second = invoke_init_in(&mock, project_dir.path(), &["--json"], &[]);
+    assert_success(&second);
+    assert_eq!(
+        read_credentials(project_dir.path())["api_key"],
+        "returned-key-id"
+    );
+    assert_eq!(mock.received_requests().await.unwrap().len(), 2);
 }
 
 #[tokio::test]
