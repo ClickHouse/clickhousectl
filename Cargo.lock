@@ -2063,9 +2063,12 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "is-ai-agent"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4001dd4ef0d629e406a1335878e04efd2c432fd3a07bfb2a78831a45edb1b0c6"
+checksum = "95539330b22b38996738a34ae4a7b2efd9324c058326c3bbb7607fde46f94cb4"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "is-docker"
