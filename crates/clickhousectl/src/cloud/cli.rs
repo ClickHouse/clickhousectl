@@ -156,12 +156,12 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Service: --clickhouse <ID_OR_NAME> (from `cloud clickhouse list`), else the `cloud use` pin.
-  Reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
+  OAuth reads: list, get, dotenv, profile list, settings list/get/schema, prometheus, query, client,
     query-endpoint get, private-endpoint get-config, backup-config get, snapshot list/get,
     snapshot config get, scaling-schedule get, upgrade-window get, replica-aware-routing get,
-    jwt-provider list/get, query-advisor list/get, schema-advisor list/get commands.
-    Other commands are writes: on OAuth, run `cloud access request` first.
-  Async commands (create, start, wake, stop, delete, schema-advisor generate/start) take --wait.
+    jwt-provider list/get. Writes and query-advisor/schema-advisor need an API key (`cloud access request`).
+  Async commands take --wait: create, start, wake, stop, delete, and schema-advisor
+    recommendation generate-plan, plan generate, benchmark start, promotion start.
   Typical flow: `create --name X --wait` -> `query --clickhouse X --query 'SELECT 1'`.")]
     Service {
         #[command(subcommand)]
@@ -339,6 +339,7 @@ impl CloudCommands {
         match self {
             CloudCommands::ClickStack { .. } => true,
             CloudCommands::Org { command } => command.is_api_key_only(),
+            CloudCommands::Service { command } => command.is_api_key_only(),
             CloudCommands::Member { command } => command.is_api_key_only(),
             _ => false,
         }
@@ -792,12 +793,97 @@ pub(crate) mod tests {
                 ],
                 true,
             ),
+            (&["clickhouse", "query-advisor", "list"], true),
+            (
+                &[
+                    "clickhouse",
+                    "query-advisor",
+                    "get",
+                    "--recommendation-id",
+                    "rec-1",
+                ],
+                true,
+            ),
+            (
+                &["clickhouse", "schema-advisor", "recommendation", "list"],
+                true,
+            ),
+            (
+                &[
+                    "clickhouse",
+                    "schema-advisor",
+                    "recommendation",
+                    "get",
+                    "--recommendation-id",
+                    "rec-1",
+                ],
+                true,
+            ),
+            (&["clickhouse", "schema-advisor", "plan", "list"], true),
+            (
+                &[
+                    "clickhouse",
+                    "schema-advisor",
+                    "plan",
+                    "get",
+                    "--plan-id",
+                    "plan-1",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "clickhouse",
+                    "schema-advisor",
+                    "benchmark",
+                    "list",
+                    "--plan-id",
+                    "plan-1",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "clickhouse",
+                    "schema-advisor",
+                    "benchmark",
+                    "get",
+                    "--plan-id",
+                    "plan-1",
+                    "--benchmark-id",
+                    "bench-1",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "clickhouse",
+                    "schema-advisor",
+                    "promotion",
+                    "get",
+                    "--plan-id",
+                    "plan-1",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "clickhouse",
+                    "schema-advisor",
+                    "finalization",
+                    "get",
+                    "--plan-id",
+                    "plan-1",
+                ],
+                true,
+            ),
             (&["org", "get"], false),
             (&["org", "notification-types"], false),
             (&["org", "warehouse", "list"], false),
             (&["org", "warehouse", "get", "--warehouse", "wh-1"], false),
             (&["member", "list"], false),
             (&["clickhouse", "list"], false),
+            (&["clickhouse", "get"], false),
             (&["clickpipe", "list"], false),
             (&["postgres", "list"], false),
         ] {

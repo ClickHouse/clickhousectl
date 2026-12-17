@@ -109,7 +109,7 @@ clickhousectl cloud clickhouse jwt-provider create --clickhouse <ID_OR_NAME> --n
 
 ### Query Advisor and Schema Advisor (Beta)
 
-Inspect query recommendations and run the Schema Advisor optimization lifecycle on a service:
+Inspect query recommendations and run the Schema Advisor optimization lifecycle on a service. Every `query-advisor` and `schema-advisor` command, `list` and `get` included, requires an [API key](../reference/authentication.md): the advisor APIs do not accept the OAuth login, so under OAuth the CLI exits 4 before sending a request.
 
 ```bash
 clickhousectl cloud clickhouse query-advisor list --clickhouse <ID_OR_NAME>

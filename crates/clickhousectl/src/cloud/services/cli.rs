@@ -557,6 +557,7 @@ CONTEXT FOR AGENTS:
         name = "query-advisor",
         after_help = "\
 CONTEXT FOR AGENTS:
+  Every command needs API key auth, reads included: the Query Advisor API refuses the OAuth login.
   `list` returns active recommendations across all pages; `get` still returns dismissed ones.
   Typical flow: `list` -> `get --recommendation-id <ID>` -> `dismiss --recommendation-id <ID>`."
     )]
@@ -570,6 +571,7 @@ CONTEXT FOR AGENTS:
         name = "schema-advisor",
         after_help = "\
 CONTEXT FOR AGENTS:
+  Every command needs API key auth, reads included: the Schema Advisor API refuses the OAuth login.
   Lifecycle: `recommendation` or `plan generate` -> `plan approve` -> optional `benchmark` ->
     `promotion` (cutover plans only) -> `finalization`.
   Async starts (`recommendation generate-plan`, `plan generate`, `benchmark start`,
@@ -1618,6 +1620,14 @@ impl ServiceCommands {
             ServiceCommands::QueryAdvisor { command } => command.is_write(),
             ServiceCommands::SchemaAdvisor { command } => command.is_write(),
         }
+    }
+
+    /// Query Advisor and Schema Advisor routes take no OAuth token (HTTP 401).
+    pub fn is_api_key_only(&self) -> bool {
+        matches!(
+            self,
+            ServiceCommands::QueryAdvisor { .. } | ServiceCommands::SchemaAdvisor { .. }
+        )
     }
 }
 
