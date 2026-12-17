@@ -46,7 +46,7 @@ debug-log = []
 experimental = ["experimental-claimable"]
 # Experimental: `cloud init` creates a claimable, unclaimed organisation.
 # Not enabled in released binaries; lift when the feature reaches GA.
-experimental-claimable = []
+experimental-claimable = ["dep:crypto-bigint"]
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
@@ -84,6 +84,7 @@ unicode-normalization = { version = "0.1.26", optional = true }
 strsim = "0.11.1"
 clap_complete = { version = "=4.6.12", features = ["unstable-dynamic"] }
 jiff = { version = "1.1.0", default-features = false, features = ["std"] }
+crypto-bigint = { version = "0.7", default-features = false, optional = true }
 
 [dev-dependencies]
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

@@ -29,6 +29,10 @@ pub const OAUTH_TIMEOUT_ENV: &str = "CHCTL_OAUTH_TIMEOUT_MS";
 /// Bounds each `cloud init`, `cloud claim` and `cloud claim status` request.
 #[cfg(feature = "experimental-claimable")]
 pub const CLAIMABLE_TIMEOUT_ENV: &str = "CHCTL_CLAIMABLE_TIMEOUT_MS";
+/// Replaces the waits `cloud init` takes before sending a proof of work: until
+/// the challenge's `notBefore`, and after the server says it came too early.
+#[cfg(feature = "experimental-claimable")]
+pub const PROOF_OF_WORK_WAIT_ENV: &str = "CHCTL_PROOF_OF_WORK_WAIT_MS";
 /// Bounds the `feedback` send.
 #[cfg(feature = "feedback")]
 pub const FEEDBACK_SEND_TIMEOUT_ENV: &str = "CHCTL_FEEDBACK_SEND_TIMEOUT_MS";

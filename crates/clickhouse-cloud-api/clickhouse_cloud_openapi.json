@@ -29448,10 +29448,132 @@
         }
       }
     },
+    "/v1/claimable/challenge": {
+      "post": {
+        "summary": "Get a proof-of-work challenge for creating an unclaimed organization",
+        "description": "Returns a challenge to solve before `POST /v1/claimable`, when that endpoint asks for a proof of work. Takes no credentials. Solving takes about 5 seconds on a typical machine at the default difficulty, and the work is sequential: more cores or a GPU do not help. A challenge expires at `expiresAt`, works once, and a solution sent before `notBefore` is rejected. `algorithm` selects the shape of the challenge and of the solution; a client must not solve an algorithm it does not know.\n\nTo solve `vdf-wesolowski-rsa2048-v1`, compute a Wesolowski verifiable delay function over the RSA-2048 challenge number `N`:\n1. `x`: SHA-256 of the ASCII string `clickhouse-claimable-vdf-v1/x`, one counter byte (0 to 7) and the 32 seed bytes, for each counter; the 8 digests in order, read as a big-endian number, mod `N`, normalized.\n2. `y = x^(2^t) mod N`: `t` squarings in a row, normalized.\n3. `ℓ`: SHA-256 of the ASCII string `clickhouse-claimable-vdf-v1/prime`, `x` and `y` (256 bytes each) and `t` (8 bytes), all big-endian. Take the first 16 bytes as a big-endian number, set its top bit (2^127) and bottom bit, then step by 2 until the number has no prime factor below 1000 (or is one) and passes Miller-Rabin with each of the first 20 primes as base.\n4. `pi = x^floor(2^t / ℓ) mod N`, normalized.\nNormalized means the smaller of `v` and `N - v`. The server accepts the solution when `pi^ℓ · x^(2^t mod ℓ) mod N`, normalized, equals `y`.",
+        "operationId": "claimableChallengeCreate",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimableChallengePostRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/ClaimableChallenge"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requests from this country are not allowed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 403
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Creating an organization without an account isn't available right now. Has a `Retry-After` header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 503
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/claimable": {
       "post": {
         "summary": "Create an unclaimed organization",
-        "description": "Creates an organization with no members and returns an API key for it. Takes no credentials. A person must claim the organization before `expiresAt`, or it is deleted. Returns 503 when creating organizations this way is unavailable.",
+        "description": "Creates an organization with no members and returns an API key for it. Takes no credentials. A person must claim the organization before `expiresAt`, or it is deleted. Returns 503 when creating organizations this way is unavailable. It may require a proof of work: then a request without `proofOfWork` gets 400 `proof_of_work_required` and creates nothing, and the client gets a challenge from `POST /v1/claimable/challenge`, solves it and sends the request again with the solution. A 400 error message carries one of these codes after the status: `proof_of_work_required`, `proof_of_work_invalid` (malformed solution or challenge), `proof_of_work_wrong` (the solution does not verify), `proof_of_work_too_early` (sent before the challenge's `notBefore`; has a `Retry-After` header: send the same solution again then), `proof_of_work_expired` and `proof_of_work_reused` (get a new challenge).",
         "operationId": "claimableOrganizationCreate",
         "parameters": [],
         "requestBody": {
@@ -50512,10 +50634,117 @@
           "keySecret"
         ]
       },
+      "ClaimableProofOfWork": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ClaimableVdfProofOfWork"
+          }
+        ]
+      },
+      "ClaimableVdfProofOfWork": {
+        "type": "object",
+        "properties": {
+          "algorithm": {
+            "description": "The algorithm: `vdf-wesolowski-rsa2048-v1`, a Wesolowski verifiable delay function.",
+            "type": "string",
+            "const": "vdf-wesolowski-rsa2048-v1"
+          },
+          "challenge": {
+            "description": "The `challenge` from `POST /v1/claimable/challenge`, unchanged. Each challenge works once.",
+            "type": "string"
+          },
+          "y": {
+            "description": "The output `y`, a normalized group element: 512 lowercase hex characters (256 bytes, big-endian), the smaller of `v` and `N - v`.",
+            "type": "string"
+          },
+          "pi": {
+            "description": "The proof `pi`, a normalized group element: 512 lowercase hex characters (256 bytes, big-endian), the smaller of `v` and `N - v`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "algorithm",
+          "challenge",
+          "y",
+          "pi"
+        ],
+        "additionalProperties": false
+      },
       "ClaimableOrganizationPostRequest": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "proofOfWork": {
+            "$ref": "#/components/schemas/ClaimableProofOfWork"
+          }
+        },
         "additionalProperties": false
+      },
+      "ClaimableChallengePostRequest": {
+        "type": "object",
+        "properties": {
+          "algorithms": {
+            "type": "array",
+            "description": "Optional algorithms the client can solve, best first. The server picks the first one it allows, or `vdf-wesolowski-rsa2048-v1` when this is omitted. When it allows none of them, it answers 400 `proof_of_work_unsupported`: the client needs an update.",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "vdf-wesolowski-rsa2048-v1"
+            ],
+            "maxItems": 10
+          }
+        },
+        "additionalProperties": false
+      },
+      "ClaimableChallenge": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ClaimableVdfChallenge"
+          }
+        ]
+      },
+      "ClaimableVdfChallenge": {
+        "type": "object",
+        "properties": {
+          "algorithm": {
+            "description": "The algorithm: `vdf-wesolowski-rsa2048-v1`, a Wesolowski verifiable delay function.",
+            "type": "string",
+            "const": "vdf-wesolowski-rsa2048-v1"
+          },
+          "challenge": {
+            "description": "Signed challenge to send back in `proofOfWork.challenge`. Opaque to the client.",
+            "type": "string"
+          },
+          "expiresAt": {
+            "description": "After this time the solution is rejected. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-25T12:10:00Z"
+          },
+          "notBefore": {
+            "description": "Earliest time to send the solution. A solution sent before it is rejected with `proof_of_work_too_early`. If the solution is ready sooner, wait until then. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-11-25T12:00:10Z"
+          },
+          "seed": {
+            "description": "Random seed: 64 lowercase hex characters (32 bytes).",
+            "type": "string"
+          },
+          "t": {
+            "description": "Number of squarings: the difficulty.",
+            "type": "integer",
+            "example": 1500000
+          }
+        },
+        "required": [
+          "algorithm",
+          "challenge",
+          "expiresAt",
+          "notBefore",
+          "seed",
+          "t"
+        ]
       },
       "ClaimableOrganizationLimits": {
         "type": "object",

@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::*;
@@ -320,6 +320,234 @@ async fn cloud_init_503_claimable_unavailable() {
         error["code"], "claimable_unavailable",
         "wrong error code for 503: {error}"
     );
+}
+
+/// A shared test vector small enough to solve at once: (seed, t, y, pi).
+fn small_proof_of_work_vector() -> (String, i64, String, String) {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../src/cloud/testdata/claimable-proof-of-work-vectors.json"
+    ))
+    .unwrap();
+    let vector = vectors["vectors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["t"] == 100)
+        .unwrap();
+    let text = |key: &str| vector[key].as_str().unwrap().to_string();
+    (text("seed"), 100, text("y"), text("pi"))
+}
+
+/// The server asks for a proof of work when the request has none.
+async fn mount_proof_of_work_required(mock: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .and(body_json(serde_json::json!({})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "status": 400,
+            "error": "BAD_REQUEST: proof_of_work_required: Get a challenge.",
+            "requestId": "stub-400"
+        })))
+        .expect(1)
+        .mount(mock)
+        .await;
+}
+
+async fn mount_challenge(mock: &MockServer, algorithm: &str, seed: &str, t: i64) {
+    mount_challenge_not_before(mock, algorithm, seed, t, "2000-01-01T00:00:00Z").await;
+}
+
+async fn mount_challenge_not_before(
+    mock: &MockServer,
+    algorithm: &str,
+    seed: &str,
+    t: i64,
+    not_before: &str,
+) {
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable/challenge"))
+        .and(body_json(serde_json::json!({
+            "algorithms": ["vdf-wesolowski-rsa2048-v1"]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {
+                "challenge": "signed-challenge",
+                "algorithm": algorithm,
+                "seed": seed,
+                "t": t,
+                "notBefore": not_before,
+                "expiresAt": "2099-12-31T23:59:59Z"
+            },
+            "status": 200,
+            "requestId": "stub-challenge"
+        })))
+        .expect(1)
+        .mount(mock)
+        .await;
+}
+
+#[tokio::test]
+async fn cloud_init_solves_a_proof_of_work_when_asked() {
+    let mock = MockServer::start().await;
+    let (seed, t, y, pi) = small_proof_of_work_vector();
+    mount_proof_of_work_required(&mock).await;
+    mount_challenge(&mock, "vdf-wesolowski-rsa2048-v1", &seed, t).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .and(body_json(serde_json::json!({
+            "proofOfWork": {
+                "algorithm": "vdf-wesolowski-rsa2048-v1",
+                "challenge": "signed-challenge",
+                "y": y,
+                "pi": pi
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(claimable_response()))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let (output, project_dir) = invoke_init(&mock, &["--json"]);
+
+    assert_success(&output);
+    let creds = read_credentials(project_dir.path());
+    assert_eq!(creds["api_key"], "returned-key-id");
+}
+
+async fn mount_solved_create(mock: &MockServer, y: &str, pi: &str) {
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .and(body_json(serde_json::json!({
+            "proofOfWork": {
+                "algorithm": "vdf-wesolowski-rsa2048-v1",
+                "challenge": "signed-challenge",
+                "y": y,
+                "pi": pi
+            }
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(claimable_response()))
+        .expect(1)
+        .mount(mock)
+        .await;
+}
+
+#[tokio::test]
+async fn cloud_init_waits_until_not_before_to_send_the_solution() {
+    let mock = MockServer::start().await;
+    let (seed, t, y, pi) = small_proof_of_work_vector();
+    mount_proof_of_work_required(&mock).await;
+    let not_before = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(2);
+    mount_challenge_not_before(
+        &mock,
+        "vdf-wesolowski-rsa2048-v1",
+        &seed,
+        t,
+        &not_before.to_string(),
+    )
+    .await;
+    mount_solved_create(&mock, &y, &pi).await;
+
+    let (output, _project_dir) = invoke_init(&mock, &["--json"]);
+
+    assert_success(&output);
+    let sent = mock
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == "/v1/claimable")
+        .count();
+    assert_eq!(sent, 2);
+    assert!(jiff::Timestamp::now() >= not_before);
+}
+
+#[tokio::test]
+async fn cloud_init_wait_override_skips_the_not_before_wait() {
+    let mock = MockServer::start().await;
+    let (seed, t, y, pi) = small_proof_of_work_vector();
+    mount_proof_of_work_required(&mock).await;
+    let not_before = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(3600);
+    mount_challenge_not_before(
+        &mock,
+        "vdf-wesolowski-rsa2048-v1",
+        &seed,
+        t,
+        &not_before.to_string(),
+    )
+    .await;
+    mount_solved_create(&mock, &y, &pi).await;
+
+    let started = std::time::Instant::now();
+    let (output, _project_dir) =
+        invoke_init_with_env(&mock, &["--json"], &[("CHCTL_PROOF_OF_WORK_WAIT_MS", "0")]);
+
+    assert_success(&output);
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn cloud_init_refuses_an_unknown_proof_of_work_algorithm() {
+    let mock = MockServer::start().await;
+    mount_proof_of_work_required(&mock).await;
+    mount_challenge(&mock, "vdf-new-v2", &"ab".repeat(32), 100).await;
+
+    let (output, project_dir) = invoke_init(&mock, &["--json"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let error = cloud_runtime_error(&output);
+    assert_eq!(error["code"], "proof_of_work_unsupported", "{error}");
+    assert!(
+        !project_dir
+            .path()
+            .join(".clickhouse/credentials.json")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn cloud_init_reports_a_server_that_allows_none_of_its_algorithms() {
+    let mock = MockServer::start().await;
+    mount_proof_of_work_required(&mock).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable/challenge"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "status": 400,
+            "error": "BAD_REQUEST: proof_of_work_unsupported: Update the client.",
+            "requestId": "stub-400"
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let (output, _project_dir) = invoke_init(&mock, &["--json"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let error = cloud_runtime_error(&output);
+    assert_eq!(error["code"], "proof_of_work_unsupported", "{error}");
+}
+
+#[tokio::test]
+async fn cloud_init_reports_a_rejected_proof_of_work() {
+    let mock = MockServer::start().await;
+    let (seed, t, _, _) = small_proof_of_work_vector();
+    mount_proof_of_work_required(&mock).await;
+    mount_challenge(&mock, "vdf-wesolowski-rsa2048-v1", &seed, t).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/claimable"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "status": 400,
+            "error": "BAD_REQUEST: proof_of_work_wrong: The solution is wrong.",
+            "requestId": "stub-400"
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let (output, _project_dir) = invoke_init(&mock, &["--json"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let error = cloud_runtime_error(&output);
+    assert_eq!(error["code"], "proof_of_work_rejected", "{error}");
 }
 
 #[tokio::test]

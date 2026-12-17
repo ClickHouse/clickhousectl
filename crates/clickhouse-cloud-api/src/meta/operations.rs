@@ -120,6 +120,15 @@ pub const CLAIM_GET: OperationMetadata = OperationMetadata {
     required_permissions: &[],
 };
 
+/// `POST /v1/claimable/challenge` (`claimableChallengeCreate`).
+pub const CLAIMABLE_CHALLENGE_CREATE: OperationMetadata = OperationMetadata {
+    operation_id: "claimableChallengeCreate",
+    rust_method: "claimable_challenge_create",
+    method: "POST",
+    path: "/v1/claimable/challenge",
+    required_permissions: &[],
+};
+
 /// `POST /v1/claimable` (`claimableOrganizationCreate`).
 pub const CLAIMABLE_ORGANIZATION_CREATE: OperationMetadata = OperationMetadata {
     operation_id: "claimableOrganizationCreate",
@@ -1900,6 +1909,7 @@ pub const ALL: &[OperationMetadata] = &[
     BACKUP_GET_LIST,
     CLAIM_CREATE,
     CLAIM_GET,
+    CLAIMABLE_CHALLENGE_CREATE,
     CLAIMABLE_ORGANIZATION_CREATE,
     CLICK_PIPE_CDC_SCALING_GET,
     CLICK_PIPE_CDC_SCALING_UPDATE,

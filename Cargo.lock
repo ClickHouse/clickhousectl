@@ -1010,6 +1010,7 @@ dependencies = [
  "clap_complete",
  "clickhouse-cloud-api",
  "crossterm",
+ "crypto-bigint",
  "dirs",
  "dotenvy",
  "flate2",
