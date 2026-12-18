@@ -594,6 +594,7 @@ mod tests {
                     "tlsHost": "mysql-tls.example.com",
                     "caCertificate": "certificate",
                     "disableTls": false,
+                    "skipBinlogRetentionCheck": true,
                     "skipCertVerification": false,
                     "serverId": 0,
                     "settings": {
@@ -647,6 +648,45 @@ mod tests {
                 "omitted PATCH fields must remain absent"
             );
         }
+
+        for value in [true, false] {
+            let patch = serde_json::json!({"source": {"mysql": {
+                "host": "mysql.example.com",
+                "port": 3306,
+                "skipBinlogRetentionCheck": value
+            }}});
+            let request = build_clickpipe_update_request(patch.clone(), "test").unwrap();
+            assert_eq!(
+                request
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.mysql.as_ref())
+                    .and_then(|mysql| mysql.skip_binlog_retention_check),
+                Some(value)
+            );
+            assert_eq!(serde_json::to_value(request).unwrap(), patch);
+        }
+
+        let null_retention = serde_json::json!({"source": {"mysql": {
+            "host": "mysql.example.com",
+            "port": 3306,
+            "skipBinlogRetentionCheck": null
+        }}});
+        let request = build_clickpipe_update_request(null_retention, "test").unwrap();
+        assert_eq!(
+            request
+                .source
+                .as_ref()
+                .and_then(|source| source.mysql.as_ref())
+                .and_then(|mysql| mysql.skip_binlog_retention_check),
+            None
+        );
+        let serialized = serde_json::to_value(request).unwrap();
+        assert!(
+            serialized["source"]["mysql"]
+                .get("skipBinlogRetentionCheck")
+                .is_none()
+        );
     }
 
     #[test]

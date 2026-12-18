@@ -140,6 +140,10 @@ pub struct MySqlCreateArgs {
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=4294967295))]
     pub server_id: Option<u64>,
 
+    /// Skip validating MySQL 72-hour binlog retention settings
+    #[arg(long)]
+    pub skip_binlog_retention_check: bool,
+
     /// Interval in seconds to sync data during CDC replication
     #[arg(long, value_name = "SECONDS", allow_negative_numbers = true, value_parser = clap::value_parser!(i64).range(1..))]
     pub sync_interval_seconds: Option<i64>,
@@ -322,7 +326,7 @@ fn build_mysql_request(
         tls_host: args.tls_host.clone(),
         ca_certificate,
         disable_tls: if args.disable_tls { Some(true) } else { None },
-        skip_binlog_retention_check: None,
+        skip_binlog_retention_check: args.skip_binlog_retention_check.then_some(true),
         skip_cert_verification: if args.skip_cert_verification {
             Some(true)
         } else {
@@ -444,6 +448,7 @@ mod tests {
             "--skip-cert-verification",
             "--server-id",
             "4294967295",
+            "--skip-binlog-retention-check",
             "--sync-interval-seconds",
             "1",
             "--pull-batch-size",
@@ -488,6 +493,7 @@ mod tests {
         assert!(!args.disable_tls);
         assert!(args.skip_cert_verification);
         assert_eq!(args.server_id, Some(4_294_967_295));
+        assert!(args.skip_binlog_retention_check);
         assert_eq!(args.sync_interval_seconds, Some(1));
         assert_eq!(args.pull_batch_size, Some(2));
         assert_eq!(args.initial_load_parallelism, Some(3));
@@ -537,6 +543,7 @@ mod tests {
         assert!(!args.disable_tls);
         assert!(!args.skip_cert_verification);
         assert_eq!(args.server_id, Some(1));
+        assert!(!args.skip_binlog_retention_check);
         assert_eq!(args.sync_interval_seconds, None);
         assert_eq!(args.pull_batch_size, None);
         assert_eq!(args.initial_load_parallelism, None);
@@ -775,6 +782,7 @@ mod tests {
             disable_tls: false,
             skip_cert_verification: false,
             server_id: None,
+            skip_binlog_retention_check: false,
             sync_interval_seconds: None,
             pull_batch_size: None,
             initial_load_parallelism: None,
@@ -840,6 +848,13 @@ mod tests {
         assert_eq!(source.table_mappings[0].source_schema_name, "source");
         assert_eq!(source.table_mappings[0].source_table, "events");
         assert_eq!(source.table_mappings[0].target_table, "events");
+
+        let serialized = serde_json::to_value(&request).unwrap();
+        assert!(
+            serialized["source"]["mysql"]
+                .get("skipBinlogRetentionCheck")
+                .is_none()
+        );
     }
 
     #[test]
@@ -865,6 +880,7 @@ mod tests {
         args.disable_tls = false;
         args.skip_cert_verification = true;
         args.server_id = Some(4_294_967_295);
+        args.skip_binlog_retention_check = true;
         args.sync_interval_seconds = Some(1);
         args.pull_batch_size = Some(2);
         args.initial_load_parallelism = Some(3);
@@ -903,7 +919,7 @@ mod tests {
         assert_eq!(source.tls_host.as_deref(), Some("database.internal"));
         assert_eq!(source.ca_certificate.as_deref(), Some("MYSQL_CA"));
         assert_eq!(source.disable_tls, None);
-        assert_eq!(source.skip_binlog_retention_check, None);
+        assert_eq!(source.skip_binlog_retention_check, Some(true));
         assert_eq!(source.skip_cert_verification, Some(true));
         assert_eq!(source.server_id, Some(4_294_967_295));
         assert_eq!(source.settings.replication_mode.to_string(), "cdc_only");
@@ -947,6 +963,12 @@ mod tests {
         assert_eq!(
             mapping.table_engine,
             Some(ClickPipeMySQLPipeTableMappingTableengine::ReplacingMergeTree)
+        );
+
+        let serialized = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            serialized["source"]["mysql"]["skipBinlogRetentionCheck"],
+            serde_json::json!(true)
         );
     }
 
