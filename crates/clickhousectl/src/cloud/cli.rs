@@ -126,14 +126,13 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   Write access: a short-lived API key the user approves in their browser.
-  1. List the task's writes; each command's `--help` gives its `API key permission:` needs.
-  2. `cloud access roles`: pick the role, or the few narrow roles together, that cover all of them with fewest extras.
-  3. `cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`: one request per task.
+  1. `cloud access plan --for <COMMAND>` (repeat `--for` per command): picks the narrowest covering roles.
+  2. Run the returned `cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"` (one per task).
+  Inspect all assignable roles manually with `cloud access roles`.
   Key is saved in the project's `.clickhouse/` (nearest up the tree, else here);
     found from that directory and below, not above.
-  `cloud auth status`: roles held, expiry. On FORBIDDEN the error lists what the key lacks: request a role covering it.
-  These commands always use OAuth credentials and ignore saved API keys. OAuth is required to send access requests.
-  Check `cloud auth status`: if it shows no valid OAuth login, run `cloud auth login` (needs the user).
+  `cloud auth status`: roles held, expiry. On FORBIDDEN, rerun `cloud access plan` with the full command list.
+  These commands always use OAuth credentials and ignore saved API keys. If not logged in: `cloud auth login`.
   Organization: --org <ID_OR_NAME>, else the `cloud use` pin.")]
     Access {
         #[command(subcommand)]

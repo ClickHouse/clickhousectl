@@ -55,7 +55,7 @@ impl GrantedRole {
     }
 }
 
-fn permission_matches(granted: &str, needed: &str) -> bool {
+pub(crate) fn permission_matches(granted: &str, needed: &str) -> bool {
     match granted.strip_suffix('*') {
         Some(prefix) => needed.starts_with(prefix),
         None => granted == needed,
@@ -154,11 +154,11 @@ macro_rules! access_request {
 
 pub(crate) const ACCESS_REQUEST: &str = access_request!();
 
-const FIX_STEPS: &str = concat!(
-    "`clickhousectl cloud access roles`, then `",
-    access_request!(),
-    "`."
-);
+fn fix_steps(path: &str) -> String {
+    format!(
+        "`clickhousectl cloud access plan --for \"{path}\"` (plus any other task commands), then `{ACCESS_REQUEST}`."
+    )
+}
 
 pub fn expired_key_message(
     grant: &AccessGrant,
@@ -209,6 +209,7 @@ pub fn forbidden_message(
 ) -> String {
     let command = format!("`cloud {path}`");
     let mut lines = vec!["FORBIDDEN (the Cloud API gives no reason).".to_string()];
+    let fix = fix_steps(path);
     let Some(grant) = grant else {
         lines.push(if needs.is_empty() {
             format!(
@@ -217,7 +218,7 @@ pub fn forbidden_message(
         } else {
             format!("  {command} needs: {}", needs.render())
         });
-        lines.push(format!("  Fix: {FIX_STEPS}"));
+        lines.push(format!("  Fix: {fix}"));
         return lines.join("\n");
     };
     let mut key = format!(
@@ -238,7 +239,7 @@ pub fn forbidden_message(
         lines.push(format!(
             "  {command} declares no named permission; {subject} may lack an undeclared one."
         ));
-        lines.push(format!("  Fix: {FIX_STEPS}"));
+        lines.push(format!("  Fix: {fix}"));
         return lines.join("\n");
     }
     let required_verdicts: Vec<_> = needs
@@ -279,7 +280,7 @@ pub fn forbidden_message(
                 lacking_conditional.join(", ")
             ));
         }
-        lines.push(format!("  Fix: {FIX_STEPS}"));
+        lines.push(format!("  Fix: {fix}"));
     } else if all_required_granted && !lacking_conditional.is_empty() {
         if needs.required.is_empty() {
             lines.push(format!(
@@ -300,7 +301,7 @@ pub fn forbidden_message(
                 lacking_conditional.join(", ")
             ));
         }
-        lines.push(format!("  Fix (if needed): {FIX_STEPS}"));
+        lines.push(format!("  Fix (if needed): {fix}"));
     } else if all_required_granted && all_conditional_granted {
         lines.push(format!(
             "  {command} needs {}; {subject} {grants} {}, so the refusal has another cause \
@@ -311,7 +312,7 @@ pub fn forbidden_message(
     } else {
         // At least one role has unknown policies, so missing permissions cannot be determined.
         lines.push(format!("  {command} needs: {}", needs.render()));
-        lines.push(format!("  Fix: {FIX_STEPS}"));
+        lines.push(format!("  Fix: {fix}"));
     }
     lines.join("\n")
 }
@@ -477,7 +478,12 @@ mod tests {
             lines[2],
             "  `cloud clickhouse update` needs control-plane:service:manage; this role lacks it."
         );
-        assert!(lines[3].starts_with("  Fix: `clickhousectl cloud access roles`"));
+        assert!(
+            lines[3].starts_with(
+                "  Fix: `clickhousectl cloud access plan --for \"clickhouse update\"`"
+            ),
+            "{message}"
+        );
         assert_eq!(lines.len(), 4);
 
         let several = forbidden_message(
@@ -502,7 +508,12 @@ mod tests {
             several_lines[3],
             "  If applicable, these roles also lack: (Removing IPs/endpoints/tags): control-plane:service:view."
         );
-        assert!(several_lines[4].starts_with("  Fix: `clickhousectl cloud access roles`"));
+        assert!(
+            several_lines[4].starts_with(
+                "  Fix: `clickhousectl cloud access plan --for \"clickhouse update\"`"
+            ),
+            "{several}"
+        );
         assert_eq!(several_lines.len(), 5);
     }
 
@@ -536,7 +547,12 @@ mod tests {
             lines[3],
             "  If applicable, this role lacks: (Removing IPs/endpoints/tags): control-plane:service:view."
         );
-        assert!(lines[4].starts_with("  Fix (if needed): `clickhousectl cloud access roles`"));
+        assert!(
+            lines[4].starts_with(
+                "  Fix (if needed): `clickhousectl cloud access plan --for \"clickhouse update\"`"
+            ),
+            "{message}"
+        );
         assert_eq!(lines.len(), 5);
 
         let conditional_only = forbidden_message(
@@ -564,7 +580,12 @@ mod tests {
              role lacks: (first use): control-plane:service:manage-query-api-endpoints. Otherwise \
              the refusal has another cause (resource scope, quota, precondition)."
         );
-        assert!(lines[3].starts_with("  Fix (if needed): `clickhousectl cloud access roles`"));
+        assert!(
+            lines[3].starts_with(
+                "  Fix (if needed): `clickhousectl cloud access plan --for \"clickhouse query\"`"
+            ),
+            "{conditional_only}"
+        );
         assert_eq!(lines.len(), 4);
     }
 
@@ -701,7 +722,7 @@ mod tests {
             "the saved API key for this project expired 2026-11-18T17:45Z, and it takes priority over the OAuth login here.\n  \
              Key: /home/dev/work/.clickhouse/credentials.json (from `cloud access request`, role Service API Reader)\n  \
              OAuth login: valid (read-only).\n  \
-             New key: `clickhousectl cloud access roles`, then `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`\n  \
+             New key: `clickhousectl cloud access plan --for \"<command>\"`, then `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`\n  \
              Or clear it to use the OAuth login: `clickhousectl cloud auth logout --api-keys`"
         );
     }
