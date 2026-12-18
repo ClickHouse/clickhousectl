@@ -272,6 +272,6 @@ pub use udfs::{
     UdfVersionListResponse,
 };
 pub use whoami::{
-    Whoami, WhoamiApiKey, WhoamiApiKeyActortype, WhoamiOrganization, WhoamiUser,
-    WhoamiUserActortype,
+    Whoami, WhoamiApiKey, WhoamiApiKeyActortype, WhoamiApiKeyAttrs, WhoamiApiKeyClaimable,
+    WhoamiOrganization, WhoamiUser, WhoamiUserActortype,
 };
