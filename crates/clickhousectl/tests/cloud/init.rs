@@ -462,6 +462,88 @@ async fn cloud_init_waits_until_not_before_to_send_the_solution() {
 }
 
 #[tokio::test]
+async fn cloud_init_emits_pow_start_event_on_stderr_in_json_mode() {
+    let mock = MockServer::start().await;
+    let (seed, t, y, pi) = small_proof_of_work_vector();
+    mount_proof_of_work_required(&mock).await;
+    let not_before = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(3);
+    mount_challenge_not_before(
+        &mock,
+        "vdf-wesolowski-rsa2048-v1",
+        &seed,
+        t,
+        &not_before.to_string(),
+    )
+    .await;
+    mount_solved_create(&mock, &y, &pi).await;
+
+    let (output, _project_dir) = invoke_init_with_env(
+        &mock,
+        &["--json"],
+        &[("CHCTL_PROOF_OF_WORK_WAIT_MS", "2100")],
+    );
+
+    assert_success(&output);
+    let stdout_json: Value = serde_json::from_slice(&output.stdout).expect("pure JSON stdout");
+    assert_eq!(stdout_json["organization_id"], "org-claimable-1");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let events: Vec<Value> = stderr
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line).unwrap_or_else(|e| panic!("bad NDJSON line ({e}): {line}"))
+        })
+        .collect();
+    assert!(!events.is_empty(), "expected pow_start event on stderr");
+    assert_eq!(events[0]["event"], "pow_start");
+    assert_eq!(events[0]["algorithm"], "vdf-wesolowski-rsa2048-v1");
+    assert_eq!(events[0]["difficulty"], t);
+    assert!(
+        events[0]["min_wait_seconds"].as_u64().unwrap_or(0) >= 2,
+        "{:?}",
+        events[0]
+    );
+    assert!(events[0]["not_before"].is_string(), "{:?}", events[0]);
+    assert!(events[0]["expires_at"].is_string(), "{:?}", events[0]);
+    assert!(!stderr.contains("very-secret-value"));
+}
+
+#[tokio::test]
+async fn cloud_init_emits_pow_status_on_stderr_in_non_tty_human_mode() {
+    let mock = MockServer::start().await;
+    let (seed, t, y, pi) = small_proof_of_work_vector();
+    mount_proof_of_work_required(&mock).await;
+    let not_before = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(3);
+    mount_challenge_not_before(
+        &mock,
+        "vdf-wesolowski-rsa2048-v1",
+        &seed,
+        t,
+        &not_before.to_string(),
+    )
+    .await;
+    mount_solved_create(&mock, &y, &pi).await;
+
+    let (output, _project_dir) =
+        invoke_init_with_env(&mock, &[], &[("CHCTL_PROOF_OF_WORK_WAIT_MS", "2100")]);
+
+    assert_success(&output);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("org-claimable-1"), "{stdout}");
+    assert!(
+        stderr.contains("Solving one-time proof of work"),
+        "missing non-TTY PoW status on stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("clickhousectl cloud claim"),
+        "missing claim hint on stderr: {stderr}"
+    );
+    assert!(!stderr.contains("very-secret-value"));
+}
+
+#[tokio::test]
 async fn cloud_init_wait_override_skips_the_not_before_wait() {
     let mock = MockServer::start().await;
     let (seed, t, y, pi) = small_proof_of_work_vector();

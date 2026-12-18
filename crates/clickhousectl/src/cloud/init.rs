@@ -180,6 +180,11 @@ const MAX_RESENDS: u32 = 3;
 /// The server's minimum solve time is at most 300 seconds.
 const MAX_SEND_WAIT: Duration = Duration::from_secs(300);
 const DEFAULT_RESEND_WAIT: Duration = Duration::from_secs(5);
+/// Minimum PoW wait or elapsed solve duration before emitting non-TTY/JSON stderr progress.
+/// Keeps instant/local challenges noise-free while immediately informing agents on real solves.
+const POW_PROGRESS_START_THRESHOLD: Duration = Duration::from_secs(2);
+/// Heartbeat cadence for non-TTY/JSON stderr PoW progress events.
+const POW_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
 impl ProofOfWorkAttempts {
     fn next_step(&mut self, code: &str, retry_after: Option<Duration>) -> ProofOfWorkStep {
@@ -248,9 +253,77 @@ fn wait_until(not_before: Option<jiff::Timestamp>, now: jiff::Timestamp) -> Dura
         .min(MAX_SEND_WAIT)
 }
 
+fn emit_pow_start(
+    json: bool,
+    difficulty: i64,
+    min_wait_secs: u64,
+    not_before: Option<&str>,
+    expires_at: Option<&str>,
+) {
+    if json {
+        let mut ev = serde_json::json!({
+            "event": "pow_start",
+            "algorithm": super::proof_of_work::ALGORITHM,
+            "difficulty": difficulty,
+            "min_wait_seconds": min_wait_secs,
+        });
+        if let Some(not_before) = not_before {
+            ev["not_before"] = serde_json::json!(not_before);
+        }
+        if let Some(expires_at) = expires_at {
+            ev["expires_at"] = serde_json::json!(expires_at);
+        }
+        eprintln!("{ev}");
+    } else if min_wait_secs > 0 {
+        eprintln!(
+            "Solving one-time proof of work (difficulty t={difficulty}, minimum wait {min_wait_secs}s)..."
+        );
+    } else {
+        eprintln!("Solving one-time proof of work (difficulty t={difficulty})...");
+    }
+}
+
+fn emit_pow_solving_progress(json: bool, percent: u64, elapsed_secs: u64, eta_secs: u64) {
+    if json {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "pow_progress",
+                "phase": "solving",
+                "percent": percent,
+                "elapsed_seconds": elapsed_secs,
+                "eta_seconds": eta_secs,
+            })
+        );
+    } else {
+        eprintln!(
+            "Solving proof of work: {percent}% ({elapsed_secs}s elapsed, ~{eta_secs}s remaining)"
+        );
+    }
+}
+
+fn emit_pow_waiting_progress(json: bool, elapsed_secs: u64, remaining_secs: u64) {
+    if json {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "pow_progress",
+                "phase": "waiting",
+                "elapsed_seconds": elapsed_secs,
+                "remaining_seconds": remaining_secs,
+            })
+        );
+    } else {
+        eprintln!(
+            "Waiting for proof-of-work window ({remaining_secs}s remaining, {elapsed_secs}s elapsed)..."
+        );
+    }
+}
+
 /// Gets a challenge from `POST /v1/claimable/challenge`, solves it off the
-/// async runtime with a progress bar on stderr in human mode, and waits until
-/// the challenge's `notBefore`.
+/// async runtime with progress on stderr (an interactive progress bar on a
+/// human TTY, or NDJSON/text status lines in JSON and non-TTY modes once the
+/// work or `notBefore` wait reaches 2s), and waits until `notBefore`.
 async fn solve_challenge(
     client: &clickhouse_cloud_api::Client,
     json: bool,
@@ -287,8 +360,29 @@ async fn solve_challenge(
     let seed = challenge.seed.ok_or_else(|| missing("seed"))?;
     let t = challenge.t.ok_or_else(|| missing("t"))?;
 
-    let progress = indicatif::ProgressBar::new(u64::try_from(t).unwrap_or(0).saturating_mul(2));
-    if json {
+    let total_steps = u64::try_from(t).unwrap_or(0).saturating_mul(2);
+    let is_tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let emit_non_tty = json || !is_tty;
+    let initial_min_wait =
+        proof_of_work_wait(wait_until(challenge.not_before, jiff::Timestamp::now()));
+    let initial_min_wait_secs = initial_min_wait.as_secs_f64().round() as u64;
+    let not_before_str = challenge.not_before.map(|ts| ts.to_string());
+    let expires_at_str = challenge.expires_at.map(|ts| ts.to_string());
+
+    let mut started_announced = false;
+    if emit_non_tty && initial_min_wait >= POW_PROGRESS_START_THRESHOLD {
+        emit_pow_start(
+            json,
+            t,
+            initial_min_wait_secs,
+            not_before_str.as_deref(),
+            expires_at_str.as_deref(),
+        );
+        started_announced = true;
+    }
+
+    let progress = indicatif::ProgressBar::new(total_steps);
+    if json || !is_tty {
         progress.set_draw_target(indicatif::ProgressDrawTarget::hidden());
     }
     progress.set_style(
@@ -298,8 +392,42 @@ async fn solve_challenge(
             .progress_chars("#>-"),
     );
     let bar = progress.clone();
-    let solution = tokio::task::spawn_blocking(move || {
-        super::proof_of_work::solve(&seed, t, |done| bar.set_position(done))
+    let solve_started = std::time::Instant::now();
+    let nb_clone = not_before_str.clone();
+    let exp_clone = expires_at_str.clone();
+    let (solution, mut started_announced) = tokio::task::spawn_blocking(move || {
+        let mut announced = started_announced;
+        let mut last_report = solve_started;
+        let sol = super::proof_of_work::solve(&seed, t, |done| {
+            bar.set_position(done);
+            if !emit_non_tty || total_steps == 0 {
+                return;
+            }
+            if !announced && solve_started.elapsed() >= POW_PROGRESS_START_THRESHOLD {
+                emit_pow_start(
+                    json,
+                    t,
+                    initial_min_wait_secs,
+                    nb_clone.as_deref(),
+                    exp_clone.as_deref(),
+                );
+                announced = true;
+                last_report = std::time::Instant::now();
+                return;
+            }
+            if announced && last_report.elapsed() >= POW_PROGRESS_INTERVAL {
+                last_report = std::time::Instant::now();
+                let elapsed = solve_started.elapsed().as_secs_f64();
+                let pct = ((done as f64 / total_steps as f64) * 100.0).min(100.0);
+                let eta = if done > 0 && done < total_steps {
+                    ((elapsed / done as f64) * (total_steps - done) as f64).ceil() as u64
+                } else {
+                    0
+                };
+                emit_pow_solving_progress(json, pct.round() as u64, elapsed.round() as u64, eta);
+            }
+        });
+        sol.map(|s| (s, announced))
     })
     .await
     .map_err(|error| CloudError::new(format!("proof-of-work solver failed: {error}")))?
@@ -310,7 +438,39 @@ async fn solve_challenge(
 
     let wait = proof_of_work_wait(wait_until(challenge.not_before, jiff::Timestamp::now()));
     if !wait.is_zero() {
-        tokio::time::sleep(wait).await;
+        if emit_non_tty && !started_announced && wait >= POW_PROGRESS_START_THRESHOLD {
+            emit_pow_start(
+                json,
+                t,
+                wait.as_secs_f64().round() as u64,
+                not_before_str.as_deref(),
+                expires_at_str.as_deref(),
+            );
+            started_announced = true;
+        }
+        let wait_end = std::time::Instant::now() + wait;
+        loop {
+            let now_inst = std::time::Instant::now();
+            if now_inst >= wait_end {
+                break;
+            }
+            let remaining = wait_end.saturating_duration_since(now_inst);
+            tokio::time::sleep(remaining.min(POW_PROGRESS_INTERVAL)).await;
+            let after_sleep = std::time::Instant::now();
+            if emit_non_tty && started_announced && after_sleep < wait_end {
+                let rem_secs = wait_end
+                    .saturating_duration_since(after_sleep)
+                    .as_secs_f64()
+                    .round() as u64;
+                if rem_secs > 0 {
+                    emit_pow_waiting_progress(
+                        json,
+                        solve_started.elapsed().as_secs_f64().round() as u64,
+                        rem_secs,
+                    );
+                }
+            }
+        }
     }
 
     Ok(ClaimableProofOfWork::ClaimableVdfProofOfWork(

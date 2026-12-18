@@ -168,7 +168,7 @@ CONTEXT FOR AGENTS:
   Initializes a new organization to provision services in, with no registered user or sign-in.
   A person can claim the org later (`cloud claim`); unclaimed, it is deleted at the printed expiry.
   Saves the org's API key for this project (once per project); later cloud commands use it.
-  The server may ask for a proof of work first: init solves it, which can take a minute.
+  Solves a proof of work if asked, streaming stderr progress (seconds normally, up to 5-6m on slow CPUs; >=6m timeout).
   Typical flow: `init` -> `cloud clickhouse create --name X`.")]
     Init(crate::cloud::init::InitArgs),
 
