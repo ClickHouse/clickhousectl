@@ -46,6 +46,16 @@ deserializes. It answers 404 until a claim is started, and when the key belongs
 to another organization. The endpoints are not yet available in production. No
 existing API changes.
 
+`WhoamiApiKey` gains `attrs` (a `WhoamiApiKeyAttrs`), optional facts about the
+calling key. Today it holds only `claimable` (a `WhoamiApiKeyClaimable`),
+present while the key's organization waits to be claimed, whose `expires_at` is
+the date on which the organization is deleted if nobody claims it. That is the
+organization's deadline, not the key's expiry. The API sends `attrs` on every
+API-key response, possibly empty, so `None` means a server that predates the
+field. Struct-literal callers of `WhoamiApiKey` add `attrs: None` or use
+`..Default::default()`. A serialized `WhoamiApiKey` carries `attrs` whenever
+the server sent it. The field is not yet sent in production.
+
 ## 1.0.1
 
 No changes to this crate; released in lockstep with `clickhousectl` 1.0.1.
