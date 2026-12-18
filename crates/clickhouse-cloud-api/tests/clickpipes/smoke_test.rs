@@ -480,6 +480,7 @@ async fn cloud_clickpipe_create_mysql_cdc_smoke() -> TestResult<()> {
                 disable_tls: None,
                 iam_role: None,
                 server_id: None,
+                skip_binlog_retention_check: None,
                 skip_cert_verification: None,
                 tls_host: None,
             }),

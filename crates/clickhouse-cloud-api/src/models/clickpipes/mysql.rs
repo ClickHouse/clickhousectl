@@ -286,6 +286,15 @@ pub struct ClickPipeMutateMySQLSource {
     #[serde(rename = "serverId", skip_serializing_if = "Option::is_none")]
     pub server_id: Option<i64>,
     pub settings: ClickPipeMySQLPipeSettings,
+    /// Skip validating MySQL binlog retention settings (`binlog_expire_logs_seconds`,
+    /// `expire_logs_days`, RDS binlog retention hours). Defaults to `false` when
+    /// omitted; if binlogs are purged before the pipe reads them, the pipe requires
+    /// a resync.
+    #[serde(
+        rename = "skipBinlogRetentionCheck",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub skip_binlog_retention_check: Option<bool>,
     #[serde(
         rename = "skipCertVerification",
         skip_serializing_if = "Option::is_none"
@@ -479,6 +488,13 @@ pub struct ClickPipeMySQLSource {
     pub server_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<ClickPipeMySQLPipeSettingsResponse>,
+    /// Skip validating MySQL binlog retention settings (`binlog_expire_logs_seconds`,
+    /// `expire_logs_days`, RDS binlog retention hours).
+    #[serde(
+        rename = "skipBinlogRetentionCheck",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub skip_binlog_retention_check: Option<bool>,
     #[serde(
         rename = "skipCertVerification",
         skip_serializing_if = "Option::is_none"
@@ -542,6 +558,13 @@ pub struct ClickPipePatchMySQLSource {
     pub server_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<ClickPipePatchMySQLPipeSettings>,
+    /// Skip validating MySQL binlog retention settings (`binlog_expire_logs_seconds`,
+    /// `expire_logs_days`, RDS binlog retention hours).
+    #[serde(
+        rename = "skipBinlogRetentionCheck",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub skip_binlog_retention_check: Option<bool>,
     #[serde(
         rename = "skipCertVerification",
         skip_serializing_if = "Option::is_none"

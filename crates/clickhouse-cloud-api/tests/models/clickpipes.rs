@@ -918,6 +918,97 @@ fn mysql_patch_source_server_id_nullable() {
 }
 
 #[test]
+fn mysql_mutate_source_skip_binlog_retention_check_serialization() {
+    let mut source = ClickPipeMutateMySQLSource {
+        authentication: None,
+        ca_certificate: None,
+        credentials: None,
+        disable_tls: None,
+        host: "mysql.example".to_string(),
+        iam_role: None,
+        port: 3306,
+        server_id: None,
+        settings: ClickPipeMySQLPipeSettings {
+            allow_nullable_columns: None,
+            delete_on_merge: None,
+            initial_load_parallelism: None,
+            pull_batch_size: None,
+            replication_mechanism: None,
+            replication_mode: ClickPipeMySQLPipeSettingsReplicationmode::Cdc,
+            snapshot_num_rows_per_partition: None,
+            snapshot_number_of_parallel_tables: None,
+            sync_interval_seconds: None,
+            use_compression: None,
+            use_json_native_format: None,
+        },
+        skip_binlog_retention_check: None,
+        skip_cert_verification: None,
+        table_mappings: Vec::new(),
+        tls_host: None,
+        r#type: None,
+    };
+
+    let serialized = serde_json::to_value(&source).unwrap();
+    assert!(serialized.get("skipBinlogRetentionCheck").is_none());
+
+    source.skip_binlog_retention_check = Some(true);
+    let serialized = serde_json::to_value(&source).unwrap();
+    assert_eq!(serialized["skipBinlogRetentionCheck"], true);
+
+    source.skip_binlog_retention_check = Some(false);
+    let serialized = serde_json::to_value(&source).unwrap();
+    assert_eq!(serialized["skipBinlogRetentionCheck"], false);
+}
+
+#[test]
+fn mysql_source_skip_binlog_retention_check_deserialization_and_serialization() {
+    for (json, expected) in [
+        (r#"{"skipBinlogRetentionCheck": true}"#, Some(true)),
+        (r#"{"skipBinlogRetentionCheck": false}"#, Some(false)),
+        (r#"{"skipBinlogRetentionCheck": null}"#, None),
+        (r#"{}"#, None),
+    ] {
+        let src: ClickPipeMySQLSource = serde_json::from_str(json).unwrap();
+        assert_eq!(src.skip_binlog_retention_check, expected, "json={json}");
+    }
+
+    let serialized = serde_json::to_value(ClickPipeMySQLSource::default()).unwrap();
+    assert!(serialized.get("skipBinlogRetentionCheck").is_none());
+
+    let serialized = serde_json::to_value(ClickPipeMySQLSource {
+        skip_binlog_retention_check: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(serialized["skipBinlogRetentionCheck"], true);
+}
+
+#[test]
+fn mysql_patch_source_skip_binlog_retention_check_round_trip() {
+    let serialized = serde_json::to_value(ClickPipePatchMySQLSource::default()).unwrap();
+    assert!(serialized.get("skipBinlogRetentionCheck").is_none());
+
+    for value in [true, false] {
+        let patch = ClickPipePatchMySQLSource {
+            skip_binlog_retention_check: Some(value),
+            ..Default::default()
+        };
+        let serialized = serde_json::to_value(&patch).unwrap();
+        assert_eq!(serialized["skipBinlogRetentionCheck"], value);
+    }
+
+    for (json, expected) in [
+        (r#"{}"#, None),
+        (r#"{"skipBinlogRetentionCheck": null}"#, None),
+        (r#"{"skipBinlogRetentionCheck": true}"#, Some(true)),
+        (r#"{"skipBinlogRetentionCheck": false}"#, Some(false)),
+    ] {
+        let patch: ClickPipePatchMySQLSource = serde_json::from_str(json).unwrap();
+        assert_eq!(patch.skip_binlog_retention_check, expected, "json={json}");
+    }
+}
+
+#[test]
 fn clickpipe_postgres_table_mapping_partition_by_expr_round_trip() {
     let mapping = ClickPipePostgresPipeTableMapping {
         partition_by_expr: "toYYYYMM(created_at)".to_string(),
