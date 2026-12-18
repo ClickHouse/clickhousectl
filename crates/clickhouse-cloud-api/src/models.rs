@@ -139,7 +139,8 @@ pub use organizations::{
     ActiveBalance, ActiveBalances, CreditBalance, CreditBalanceType, CreditBalances, Notification,
     NotificationType, NotificationTypeSeverity, Organization, OrganizationCapabilities,
     OrganizationPatchRequest, PrometheusDiscoveryLabels, PrometheusDiscoveryTargetGroup,
-    PublicPreview, PublicPreviewPatchRequest, Region,
+    PublicPreview, PublicPreviewPatchRequest, Region, Warehouse, WarehouseService,
+    WarehouseSettings,
 };
 pub use postgres::{
     BasePostgresService, PgBouncerConfig, PgBouncerConfigResponse, PgConfig,

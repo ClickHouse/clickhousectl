@@ -108,10 +108,6 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "jwt_provider_get",
     "jwt_provider_get_list",
     "jwt_provider_update",
-    "member_notification_settings_get_list",
-    "member_notification_settings_update",
-    "notification_get_list",
-    "notification_types_get_list",
     "observability_usage_cost_get",
     "organization_byoc_infrastructure_customer_authorized_access_get",
     "organization_byoc_infrastructure_customer_authorized_access_update",
@@ -127,11 +123,35 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "organization_quotas_get_list",
     "organization_regions_get_list",
     "postgres_blocking_queries_get_list",
+    "postgres_data_api_delete",
+    "postgres_data_api_get",
+    "postgres_data_api_patch",
+    "postgres_data_api_post",
     "postgres_private_endpoint_delete",
     "postgres_private_endpoint_get",
     "postgres_private_endpoint_patch",
     "postgres_private_endpoint_post",
     "postgres_service_create",
+    "query_advisor_get_recommendation",
+    "query_advisor_list_recommendations",
+    "query_advisor_recommendation_status_update",
+    "schema_advisor_finalization_status_update",
+    "schema_advisor_generate_plan",
+    "schema_advisor_generate_plan_from_recommendation",
+    "schema_advisor_get_benchmark",
+    "schema_advisor_get_finalization",
+    "schema_advisor_get_plan",
+    "schema_advisor_get_promotion",
+    "schema_advisor_get_table_recommendation",
+    "schema_advisor_list_benchmarks",
+    "schema_advisor_list_plans",
+    "schema_advisor_list_table_recommendations",
+    "schema_advisor_plan_status_update",
+    "schema_advisor_promotion_status_update",
+    "schema_advisor_recommendation_status_update",
+    "schema_advisor_start_benchmark",
+    "schema_advisor_start_promotion",
+    "schema_advisor_update_benchmark_status",
     "service_clickhouse_setting_delete",
     "service_clickhouse_setting_get",
     "service_clickhouse_settings_list_get",
@@ -141,6 +161,8 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "snapshot_configuration_update",
     "snapshot_get",
     "snapshot_get_list",
+    "warehouse_get",
+    "warehouse_get_list",
     "whoami_get",
 ];
 
@@ -267,6 +289,12 @@ mod tests {
 
     #[test]
     fn is_beta_operation_matches_constant() {
+        assert!(!is_beta_operation("member_notification_settings_get_list"));
+        assert!(!is_beta_operation("member_notification_settings_update"));
+        assert!(!is_beta_operation("notification_get_list"));
+        assert!(!is_beta_operation("notification_types_get_list"));
+        assert!(is_beta_operation("warehouse_get"));
+        assert!(is_beta_operation("warehouse_get_list"));
         assert!(!is_beta_operation("replica_aware_routing_get"));
         assert!(!is_beta_operation("replica_aware_routing_update"));
         assert!(is_beta_operation("observability_usage_cost_get"));

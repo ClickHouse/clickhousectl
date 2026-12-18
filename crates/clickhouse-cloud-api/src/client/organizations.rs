@@ -341,4 +341,43 @@ impl Client {
         let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)
     }
+
+    /// Get one page of the organization's warehouses, oldest first (Beta).
+    ///
+    /// Returns warehouses that contain at least one service the caller can
+    /// view, excluding archived warehouses. The server defaults `limit` to 250
+    /// (minimum 1) and may return fewer. Pass the response's `next_cursor` as
+    /// `cursor` until it is `None`.
+    pub async fn warehouse_get_list(
+        &self,
+        organization_id: &str,
+        limit: Option<i64>,
+        cursor: Option<&str>,
+    ) -> Result<ApiResponse<Vec<Warehouse>>, Error> {
+        let mut req = self.request(&operations::WAREHOUSE_GET_LIST, &[organization_id])?;
+        if let Some(limit) = limit {
+            req = req.query(&[("limit", limit)]);
+        }
+        if let Some(cursor) = cursor {
+            req = req.query(&[("cursor", cursor)]);
+        }
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Get warehouse details (Beta).
+    ///
+    /// Returns a warehouse that belongs to the organization; the caller must be
+    /// able to view at least one of its services.
+    pub async fn warehouse_get(
+        &self,
+        organization_id: &str,
+        warehouse_id: &str,
+    ) -> Result<ApiResponse<Warehouse>, Error> {
+        let req = self.request(&operations::WAREHOUSE_GET, &[organization_id, warehouse_id])?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
 }

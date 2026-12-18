@@ -1034,3 +1034,170 @@ async fn organization_regions_get_list_encodes_paging_and_reads_regions() {
         ]
     );
 }
+
+#[tokio::test]
+async fn warehouse_get_list_encodes_paging_and_reads_warehouses() {
+    let (server, client) = setup().await;
+    let cursor = "opaque +/=&?雪";
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations/org-1/warehouses"))
+        .and(basic_auth("key", "secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "requestId": "req-wh-page",
+            "limit": 10,
+            "totalCount": 2,
+            "nextCursor": cursor,
+            "result": [
+                {
+                    "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                    "name": "analytics-wh",
+                    "provider": "aws",
+                    "region": "us-east-1",
+                    "createdAt": "2026-03-14T09:21:00Z",
+                    "settings": {"releaseChannel": "default"},
+                    "services": [
+                        {
+                            "id": "b1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                            "name": "primary-svc",
+                            "isPrimary": true,
+                            "isReadonly": false,
+                            "state": "running"
+                        }
+                    ]
+                }
+            ]
+        })))
+        .expect(4)
+        .mount(&server)
+        .await;
+
+    for (limit, cursor_arg) in [
+        (None, None),
+        (Some(10), None),
+        (None, Some(cursor)),
+        (Some(10), Some(cursor)),
+    ] {
+        let response = client
+            .warehouse_get_list("org-1", limit, cursor_arg)
+            .await
+            .unwrap();
+        assert_eq!(response.status, Some(200));
+        assert_eq!(response.request_id.as_deref(), Some("req-wh-page"));
+        assert_eq!(response.limit, Some(10));
+        assert_eq!(response.total_count, Some(2));
+        assert_eq!(response.next_cursor.as_deref(), Some(cursor));
+        let warehouses = response.result.unwrap();
+        assert_eq!(warehouses.len(), 1);
+        assert_eq!(
+            warehouses[0].id,
+            Some("a1b2c3d4-e5f6-7890-abcd-ef1234567890".parse().unwrap())
+        );
+        assert_eq!(warehouses[0].name.as_deref(), Some("analytics-wh"));
+        assert_eq!(warehouses[0].provider.as_deref(), Some("aws"));
+        assert_eq!(warehouses[0].region.as_deref(), Some("us-east-1"));
+        assert_eq!(
+            warehouses[0]
+                .settings
+                .as_ref()
+                .and_then(|s| s.release_channel.as_deref()),
+            Some("default")
+        );
+        let services = warehouses[0].services.as_ref().unwrap();
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].is_primary, Some(true));
+        assert_eq!(services[0].is_readonly, Some(false));
+        assert_eq!(services[0].state.as_deref(), Some("running"));
+    }
+
+    let queries: Vec<Vec<(String, String)>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| request.url.query_pairs().into_owned().collect())
+        .collect();
+    assert_eq!(
+        queries,
+        vec![
+            vec![],
+            vec![("limit".into(), "10".into())],
+            vec![("cursor".into(), cursor.into())],
+            vec![
+                ("limit".into(), "10".into()),
+                ("cursor".into(), cursor.into())
+            ],
+        ]
+    );
+}
+
+#[tokio::test]
+async fn warehouse_get_decodes_warehouse_and_surfaces_404() {
+    let (server, client) = setup().await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/organizations/org-1/warehouses/a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        ))
+        .and(basic_auth("key", "secret"))
+        .respond_with(ok_json(serde_json::json!({
+            "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "name": "analytics-wh",
+            "provider": "gcp",
+            "region": "us-central1",
+            "createdAt": "2026-03-14T09:21:00Z",
+            "settings": {"releaseChannel": "fast"},
+            "services": [
+                {
+                    "id": "b1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                    "name": "primary-svc",
+                    "isPrimary": true,
+                    "isReadonly": false,
+                    "state": "running"
+                }
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let warehouse = client
+        .warehouse_get("org-1", "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(warehouse.name.as_deref(), Some("analytics-wh"));
+    assert_eq!(warehouse.provider.as_deref(), Some("gcp"));
+    assert_eq!(warehouse.region.as_deref(), Some("us-central1"));
+    assert_eq!(
+        warehouse.created_at,
+        Some("2026-03-14T09:21:00Z".parse().unwrap())
+    );
+    assert_eq!(
+        warehouse
+            .settings
+            .as_ref()
+            .and_then(|s| s.release_channel.as_deref()),
+        Some("fast")
+    );
+    assert_eq!(warehouse.services.as_ref().unwrap().len(), 1);
+
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations/org-1/warehouses/missing-wh"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404,
+            "error": "Warehouse not found"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = client
+        .warehouse_get("org-1", "missing-wh")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, clickhouse_cloud_api::Error::Api { status: 404, message } if message == "Warehouse not found")
+    );
+}
