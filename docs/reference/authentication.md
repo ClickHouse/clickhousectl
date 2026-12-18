@@ -43,7 +43,7 @@ Key precedence and failure rules:
 - **OAuth refresh:** Ordinary Cloud commands skip OAuth refresh when an API key wins; `cloud auth status`, `cloud access`, and saved-key 401/expiry diagnostics still refresh quietly. When OAuth is active and refresh fails or is unavailable, tokens stay on disk (`Expired` in `auth status`) and commands exit 4 (`auth_required`).
 - **Rejected saved API key (HTTP 401):** Never falls back to OAuth. Exits 4 (`auth_required`), shows the API message, names the credentials file, reports whether OAuth is valid, and gives commands to replace or clear the key.
 - **API URL pinning (`--url`):** Keys saved against a non-production `--url` store `api_url`. Later commands without `--url` use that API, print a note to stderr in human mode, and derive the Query API host unless `CLICKHOUSE_CLOUD_QUERY_HOST` is set. Passing a different `--url` exits 4 without fallback.
-- **Special routes:** `cloud access` always uses OAuth (even when API keys exist; `--debug` prints the OAuth source and API URL). `cloud postgres query` accepts **OAuth only**; clear all higher-priority API key sources first. A few APIs accept **API keys only**, reads included: `cloud clickstack`, `cloud org notifications`, `cloud org byoc`, and `cloud member notification-settings`. Under OAuth these commands exit 4 (`auth_required`) before sending a request.
+- **Special routes:** `cloud access` always uses OAuth (even when API keys exist; `--debug` prints the OAuth source and API URL). `cloud postgres query` accepts **OAuth only**; clear all higher-priority API key sources first. A few APIs accept **API keys only**, reads included: `cloud clickstack`, `cloud clickhouse query-advisor`, `cloud clickhouse schema-advisor`, `cloud org notifications`, `cloud org byoc`, and `cloud member notification-settings`. Under OAuth these commands exit 4 (`auth_required`) before sending a request.
 - Every executable Cloud command's `--help` lists its bundled API-key permission requirements offline.
 
 ## Select an organization and services
@@ -54,7 +54,7 @@ Commands that take `--clickhouse <ID_OR_NAME>` or `--postgres <ID_OR_NAME>` reso
 
 Destructive and disruptive commands require the service flag and ignore the service pin (the organization pin still applies):
 
-- ClickHouse: `clickhouse delete`, `clickhouse stop`, `clickhouse reset-password`, `clickhouse query-endpoint delete`, `clickhouse scaling-schedule delete`, `clickhouse upgrade-window delete`, `backup bucket delete`.
+- ClickHouse: `clickhouse delete`, `clickhouse stop`, `clickhouse reset-password`, `clickhouse query-endpoint delete`, `clickhouse scaling-schedule delete`, `clickhouse upgrade-window delete`, `clickhouse schema-advisor finalization apply`, `clickhouse schema-advisor finalization cleanup`, `backup bucket delete`.
 - Postgres: `postgres delete`, `postgres reset-password`, `postgres restart`, `postgres switchover`, `postgres promote`, `postgres private-endpoint delete`.
 
 Deletes of a named child (such as `clickpipe delete --clickpipe <ID_OR_NAME>`) may use the pinned parent service, since the child is always explicit.
@@ -91,7 +91,7 @@ Cloud commands take no positional arguments: every existing resource is selected
 | ClickStack source, role, dashboard, alert, webhook, saved search, app | `--source`, `--role`, `--dashboard`, `--alert`, `--webhook`, `--saved-search`, `--app` | 24-hex-character ID, else exact name (an alert matches its displayName or name template) |
 | Member | `--user-id`, or `--email` | ID, or exact stored email (case-sensitive) |
 | Invitation | `--invitation-id`, or `--email` | ID, or exact stored email (case-sensitive) |
-| Backup, snapshot, activity, reverse private endpoint, preview feature, slow query | `--backup-id`, `--snapshot-id`, `--activity-id`, `--endpoint-id`, `--preview-id`, `--query-id` | ID only (the API has no name) |
+| Backup, snapshot, activity, reverse private endpoint, preview feature, slow query, advisor recommendation/plan/benchmark | `--backup-id`, `--snapshot-id`, `--activity-id`, `--endpoint-id`, `--preview-id`, `--query-id`, `--recommendation-id`, `--plan-id`, `--benchmark-id` | ID only (the API has no name) |
 | ClickHouse setting, JWT provider, quota, UDF | `--setting`, `--jwt-provider`, `--quota`, `--udf` (and `--version` for a UDF version) | Natural key (the API has no separate ID) |
 
 A value with the resource's ID shape is always used as an ID, so a resource whose name looks like an ID must be selected by its ID.
