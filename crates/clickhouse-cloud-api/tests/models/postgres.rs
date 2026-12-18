@@ -1237,3 +1237,144 @@ fn postgres_blocking_query_tolerates_missing_and_null_fields() {
         })
     );
 }
+
+#[test]
+fn postgres_data_api_post_request_is_strict_and_serializes_wire_names() {
+    for invalid in [
+        serde_json::json!({}),
+        serde_json::json!({
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+            "issuer": "https://auth.example.com/"
+        }),
+        serde_json::json!({
+            "database": "app",
+            "issuer": "https://auth.example.com/"
+        }),
+        serde_json::json!({
+            "database": "app",
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json"
+        }),
+    ] {
+        assert!(
+            serde_json::from_value::<PostgresDataApiPostRequest>(invalid.clone()).is_err(),
+            "expected missing required field to fail: {invalid}"
+        );
+    }
+
+    let minimal = PostgresDataApiPostRequest {
+        database: "app".into(),
+        keys_url: "https://auth.example.com/.well-known/jwks.json".into(),
+        issuer: "https://auth.example.com/".into(),
+        audience: None,
+        role_claim: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&minimal).unwrap(),
+        serde_json::json!({
+            "database": "app",
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+            "issuer": "https://auth.example.com/"
+        })
+    );
+
+    let maximal = PostgresDataApiPostRequest {
+        audience: Some("my-app".into()),
+        role_claim: Some(".app.\"role\"".into()),
+        ..minimal
+    };
+    assert_eq!(
+        serde_json::to_value(&maximal).unwrap(),
+        serde_json::json!({
+            "database": "app",
+            "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+            "issuer": "https://auth.example.com/",
+            "audience": "my-app",
+            "roleClaim": ".app.\"role\""
+        })
+    );
+}
+
+#[test]
+fn postgres_data_api_patch_request_omits_unset_fields_and_clears_audience() {
+    assert_eq!(
+        serde_json::to_value(PostgresDataApiPatchRequest::default()).unwrap(),
+        serde_json::json!({})
+    );
+
+    let partial = PostgresDataApiPatchRequest {
+        keys_url: Some("https://auth.example.com/jwks.json".into()),
+        role_claim: Some(".custom_role".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&partial).unwrap(),
+        serde_json::json!({
+            "keysUrl": "https://auth.example.com/jwks.json",
+            "roleClaim": ".custom_role"
+        })
+    );
+
+    let clear_audience = PostgresDataApiPatchRequest {
+        audience: Some(String::new()),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&clear_audience).unwrap(),
+        serde_json::json!({"audience": ""})
+    );
+}
+
+#[test]
+fn postgres_data_api_response_round_trips_and_tolerates_missing_and_null() {
+    let wire = serde_json::json!({
+        "state": "ready",
+        "database": "app",
+        "url": "https://pg1a2b3c4d.dataapi.c0.us-west-2.aws.pg.clickhouse.cloud/app/rest/v1",
+        "keysUrl": "https://auth.example.com/.well-known/jwks.json",
+        "issuer": "https://auth.example.com/",
+        "audience": "my-app",
+        "roleClaim": ".role",
+        "createdAt": "2026-11-23T10:00:00Z"
+    });
+    let full: PostgresDataApi = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(full.state.as_deref(), Some("ready"));
+    assert_eq!(full.database.as_deref(), Some("app"));
+    assert_eq!(
+        full.url.as_deref(),
+        Some("https://pg1a2b3c4d.dataapi.c0.us-west-2.aws.pg.clickhouse.cloud/app/rest/v1")
+    );
+    assert_eq!(
+        full.keys_url.as_deref(),
+        Some("https://auth.example.com/.well-known/jwks.json")
+    );
+    assert_eq!(full.issuer.as_deref(), Some("https://auth.example.com/"));
+    assert_eq!(full.audience.as_deref(), Some("my-app"));
+    assert_eq!(full.role_claim.as_deref(), Some(".role"));
+    assert_eq!(
+        full.created_at,
+        Some("2026-11-23T10:00:00Z".parse().unwrap())
+    );
+    assert_eq!(serde_json::to_value(&full).unwrap(), wire);
+
+    for empty_or_null in [
+        serde_json::json!({}),
+        serde_json::json!({
+            "state": null,
+            "database": null,
+            "url": null,
+            "keysUrl": null,
+            "issuer": null,
+            "audience": null,
+            "roleClaim": null,
+            "createdAt": null,
+            "futureField": "ignored"
+        }),
+    ] {
+        let parsed: PostgresDataApi = serde_json::from_value(empty_or_null).unwrap();
+        assert_eq!(parsed, PostgresDataApi::default());
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap(),
+            serde_json::json!({})
+        );
+    }
+}

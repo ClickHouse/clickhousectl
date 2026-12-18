@@ -274,6 +274,91 @@ impl Client {
         Ok(serde_json::from_str(&body_text)?)
     }
 
+    /// Get the Data API of a Postgres service (Beta).
+    ///
+    /// Returns `Error::Api { status: 404, .. }` if the Data API is off or the
+    /// service does not exist. Available only for organizations with the
+    /// feature enabled.
+    pub async fn postgres_data_api_get(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+    ) -> Result<ApiResponse<PostgresDataApi>, Error> {
+        let req = self.request(
+            &operations::POSTGRES_DATA_API_GET,
+            &[organization_id, postgres_id],
+        )?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Turn on the Data API for one database of a Postgres service (Beta).
+    ///
+    /// Returns at once with `state` set to `provisioning`. Creates the
+    /// `authenticator`, `authenticated`, `anonymous` and `anon` roles if they
+    /// don't exist, and the `auth` schema helpers in the database; they stay
+    /// after the Data API is turned off. Returns `Error::Api { status: 409, .. }`
+    /// if something in the database stops it from turning on. Refused for read
+    /// replicas and while it is on for another database. Available only for
+    /// organizations with the feature enabled.
+    pub async fn postgres_data_api_post(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+        body: &PostgresDataApiPostRequest,
+    ) -> Result<ApiResponse<PostgresDataApi>, Error> {
+        let mut req = self.request(
+            &operations::POSTGRES_DATA_API_POST,
+            &[organization_id, postgres_id],
+        )?;
+        req = req.json(body);
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Update the login provider of a Postgres service's Data API (Beta).
+    ///
+    /// Set at least one field of `body`; fields not sent keep their value.
+    /// Returns at once with `state` set to `provisioning` until the new
+    /// provider takes effect. Available only for organizations with the
+    /// feature enabled.
+    pub async fn postgres_data_api_patch(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+        body: &PostgresDataApiPatchRequest,
+    ) -> Result<ApiResponse<PostgresDataApi>, Error> {
+        let mut req = self.request(
+            &operations::POSTGRES_DATA_API_PATCH,
+            &[organization_id, postgres_id],
+        )?;
+        req = req.json(body);
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Turn off the Data API of a Postgres service (Beta).
+    ///
+    /// Apps calling its URL stop working. The roles, `auth` schema helpers and
+    /// grants stay in the database. The response carries no `result`. Available
+    /// only for organizations with the feature enabled.
+    pub async fn postgres_data_api_delete(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+    ) -> Result<ApiResponse<serde_json::Value>, Error> {
+        let req = self.request(
+            &operations::POSTGRES_DATA_API_DELETE,
+            &[organization_id, postgres_id],
+        )?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
     /// Update Postgres superuser password
     pub async fn postgres_service_set_password(
         &self,
