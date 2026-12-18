@@ -342,6 +342,10 @@ pub(super) async fn service_query(
         .map_err(|error| error.at_stage(FailureStage::ServiceResolution))?;
     let service_name = or_absent(service.name.as_deref());
     let native = native_secure_endpoint(service.endpoints.as_deref());
+    #[cfg(feature = "experimental-claimable")]
+    let https_url = https_endpoint_url(service.endpoints.as_deref());
+    #[cfg(not(feature = "experimental-claimable"))]
+    let https_url: Option<String> = None;
     let target = QueryTarget {
         service_name: &service_name,
         service_id: &service_id,
@@ -431,6 +435,7 @@ pub(super) async fn service_query(
                         client,
                         &org_id,
                         &service_id,
+                        https_url.as_deref(),
                     )
                     .await
                     .map_err(|error| error.at_stage(FailureStage::QueryRequest))?;
@@ -478,7 +483,33 @@ pub(super) async fn service_query(
                 other => other.map_err(convert),
             }
         };
-        result.map_err(|error| error.at_stage(FailureStage::QueryRequest))?
+        result.map_err(|error| {
+            #[cfg(feature = "experimental-claimable")]
+            if error.failure.and_then(|failure| failure.http_status) == Some(403)
+                && !error.message.contains("clickhousectl cloud trial claim")
+                && crate::cloud::credentials::active_unclaimed_trial(client.auth_source()).is_some()
+            {
+                let trimmed = error.message.trim();
+                let api_reason = (!trimmed.is_empty()
+                    && !trimmed.eq_ignore_ascii_case("FORBIDDEN"))
+                .then_some(trimmed);
+                let message = crate::cloud::grant::trial_query_api_forbidden_message(
+                    api_reason,
+                    https_url.as_deref(),
+                );
+                let details = error.details.map(|mut details| {
+                    details.message = message.clone();
+                    details
+                });
+                return CloudError {
+                    message,
+                    details,
+                    ..error
+                }
+                .at_stage(FailureStage::QueryRequest);
+            }
+            error.at_stage(FailureStage::QueryRequest)
+        })?
     };
 
     use futures_util::StreamExt;
@@ -565,6 +596,18 @@ struct QueryTarget<'a> {
     /// An idle/awaking service lookup, or an explicit pre-execution idle
     /// response followed by a wake request. Neither proves the SQL did not run.
     may_be_waking: bool,
+}
+
+#[cfg(feature = "experimental-claimable")]
+fn https_endpoint_url(endpoints: Option<&[ServiceEndpoint]>) -> Option<String> {
+    endpoints?.iter().find_map(|endpoint| {
+        if endpoint.protocol != Some(ServiceEndpointProtocol::Https) {
+            return None;
+        }
+        let host = endpoint.host.as_deref().filter(|host| !host.is_empty())?;
+        let port = endpoint.port.unwrap_or(8443);
+        Some(format!("https://{host}:{port}/"))
+    })
 }
 
 pub(super) fn native_secure_endpoint(

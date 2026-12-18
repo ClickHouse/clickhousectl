@@ -1,4 +1,4 @@
-//! Handler for `cloud init` — creates an unclaimed ClickHouse Cloud organisation.
+//! Handler for `cloud trial start` — creates an unclaimed ClickHouse Cloud organisation.
 //!
 //! The command is unauthenticated: it calls `POST /v1/claimable` without any
 //! credentials and saves the returned API key pair to the project's
@@ -16,19 +16,19 @@ use clickhouse_cloud_api::meta::operations as op;
 
 pub(super) const PERMISSIONS: &[Permission] =
     &[
-        Permission::api("init", &[&op::CLAIMABLE_ORGANIZATION_CREATE])
+        Permission::api("trial start", &[&op::CLAIMABLE_ORGANIZATION_CREATE])
             .unauthenticated("None; creates a new organization without credentials."),
     ];
 
 #[derive(Args, Debug)]
 pub struct InitArgs {
     // Hidden twins of the global --org/--api-key/--api-secret: they keep
-    // those flags out of `init --help`; `no_connection_flag_conflict` rejects them.
+    // those flags out of `trial start --help`; `no_connection_flag_conflict` rejects them.
     #[command(flatten)]
     pub no_connection: NoCloudConnectionArgs,
 }
 
-/// Run `cloud init`. `--debug` prints only the API URL: no credential source
+/// Run `cloud trial start`. `--debug` prints only the API URL: no credential source
 /// is ever resolved.
 pub async fn run(_args: InitArgs, url: Option<&str>, debug: bool, json: bool) -> CloudResult<()> {
     if debug {
@@ -42,7 +42,7 @@ fn resolve_base_url(url: Option<&str>) -> String {
         .unwrap_or_else(|| crate::cloud::client::DEFAULT_BASE_URL.to_string())
 }
 
-/// Run `cloud init` without any existing credentials.
+/// Run `cloud trial start` without any existing credentials.
 ///
 /// 1. Refuses the home directory, then checks that credentials are not already
 ///    set (preflight outside the lock).
@@ -52,13 +52,13 @@ fn resolve_base_url(url: Option<&str>) -> String {
 /// 4. Calls `POST /v1/claimable` on the library client (no auth header sent).
 /// 5. Extracts required fields. A 2xx response missing one, or one that could
 ///    not be read, fails as `claimable_response_incomplete`: nothing is saved,
-///    so `cloud init` can run again in the same directory.
+///    so `cloud trial start` can run again in the same directory.
 /// 6. Persists via `save_claimable_credentials` (key secret never on stdout/stderr).
 /// 7. Prints the result.
 async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<()> {
     // The key and the org pin are project state: refuse the global `~/.clickhouse/`
     // before creating an organization, as `cloud use` does.
-    let state_dir = crate::cloud::context::project_state_dir("init")?;
+    let state_dir = crate::cloud::context::project_state_dir("trial start")?;
 
     // Preflight: reject immediately when credentials already exist.
     let existing = credentials::try_load_credentials()?;
@@ -137,7 +137,7 @@ async fn run_unauthenticated(base_url: Option<&str>, json: bool) -> CloudResult<
 }
 
 /// The command a user runs again after an incomplete create response.
-const INIT_COMMAND: &str = "clickhousectl cloud init";
+const INIT_COMMAND: &str = "clickhousectl cloud trial start";
 
 /// The fields of a create response that the project needs.
 struct CreatedOrganization {
@@ -278,7 +278,7 @@ fn print_init_result(
         print_human(&fields)?;
         eprintln!(
             "\nWARNING: This organisation will be permanently deleted unless claimed before {expires_at}.\n\
-             To claim it, run `clickhousectl cloud claim` and open the link it prints."
+             To claim it, lift trial restrictions, and unlock $300 in credits, run `clickhousectl cloud trial claim` and open the link it prints."
         );
     }
     Ok(())
@@ -401,8 +401,9 @@ mod tests {
     }
 
     #[test]
-    fn the_incomplete_response_command_parses_as_cloud_init() {
+    fn the_incomplete_response_command_parses_as_cloud_trial_start() {
         use crate::cli::{Cli, Commands};
+        use crate::cloud::cli::{CloudCommands, TrialArgs, TrialCommands};
         use clap::Parser;
         let error = incomplete_response_error(Some("org-new"), Some("expiresAt"));
         let command = error.details.unwrap().command.unwrap();
@@ -412,7 +413,10 @@ mod tests {
         };
         assert!(matches!(
             cloud.command,
-            crate::cloud::cli::CloudCommands::Init(_)
+            CloudCommands::Trial(TrialArgs {
+                command: TrialCommands::Start(_),
+                ..
+            })
         ));
     }
 

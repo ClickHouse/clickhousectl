@@ -77,7 +77,7 @@ pub enum CloudErrorCode {
     BinaryNotLaunchable,
     /// Selected local ClickHouse client predates `--login`.
     UnsupportedClientVersion,
-    /// `cloud init` found existing credentials. Use a fresh project directory or
+    /// `cloud trial start` found existing credentials. Use a fresh project directory or
     /// delete `.clickhouse/credentials.json` to reinitialise.
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "already_initialized")]
@@ -92,17 +92,17 @@ pub enum CloudErrorCode {
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "claimable_response_incomplete")]
     ClaimableResponseIncomplete,
-    /// `cloud claim` found no organisation to claim: the project has no saved
-    /// key pair or `organization_id` from `cloud init`, or the API refused the
-    /// key for that organisation.
+    /// `cloud trial claim` / `cloud trial status` found no organisation to claim: the project
+    /// has no saved key pair or `organization_id` from `cloud trial start`, or the API refused
+    /// the key for that organisation.
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "not_claimable")]
     NotClaimable,
-    /// `cloud claim` found the organisation already claimed; no link was made.
+    /// `cloud trial claim` found the organisation already claimed; no link was made.
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "already_claimed")]
     AlreadyClaimed,
-    /// `cloud claim` got a 409 after the saved expiry: the organisation has
+    /// `cloud trial claim` got a 409 after the saved expiry: the organisation has
     /// expired and will be deleted; no link was made.
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "claim_expired")]
