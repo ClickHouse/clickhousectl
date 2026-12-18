@@ -833,8 +833,8 @@ impl CloudClient {
     }
 
     /// A client for exactly the saved project key pair, bypassing the
-    /// precedence ladder: `cloud claim` authenticates only with the key
-    /// `cloud init` saved. Like the credentials-file tier, a `--url` naming
+    /// precedence ladder: `cloud trial claim` and `cloud trial status` authenticate only with
+    /// the key `cloud trial start` saved. Like the credentials-file tier, a `--url` naming
     /// another API than the key's is refused. `timeout` bounds each request,
     /// as the claim handlers hold the credentials lock across it.
     #[cfg(feature = "experimental-claimable")]

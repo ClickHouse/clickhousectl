@@ -66,21 +66,23 @@ fn ignored_env_credentials_notice(
 }
 
 pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
-    // `init` creates an org without credentials: skip resolution, refresh and
-    // the OAuth write gate entirely.
+    // `trial` manages claimable trial orgs (`start` is unauthenticated; `status`
+    // and `claim` authenticate only with the project's saved key), so skip the
+    // precedence ladder, OAuth refresh, trial notice, and OAuth write gate.
     #[cfg(feature = "experimental-claimable")]
-    if let CloudCommands::Init(init_args) = args.command {
-        return init::run(init_args, args.url.as_deref(), args.debug, json)
-            .await
-            .map_err(cloud_error_to_top_level);
-    }
-    // `claim` authenticates only with the project's saved key: skip the
-    // precedence ladder, refresh and environment credentials.
-    #[cfg(feature = "experimental-claimable")]
-    if let CloudCommands::Claim(claim_args) = args.command {
-        return claim::run(claim_args, args.url.as_deref(), args.debug, json)
-            .await
-            .map_err(cloud_error_to_top_level);
+    if let CloudCommands::Trial(trial_args) = args.command {
+        return match trial_args.command {
+            cli::TrialCommands::Start(init_args) => {
+                init::run(init_args, args.url.as_deref(), args.debug, json).await
+            }
+            cli::TrialCommands::Status(_) => {
+                claim::run_status(args.url.as_deref(), args.debug, json).await
+            }
+            cli::TrialCommands::Claim(claim_args) => {
+                claim::run_claim(claim_args, args.url.as_deref(), args.debug, json).await
+            }
+        }
+        .map_err(cloud_error_to_top_level);
     }
 
     let mut command = match args.command {
@@ -155,6 +157,14 @@ pub async fn run(args: CloudArgs, json: bool) -> Result<()> {
         eprintln!("{notice}");
     }
 
+    #[cfg(feature = "experimental-claimable")]
+    if let Some((_, expires_at)) = credentials::active_unclaimed_trial(client.auth_source()) {
+        eprintln!(
+            "{}",
+            unclaimed_trial_notice(expires_at, jiff::Timestamp::now())
+        );
+    }
+
     if args.debug {
         print_client_diagnostics(&client);
     }
@@ -227,6 +237,35 @@ fn oauth_refused(refusal: &str, path: Option<&str>, searched: Option<&str>) -> S
     message
 }
 
+#[cfg(feature = "experimental-claimable")]
+fn unclaimed_trial_notice(expires_at: jiff::Timestamp, now: jiff::Timestamp) -> String {
+    if expires_at <= now {
+        format!(
+            "WARNING: unclaimed trial organization expired at {expires_at:.0} — this organization \
+             and its services may be deleted. Run `clickhousectl cloud trial claim` or start a \
+             new trial in another directory with `clickhousectl cloud trial start`."
+        )
+    } else {
+        let remaining = credentials::trial_remaining(expires_at, now);
+        if remaining.expiring_soon() {
+            format!(
+                "WARNING: unclaimed trial organization expires in {} ({expires_at:.0}) — this \
+                 organization, its services, and all data will be permanently deleted unless \
+                 claimed. Run `clickhousectl cloud trial claim` (user opens browser) to keep it, \
+                 lift restrictions, and unlock $300 in credits.",
+                remaining.human
+            )
+        } else {
+            format!(
+                "Note: using an unclaimed trial organization ({} left, expires {expires_at:.0}). \
+                 Run `clickhousectl cloud trial claim` (user opens browser) to claim it, lift \
+                 restrictions, and unlock $300 in credits.",
+                remaining.human
+            )
+        }
+    }
+}
+
 fn print_client_diagnostics(client: &CloudClient) {
     eprintln!("[debug] auth source: {}", client.auth_source().describe());
     eprintln!("[debug] api url: {}", client.base_url());
@@ -254,11 +293,7 @@ fn cloud_error_to_top_level(e: CloudError) -> Error {
 async fn dispatch(client: &CloudClient, command: CloudCommands, json: bool) -> client::Result<()> {
     match command {
         #[cfg(feature = "experimental-claimable")]
-        CloudCommands::Init(_) => unreachable!("`cloud init` returns before client construction"),
-        #[cfg(feature = "experimental-claimable")]
-        CloudCommands::Claim(_) => {
-            unreachable!("`cloud claim` returns before client construction")
-        }
+        CloudCommands::Trial(_) => unreachable!("`cloud trial` returns before client construction"),
         CloudCommands::Auth { command } => auth::run_with_client(client, command, json).await,
         CloudCommands::Use(args) => context::run(client, args, json).await,
         CloudCommands::Access { .. } => unreachable!("handled above"),
@@ -494,5 +529,56 @@ mod runtime_tests {
             cloud_error_to_top_level(CloudError::auth("nope")),
             Error::AuthRequired(_)
         ));
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn unclaimed_trial_notice_formats_note_urgent_warning_and_expired_single_line() {
+        let now: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
+        let future: jiff::Timestamp = "2026-12-17T11:12:00.762843173Z".parse().unwrap();
+        let active = unclaimed_trial_notice(future, now);
+        assert!(!active.contains('\n'), "{active}");
+        assert!(
+            active.starts_with("Note: using an unclaimed trial organization (47h 12m left, expires 2026-12-17T11:12:00Z)."),
+            "{active}"
+        );
+        assert!(
+            active.contains("clickhousectl cloud trial claim"),
+            "{active}"
+        );
+        assert!(active.contains("$300"), "{active}");
+
+        let soon: jiff::Timestamp = "2026-12-15T12:41:00.999999999Z".parse().unwrap();
+        let urgent = unclaimed_trial_notice(soon, now);
+        assert!(!urgent.contains('\n'), "{urgent}");
+        assert!(
+            urgent.starts_with(
+                "WARNING: unclaimed trial organization expires in 41m (2026-12-15T12:41:00Z)"
+            ),
+            "{urgent}"
+        );
+        assert!(urgent.contains("permanently deleted"), "{urgent}");
+        assert!(
+            urgent.contains("clickhousectl cloud trial claim"),
+            "{urgent}"
+        );
+
+        let past: jiff::Timestamp = "2026-12-15T11:00:00.123456789Z".parse().unwrap();
+        let expired = unclaimed_trial_notice(past, now);
+        assert!(!expired.contains('\n'), "{expired}");
+        assert!(
+            expired.starts_with(
+                "WARNING: unclaimed trial organization expired at 2026-12-15T11:00:00Z"
+            ),
+            "{expired}"
+        );
+        assert!(
+            expired.contains("clickhousectl cloud trial claim"),
+            "{expired}"
+        );
+        assert!(
+            expired.contains("clickhousectl cloud trial start"),
+            "{expired}"
+        );
     }
 }
