@@ -408,6 +408,7 @@ pub enum ResourceKind {
     ApiKey,
     OrganizationRole,
     OrganizationPreview,
+    Warehouse,
     Byoc,
     Activity,
     ClickStackSource,
@@ -439,6 +440,7 @@ impl ResourceKind {
             Self::ApiKey => "API key",
             Self::OrganizationRole => "organization role",
             Self::OrganizationPreview => "preview feature",
+            Self::Warehouse => "warehouse",
             Self::Byoc => "BYOC infrastructure",
             Self::Activity => "activity",
             Self::ClickStackSource => "ClickStack source",
@@ -473,6 +475,7 @@ impl ResourceKind {
             Self::ApiKey => "clickhousectl cloud key list",
             Self::OrganizationRole => "clickhousectl cloud org role list",
             Self::OrganizationPreview => "clickhousectl cloud org preview list",
+            Self::Warehouse => "clickhousectl cloud org warehouse list",
             Self::Byoc => "clickhousectl cloud org get",
             Self::Activity => "clickhousectl cloud activity list",
             Self::ClickStackSource => "clickhousectl cloud clickstack source list",
@@ -2358,7 +2361,7 @@ mod tests {
         );
     }
 
-    const ALL_KINDS: [ResourceKind; 26] = [
+    const ALL_KINDS: [ResourceKind; 27] = [
         ResourceKind::Service,
         ResourceKind::PostgresService,
         ResourceKind::Organization,
@@ -2376,6 +2379,7 @@ mod tests {
         ResourceKind::ApiKey,
         ResourceKind::OrganizationRole,
         ResourceKind::OrganizationPreview,
+        ResourceKind::Warehouse,
         ResourceKind::Byoc,
         ResourceKind::Activity,
         ResourceKind::ClickStackSource,
@@ -2411,7 +2415,7 @@ mod tests {
             | ClickStackSavedSearch
             | ClickStackApp => service,
             Service | PostgresService | Udf | Member | Invitation | ApiKey | OrganizationRole
-            | OrganizationPreview | Byoc | Activity => Scope::Organization(ORG_UUID),
+            | OrganizationPreview | Warehouse | Byoc | Activity => Scope::Organization(ORG_UUID),
         }
     }
 
