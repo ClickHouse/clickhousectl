@@ -73,7 +73,7 @@
     "/v1/whoami": {
       "get": {
         "summary": "Resolve the caller identity",
-        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the identity of the authenticated caller. For a user (JWT or clickhousectl token) the result carries the user fields; for an organization API key it carries the key fields instead. Use `actorType` to tell the two apart.",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the identity of the authenticated caller. For a user (JWT or clickhousectl token) the result carries the user fields; for an organization API key it carries the key fields instead. Use `actorType` to tell the two apart. For an API key, `attrs` carries optional facts about the key and is empty when there is nothing to add. `attrs.claimable` is present while the key's organization waits for a person to claim it, and gone once it is claimed.",
         "operationId": "whoamiGet",
         "parameters": [],
         "responses": {
@@ -44903,6 +44903,9 @@
             "type": "string",
             "const": "apiKey"
           },
+          "attrs": {
+            "$ref": "#/components/schemas/WhoamiApiKeyAttrs"
+          },
           "keyId": {
             "description": "Unique ID of the API key.",
             "type": "string"
@@ -44921,7 +44924,28 @@
           "actorType",
           "keyId",
           "name",
-          "organizationId"
+          "organizationId",
+          "attrs"
+        ]
+      },
+      "WhoamiApiKeyAttrs": {
+        "properties": {
+          "claimable": {
+            "$ref": "#/components/schemas/WhoamiApiKeyClaimable"
+          }
+        }
+      },
+      "WhoamiApiKeyClaimable": {
+        "properties": {
+          "expiresAt": {
+            "description": "When the organization and all its resources are deleted if nobody claims it. This is the organization's deadline, not the API key's expiry.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-26T20:51:16Z"
+          }
+        },
+        "required": [
+          "expiresAt"
         ]
       },
       "Whoami": {
