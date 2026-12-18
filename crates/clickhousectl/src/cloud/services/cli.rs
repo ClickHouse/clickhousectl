@@ -157,7 +157,7 @@ CONTEXT FOR AGENTS:
         #[arg(long)]
         idle_timeout_minutes: Option<u32>,
 
-        /// Allowed IP/CIDR, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
+        /// Allowed IPv4/CIDR, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
         #[arg(long = "ip-allow", value_name = "IP_OR_CIDR[=DESCRIPTION]")]
         ip_allow: Vec<String>,
 
@@ -333,11 +333,11 @@ CONTEXT FOR AGENTS:
         #[arg(long = "new-name", id = "new_name")]
         name: Option<String>,
 
-        /// IP/CIDR to add, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
+        /// IPv4/CIDR to add, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
         #[arg(long = "add-ip-allow", value_name = "IP_OR_CIDR[=DESCRIPTION]")]
         add_ip_allow: Vec<String>,
 
-        /// IP or CIDR to remove from the service allow list (repeatable)
+        /// IPv4 or CIDR to remove from the service allow list (repeatable)
         #[arg(long = "remove-ip-allow", value_name = "IP_OR_CIDR")]
         remove_ip_allow: Vec<String>,
 
@@ -1848,7 +1848,7 @@ mod tests {
             "--ip-allow",
             "10.0.0.0/8=office",
             "--ip-allow",
-            "2001:db8::/32=\u{6771}\u{4eac}",
+            "198.51.100.0/24=\u{6771}\u{4eac}",
             "--backup-id",
             "backup-1",
             "--backup-encryption-config",
@@ -1923,7 +1923,7 @@ mod tests {
         assert_eq!(idle_timeout_minutes, Some(10));
         assert_eq!(
             ip_allow,
-            vec!["10.0.0.0/8=office", "2001:db8::/32=\u{6771}\u{4eac}"]
+            vec!["10.0.0.0/8=office", "198.51.100.0/24=\u{6771}\u{4eac}"]
         );
         assert_eq!(backup_id.as_deref(), Some("backup-1"));
         assert_eq!(backup_encryption_config.as_deref(), Some("-"));
@@ -2875,7 +2875,7 @@ mod tests {
             "--clickhouse",
             "svc-1",
             "--add-ip-allow",
-            "2001:db8::/32=office",
+            "198.51.100.0/24=office",
             "--remove-ip-allow",
             "0.0.0.0/0",
             "--add-private-endpoint-id",
@@ -2907,7 +2907,7 @@ mod tests {
             panic!("expected service update");
         };
         assert_eq!(service.clickhouse.as_deref(), Some("svc-1"));
-        assert_eq!(add_ip_allow, vec!["2001:db8::/32=office"]);
+        assert_eq!(add_ip_allow, vec!["198.51.100.0/24=office"]);
         assert_eq!(remove_ip_allow, vec!["0.0.0.0/0"]);
         assert_eq!(add_private_endpoint_id, vec!["pe-1"]);
         assert_eq!(remove_private_endpoint_id, vec!["pe-2"]);
@@ -2931,7 +2931,7 @@ mod tests {
             "--add-ip-allow",
             "10.0.0.0/8=office",
             "--add-ip-allow",
-            "2001:db8::/32=\u{6771}\u{4eac}",
+            "198.51.100.0/24=\u{6771}\u{4eac}",
             "--remove-ip-allow",
             "0.0.0.0/0",
             "--add-private-endpoint-id",
@@ -2984,7 +2984,7 @@ mod tests {
         assert_eq!(name.as_deref(), Some("renamed"));
         assert_eq!(
             add_ip_allow,
-            vec!["10.0.0.0/8=office", "2001:db8::/32=\u{6771}\u{4eac}"]
+            vec!["10.0.0.0/8=office", "198.51.100.0/24=\u{6771}\u{4eac}"]
         );
         assert_eq!(remove_ip_allow, vec!["0.0.0.0/0"]);
         assert_eq!(add_private_endpoint_id, vec!["pe-1", "pe-2"]);

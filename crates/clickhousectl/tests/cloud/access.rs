@@ -1794,3 +1794,272 @@ async fn an_expired_saved_grant_refreshes_a_lapsed_oauth_login_before_refusing()
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 }
+
+#[tokio::test]
+async fn access_request_ip_allow_end_to_end_saves_grant_and_renders_human_and_json() {
+    const ORG: &str = "c0000000-0000-4000-8000-00000000000c";
+    const ROLE: &str = "21111111-1111-1111-9999-000000000007";
+    const FILE_PATH: &str =
+        "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/authorizationCode";
+    const TOKEN_PATH: &str = "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/authorizationCode/token";
+
+    for json in [false, true] {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = access_credentials(dir.path());
+        write_oauth_tokens(&tokens, &server.uri());
+        let credentials_path = dir.path().join(".clickhouse/credentials.json");
+        let approval_url = dir
+            .path()
+            .join("absent-browser-target")
+            .to_string_lossy()
+            .into_owned();
+
+        // Server normalizes omitted description to "" on echo, and approver narrows the IP list.
+        let echoed_requested = serde_json::json!([
+            {"source": "10.0.0.0/8", "description": "office, floor 2"},
+            {"source": "198.51.100.7", "description": ""}
+        ]);
+        let granted_ips = serde_json::json!([
+            {"source": "203.0.113.10/32", "description": "vpn"}
+        ]);
+
+        Mock::given(method("POST"))
+            .and(path(FILE_PATH))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {
+                    "requestedRoleIds": [ROLE],
+                    "requestedIpAccessList": echoed_requested,
+                    "requestId": "req-ip-1",
+                    "status": "pending",
+                    "approvalUrl": approval_url,
+                    "expiresAt": 4102444800000_i64
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path(TOKEN_PATH))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": {
+                    "keyId": "issued-id",
+                    "key": "issued-key",
+                    "secret": "issued-secret",
+                    "keyExpiresAt": 1794231456974_i64,
+                    "grantedRoleIds": [ROLE],
+                    "grantedIpAccessList": granted_ips
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/organizations/{ORG}/roles")))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": [{"id": ROLE, "name": "Service Admin", "type": "system", "policies": []}]
+            })))
+            .mount(&server)
+            .await;
+
+        let mut command = Command::new(clickhousectl_binary());
+        command
+            .env_clear()
+            .env("DO_NOT_TRACK", "1")
+            .env("HOME", dir.path().join("home"))
+            .env("PATH", dir.path().join("empty-path"))
+            .current_dir(dir.path())
+            .args([
+                "cloud",
+                "access",
+                "request",
+                "--org",
+                ORG,
+                "--timeout-seconds",
+                "5",
+                "--perms",
+                &format!("role:{ROLE}"),
+                "--ip-allow",
+                "10.0.0.0/8=office, floor 2",
+                "--ip-allow",
+                "198.51.100.7",
+                "--purpose",
+                "ip scoped test",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if json {
+            command.arg("--json");
+        }
+
+        let child = command.spawn().unwrap();
+        let output_task = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+
+        let filed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(request) = server.received_requests().await.unwrap().first() {
+                    break serde_json::from_slice::<Value>(&request.body).unwrap();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            filed["requestedIpAccessList"],
+            serde_json::json!([
+                {"source": "10.0.0.0/8", "description": "office, floor 2"},
+                {"source": "198.51.100.7"}
+            ])
+        );
+
+        let redirect_uri = filed["redirectUri"].as_str().unwrap();
+        let state = filed["state"].as_str().unwrap();
+        let callback = reqwest::Client::new()
+            .get(redirect_uri)
+            .query(&[("code", "auth-code-secret"), ("state", state)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(callback.status().as_u16(), 200);
+
+        let output = output_task.await.unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        assert_access_output_has_no_credentials(&output);
+
+        if json {
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(result["requestedIpAccessList"], echoed_requested);
+            assert_eq!(result["grantedIpAccessList"], granted_ips);
+        } else {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains("203.0.113.10/32 (vpn)"), "{stdout}");
+            assert!(stdout.contains("10.0.0.0/8 (office, floor 2)"), "{stdout}");
+            assert!(stdout.contains("198.51.100.7"), "{stdout}");
+        }
+
+        let stored: Value =
+            serde_json::from_slice(&std::fs::read(&credentials_path).unwrap()).unwrap();
+        assert_eq!(stored["access_grant"]["ip_access_list"], granted_ips);
+    }
+}
+
+#[tokio::test]
+async fn access_request_ip_allow_uses_env_dotenv_flag_override_and_omits_when_unset() {
+    const ORG: &str = "c0000000-0000-4000-8000-00000000000c";
+    const FILE_PATH: &str =
+        "/v1/organizations/c0000000-0000-4000-8000-00000000000c/accessRequests/authorizationCode";
+
+    for case in ["unset", "dotenv", "env-over-dotenv", "flag-over-env"] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FILE_PATH))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error": "stop after filing"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = access_credentials(dir.path());
+        write_oauth_tokens(&tokens, &server.uri());
+        if matches!(case, "dotenv" | "env-over-dotenv" | "flag-over-env") {
+            std::fs::write(
+                dir.path().join(".env"),
+                "CLICKHOUSE_CLOUD_ACCESS_IP_ALLOW=\"10.0.0.0/8=dotenv, 192.0.2.1\"\n",
+            )
+            .unwrap();
+        }
+
+        let mut command = access_command(dir.path());
+        command.args(["--org", ORG]);
+        if matches!(case, "env-over-dotenv" | "flag-over-env") {
+            command.env(
+                "CLICKHOUSE_CLOUD_ACCESS_IP_ALLOW",
+                "198.51.100.0/24=shell env",
+            );
+        }
+        if case == "flag-over-env" {
+            command.args(["--ip-allow", "203.0.113.5=cli flag"]);
+        }
+
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{case}");
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1, "{case}");
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        match case {
+            "unset" => assert!(body.get("requestedIpAccessList").is_none(), "{body}"),
+            "dotenv" => assert_eq!(
+                body["requestedIpAccessList"],
+                serde_json::json!([
+                    {"source": "10.0.0.0/8", "description": "dotenv"},
+                    {"source": "192.0.2.1"}
+                ])
+            ),
+            "env-over-dotenv" => assert_eq!(
+                body["requestedIpAccessList"],
+                serde_json::json!([{"source": "198.51.100.0/24", "description": "shell env"}])
+            ),
+            "flag-over-env" => assert_eq!(
+                body["requestedIpAccessList"],
+                serde_json::json!([{"source": "203.0.113.5", "description": "cli flag"}])
+            ),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn access_request_ipv6_ip_allow_fails_usage_before_oauth_and_network() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let tokens = access_credentials(dir.path());
+    std::fs::write(
+        tokens.join("tokens.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "access_token": "test-bearer-token", "refresh_token": "refresh-secret", "expires_at": 1,
+            "api_url": format!("{}/v1", server.uri())
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let flag_output = access_command(dir.path())
+        .args(["--ip-allow", "2001:db8::/32"])
+        .env("CLICKHOUSECTL_AUTH_URL", server.uri())
+        .env("CLICKHOUSECTL_CLIENT_ID", "test-client")
+        .output()
+        .unwrap();
+    let flag_stderr = String::from_utf8_lossy(&flag_output.stderr);
+    assert_eq!(flag_output.status.code(), Some(2), "{flag_stderr}");
+    assert!(flag_output.stdout.is_empty());
+    assert!(flag_stderr.contains("2001:db8::/32"), "{flag_stderr}");
+
+    let env_output = access_command(dir.path())
+        .env("CLICKHOUSE_CLOUD_ACCESS_IP_ALLOW", "2001:db8::1")
+        .env("CLICKHOUSECTL_AUTH_URL", server.uri())
+        .env("CLICKHOUSECTL_CLIENT_ID", "test-client")
+        .output()
+        .unwrap();
+    let env_stderr = String::from_utf8_lossy(&env_output.stderr);
+    assert_eq!(env_output.status.code(), Some(2), "{env_stderr}");
+    assert!(env_output.stdout.is_empty());
+    assert!(
+        env_stderr.contains("CLICKHOUSE_CLOUD_ACCESS_IP_ALLOW"),
+        "{env_stderr}"
+    );
+    assert!(env_stderr.contains("2001:db8::1"), "{env_stderr}");
+
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

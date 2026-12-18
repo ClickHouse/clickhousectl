@@ -29,7 +29,9 @@ pub(super) const PERMISSIONS: &[Permission] = &[
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use clap::{Args, Subcommand};
-use clickhouse_cloud_api::models::{AssignableRole, RBACPolicyAllowdeny, RBACRoleType};
+use clickhouse_cloud_api::models::{
+    AssignableRole, IpAccessListEntry, RBACPolicyAllowdeny, RBACRoleType,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -51,6 +53,10 @@ const MAX_EPOCH_MILLIS: i64 = 8_640_000_000_000_000;
 
 const MAX_PURPOSE_CHARS: usize = 200;
 const MAX_KEY_NAME_CHARS: usize = 100;
+const ACCESS_IP_ALLOW_ENV: &str = "CLICKHOUSE_CLOUD_ACCESS_IP_ALLOW";
+const MAX_IP_ALLOW_ENTRIES: usize = 100;
+const MAX_IP_ALLOW_DESCRIPTION_UTF16: usize = 100;
+const ANYWHERE_IPV4: &str = "0.0.0.0/0";
 
 #[derive(Subcommand)]
 pub enum AccessCommands {
@@ -63,11 +69,11 @@ CONTEXT FOR AGENTS:
     /// Request a scoped API key via browser approval
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  User approves or declines in their browser: no go-ahead needed first.
-  --perms role:<UUID>[,role:<UUID>...] (from `cloud access roles`):
-    the role or roles covering every write in the task, fewest extras.
-  --purpose: required, shown to the approver.
-  Blocks until approved (120s default; --timeout-seconds). Approver may change the roles: output names what was granted.
+  User approves or declines in their browser: no go-ahead needed first. --purpose is required (shown to approver).
+  --perms role:<UUID>[,role:<UUID>...] (from `cloud access roles`): roles covering the task's writes, fewest extras.
+  --ip-allow <IP_OR_CIDR[=DESCRIPTION]>: IPv4 only; defaults to anywhere.
+  CLICKHOUSE_CLOUD_ACCESS_IP_ALLOW (env or .env) sets a comma-separated default when --ip-allow is omitted.
+  Blocks until approved (120s default; --timeout-seconds). Approver can change roles or IPs; output shows the grant.
   Key is saved, never printed, and becomes the project's active credential until expiry. Wider role: new request.")]
     Request(AccessRequestArgs),
 }
@@ -102,6 +108,10 @@ pub struct AccessRequestArgs {
     /// Proposed role:<UUID> tokens, comma-separated or repeated (max 100)
     #[arg(long, value_name = "role:UUID", value_delimiter = ',', value_parser = parse_requested_role)]
     pub perms: Vec<uuid::Uuid>,
+
+    /// Proposed allowed IPv4/CIDR, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
+    #[arg(long = "ip-allow", value_name = "IP_OR_CIDR[=DESCRIPTION]")]
+    pub ip_allow: Vec<String>,
 
     /// Name to give the issued API key (1-100 characters)
     #[arg(long)]
@@ -168,6 +178,8 @@ struct CreateAccessRequestBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     requested_role_ids: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    requested_ip_access_list: Option<&'a [IpAccessListEntry]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     key_name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     purpose: Option<&'a str>,
@@ -184,6 +196,7 @@ struct Envelope<T> {
 #[serde(rename_all = "camelCase")]
 struct CreateAccessRequestResponse {
     requested_role_ids: Option<Vec<String>>,
+    requested_ip_access_list: Option<Vec<IpAccessListEntry>>,
     request_id: String,
     status: Option<String>,
     approval_url: String,
@@ -203,11 +216,131 @@ struct TokenBody<'a> {
 #[serde(rename_all = "camelCase")]
 struct TokenResponse {
     granted_role_ids: Option<Vec<String>>,
+    granted_ip_access_list: Option<Vec<IpAccessListEntry>>,
     key_id: String,
     key: String,
     secret: String,
     /// Key expiry in epoch milliseconds.
     key_expires_at: Option<i64>,
+}
+
+fn resolve_requested_ip_access_list(
+    cli_ip_allow: &[String],
+) -> CloudResult<Option<Vec<IpAccessListEntry>>> {
+    resolve_requested_ip_access_list_with_sources(cli_ip_allow, crate::dotenv::get(), &|key| {
+        std::env::var(key).ok()
+    })
+}
+
+fn resolve_requested_ip_access_list_with_sources(
+    cli_ip_allow: &[String],
+    dotenv: &crate::dotenv::DotenvVars,
+    env_lookup: &dyn Fn(&str) -> Option<String>,
+) -> CloudResult<Option<Vec<IpAccessListEntry>>> {
+    if !cli_ip_allow.is_empty() {
+        let refs: Vec<&str> = cli_ip_allow.iter().map(String::as_str).collect();
+        return parse_access_ip_allow_entries(&refs).map(Some);
+    }
+    let raw = env_lookup(ACCESS_IP_ALLOW_ENV)
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            dotenv
+                .get(ACCESS_IP_ALLOW_ENV)
+                .filter(|value| !value.trim().is_empty())
+                .map(String::from)
+        });
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let mut segments = Vec::new();
+    for segment in raw.split(',') {
+        let trimmed = segment.trim();
+        if trimmed.is_empty() {
+            return Err(CloudError::usage(format!(
+                "invalid {ACCESS_IP_ALLOW_ENV}: empty entry in comma-separated list"
+            )));
+        }
+        segments.push(trimmed);
+    }
+    parse_access_ip_allow_entries(&segments)
+        .map(Some)
+        .map_err(|error| {
+            CloudError::usage(format!("invalid {ACCESS_IP_ALLOW_ENV}: {}", error.message))
+        })
+}
+
+fn parse_access_ip_allow_entries(values: &[&str]) -> CloudResult<Vec<IpAccessListEntry>> {
+    if values.len() > MAX_IP_ALLOW_ENTRIES {
+        return Err(CloudError::usage(format!(
+            "IP allowlist accepts at most {MAX_IP_ALLOW_ENTRIES} entries"
+        )));
+    }
+    let mut entries = Vec::with_capacity(values.len());
+    let mut seen_sources = HashSet::with_capacity(values.len());
+    for value in values {
+        let entry = crate::cloud::shared::parse_ip_access_entry(value)?;
+        if let Some(description) = &entry.description
+            && description.encode_utf16().count() > MAX_IP_ALLOW_DESCRIPTION_UTF16
+        {
+            return Err(CloudError::usage(format!(
+                "IP allowlist description for '{}' must be at most {MAX_IP_ALLOW_DESCRIPTION_UTF16} characters",
+                entry.source
+            )));
+        }
+        if !seen_sources.insert(entry.source.clone()) {
+            return Err(CloudError::usage(format!(
+                "duplicate IP allowlist source '{}'",
+                entry.source
+            )));
+        }
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
+fn verify_requested_ip_access_list(
+    submitted: Option<&[IpAccessListEntry]>,
+    returned: Option<&[IpAccessListEntry]>,
+) -> CloudResult<Option<Vec<IpAccessListEntry>>> {
+    let mismatch = || {
+        CloudError::new(
+            "file access request: saved IP allowlist proposal differs from submitted proposal",
+        )
+    };
+    match (submitted, returned) {
+        (None, None) | (None, Some([])) => Ok(None),
+        (None, Some(_)) | (Some(_), None) => Err(mismatch()),
+        (Some(submitted), Some(returned)) => {
+            let matches = submitted.len() == returned.len()
+                && submitted.iter().zip(returned.iter()).all(|(s, r)| {
+                    s.source == r.source
+                        && s.description.as_deref().unwrap_or("")
+                            == r.description.as_deref().unwrap_or("")
+                });
+            if !matches {
+                return Err(mismatch());
+            }
+            Ok(Some(returned.to_vec()))
+        }
+    }
+}
+
+fn validate_granted_ip_access_list(
+    entries: Option<Vec<IpAccessListEntry>>,
+) -> CloudResult<Option<Vec<IpAccessListEntry>>> {
+    let Some(entries) = entries else {
+        return Ok(None);
+    };
+    let invalid = || CloudError::new("exchange authorization code: invalid grantedIpAccessList");
+    let mut seen = HashSet::with_capacity(entries.len());
+    for entry in &entries {
+        if !crate::cloud::shared::parse_ip_or_cidr(&entry.source).is_some_and(|addr| addr.is_ipv4())
+            || !seen.insert(entry.source.as_str())
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(Some(entries))
 }
 
 // Server arrays are authoritative: reject duplicate identities rather than silently
@@ -657,6 +790,7 @@ async fn request(
 ) -> CloudResult<()> {
     args.validate().map_err(CloudError::usage)?;
     let requested_role_ids = args.requested_role_ids().map_err(CloudError::usage)?;
+    let requested_ip_access_list = resolve_requested_ip_access_list(&args.ip_allow)?;
     let client = CloudClient::for_access(url_override).await?;
     if debug {
         super::print_client_diagnostics(&client);
@@ -684,6 +818,7 @@ async fn request(
         code_challenge: &pkce.challenge,
         code_challenge_method: "S256",
         requested_role_ids: requested_role_ids.as_deref(),
+        requested_ip_access_list: requested_ip_access_list.as_deref(),
         key_name: args.key_name.as_deref(),
         purpose: args.purpose.as_deref(),
     };
@@ -718,6 +853,10 @@ async fn request(
             "file access request: saved proposal differs from submitted proposal",
         ));
     }
+    let saved_requested_ip_access_list = verify_requested_ip_access_list(
+        requested_ip_access_list.as_deref(),
+        created.requested_ip_access_list.as_deref(),
+    )?;
     let saved_requested_role_ids = pending.requested_role_ids.clone();
 
     approval_handoff(&created.approval_url, |url| open::that(url));
@@ -751,6 +890,7 @@ async fn request(
     }
 
     let granted_role_ids = canonical_role_ids(issued.granted_role_ids.as_deref(), false)?;
+    let granted_ip_access_list = validate_granted_ip_access_list(issued.granted_ip_access_list)?;
     let key_expires = key_expiry(issued.key_expires_at)?;
     let credentials_path = credentials::credentials_path()?.display().to_string();
     let active_in = crate::init::project_root()?.dir.display().to_string();
@@ -769,10 +909,11 @@ async fn request(
             .iter()
             .map(|id| granted_role(id, menu.as_deref()))
             .collect(),
+        ip_access_list: granted_ip_access_list,
     };
     // Format output before persisting credentials so formatting/serialization errors fail cleanly.
     let json_result = if json {
-        Some(serde_json::to_string_pretty(&serde_json::json!({
+        let mut payload = serde_json::json!({
             "status": "approved",
             "keyId": issued.key_id,
             "key": issued.key,
@@ -788,15 +929,31 @@ async fn request(
             })).collect::<Vec<_>>(),
             "keyExpiresAtUtc": key_expires,
             "activeIn": active_in,
-        }))?)
+        });
+        if let Some(object) = payload.as_object_mut() {
+            if let Some(requested) = &saved_requested_ip_access_list {
+                object.insert(
+                    "requestedIpAccessList".into(),
+                    serde_json::to_value(requested)?,
+                );
+            }
+            if let Some(granted) = &grant.ip_access_list {
+                object.insert("grantedIpAccessList".into(), serde_json::to_value(granted)?);
+            }
+        }
+        Some(serde_json::to_string_pretty(&payload)?)
     } else {
         None
+    };
+    let requested = RequestedAccess {
+        role_ids: &saved_requested_role_ids,
+        ip_access_list: saved_requested_ip_access_list.as_deref(),
     };
     let human = approved_summary(
         &credentials_path,
         &active_in,
         &grant,
-        &saved_requested_role_ids,
+        &requested,
         menu.as_deref(),
         issued.key_expires_at,
         epoch_millis()?,
@@ -855,11 +1012,60 @@ fn granted_role(id: &str, menu: Option<&[AssignableRole]>) -> GrantedRole {
     }
 }
 
+struct RequestedAccess<'a> {
+    role_ids: &'a [String],
+    ip_access_list: Option<&'a [IpAccessListEntry]>,
+}
+
+fn is_anywhere_ip_list(entries: &[IpAccessListEntry]) -> bool {
+    entries.iter().any(|entry| entry.source == ANYWHERE_IPV4)
+}
+
+fn format_ip_access_list(entries: &[IpAccessListEntry]) -> String {
+    if entries.is_empty() {
+        "none (all IPs blocked)".to_string()
+    } else if is_anywhere_ip_list(entries) {
+        format!("anywhere ({ANYWHERE_IPV4})")
+    } else {
+        entries
+            .iter()
+            .map(|entry| match entry.description.as_deref() {
+                Some(description) if !description.trim().is_empty() => {
+                    format!("{} ({description})", entry.source)
+                }
+                _ => entry.source.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn ip_access_list_changed(
+    requested: Option<&[IpAccessListEntry]>,
+    granted: &[IpAccessListEntry],
+) -> bool {
+    match requested {
+        None => !is_anywhere_ip_list(granted),
+        Some(requested) => {
+            if is_anywhere_ip_list(requested) || is_anywhere_ip_list(granted) {
+                return is_anywhere_ip_list(requested) != is_anywhere_ip_list(granted);
+            }
+            let requested_sources: HashSet<&str> = requested
+                .iter()
+                .map(|entry| entry.source.as_str())
+                .collect();
+            let granted_sources: HashSet<&str> =
+                granted.iter().map(|entry| entry.source.as_str()).collect();
+            requested_sources != granted_sources
+        }
+    }
+}
+
 fn approved_summary(
     credentials_path: &str,
     active_in: &str,
     grant: &AccessGrant,
-    requested: &[String],
+    requested: &RequestedAccess<'_>,
     menu: Option<&[AssignableRole]>,
     key_expires_at: Option<i64>,
     now_millis: i64,
@@ -876,11 +1082,15 @@ fn approved_summary(
     let mut out = format!("Approved. Key saved: {credentials_path}\n  Granted: {granted}\n");
     let same =
         |a: &[String], b: Vec<&String>| a.len() == b.len() && a.iter().all(|id| b.contains(&id));
-    if !same(requested, grant.roles.iter().map(|role| &role.id).collect()) {
-        let names = if requested.is_empty() {
+    if !same(
+        requested.role_ids,
+        grant.roles.iter().map(|role| &role.id).collect(),
+    ) {
+        let names = if requested.role_ids.is_empty() {
             "none".to_string()
         } else {
             requested
+                .role_ids
                 .iter()
                 .map(|id| {
                     find_role(id, menu)
@@ -893,6 +1103,21 @@ fn approved_summary(
         out.push_str(&format!(
             "  Requested: {names}; the approver changed the roles.\n"
         ));
+    }
+    if let Some(granted_ips) = grant.ip_access_list.as_deref() {
+        out.push_str(&format!(
+            "  IP allowlist: {}\n",
+            format_ip_access_list(granted_ips)
+        ));
+        if ip_access_list_changed(requested.ip_access_list, granted_ips) {
+            let requested_label = requested
+                .ip_access_list
+                .map(format_ip_access_list)
+                .unwrap_or_else(|| format!("anywhere ({ANYWHERE_IPV4})"));
+            out.push_str(&format!(
+                "  Requested IP allowlist: {requested_label}; the approver changed the IP allowlist.\n"
+            ));
+        }
     }
     if let (Some(expires), Some(millis)) = (&grant.expires_at, key_expires_at) {
         let minutes = (millis.saturating_sub(now_millis).max(0) + 30_000) / 60_000;
@@ -1414,6 +1639,7 @@ mod tests {
     fn created(expires_at: i64) -> CreateAccessRequestResponse {
         CreateAccessRequestResponse {
             requested_role_ids: Some(vec![]),
+            requested_ip_access_list: None,
             request_id: "request-1".into(),
             status: Some("pending".into()),
             approval_url: "https://example.invalid/approve".into(),
@@ -2512,13 +2738,18 @@ mod tests {
                 granted_role(admin, Some(&menu)),
                 granted_role("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", Some(&menu)),
             ],
+            ip_access_list: None,
         };
         let expires = 1_795_082_303_000_i64;
+        let requested_viewer = [viewer.to_string()];
         let text = approved_summary(
             "/home/dev/work/.clickhouse/credentials.json",
             "/home/dev/work",
             &grant,
-            &[viewer.to_string()],
+            &RequestedAccess {
+                role_ids: &requested_viewer,
+                ip_access_list: None,
+            },
             Some(&menu),
             Some(expires),
             expires - 15 * 60_000,
@@ -2537,12 +2768,164 @@ mod tests {
             roles: vec![granted_role(admin, None)],
             ..grant
         };
-        let text = approved_summary("p", "/w", &same, &[admin.to_string()], None, None, 0);
+        let requested_admin = [admin.to_string()];
+        let text = approved_summary(
+            "p",
+            "/w",
+            &same,
+            &RequestedAccess {
+                role_ids: &requested_admin,
+                ip_access_list: None,
+            },
+            None,
+            None,
+            0,
+        );
         assert_eq!(
             text,
             format!("Approved. Key saved: p\n  Granted: {admin}\n  Active in /w and below.\n")
         );
         assert!(same.roles[0].policies.is_none());
+    }
+
+    #[test]
+    fn approved_summary_renders_ip_allowlist_and_approver_changes() {
+        let admin = "21111111-1111-1111-9999-000000000005";
+        let requested_roles = [admin.to_string()];
+        let entry = |source: &str, description: Option<&str>| IpAccessListEntry {
+            source: source.to_string(),
+            description: description.map(str::to_string),
+        };
+        let make_grant = |ips: Option<Vec<IpAccessListEntry>>| AccessGrant {
+            api_key: "key".into(),
+            key_id: "key-id".into(),
+            organization_id: "org".into(),
+            request_id: "request".into(),
+            expires_at: None,
+            roles: vec![granted_role(admin, None)],
+            ip_access_list: ips,
+        };
+
+        // Default anywhere requested, anywhere granted -> no changed notice.
+        let text = approved_summary(
+            "p",
+            "/w",
+            &make_grant(Some(vec![entry("0.0.0.0/0", Some("Anywhere"))])),
+            &RequestedAccess {
+                role_ids: &requested_roles,
+                ip_access_list: None,
+            },
+            None,
+            None,
+            0,
+        );
+        assert!(
+            text.contains("  IP allowlist: anywhere (0.0.0.0/0)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Requested IP allowlist:"), "{text}");
+
+        // Default anywhere requested, specific IPs granted -> changed notice.
+        let text = approved_summary(
+            "p",
+            "/w",
+            &make_grant(Some(vec![
+                entry("10.0.0.0/8", Some("office")),
+                entry("192.0.2.1", Some("")),
+                entry("198.51.100.7", None),
+            ])),
+            &RequestedAccess {
+                role_ids: &requested_roles,
+                ip_access_list: None,
+            },
+            None,
+            None,
+            0,
+        );
+        assert!(
+            text.contains("  IP allowlist: 10.0.0.0/8 (office), 192.0.2.1, 198.51.100.7\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  Requested IP allowlist: anywhere (0.0.0.0/0); the approver changed the IP allowlist.\n"
+            ),
+            "{text}"
+        );
+
+        // Specific IPs requested, same sources reordered with altered description -> no changed notice.
+        let requested_ips = vec![
+            entry("10.0.0.0/8", Some("office")),
+            entry("192.0.2.1", None),
+        ];
+        let text = approved_summary(
+            "p",
+            "/w",
+            &make_grant(Some(vec![
+                entry("192.0.2.1", Some("vpn")),
+                entry("10.0.0.0/8", Some("hq")),
+            ])),
+            &RequestedAccess {
+                role_ids: &requested_roles,
+                ip_access_list: Some(&requested_ips),
+            },
+            None,
+            None,
+            0,
+        );
+        assert!(
+            text.contains("  IP allowlist: 192.0.2.1 (vpn), 10.0.0.0/8 (hq)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Requested IP allowlist:"), "{text}");
+
+        // Specific IPs requested, empty [] (Nowhere) granted -> changed notice.
+        let text = approved_summary(
+            "p",
+            "/w",
+            &make_grant(Some(vec![])),
+            &RequestedAccess {
+                role_ids: &requested_roles,
+                ip_access_list: Some(&requested_ips),
+            },
+            None,
+            None,
+            0,
+        );
+        assert!(
+            text.contains("  IP allowlist: none (all IPs blocked)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  Requested IP allowlist: 10.0.0.0/8 (office), 192.0.2.1; the approver changed the IP allowlist.\n"
+            ),
+            "{text}"
+        );
+
+        // Specific IPs requested, anywhere granted -> changed notice.
+        let text = approved_summary(
+            "p",
+            "/w",
+            &make_grant(Some(vec![entry("0.0.0.0/0", None)])),
+            &RequestedAccess {
+                role_ids: &requested_roles,
+                ip_access_list: Some(&requested_ips),
+            },
+            None,
+            None,
+            0,
+        );
+        assert!(
+            text.contains("  IP allowlist: anywhere (0.0.0.0/0)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "  Requested IP allowlist: 10.0.0.0/8 (office), 192.0.2.1; the approver changed the IP allowlist.\n"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2861,6 +3244,7 @@ mod tests {
             code_challenge: "challenge",
             code_challenge_method: "S256",
             requested_role_ids: None,
+            requested_ip_access_list: None,
             key_name: None,
             purpose: None,
         };
@@ -2874,8 +3258,19 @@ mod tests {
             })
         );
         let roles = vec!["21111111-1111-1111-9999-000000000007".to_string()];
+        let ips = vec![
+            IpAccessListEntry {
+                source: "10.0.0.0/8".into(),
+                description: Some("office".into()),
+            },
+            IpAccessListEntry {
+                source: "198.51.100.7".into(),
+                description: None,
+            },
+        ];
         let maximal = CreateAccessRequestBody {
             requested_role_ids: Some(&roles),
+            requested_ip_access_list: Some(&ips),
             key_name: Some("agent-key"),
             purpose: Some("ci"),
             ..minimal
@@ -2889,6 +3284,7 @@ mod tests {
                 "keyName",
                 "purpose",
                 "redirectUri",
+                "requestedIpAccessList",
                 "requestedRoleIds",
                 "state"
             ]
@@ -2896,6 +3292,349 @@ mod tests {
         assert_eq!(value["purpose"], "ci");
         assert_eq!(value["keyName"], "agent-key");
         assert_eq!(value["requestedRoleIds"], serde_json::json!(roles));
+        assert_eq!(
+            value["requestedIpAccessList"],
+            serde_json::json!([
+                {"source": "10.0.0.0/8", "description": "office"},
+                {"source": "198.51.100.7"}
+            ])
+        );
+    }
+
+    #[test]
+    fn request_ip_allow_parses_repeatable_flags_and_preserves_commas_in_descriptions() {
+        assert!(
+            parse(&["chctl", "cloud", "access", "request"])
+                .ip_allow
+                .is_empty()
+        );
+        let args = parse(&[
+            "chctl",
+            "cloud",
+            "access",
+            "request",
+            "--ip-allow",
+            "10.0.0.0/8=office, floor 2",
+            "--ip-allow",
+            "198.51.100.7",
+        ]);
+        assert_eq!(
+            args.ip_allow,
+            vec!["10.0.0.0/8=office, floor 2", "198.51.100.7"]
+        );
+        assert!(
+            Cli::try_parse_from([
+                "chctl",
+                "cloud",
+                "access",
+                "roles",
+                "--ip-allow",
+                "10.0.0.0/8"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn resolve_requested_ip_access_list_follows_cli_env_dotenv_precedence() {
+        use crate::dotenv::DotenvVars;
+        let dotenv_with = |pairs: &[(&str, &str)]| {
+            DotenvVars::from_map_for_tests(
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+                None,
+            )
+        };
+        let env_none = |_: &str| None;
+        let env_val = |value: &'static str| {
+            move |key: &str| (key == ACCESS_IP_ALLOW_ENV).then(|| value.to_string())
+        };
+        let entry = |source: &str, description: Option<&str>| IpAccessListEntry {
+            source: source.to_string(),
+            description: description.map(str::to_string),
+        };
+
+        // Neither flag nor env nor .env -> None (server defaults to Anywhere).
+        assert_eq!(
+            resolve_requested_ip_access_list_with_sources(&[], &dotenv_with(&[]), &env_none)
+                .unwrap(),
+            None
+        );
+
+        // Whitespace-only or empty env/.env treated as unset.
+        for blank in ["", "   ", "\t\n"] {
+            assert_eq!(
+                resolve_requested_ip_access_list_with_sources(
+                    &[],
+                    &dotenv_with(&[(ACCESS_IP_ALLOW_ENV, blank)]),
+                    &env_none,
+                )
+                .unwrap(),
+                None
+            );
+            assert_eq!(
+                resolve_requested_ip_access_list_with_sources(
+                    &[],
+                    &dotenv_with(&[]),
+                    &env_val(blank),
+                )
+                .unwrap(),
+                None
+            );
+        }
+
+        // .env fallback parses comma-separated entries with whitespace trimming.
+        let from_dotenv = resolve_requested_ip_access_list_with_sources(
+            &[],
+            &dotenv_with(&[(ACCESS_IP_ALLOW_ENV, "10.0.0.0/8=office, 192.0.2.1=home vpn")]),
+            &env_none,
+        )
+        .unwrap();
+        assert_eq!(
+            from_dotenv,
+            Some(vec![
+                entry("10.0.0.0/8", Some("office")),
+                entry("192.0.2.1", Some("home vpn")),
+            ])
+        );
+
+        // Empty/whitespace shell env does not shadow .env (matches client.rs env_or_dotenv).
+        let fallback = resolve_requested_ip_access_list_with_sources(
+            &[],
+            &dotenv_with(&[(ACCESS_IP_ALLOW_ENV, "198.51.100.7")]),
+            &env_val("   "),
+        )
+        .unwrap();
+        assert_eq!(fallback, Some(vec![entry("198.51.100.7", None)]));
+
+        // Shell env overrides .env.
+        let from_env = resolve_requested_ip_access_list_with_sources(
+            &[],
+            &dotenv_with(&[(ACCESS_IP_ALLOW_ENV, "198.51.100.7")]),
+            &env_val("203.0.113.0/24=ci"),
+        )
+        .unwrap();
+        assert_eq!(from_env, Some(vec![entry("203.0.113.0/24", Some("ci"))]));
+
+        // CLI --ip-allow overrides shell env and .env (even when env is invalid) and keeps commas in descriptions.
+        let from_cli = resolve_requested_ip_access_list_with_sources(
+            &["10.0.0.0/8=office, floor 2".to_string()],
+            &dotenv_with(&[(ACCESS_IP_ALLOW_ENV, "not-an-ip")]),
+            &env_val("2001:db8::/32"),
+        )
+        .unwrap();
+        assert_eq!(
+            from_cli,
+            Some(vec![entry("10.0.0.0/8", Some("office, floor 2"))])
+        );
+    }
+
+    #[test]
+    fn resolve_requested_ip_access_list_validates_ipv4_count_uniqueness_and_description_length() {
+        use crate::dotenv::DotenvVars;
+        let empty = DotenvVars::empty();
+        let env_none = |_: &str| None;
+        let env_val =
+            |value: String| move |key: &str| (key == ACCESS_IP_ALLOW_ENV).then(|| value.clone());
+
+        // IPv6 rejected as usage error.
+        let error = resolve_requested_ip_access_list_with_sources(
+            &["2001:db8::/32=v6".to_string()],
+            &empty,
+            &env_none,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        assert!(error.message.contains("IPv6") && error.message.contains("IPv4"));
+
+        // Duplicate source rejected (including after trimming whitespace around source).
+        let error = resolve_requested_ip_access_list_with_sources(
+            &["10.0.0.1=a".to_string(), " 10.0.0.1 =b".to_string()],
+            &empty,
+            &env_none,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        assert!(error.message.contains("10.0.0.1"), "{error}");
+
+        // Max 100 entries allowed; 101 rejected.
+        let hundred: Vec<String> = (1..=100).map(|i| format!("10.0.0.{i}")).collect();
+        assert_eq!(
+            resolve_requested_ip_access_list_with_sources(&hundred, &empty, &env_none)
+                .unwrap()
+                .unwrap()
+                .len(),
+            100
+        );
+        let mut too_many = hundred;
+        too_many.push("10.0.0.101".to_string());
+        let error = resolve_requested_ip_access_list_with_sources(&too_many, &empty, &env_none)
+            .unwrap_err();
+        assert_eq!(error.kind, CloudErrorKind::Usage);
+        assert!(error.message.contains("100"), "{error}");
+
+        // Description length enforced in UTF-16 code units (matching JS .length <= 100).
+        let ok_ascii = format!("10.0.0.1={}", "a".repeat(100));
+        let bad_ascii = format!("10.0.0.1={}", "a".repeat(101));
+        let ok_surrogate = format!("10.0.0.1={}", "\u{1f5fc}".repeat(50));
+        let bad_surrogate = format!("10.0.0.1={}", "\u{1f5fc}".repeat(51));
+        assert!(
+            resolve_requested_ip_access_list_with_sources(&[ok_ascii], &empty, &env_none).is_ok()
+        );
+        assert!(
+            resolve_requested_ip_access_list_with_sources(&[ok_surrogate], &empty, &env_none)
+                .is_ok()
+        );
+        for bad in [bad_ascii, bad_surrogate] {
+            let error = resolve_requested_ip_access_list_with_sources(&[bad], &empty, &env_none)
+                .unwrap_err();
+            assert_eq!(error.kind, CloudErrorKind::Usage);
+            assert!(error.message.contains("10.0.0.1"), "{error}");
+            assert!(error.message.contains("100"), "{error}");
+        }
+
+        // Malformed env entries name CLICKHOUSE_CLOUD_ACCESS_IP_ALLOW.
+        for bad_env in [
+            ",",
+            "10.0.0.0/8,",
+            ",10.0.0.0/8",
+            "10.0.0.0/8,,192.0.2.1",
+            "10.0.0.0/8, ,192.0.2.1",
+            "not-an-ip",
+            "2001:db8::/32",
+            "10.0.0.1,10.0.0.1",
+        ] {
+            let error = resolve_requested_ip_access_list_with_sources(
+                &[],
+                &empty,
+                &env_val(bad_env.to_string()),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind, CloudErrorKind::Usage, "{bad_env}: {error}");
+            assert!(
+                error.message.contains(ACCESS_IP_ALLOW_ENV),
+                "{bad_env}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_requested_ip_access_list_checks_normalized_proposal_integrity() {
+        let entry = |source: &str, description: Option<&str>| IpAccessListEntry {
+            source: source.to_string(),
+            description: description.map(str::to_string),
+        };
+
+        // Submitted None accepts None or empty Some([]) and yields None.
+        assert_eq!(verify_requested_ip_access_list(None, None).unwrap(), None);
+        assert_eq!(
+            verify_requested_ip_access_list(None, Some(&[])).unwrap(),
+            None
+        );
+        // Submitted None rejects non-empty server claim without echoing invalid value.
+        let secret = [entry("198.51.100.99", Some("secret-desc"))];
+        let error = verify_requested_ip_access_list(None, Some(&secret)).unwrap_err();
+        assert!(!error.message.contains("secret-desc"), "{error}");
+        assert!(!error.message.contains("198.51.100.99"), "{error}");
+
+        // Submitted Some matches normalized empty description (None vs Some("")).
+        let submitted = [
+            entry("10.0.0.0/8", None),
+            entry("192.0.2.1", Some("office")),
+        ];
+        let echoed = vec![
+            entry("10.0.0.0/8", Some("")),
+            entry("192.0.2.1", Some("office")),
+        ];
+        assert_eq!(
+            verify_requested_ip_access_list(Some(&submitted), Some(&echoed)).unwrap(),
+            Some(echoed)
+        );
+
+        // Missing, reordered, altered source, or altered description fails without echoing.
+        let reordered = [
+            entry("192.0.2.1", Some("office")),
+            entry("10.0.0.0/8", None),
+        ];
+        let altered_desc = [
+            entry("10.0.0.0/8", Some("secret-other")),
+            entry("192.0.2.1", Some("office")),
+        ];
+        let altered_src = [
+            entry("10.0.0.0/8", None),
+            entry("192.0.2.2", Some("office")),
+        ];
+        for bad in [
+            None,
+            Some(&[][..]),
+            Some(&reordered[..]),
+            Some(&altered_desc[..]),
+            Some(&altered_src[..]),
+        ] {
+            let error = verify_requested_ip_access_list(Some(&submitted), bad).unwrap_err();
+            assert!(!error.message.contains("secret-other"), "{error}");
+            assert!(!error.message.contains("192.0.2.2"), "{error}");
+        }
+    }
+
+    #[test]
+    fn validate_granted_ip_access_list_accepts_ipv4_empty_and_none_and_rejects_invalid() {
+        let entry = |source: &str, description: Option<&str>| IpAccessListEntry {
+            source: source.to_string(),
+            description: description.map(str::to_string),
+        };
+        assert_eq!(validate_granted_ip_access_list(None).unwrap(), None);
+        assert_eq!(
+            validate_granted_ip_access_list(Some(vec![])).unwrap(),
+            Some(vec![])
+        );
+        let valid = vec![
+            entry("0.0.0.0/0", Some("Anywhere")),
+            entry("203.0.113.10", None),
+        ];
+        assert_eq!(
+            validate_granted_ip_access_list(Some(valid.clone())).unwrap(),
+            Some(valid)
+        );
+        for bad in [
+            vec![entry("2001:db8::/32", Some("secret-v6"))],
+            vec![entry("not-an-ip-secret", None)],
+            vec![entry(" 10.0.0.1 ", None)],
+            vec![entry("10.0.0.0/33", None)],
+            vec![entry("10.0.0.1", Some("a")), entry("10.0.0.1", Some("b"))],
+        ] {
+            let error = validate_granted_ip_access_list(Some(bad)).unwrap_err();
+            assert!(!error.message.contains("secret"), "{error}");
+            assert!(!error.message.contains("2001:db8"), "{error}");
+        }
+        // Malformed wire types fail deserialization on both create and token responses.
+        for value in [
+            serde_json::json!(42),
+            serde_json::json!("secret-value"),
+            serde_json::json!([null]),
+            serde_json::json!([{}]),
+            serde_json::json!([{"source": 123}]),
+        ] {
+            let create = serde_json::json!({
+                "requestId": "request-1",
+                "status": "pending",
+                "approvalUrl": "https://example.invalid",
+                "expiresAt": 4102444800000_i64,
+                "requestedRoleIds": [],
+                "requestedIpAccessList": value
+            });
+            assert!(serde_json::from_value::<CreateAccessRequestResponse>(create).is_err());
+            let token = serde_json::json!({
+                "keyId": "key-id",
+                "key": "key",
+                "secret": "secret",
+                "grantedRoleIds": ["21111111-1111-1111-9999-000000000007"],
+                "grantedIpAccessList": value
+            });
+            assert!(serde_json::from_value::<TokenResponse>(token).is_err());
+        }
     }
 
     #[test]

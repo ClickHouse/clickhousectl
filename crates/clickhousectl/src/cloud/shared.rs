@@ -82,21 +82,27 @@ pub(super) fn parse_tag_filter(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-/// Parses `SOURCE[=DESCRIPTION]` (`=` avoids ambiguity with IPv6 colons);
+/// Parses `IP_OR_CIDR[=DESCRIPTION]` for IPv4 addresses and CIDRs;
 /// preserves empty descriptions verbatim.
-fn parse_ip_access_entry(value: &str) -> CloudResult<IpAccessListEntry> {
+pub(super) fn parse_ip_access_entry(value: &str) -> CloudResult<IpAccessListEntry> {
     let (source, description) = value
         .split_once('=')
         .map_or((value, None), |(source, description)| {
             (source, Some(description.to_string()))
         });
     let source = source.trim();
-    parse_ip_or_cidr(source).ok_or_else(|| invalid_ip_access_entry(value))?;
-
-    Ok(IpAccessListEntry {
-        source: source.to_string(),
-        description,
-    })
+    match parse_ip_or_cidr(source) {
+        Some(IpAddr::V4(_)) => Ok(IpAccessListEntry {
+            source: source.to_string(),
+            description,
+        }),
+        Some(IpAddr::V6(_)) => Err(CloudError::usage(format!(
+            "invalid IP allowlist entry '{value}': '{source}' is an IPv6 address; IP allowlists currently only support IPv4 addresses and CIDRs"
+        ))),
+        None => Err(CloudError::usage(format!(
+            "invalid IP allowlist entry '{value}': expected IPv4 address or CIDR (IP_OR_CIDR[=DESCRIPTION])"
+        ))),
+    }
 }
 
 pub(super) fn parse_ip_or_cidr(source: &str) -> Option<IpAddr> {
@@ -107,6 +113,12 @@ pub(super) fn parse_ip_or_cidr(source: &str) -> Option<IpAddr> {
     };
     let address = address.parse::<IpAddr>().ok()?;
     if let Some(prefix) = prefix {
+        if prefix.is_empty()
+            || !prefix.bytes().all(|b| b.is_ascii_digit())
+            || (prefix.len() > 1 && prefix.starts_with('0'))
+        {
+            return None;
+        }
         let prefix = prefix.parse::<u8>().ok()?;
         let max_prefix = if address.is_ipv4() { 32 } else { 128 };
         if prefix > max_prefix {
@@ -114,13 +126,6 @@ pub(super) fn parse_ip_or_cidr(source: &str) -> Option<IpAddr> {
         }
     }
     Some(address)
-}
-
-fn invalid_ip_access_entry(value: &str) -> CloudError {
-    CloudError::usage(format!(
-        "invalid IP allowlist entry '{}': expected IP_OR_CIDR[=DESCRIPTION]",
-        value
-    ))
 }
 
 pub(super) fn parse_ip_access_entries(
@@ -287,12 +292,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_ip_access_entries_supports_bare_ipv4_ipv6_and_descriptions() {
+    fn parse_ip_access_entries_supports_bare_ipv4_cidr_and_descriptions() {
         let values = vec![
             "192.0.2.7".to_string(),
             "10.0.0.0/8=office".to_string(),
-            "2001:db8::/32=\u{6771}\u{4eac} \u{1f5fc}".to_string(),
-            "2001:db8::1=".to_string(),
+            "198.51.100.0/24=\u{6771}\u{4eac} \u{1f5fc}".to_string(),
+            "203.0.113.1=".to_string(),
         ];
         let entries = parse_ip_access_entries(&values).unwrap().unwrap();
 
@@ -300,13 +305,31 @@ mod tests {
         assert!(entries[0].description.is_none());
         assert_eq!(entries[1].source, "10.0.0.0/8");
         assert_eq!(entries[1].description.as_deref(), Some("office"));
-        assert_eq!(entries[2].source, "2001:db8::/32");
+        assert_eq!(entries[2].source, "198.51.100.0/24");
         assert_eq!(
             entries[2].description.as_deref(),
             Some("\u{6771}\u{4eac} \u{1f5fc}")
         );
-        assert_eq!(entries[3].source, "2001:db8::1");
+        assert_eq!(entries[3].source, "203.0.113.1");
         assert_eq!(entries[3].description.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn parse_ip_access_entries_rejects_ipv6_addresses_and_cidrs() {
+        for (value, source) in [
+            ("2001:db8::/32", "2001:db8::/32"),
+            ("2001:db8::1", "2001:db8::1"),
+            ("::1", "::1"),
+            (" 2001:db8::/32 =office", "2001:db8::/32"),
+        ] {
+            let error = parse_ip_access_entries(&[value.to_string()]).unwrap_err();
+            assert_eq!(error.kind, CloudErrorKind::Usage, "{value}: {error}");
+            let message = error.to_string();
+            assert!(message.contains(value), "{value}: {message}");
+            assert!(message.contains(source), "{value}: {message}");
+            assert!(message.contains("IPv6"), "{value}: {message}");
+            assert!(message.contains("IPv4"), "{value}: {message}");
+        }
     }
 
     #[test]
@@ -348,6 +371,9 @@ mod tests {
             "=office",
             "not-an-ip",
             "10.0.0.0/nope",
+            "10.0.0.0/08",
+            "10.0.0.0/00",
+            "10.0.0.0/+8",
             "10.0.0.0/33",
             "2001:db8::/129",
             "10.0.0.0/8/9",

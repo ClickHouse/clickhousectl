@@ -78,7 +78,7 @@ CONTEXT FOR AGENTS:
         #[arg(long, value_parser = PossibleValuesParser::new(API_KEY_STATES))]
         state: Option<String>,
 
-        /// Allowed IP/CIDR, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
+        /// Allowed IPv4/CIDR, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
         #[arg(long = "ip-allow", value_name = "IP_OR_CIDR[=DESCRIPTION]")]
         ip_allow: Vec<String>,
 
@@ -130,7 +130,7 @@ CONTEXT FOR AGENTS:
         #[arg(long, value_parser = PossibleValuesParser::new(API_KEY_STATES))]
         state: Option<String>,
 
-        /// Allowed IP/CIDR, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
+        /// Allowed IPv4/CIDR, optionally IP_OR_CIDR=DESCRIPTION (repeatable)
         #[arg(
             long = "ip-allow",
             value_name = "IP_OR_CIDR[=DESCRIPTION]",
@@ -584,7 +584,7 @@ async fn key_create(
         if deny_all {
             let key = resource_id.map_or_else(|| "<ID_OR_NAME>".to_string(), ToString::to_string);
             eprintln!(
-                "Warning: no --ip-allow entries were supplied; the empty IP allowlist denies all network access. Add an allowed IP/CIDR with `cloud key update --key {key} --ip-allow <IP_OR_CIDR>`."
+                "Warning: no --ip-allow entries were supplied; the empty IP allowlist denies all network access. Add an allowed IPv4/CIDR with `cloud key update --key {key} --ip-allow <IP_OR_CIDR>`."
             );
         }
     }
@@ -982,7 +982,7 @@ mod tests {
             "--ip-allow",
             "10.0.0.0/8=office",
             "--ip-allow",
-            "2001:db8::/32=\u{6771}\u{4eac}",
+            "198.51.100.0/24=\u{6771}\u{4eac}",
             "--hash-key-id",
             "id-hash",
             "--hash-key-id-suffix",
@@ -1016,7 +1016,7 @@ mod tests {
         assert_eq!(state.as_deref(), Some("disabled"));
         assert_eq!(
             ip_allow,
-            vec!["10.0.0.0/8=office", "2001:db8::/32=\u{6771}\u{4eac}"]
+            vec!["10.0.0.0/8=office", "198.51.100.0/24=\u{6771}\u{4eac}"]
         );
         assert_eq!(hash_key_id.as_deref(), Some("id-hash"));
         assert_eq!(hash_key_id_suffix.as_deref(), Some("abcd"));
@@ -1081,7 +1081,7 @@ mod tests {
             "--ip-allow",
             "10.0.0.0/8=office",
             "--ip-allow",
-            "2001:db8::/32=\u{6771}\u{4eac}",
+            "198.51.100.0/24=\u{6771}\u{4eac}",
             "--org",
             "org-1",
         ]);
@@ -1109,7 +1109,7 @@ mod tests {
         assert_eq!(state.as_deref(), Some("enabled"));
         assert_eq!(
             ip_allow,
-            vec!["10.0.0.0/8=office", "2001:db8::/32=\u{6771}\u{4eac}"]
+            vec!["10.0.0.0/8=office", "198.51.100.0/24=\u{6771}\u{4eac}"]
         );
         assert!(!clear_ip_allow);
     }
@@ -1382,7 +1382,7 @@ mod tests {
             expires_at: Some("2025-01-01T00:00:00Z".to_string()),
             clear_expiry: false,
             state: Some("disabled".to_string()),
-            ip_allow: vec!["2001:db8::/32=\u{6771}\u{4eac}".to_string()],
+            ip_allow: vec!["198.51.100.0/24=\u{6771}\u{4eac}".to_string()],
             clear_ip_allow: false,
         })
         .unwrap();
@@ -1393,7 +1393,7 @@ mod tests {
         assert_eq!(update.state, Some(ApiKeyPatchRequestState::Disabled));
         let ip_access_list = update.ip_access_list.as_ref().unwrap();
         assert_eq!(ip_access_list.len(), 1);
-        assert_eq!(ip_access_list[0].source, "2001:db8::/32");
+        assert_eq!(ip_access_list[0].source, "198.51.100.0/24");
         assert_eq!(
             ip_access_list[0].description.as_deref(),
             Some("\u{6771}\u{4eac}")
