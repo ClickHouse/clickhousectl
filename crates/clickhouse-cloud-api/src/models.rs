@@ -71,10 +71,12 @@ mod members;
 mod organization_private_endpoints;
 mod organizations;
 mod postgres;
+mod query_advisor;
 mod query_api_endpoints;
 mod quotas;
 mod rbac;
 mod saved_queries;
+mod schema_advisor;
 mod scim;
 mod services;
 mod shared;
@@ -166,6 +168,11 @@ pub use postgres::{
     PostgresSlowQueryPatternDetail, RunPostgresQueryRequest, SlowQueryPatternsGetListSortby,
     SlowQueryPatternsGetListSortorder,
 };
+pub use query_advisor::{
+    QueryAdvisorRecommendation, QueryAdvisorRecommendationMetadata,
+    QueryAdvisorRecommendationStatusPatchRequest,
+    QueryAdvisorRecommendationStatusPatchRequestCommand,
+};
 pub use query_api_endpoints::{
     PublicQueryApiEndpoint, PublicQueryApiEndpointListItem,
     PublicQueryApiEndpointListItemOwnertype, PublicQueryApiEndpointOwnertype,
@@ -179,6 +186,24 @@ pub use rbac::{
     RoleUpdateRequest,
 };
 pub use saved_queries::{PublicSavedQuery, PublicSavedQueryListItem, PublicSavedQueryRequest};
+pub use schema_advisor::{
+    SchemaAdvisorBenchmarkLatency, SchemaAdvisorBenchmarkListItem,
+    SchemaAdvisorBenchmarkQueryTemplate, SchemaAdvisorBenchmarkResponse,
+    SchemaAdvisorBenchmarkStatusPatchRequest, SchemaAdvisorBenchmarkStatusPatchRequestCommand,
+    SchemaAdvisorBenchmarkSummary, SchemaAdvisorCapabilitySupport, SchemaAdvisorFinalization,
+    SchemaAdvisorFinalizationActionAvailability, SchemaAdvisorFinalizationAvailability,
+    SchemaAdvisorFinalizationMaterialization, SchemaAdvisorFinalizationStatusPatchRequest,
+    SchemaAdvisorGeneratePlanRequest, SchemaAdvisorGetPlanResponse, SchemaAdvisorPlanIssue,
+    SchemaAdvisorPlanListItem, SchemaAdvisorPlanStatusPatchRequest, SchemaAdvisorPlanSupport,
+    SchemaAdvisorPromotionRun, SchemaAdvisorPromotionStatusPatchRequest,
+    SchemaAdvisorPromotionStatusPatchRequestCommand, SchemaAdvisorPromotionVerification,
+    SchemaAdvisorRecommendationMetadata, SchemaAdvisorSqlSchema, SchemaAdvisorStartBenchmarkBody,
+    SchemaAdvisorStartBenchmarkResult, SchemaAdvisorStartPlanGenerationResult,
+    SchemaAdvisorStartPromotionBody, SchemaAdvisorSupportReason,
+    SchemaAdvisorTableRecommendationQuery, SchemaAdvisorTableRecommendationResponse,
+    SchemaAdvisorTableRecommendationStatusPatchRequest,
+    SchemaAdvisorTableRecommendationStatusPatchRequestCommand, SchemaAdvisorTableRef,
+};
 pub use scim::{
     ScimAuthenticationScheme, ScimBooleanFeature, ScimEnterpriseManager, ScimEnterpriseUser,
     ScimGroup, ScimGroupListResponse, ScimGroupMember, ScimGroupMeta, ScimGroupPostRequest,

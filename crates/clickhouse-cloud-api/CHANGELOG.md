@@ -69,6 +69,48 @@ The write methods (`post`, `patch` and `delete`) require
 `created_at`). The Data API is available only for organizations with the
 feature enabled.
 
+Three beta Query Advisor methods are added to `Client`:
+- `query_advisor_list_recommendations(organization_id, service_id, limit, cursor, normalized_query_hash)`
+  returns `ApiResponse<Vec<QueryAdvisorRecommendation>>`, ordered by normalized
+  query hash then recommendation ID, with envelope `limit`, `total_count` and
+  `next_cursor` pagination (default and maximum `limit` 100).
+- `query_advisor_get_recommendation(organization_id, service_id, recommendation_id)`
+  returns `ApiResponse<QueryAdvisorRecommendation>`.
+- `query_advisor_recommendation_status_update(organization_id, service_id, recommendation_id, body)`
+  takes `QueryAdvisorRecommendationStatusPatchRequest` (with
+  `QueryAdvisorRecommendationStatusPatchRequestCommand::Dismiss`) and returns
+  `ApiResponse<QueryAdvisorRecommendation>`.
+
+Seventeen beta Schema Advisor methods are added to `Client`:
+- Table recommendations: `schema_advisor_list_table_recommendations`,
+  `schema_advisor_get_table_recommendation`,
+  `schema_advisor_recommendation_status_update`, and
+  `schema_advisor_generate_plan_from_recommendation` (HTTP 202, no request body).
+- Plans: `schema_advisor_list_plans`, `schema_advisor_generate_plan` (HTTP 202,
+  taking strict `SchemaAdvisorGeneratePlanRequest`), `schema_advisor_get_plan`,
+  and `schema_advisor_plan_status_update`.
+- Benchmarks: `schema_advisor_list_benchmarks`, `schema_advisor_start_benchmark`
+  (HTTP 202, taking strict `SchemaAdvisorStartBenchmarkBody`),
+  `schema_advisor_get_benchmark`, and `schema_advisor_update_benchmark_status`.
+- Promotions: `schema_advisor_get_promotion`, `schema_advisor_start_promotion`
+  (accepting HTTP 200 and HTTP 202, taking all-optional
+  `SchemaAdvisorStartPromotionBody`), and `schema_advisor_promotion_status_update`.
+- Finalization: `schema_advisor_get_finalization` and
+  `schema_advisor_finalization_status_update`.
+
+All Query Advisor and Schema Advisor read methods require
+`control-plane:service:view-schema-advisor`, and all write methods require
+`control-plane:service:manage-schema-advisor`. Companion response models
+(`QueryAdvisorRecommendation`, `QueryAdvisorRecommendationMetadata`,
+`SchemaAdvisorRecommendationMetadata`, `SchemaAdvisorTableRecommendationResponse`,
+`SchemaAdvisorTableRecommendationQuery`, `SchemaAdvisorStartPlanGenerationResult`,
+`SchemaAdvisorPlanListItem`, `SchemaAdvisorGetPlanResponse`,
+`SchemaAdvisorStartBenchmarkResult`, `SchemaAdvisorBenchmarkListItem`,
+`SchemaAdvisorBenchmarkQueryTemplate`, `SchemaAdvisorBenchmarkSummary`,
+`SchemaAdvisorBenchmarkResponse`, `SchemaAdvisorPromotionRun`,
+`SchemaAdvisorFinalization`, and typed nested structs) are all-`Option`; command
+enums carry `VALUES`, `Display`, and `Unknown(String)` catch-alls.
+
 `member_notification_settings_get_list`, `member_notification_settings_update`,
 `notification_get_list` and `notification_types_get_list` graduate out of Beta
 and leave `meta::BETA_OPERATIONS`. `meta::operations` and
