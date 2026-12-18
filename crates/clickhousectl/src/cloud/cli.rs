@@ -178,7 +178,7 @@ CONTEXT FOR AGENTS:
   Credentials come only from `create` and `reset-password`; treat `get` as never returning them.
   `get` shows host/user; connections use port 5432, database postgres and TLS.
   Async commands return on acceptance; create, restore, read-replica create, update --size, promote,
-    delete and private-endpoint create take --wait. Others: see each command's help for verification.
+    delete, private-endpoint create and data-api create take --wait. Others: see each command's help.
   Typical flow: `create --name X --wait` -> `certs get --postgres X --output ca.pem`."
     )]
     Postgres {
@@ -959,6 +959,42 @@ pub(crate) mod tests {
             (&["postgres", "restart", "--postgres", "pg-1"], true),
             (&["postgres", "promote", "--postgres", "pg-1"], true),
             (&["postgres", "switchover", "--postgres", "pg-1"], true),
+            (
+                &["postgres", "data-api", "get", "--postgres", "pg-1"],
+                false,
+            ),
+            (
+                &[
+                    "postgres",
+                    "data-api",
+                    "create",
+                    "--postgres",
+                    "pg-1",
+                    "--database",
+                    "app",
+                    "--keys-url",
+                    "https://auth.example.com/.well-known/jwks.json",
+                    "--issuer",
+                    "https://auth.example.com/",
+                ],
+                true,
+            ),
+            (
+                &[
+                    "postgres",
+                    "data-api",
+                    "update",
+                    "--postgres",
+                    "pg-1",
+                    "--issuer",
+                    "https://auth.example.com/",
+                ],
+                true,
+            ),
+            (
+                &["postgres", "data-api", "delete", "--postgres", "pg-1"],
+                true,
+            ),
             (&["clickpipe", "list"], false),
             (&["clickpipe", "reverse-private-endpoint", "list"], false),
             (&["clickpipe", "delete", "--clickpipe", "pipe-1"], true),

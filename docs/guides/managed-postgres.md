@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-Use an [API key](../reference/authentication.md) for writes; read-only SQL via `cloud postgres query` uses an OAuth-only route. Every command needs an organization: `--org <ID_OR_NAME>`, else the project's `cloud use --org <ID_OR_NAME>` pin. Commands on an existing service select it with `--postgres <ID_OR_NAME>` (an ID or exact name), else the project's `cloud use --postgres <ID_OR_NAME>` pin ([select an organization and services](../reference/authentication.md#select-an-organization-and-services)). `delete`, `reset-password`, `restart`, `switchover`, `promote` and `private-endpoint delete` require `--postgres` and ignore the pin. On `restore` and `read-replica create`, `--postgres` is the source and `--name` names the new service.
+Use an [API key](../reference/authentication.md) for writes; read-only SQL via `cloud postgres query` uses an OAuth-only route. Every command needs an organization: `--org <ID_OR_NAME>`, else the project's `cloud use --org <ID_OR_NAME>` pin. Commands on an existing service select it with `--postgres <ID_OR_NAME>` (an ID or exact name), else the project's `cloud use --postgres <ID_OR_NAME>` pin ([select an organization and services](../reference/authentication.md#select-an-organization-and-services)). `delete`, `reset-password`, `restart`, `switchover`, `promote`, `private-endpoint delete` and `data-api delete` require `--postgres` and ignore the pin. On `restore` and `read-replica create`, `--postgres` is the source and `--name` names the new service.
 
 ## Create and connect with verified TLS
 
@@ -49,6 +49,24 @@ clickhousectl cloud postgres private-endpoint update --postgres <ID_OR_NAME> \
 ```
 
 Create the interface VPC endpoint in AWS using `endpointServiceName`, approve its ID above, then connect to `privateHostname`. `--remove-vpc-endpoint` and `--add-region`/`--remove-region` change only what they name. `private-endpoint delete` breaks existing connections and a recreated endpoint gets a new `endpointServiceName`.
+
+## Expose tables over HTTPS with the Data API (Beta)
+
+For primary Postgres services in Data API-enabled organizations, turn on the HTTPS REST Data API for one database with a JWT login provider (`create --wait` blocks until `state=ready`, or poll `get`):
+
+```bash
+clickhousectl cloud postgres data-api create --postgres <ID_OR_NAME> \
+  --database app \
+  --keys-url https://auth.example.com/.well-known/jwks.json \
+  --issuer https://auth.example.com/ \
+  --audience my-app --wait
+clickhousectl cloud postgres data-api get --postgres <ID_OR_NAME>
+```
+
+- `--database` cannot be `ubi_admin` or a template database. `--role-claim` defaults to `.role`; omitting `--audience` accepts any token from the issuer. Read replicas and enabling on a second database are refused (409 on database conflicts).
+- `create` creates the `authenticator`, `authenticated`, `anonymous` and `anon` roles (if missing) and `auth` schema helpers in the database; they remain after turning the Data API off.
+- Update the login provider with `cloud postgres data-api update --postgres <ID_OR_NAME>` (`--keys-url`, `--issuer`, `--audience`, `--role-claim`). Omitted flags keep their value; pass `--audience ""` to stop checking token audience. State returns to `provisioning` briefly until the new provider takes effect.
+- Turn it off with `cloud postgres data-api delete --postgres <ID_OR_NAME>` (apps calling the Data API URL stop working).
 
 ## Run read-only SQL with OAuth
 
