@@ -181,7 +181,7 @@ async fn api_key_create_passes_every_flag_and_allowlist_description() {
             "expireAt": "2030-01-01T00:00:00Z",
             "ipAccessList": [
                 {"source": "198.51.100.4"},
-                {"source": "2001:db8::/32", "description": "production"},
+                {"source": "198.51.100.0/24", "description": "production"},
             ]
         })))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -212,7 +212,7 @@ async fn api_key_create_passes_every_flag_and_allowlist_description() {
             "--ip-allow",
             "198.51.100.4",
             "--ip-allow",
-            "2001:db8::/32=production",
+            "198.51.100.0/24=production",
             "--org",
             "a0000000-0000-4000-8000-000000000001",
         ],

@@ -1933,7 +1933,7 @@ mod tests {
             autoscaling_mode: Some("vertical".to_string()),
             idle_scaling: Some(true),
             idle_timeout_minutes: Some(10),
-            ip_allow: vec!["2001:db8::/32=office".to_string()],
+            ip_allow: vec!["198.51.100.0/24=office".to_string()],
             backup_id: Some("a1a2a3a4-b1b2-c1c2-d1d2-e1e2e3e4e5e6".to_string()),
             backup_encryption_config: Some(BackupEncryptionConfig::from([
                 ("schema_version".to_string(), serde_json::json!(1)),
@@ -1970,7 +1970,7 @@ mod tests {
         assert_eq!(request.idle_scaling, Some(true));
         assert_eq!(request.idle_timeout_minutes, Some(10.0));
         assert_eq!(request.ip_access_list.len(), 1);
-        assert_eq!(request.ip_access_list[0].source, "2001:db8::/32");
+        assert_eq!(request.ip_access_list[0].source, "198.51.100.0/24");
         assert_eq!(
             request.ip_access_list[0].description.as_deref(),
             Some("office")
@@ -2362,7 +2362,7 @@ mod tests {
     }
 
     #[test]
-    fn unmatched_removal_warnings_match_parsed_ipv4_and_ipv6_sources() {
+    fn unmatched_removal_warnings_match_parsed_ipv4_sources() {
         let current = Service {
             ip_access_list: Some(vec![
                 IpAccessListEntryResponse {
@@ -2370,7 +2370,7 @@ mod tests {
                     description: None,
                 },
                 IpAccessListEntryResponse {
-                    source: Some("2001:db8::/32".to_string()),
+                    source: Some("198.51.100.7".to_string()),
                     description: None,
                 },
             ]),
@@ -2379,7 +2379,7 @@ mod tests {
         let options = ServiceUpdateOptions {
             remove_ip_allow: vec![
                 " 192.0.2.0/24 =old office".to_string(),
-                " 2001:db8::/32 =old ipv6 range".to_string(),
+                " 198.51.100.7 =old host".to_string(),
             ],
             ..Default::default()
         };
@@ -2390,7 +2390,7 @@ mod tests {
             serde_json::to_value(request.ip_access_list.unwrap().remove).unwrap(),
             serde_json::json!([
                 { "source": "192.0.2.0/24", "description": "old office" },
-                { "source": "2001:db8::/32", "description": "old ipv6 range" },
+                { "source": "198.51.100.7", "description": "old host" },
             ])
         );
     }

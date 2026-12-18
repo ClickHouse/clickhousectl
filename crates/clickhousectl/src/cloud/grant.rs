@@ -2,6 +2,7 @@
 
 use crate::cloud::client::{AuthSource, CloudClient, CloudError};
 use crate::cloud::permissions::DeclaredNeeds;
+use clickhouse_cloud_api::models::IpAccessListEntry;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ pub struct AccessGrant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     pub roles: Vec<GrantedRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_access_list: Option<Vec<IpAccessListEntry>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -385,6 +388,7 @@ mod tests {
             request_id: "request".into(),
             expires_at: Some("2026-11-19T09:56:10Z".into()),
             roles,
+            ip_access_list: None,
         }
     }
 
@@ -738,5 +742,44 @@ mod tests {
         assert!(grant_of(&credentials).is_some());
         credentials.api_key = Some("other".into());
         assert!(grant_of(&credentials).is_none());
+    }
+
+    #[test]
+    fn access_grant_preserves_ip_access_list_option_and_reads_legacy_grants() {
+        let legacy: AccessGrant = serde_json::from_value(serde_json::json!({
+            "api_key": "key",
+            "key_id": "key-id",
+            "organization_id": "org",
+            "request_id": "request",
+            "roles": []
+        }))
+        .unwrap();
+        assert_eq!(legacy.ip_access_list, None);
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("ip_access_list").is_none());
+
+        let nowhere = AccessGrant {
+            ip_access_list: Some(vec![]),
+            ..legacy.clone()
+        };
+        let serialized = serde_json::to_value(&nowhere).unwrap();
+        assert_eq!(serialized["ip_access_list"], serde_json::json!([]));
+        assert_eq!(
+            serde_json::from_value::<AccessGrant>(serialized).unwrap(),
+            nowhere
+        );
+
+        let scoped = AccessGrant {
+            ip_access_list: Some(vec![IpAccessListEntry {
+                source: "198.51.100.0/24".into(),
+                description: Some("office".into()),
+            }]),
+            ..legacy
+        };
+        let serialized = serde_json::to_value(&scoped).unwrap();
+        assert_eq!(
+            serde_json::from_value::<AccessGrant>(serialized).unwrap(),
+            scoped
+        );
     }
 }

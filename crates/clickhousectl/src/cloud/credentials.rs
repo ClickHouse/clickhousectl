@@ -264,6 +264,7 @@ mod tests {
                     resources: vec!["instance/*".into()],
                 }]),
             }],
+            ip_access_list: None,
         };
         let saved = grant.clone();
         set_api_credentials_in(
