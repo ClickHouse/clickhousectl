@@ -33,6 +33,14 @@ no longer accepts or returns it. Struct-literal callers must drop the field.
 Struct-literal callers need `meta_clickhouse_service_type: None` or
 `..Default::default()`.
 
+`Service` and `ServiceScalingPatchResponse` gain
+`data_encryption_key_rotated_at: Option<jiff::Timestamp>`
+(`dataEncryptionKeyRotatedAt`, when the service last switched to a different
+Transparent Data Encryption key) and
+`password_last_reset_at: Option<jiff::Timestamp>` (`passwordLastResetAt`, when
+the default user's password was last reset). Struct-literal callers need both
+fields set to `None` or `..Default::default()`.
+
 `ByocInfrastructureEnrollmentToken` gains `enroll_endpoint: Option<String>`
 (`enrollEndpoint`), the URL the connector redeems the enrollment token at.
 Struct-literal callers need `enroll_endpoint: None` or `..Default::default()`.
