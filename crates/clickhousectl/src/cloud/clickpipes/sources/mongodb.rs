@@ -233,6 +233,9 @@ fn build_mongodb_request(
         .transpose()?;
 
     let source = ClickPipeMutateMongoDBSource {
+        authentication: None,
+        iam_role: None,
+        r#type: None,
         credentials: Some(PLAIN {
             username: args.username.clone(),
             password: args.password.clone(),
@@ -589,6 +592,10 @@ mod tests {
         assert_eq!(request.destination.roles, None);
         let source = request.source.mongodb.as_ref().expect("mongodb source");
         assert_eq!(source.uri, "mongodb://mongo.example/source");
+        let wire = serde_json::to_value(source).unwrap();
+        for absent in ["authentication", "iamRole", "type"] {
+            assert!(wire.get(absent).is_none(), "{absent} must be omitted");
+        }
         assert_eq!(source.table_mappings.len(), 1);
         assert_eq!(source.table_mappings[0].source_database_name, "source");
         assert_eq!(source.table_mappings[0].source_collection, "events");

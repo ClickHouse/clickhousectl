@@ -81,6 +81,14 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::OrganizationCapabilities>,
     );
     assert_same_type(
+        PhantomData::<api::ClickPipePostgresMutualTLS>,
+        PhantomData::<api::models::ClickPipePostgresMutualTLS>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipePostgresMutualTLSStatus>,
+        PhantomData::<api::models::ClickPipePostgresMutualTLSStatus>,
+    );
+    assert_same_type(
         PhantomData::<api::ClickPipeKinesisSchemaRegistry>,
         PhantomData::<api::models::ClickPipeKinesisSchemaRegistry>,
     );
