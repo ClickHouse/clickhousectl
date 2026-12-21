@@ -708,9 +708,12 @@ async fn connect_postgres(
             roots.add(cert?)?;
         }
     }
-    let client_config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let client_config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let tls = MakeRustlsConnect::new(client_config);
 
     let mut config = tokio_postgres::Config::new();
