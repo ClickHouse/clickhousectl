@@ -1464,6 +1464,31 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
         .mount(&mock)
         .await;
 
+    Mock::given(method("GET"))
+        .and(path(apps))
+        .and(|request: &wiremock::Request| {
+            let mut pairs: Vec<(String, String)> = request
+                .url
+                .query_pairs()
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect();
+            pairs.sort();
+            pairs
+                == [("tags", "checkout"), ("tags", "prod")]
+                    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        })
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "result": [{
+                "id": "999999999999999999990004",
+                "name": "Checkout health",
+                "tags": ["checkout", "prod"]
+            }]
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
     Mock::given(method("POST"))
         .and(path(format!("{apps}/validate")))
         .and(body_json(&create_body))
@@ -1554,6 +1579,30 @@ async fn clickstack_app_commands_wire_crud_and_validate() {
     assert_eq!(
         serde_json::from_slice::<Value>(&list_out.stdout).unwrap()[0]["id"],
         "999999999999999999990004"
+    );
+
+    let filtered_out = invoke_clickstack_cli(
+        &mock,
+        &[
+            "clickstack",
+            "app",
+            "list",
+            "--clickhouse",
+            SVC,
+            "--tag",
+            "prod",
+            "--tag",
+            "checkout",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+        None,
+        true,
+    );
+    assert_success(&filtered_out);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&filtered_out.stdout).unwrap()[0]["tags"],
+        serde_json::json!(["checkout", "prod"])
     );
 
     let create_stdin = create_body.to_string();
