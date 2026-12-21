@@ -12,12 +12,12 @@ Use `cloud clickpipe create <source> --help` for full flag bounds and defaults. 
 | Kinesis | Use an IAM role or a complete access-key pair, plus stream, region, and initial position/format. |
 | Object storage | Grant read access via IAM role, access keys, Azure connection string, GCP service account, workload identity, or `PUBLIC` (S3, GCS, Cloudflare R2, OVH only; no credentials). `schema-discover` (Beta) requires a running destination service. |
 | Postgres / MySQL | Basic auth requires both username and password; `IAM_ROLE` (supported RDS/Aurora) requires a role ARN and rejects username/password. MySQL CDC needs `ROW` binlogs with `FULL` row images (72+ h retention, or `--skip-binlog-retention-check` if you accept a resync when binlogs are purged early), `SELECT`/`REPLICATION CLIENT`/`REPLICATION SLAVE`, and default `GTID` (or `FILE_POS`). |
-| MongoDB | CDC requires MongoDB 5.1+ replica set or sharded cluster with Change Streams and 24+ h oplog retention (72+ h for large snapshots), plus `readAnyDatabase` and `clusterMonitor`. |
+| MongoDB | CDC requires MongoDB 5.1+ replica set or sharded cluster with Change Streams and 24+ h oplog retention (72+ h for large snapshots), plus `readAnyDatabase` and `clusterMonitor`. Amazon DocumentDB takes `--mongodb-type documentdb` and either basic auth or `--auth IAM_ROLE --iam-role <ARN>` (DocumentDB only; register the role as a user in the `$external` database; rejects username/password). |
 | BigQuery | Snapshot loads need a pre-created GCS staging bucket with read/export/staging permissions; CDC also needs a replication method and per-table CDC fields. |
 | Pub/Sub | Service-account key or workload identity (limited preview); choose `earliest`, `latest`, or `timestamp` explicitly. |
 
 - **GCP service accounts and workload identity:** `--service-account-file` reads a file (`-` reads stdin) and encodes its contents. On GCP-hosted Cloud services with workload identity enabled (private preview), run `clickhousectl cloud clickpipe context get --clickhouse <ID_OR_NAME>` to get the service principal, grant that principal source access, and pass `--auth SERVICE_ACCOUNT_WORKLOAD_IDENTITY` without credential flags (supported for GCS, GCMK Kafka, Pub/Sub, and BigQuery).
-- **Database TLS:** Verification is enabled by default. `--ca-certificate` reads PEM contents; `--tls-host` overrides the verified hostname; `--skip-cert-verification` is for diagnosis only; `--disable-tls` removes encryption and conflicts with certificate/TLS flags.
+- **Database TLS:** Verification is enabled by default. `--ca-certificate` reads PEM contents; `--tls-host` overrides the verified hostname; `--skip-cert-verification` is for diagnosis only; Postgres mutual TLS takes `--client-certificate` and `--client-key` together (PEM paths; the key must not be passphrase protected); `get` shows only `mutualTls.configured`. `--disable-tls` removes encryption and conflicts with certificate/TLS flags.
 
 ## Choose table mappings
 
@@ -72,14 +72,14 @@ Use `cloud clickpipe update --clickpipe <ID_OR_NAME> --file patch.json` (`--file
 | `source.kinesis` | `authentication`, `iamRole`, `accessKey` |
 | `source.objectStorage` | `authentication`, `iamRole`, `connectionString`, `accessKey`, `serviceAccountKey` |
 | `source.pubsub` | `authentication`* , `ackDeadline`, `serviceAccountKey` |
-| `source.postgres` | `credentials`, `host`, `port`, `database`, `authentication`, `iamRole`, TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
+| `source.postgres` | `credentials`, `host`, `port`, `database`, `authentication`, `iamRole`, `mutualTls`, TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
 | `source.mysql` | `credentials`, `host`* , `port`* , `authentication`, `iamRole`, TLS fields, `serverId`, `skipBinlogRetentionCheck`, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
-| `source.mongodb` | `credentials`, `uri`* , `readPreference`* , TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
+| `source.mongodb` | `credentials`, `uri`* , `readPreference`* , `authentication`, `iamRole`, TLS fields, `settings`, `tableMappingsToAdd`, `tableMappingsToRemove`, `tableMappingsToResync` |
 
 TLS fields are `tlsHost`, `caCertificate`, `disableTls`, and `skipCertVerification`; `source` also accepts `validateSamples`. Entries in `tableMappingsToRemove[]` require `sourceSchemaName`, `sourceTable`, `targetTable` (MySQL) or `sourceDatabaseName`, `sourceCollection`, `targetTable` (MongoDB).
 
 - **Root `fieldMappings`:** Applies only to Kafka, Kinesis, Pub/Sub, and object storage (not database CDC pipes). Requires `destination.columns` in the same patch with a 1-to-1 mapping; send complete arrays (omission preserves; `[]` cannot clear). Remove `fieldMappings: []` returned by `get` on CDC pipes before reusing output. Never send `database`, `table`, `managedTable`, or `tableDefinition` inside `destination`.
-- **Kafka and Postgres source patches:** Kafka `credentials` must match `authentication` (IAM role sends `iamRole` without `credentials`; workload identity sends neither). Omitting a Postgres `port` preserves it.
+- **Kafka, Postgres, and MongoDB source patches:** Kafka `credentials` must match `authentication` (IAM role sends `iamRole` without `credentials`; workload identity sends neither). Omitting a Postgres `port` preserves it. Postgres `mutualTls` takes `{"certificate": ..., "privateKey": ...}` (PEM strings) to set or replace the client certificate, or `null` to remove it. MongoDB `authentication` is `basic` (needs `credentials` with a password) or `IAM_ROLE` (DocumentDB only; needs `iamRole` and no `credentials`).
 - **Ingestion settings (`clickpipe settings get|update`):** Applies to streaming and object-storage pipes (including Pub/Sub); `clickpipe update --file` rejects a root `settings` object. Database sources patch `source.<db>.settings` through `clickpipe update --file`. Neither omission nor `null` resets a setting to default: pass the default flag value explicitly. Pass `--kafka-read-committed` explicitly if `settings get` omits it. `--object-storage-max-file-size` (private preview) can only lower the default limit.
 
 ## Connect a private source

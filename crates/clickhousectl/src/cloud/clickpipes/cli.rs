@@ -664,7 +664,8 @@ CONTEXT FOR AGENTS:
   CDC requires MongoDB 5.1+ in a replica set or sharded cluster.
   Keep at least 24 hours of oplog history; 72 hours or more is recommended.
   Grant the source user readAnyDatabase and clusterMonitor:
-  https://clickhouse.com/docs/integrations/clickpipes/mongodb/source/generic"
+  https://clickhouse.com/docs/integrations/clickpipes/mongodb/source/generic
+  DocumentDB IAM auth: register the --iam-role ARN as a user in the $external database."
     )]
     MongoDB(MongoDbCreateArgs),
 
@@ -1369,6 +1370,9 @@ mod tests {
         for &value in ClickPipeMutateMongoDBSourceReadpreference::VALUES {
             assert_mongodb_value("--read-preference", value);
         }
+        for &value in crate::cloud::clickpipes::sources::mongodb::MONGODB_TYPES {
+            assert_mongodb_value("--mongodb-type", value);
+        }
         for &value in PUBSUB_FORMATS {
             assert_pubsub_value("--format", value);
         }
@@ -1435,7 +1439,7 @@ mod tests {
             .unwrap();
         let mut count = 0;
         visit(clickpipe, &mut count);
-        assert_eq!(count, 11);
+        assert_eq!(count, 12);
     }
 
     #[test]
