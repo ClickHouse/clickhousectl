@@ -2291,7 +2291,7 @@ impl CloudClient {
     ) -> CloudResult<Vec<ClickStackAppListItem>> {
         let response = self
             .api()
-            .click_stack_list_apps(org_id, service_id, limit, offset)
+            .click_stack_list_apps(org_id, service_id, limit, offset, &[])
             .await
             .map_err(|error| self.convert_error_for_organization(error, org_id))?;
         Self::unwrap_response(response)

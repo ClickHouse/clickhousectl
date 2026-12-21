@@ -25,6 +25,9 @@ pub struct ClickStackApp {
     /// Current version's purpose; `None` if the app has no version yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// The app's tags.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<jiff::Timestamp>,
     /// ID of the current version; changes whenever `code` or `purpose` changes.
@@ -45,6 +48,9 @@ pub struct ClickStackAppListItem {
     pub is_shared: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The app's tags.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
     #[serde(rename = "updatedAt", skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<jiff::Timestamp>,
     #[serde(rename = "versionId", skip_serializing_if = "Option::is_none")]
@@ -96,6 +102,9 @@ pub struct ClickStackAppInput {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// Tags for finding the app, as on dashboards; exact duplicates are removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// `ClickStackAppInput` from the ClickHouse Cloud API, in response position.
@@ -112,6 +121,9 @@ pub struct ClickStackAppInputResponse {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// Tags for finding the app, as on dashboards; exact duplicates are removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// `ClickStackAppUpdateInput` from the ClickHouse Cloud API (Beta).
@@ -125,6 +137,10 @@ pub struct ClickStackAppUpdateInput {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,
+    /// Tags for finding the app, as on dashboards; exact duplicates are removed.
+    /// `None` omits the field, which clears the app's existing tags.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// `ClickStackAppValidateResponse` from the ClickHouse Cloud API (Beta).

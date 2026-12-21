@@ -75,6 +75,22 @@ check. Struct-literal callers need `skip_binlog_retention_check: None` (or
 `..Default::default()` on `ClickPipeMySQLSource` and
 `ClickPipePatchMySQLSource`).
 
+**Breaking:** `Client::click_stack_list_apps` gains a trailing `tags: &[&str]`
+argument: only apps that have every given tag are returned (at most 50 tags,
+each at most 32 characters), each sent as its own repeated `tags` query
+parameter. Pass `&[]` to keep the previous unfiltered request.
+
+ClickStack apps gain `tags: Option<Vec<String>>` (`tags`) on `ClickStackApp`,
+`ClickStackAppListItem`, `ClickStackAppInput`, `ClickStackAppInputResponse`
+and `ClickStackAppUpdateInput`, and `TryFrom<ClickStackAppInputResponse> for
+ClickStackAppInput` carries it across. On `click_stack_update_app`, `tags: None`
+omits the field, which clears the app's existing tags. `ClickStackSessionSource`
+and `ClickStackSessionSourceResponse` gain
+`disable_replay_virtual_dom: Option<bool>` (`disableReplayVirtualDom`), carried
+by `TryFrom<ClickStackSessionSourceResponse> for ClickStackSessionSource`.
+Struct-literal callers need `tags: None` / `disable_replay_virtual_dom: None`
+(or `..Default::default()` on the all-`Option` response types).
+
 Two beta warehouse methods are added to `Client`:
 - `warehouse_get_list(organization_id, limit, cursor)` returns
   `ApiResponse<Vec<Warehouse>>`, ordered oldest first, with `limit`,

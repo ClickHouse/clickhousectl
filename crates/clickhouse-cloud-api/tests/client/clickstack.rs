@@ -1473,6 +1473,42 @@ async fn clickstack_list_pagination_encodes_only_supplied_parameters() {
 }
 
 #[tokio::test]
+async fn click_stack_list_apps_sends_repeated_tags() {
+    let (s, c) = setup().await;
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/v1/organizations/org-1/services/svc-1/clickstack/apps",
+        ))
+        .respond_with(ok_json(serde_json::json!([{"id": "app-1"}])))
+        .expect(1)
+        .mount(&s)
+        .await;
+
+    let listed = c
+        .click_stack_list_apps("org-1", "svc-1", Some(10), None, &["checkout", "team a"])
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+
+    let requests = s.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let pairs: Vec<(String, String)> = requests[0]
+        .url
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    let expected: Vec<(String, String)> =
+        [("limit", "10"), ("tags", "checkout"), ("tags", "team a")]
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+    assert_eq!(pairs, expected);
+}
+
+#[tokio::test]
 async fn click_stack_apps_crud_and_validate() {
     let (s, c) = setup().await;
 
@@ -1486,6 +1522,7 @@ async fn click_stack_apps_crud_and_validate() {
             "id": "app-1",
             "name": "Checkout health",
             "isShared": true,
+            "tags": ["checkout"],
             "versionId": "ver-1",
             "createdAt": "2026-01-01T00:00:00Z",
             "updatedAt": "2026-06-15T10:30:00Z"
@@ -1495,7 +1532,7 @@ async fn click_stack_apps_crud_and_validate() {
         .await;
 
     let listed = c
-        .click_stack_list_apps("org-1", "svc-1", Some(25), Some(5))
+        .click_stack_list_apps("org-1", "svc-1", Some(25), Some(5), &[])
         .await
         .unwrap()
         .result
@@ -1503,6 +1540,7 @@ async fn click_stack_apps_crud_and_validate() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id.as_deref(), Some("app-1"));
     assert_eq!(listed[0].is_shared, Some(true));
+    assert_eq!(listed[0].tags, Some(vec!["checkout".to_string()]));
 
     let app_payload = serde_json::json!({
         "id": "app-1",
@@ -1536,7 +1574,8 @@ async fn click_stack_apps_crud_and_validate() {
             "name": "Checkout health",
             "code": "export default function App() { return <div />; }",
             "isShared": true,
-            "purpose": "On-call checkout view"
+            "purpose": "On-call checkout view",
+            "tags": ["checkout", "production"]
         })))
         .respond_with(ok_json(app_payload.clone()))
         .expect(1)
@@ -1548,6 +1587,7 @@ async fn click_stack_apps_crud_and_validate() {
         code: "export default function App() { return <div />; }".into(),
         is_shared: Some(true),
         purpose: Some("On-call checkout view".into()),
+        tags: Some(vec!["checkout".into(), "production".into()]),
     };
     let created = c
         .click_stack_create_app("org-1", "svc-1", &input)
@@ -1623,6 +1663,7 @@ async fn click_stack_apps_crud_and_validate() {
         is_shared: false,
         code: "export default function App() { return <span />; }".into(),
         purpose: None,
+        tags: None,
     };
     let updated = c
         .click_stack_update_app("org-1", "svc-1", "app-1", &update)
