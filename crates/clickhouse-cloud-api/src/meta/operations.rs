@@ -1390,6 +1390,51 @@ pub const POSTGRES_INSTANCE_RESTORE: OperationMetadata = OperationMetadata {
     ],
 };
 
+/// `DELETE /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}` (`postgresJwtProviderDelete`).
+pub const POSTGRES_JWT_PROVIDER_DELETE: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderDelete",
+    rust_method: "postgres_jwt_provider_delete",
+    method: "DELETE",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
+/// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}` (`postgresJwtProviderGet`).
+pub const POSTGRES_JWT_PROVIDER_GET: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderGet",
+    rust_method: "postgres_jwt_provider_get",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}",
+    required_permissions: &["control-plane:postgres-service:view"],
+};
+
+/// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders` (`postgresJwtProviderGetList`).
+pub const POSTGRES_JWT_PROVIDER_GET_LIST: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderGetList",
+    rust_method: "postgres_jwt_provider_get_list",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders",
+    required_permissions: &["control-plane:postgres-service:view"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}` (`postgresJwtProviderPatch`).
+pub const POSTGRES_JWT_PROVIDER_PATCH: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderPatch",
+    rust_method: "postgres_jwt_provider_patch",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
+/// `POST /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders` (`postgresJwtProviderPost`).
+pub const POSTGRES_JWT_PROVIDER_POST: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderPost",
+    rust_method: "postgres_jwt_provider_post",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
 /// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/logs` (`postgresLogsGetList`).
 pub const POSTGRES_LOGS_GET_LIST: OperationMetadata = OperationMetadata {
     operation_id: "postgresLogsGetList",
@@ -2116,6 +2161,18 @@ pub const WAREHOUSE_GET_LIST: OperationMetadata = OperationMetadata {
     ],
 };
 
+/// `PATCH /v1/organizations/{organizationId}/warehouses/{warehouseId}` (`warehouseUpdate`).
+pub const WAREHOUSE_UPDATE: OperationMetadata = OperationMetadata {
+    operation_id: "warehouseUpdate",
+    rust_method: "warehouse_update",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/warehouses/{warehouseId}",
+    required_permissions: &[
+        "control-plane:organization:view",
+        "control-plane:service:manage",
+    ],
+};
+
 /// `GET /v1/whoami` (`whoamiGet`).
 pub const WHOAMI_GET: OperationMetadata = OperationMetadata {
     operation_id: "whoamiGet",
@@ -2278,6 +2335,11 @@ pub const ALL: &[OperationMetadata] = &[
     POSTGRES_INSTANCE_METRICS_GET,
     POSTGRES_INSTANCE_PROMETHEUS_GET,
     POSTGRES_INSTANCE_RESTORE,
+    POSTGRES_JWT_PROVIDER_DELETE,
+    POSTGRES_JWT_PROVIDER_GET,
+    POSTGRES_JWT_PROVIDER_GET_LIST,
+    POSTGRES_JWT_PROVIDER_PATCH,
+    POSTGRES_JWT_PROVIDER_POST,
     POSTGRES_LOGS_GET_LIST,
     POSTGRES_ORG_PROMETHEUS_GET,
     POSTGRES_PRIVATE_ENDPOINT_DELETE,
@@ -2358,6 +2420,7 @@ pub const ALL: &[OperationMetadata] = &[
     USAGE_COST_GET,
     WAREHOUSE_GET,
     WAREHOUSE_GET_LIST,
+    WAREHOUSE_UPDATE,
     WHOAMI_GET,
 ];
 
