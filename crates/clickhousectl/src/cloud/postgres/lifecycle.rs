@@ -253,6 +253,7 @@ pub(super) fn render_postgres_service(svc: &PostgresService) {
         "  Deletion protection: {}",
         or_absent(svc.deletion_protection)
     );
+    println!("  MCP enabled: {}", or_absent(svc.mcp_enabled));
     println!("  Host: {}", or_absent(svc.hostname.as_deref()));
     println!("  Username: {}", or_absent(svc.username.as_deref()));
     println!(
@@ -394,6 +395,7 @@ pub struct PostgresUpdateOptions<'a> {
     pub ha_type: Option<&'a str>,
     pub standby_count: Option<i64>,
     pub deletion_protection: Option<bool>,
+    pub mcp_enabled: Option<bool>,
     pub add_tag: &'a [String],
     pub remove_tag: &'a [String],
     pub clear_tags: bool,
@@ -755,12 +757,14 @@ pub async fn postgres_create(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_postgres_update_request(
     name: Option<&str>,
     size: Option<PgSize>,
     ha_type: Option<PgHaType>,
     standby_count: Option<PgStandbyCount>,
     deletion_protection: Option<bool>,
+    mcp_enabled: Option<bool>,
     tags: Option<Vec<ResourceTagsV1>>,
     ip_access_list: Option<PostgresIpAccessListPatch>,
 ) -> PostgresServicePatchRequest {
@@ -771,7 +775,7 @@ pub(super) fn build_postgres_update_request(
         ha_type,
         tags,
         ip_access_list,
-        mcp_enabled: None,
+        mcp_enabled,
         standby_count,
     }
 }
@@ -815,6 +819,7 @@ pub async fn postgres_update(
         ha_type,
         standby_count,
         opts.deletion_protection,
+        opts.mcp_enabled,
         tags,
         ip_access_list,
     );
@@ -1333,7 +1338,7 @@ pub(super) mod tests {
 
     #[test]
     fn build_postgres_update_request_omits_name_when_not_given() {
-        let req = build_postgres_update_request(None, None, None, None, None, None, None);
+        let req = build_postgres_update_request(None, None, None, None, None, None, None, None);
         assert!(req.name.is_none());
         assert!(req.size.is_none());
         assert!(req.ha_type.is_none());
@@ -1347,8 +1352,16 @@ pub(super) mod tests {
 
     #[test]
     fn build_postgres_update_request_clears_tags_explicitly() {
-        let req =
-            build_postgres_update_request(None, None, None, None, None, Some(Vec::new()), None);
+        let req = build_postgres_update_request(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(Vec::new()),
+            None,
+        );
 
         assert_eq!(req.tags, Some(Vec::new()));
         assert_eq!(
@@ -1365,6 +1378,7 @@ pub(super) mod tests {
             Some(PgHaType::Sync),
             Some(PgStandbyCount::One),
             Some(true),
+            Some(true),
             Some(vec![ResourceTagsV1 {
                 key: "env".into(),
                 value: Some("prod".into()),
@@ -1380,6 +1394,7 @@ pub(super) mod tests {
         assert_eq!(req.standby_count, Some(PgStandbyCount::One));
         assert_eq!(serde_json::to_value(&req).unwrap()["standbyCount"], 1);
         assert_eq!(req.deletion_protection, Some(true));
+        assert_eq!(serde_json::to_value(&req).unwrap()["mcpEnabled"], true);
         assert_eq!(req.tags.as_ref().unwrap().len(), 1);
         assert_eq!(
             serde_json::to_value(&req).unwrap()["ipAccessList"],
@@ -1391,12 +1406,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn build_postgres_update_request_sends_deletion_protection_off() {
-        let req = build_postgres_update_request(None, None, None, None, Some(false), None, None);
+    fn build_postgres_update_request_sends_boolean_toggles_off() {
+        let req = build_postgres_update_request(
+            None,
+            None,
+            None,
+            None,
+            Some(false),
+            Some(false),
+            None,
+            None,
+        );
 
         assert_eq!(
             serde_json::to_value(req).unwrap(),
-            serde_json::json!({"deletionProtection": false})
+            serde_json::json!({"deletionProtection": false, "mcpEnabled": false})
         );
     }
 
