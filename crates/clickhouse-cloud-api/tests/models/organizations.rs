@@ -425,6 +425,21 @@ fn public_preview_patch_request_serializes_enabled() {
 }
 
 #[test]
+fn warehouse_patch_request_omits_unset_name() {
+    let request = WarehousePatchRequest {
+        name: Some("analytics-wh".into()),
+    };
+    assert_eq!(
+        serde_json::to_value(&request).unwrap(),
+        serde_json::json!({"name": "analytics-wh"})
+    );
+    assert_eq!(
+        serde_json::to_value(WarehousePatchRequest::default()).unwrap(),
+        serde_json::json!({})
+    );
+}
+
+#[test]
 fn notification_setting_missing_and_null_fields_are_none() {
     let missing: NotificationSetting = serde_json::from_str("{}").unwrap();
     assert_eq!(missing, NotificationSetting::default());

@@ -410,7 +410,7 @@ impl CloudClient {
     > {
         let filtered_metrics = filtered_metrics.map(|value| if value { "true" } else { "false" });
         self.api()
-            .organization_prometheus_discovery_get(org_id, filtered_metrics)
+            .organization_prometheus_discovery_get(org_id, filtered_metrics, None)
             .await
             .map_err(|error| {
                 self.convert_error_for_resource(error, ResourceLookup::organization(org_id))

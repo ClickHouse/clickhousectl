@@ -57,6 +57,65 @@ impl std::fmt::Display for SchemaAdvisorBenchmarkStatusPatchRequestCommand {
     }
 }
 
+/// Inline enum for `SchemaAdvisorPlanStatusPatchRequest.command`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum SchemaAdvisorPlanStatusPatchRequestCommand {
+    #[serde(rename = "approve")]
+    #[default]
+    Approve,
+    #[serde(rename = "dismiss")]
+    Dismiss,
+    /// Catch-all for unknown or newly-added values.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl SchemaAdvisorPlanStatusPatchRequestCommand {
+    /// Wire values accepted by the API, excluding the catch-all.
+    pub const VALUES: &'static [&'static str] = &["approve", "dismiss"];
+}
+
+impl std::fmt::Display for SchemaAdvisorPlanStatusPatchRequestCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Approve => write!(f, "approve"),
+            Self::Dismiss => write!(f, "dismiss"),
+            Self::Unknown(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+/// Inline enum for `SchemaAdvisorFinalizationStatusPatchRequest.command`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum SchemaAdvisorFinalizationStatusPatchRequestCommand {
+    #[serde(rename = "apply")]
+    #[default]
+    Apply,
+    #[serde(rename = "materialize")]
+    Materialize,
+    #[serde(rename = "cleanup")]
+    Cleanup,
+    /// Catch-all for unknown or newly-added values.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl SchemaAdvisorFinalizationStatusPatchRequestCommand {
+    /// Wire values accepted by the API, excluding the catch-all.
+    pub const VALUES: &'static [&'static str] = &["apply", "materialize", "cleanup"];
+}
+
+impl std::fmt::Display for SchemaAdvisorFinalizationStatusPatchRequestCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Apply => write!(f, "apply"),
+            Self::Materialize => write!(f, "materialize"),
+            Self::Cleanup => write!(f, "cleanup"),
+            Self::Unknown(s) => write!(f, "{s}"),
+        }
+    }
+}
+
 /// Inline enum for `SchemaAdvisorPromotionStatusPatchRequest.command`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub enum SchemaAdvisorPromotionStatusPatchRequestCommand {
@@ -172,6 +231,16 @@ pub struct SchemaAdvisorBenchmarkLatency {
     /// Median latency in milliseconds; `None` when no run succeeded.
     #[serde(rename = "p50Ms", skip_serializing_if = "Option::is_none")]
     pub p50_ms: Option<f64>,
+    /// Rows read by the query during the benchmark, as a decimal string
+    /// because counts can exceed 2^53; `None` when no run succeeded on both
+    /// schemas.
+    #[serde(rename = "readRows", skip_serializing_if = "Option::is_none")]
+    pub read_rows: Option<String>,
+    /// Bytes read by the query during the benchmark, as a decimal string
+    /// because counts can exceed 2^53; `None` when no run succeeded on both
+    /// schemas.
+    #[serde(rename = "readBytes", skip_serializing_if = "Option::is_none")]
+    pub read_bytes: Option<String>,
 }
 
 /// Availability of a single Schema Advisor finalization action.
@@ -414,9 +483,9 @@ pub struct SchemaAdvisorGetPlanResponse {
 /// The server requires `command` (currently `approve` or `dismiss`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SchemaAdvisorPlanStatusPatchRequest {
-    /// Command to change the plan status, for example `approve` or `dismiss`.
+    /// Command to change the plan status.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
+    pub command: Option<SchemaAdvisorPlanStatusPatchRequestCommand>,
 }
 
 /// `SchemaAdvisorStartBenchmarkBody` from the ClickHouse Cloud API (Beta).
@@ -651,9 +720,9 @@ pub struct SchemaAdvisorFinalization {
 /// `expected_sql` (the exact SQL returned by the latest finalization read).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SchemaAdvisorFinalizationStatusPatchRequest {
-    /// Finalization command to run, for example `apply`, `materialize`, or `cleanup`.
+    /// Finalization command to run.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
+    pub command: Option<SchemaAdvisorFinalizationStatusPatchRequestCommand>,
     /// Exact SQL from the latest `GET` finalization response.
     #[serde(rename = "expectedSql", skip_serializing_if = "Option::is_none")]
     pub expected_sql: Option<String>,

@@ -113,6 +113,90 @@ fn schema_advisor_command_enums_values_display_and_unknown() {
         serde_json::json!("snooze")
     );
 
+    // Plan command
+    assert_eq!(
+        SchemaAdvisorPlanStatusPatchRequestCommand::VALUES,
+        &["approve", "dismiss"]
+    );
+    for (value, wire) in [
+        (
+            SchemaAdvisorPlanStatusPatchRequestCommand::Approve,
+            "approve",
+        ),
+        (
+            SchemaAdvisorPlanStatusPatchRequestCommand::Dismiss,
+            "dismiss",
+        ),
+    ] {
+        assert_eq!(value.to_string(), wire);
+        assert_eq!(
+            serde_json::to_value(&value).unwrap(),
+            serde_json::json!(wire)
+        );
+        assert_eq!(
+            serde_json::from_value::<SchemaAdvisorPlanStatusPatchRequestCommand>(
+                serde_json::json!(wire)
+            )
+            .unwrap(),
+            value
+        );
+    }
+    let plan_unknown: SchemaAdvisorPlanStatusPatchRequestCommand =
+        serde_json::from_value(serde_json::json!("archive")).unwrap();
+    assert_eq!(
+        plan_unknown,
+        SchemaAdvisorPlanStatusPatchRequestCommand::Unknown("archive".into())
+    );
+    assert_eq!(plan_unknown.to_string(), "archive");
+    assert_eq!(
+        serde_json::to_value(&plan_unknown).unwrap(),
+        serde_json::json!("archive")
+    );
+
+    // Finalization command
+    assert_eq!(
+        SchemaAdvisorFinalizationStatusPatchRequestCommand::VALUES,
+        &["apply", "materialize", "cleanup"]
+    );
+    for (value, wire) in [
+        (
+            SchemaAdvisorFinalizationStatusPatchRequestCommand::Apply,
+            "apply",
+        ),
+        (
+            SchemaAdvisorFinalizationStatusPatchRequestCommand::Materialize,
+            "materialize",
+        ),
+        (
+            SchemaAdvisorFinalizationStatusPatchRequestCommand::Cleanup,
+            "cleanup",
+        ),
+    ] {
+        assert_eq!(value.to_string(), wire);
+        assert_eq!(
+            serde_json::to_value(&value).unwrap(),
+            serde_json::json!(wire)
+        );
+        assert_eq!(
+            serde_json::from_value::<SchemaAdvisorFinalizationStatusPatchRequestCommand>(
+                serde_json::json!(wire)
+            )
+            .unwrap(),
+            value
+        );
+    }
+    let fin_unknown: SchemaAdvisorFinalizationStatusPatchRequestCommand =
+        serde_json::from_value(serde_json::json!("rollback")).unwrap();
+    assert_eq!(
+        fin_unknown,
+        SchemaAdvisorFinalizationStatusPatchRequestCommand::Unknown("rollback".into())
+    );
+    assert_eq!(fin_unknown.to_string(), "rollback");
+    assert_eq!(
+        serde_json::to_value(&fin_unknown).unwrap(),
+        serde_json::json!("rollback")
+    );
+
     // Benchmark command
     assert_eq!(
         SchemaAdvisorBenchmarkStatusPatchRequestCommand::VALUES,
@@ -197,7 +281,7 @@ fn schema_advisor_patch_requests_omit_none_and_serialize_fields() {
     );
 
     let fin_patch = SchemaAdvisorFinalizationStatusPatchRequest {
-        command: Some("materialize".into()),
+        command: Some(SchemaAdvisorFinalizationStatusPatchRequestCommand::Materialize),
         expected_sql: Some("ALTER TABLE db.t MATERIALIZE INDEX idx".into()),
     };
     assert_eq!(
@@ -456,14 +540,20 @@ fn schema_advisor_benchmark_models_round_trip_and_tolerate_empty_or_null() {
         "summaries": [
             {
                 "queryTemplateId": "qt-1",
-                "baseline": { "p50Ms": 42.5 },
-                "candidate": { "p50Ms": 10.25 },
+                "baseline": { "p50Ms": 42.5, "readRows": "9007199254740993", "readBytes": "52428800" },
+                "candidate": { "p50Ms": 10.25, "readRows": "1250000", "readBytes": "1048576" },
                 "correctness": "matched"
             }
         ]
     });
     let bench: SchemaAdvisorBenchmarkResponse = serde_json::from_value(bench_wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(&bench).unwrap(), bench_wire);
+    let baseline = bench.summaries.as_ref().unwrap()[0]
+        .baseline
+        .as_ref()
+        .unwrap();
+    assert_eq!(baseline.read_rows.as_deref(), Some("9007199254740993"));
+    assert_eq!(baseline.read_bytes.as_deref(), Some("52428800"));
 
     for empty in [
         serde_json::json!({}),
@@ -504,7 +594,10 @@ fn schema_advisor_benchmark_models_round_trip_and_tolerate_empty_or_null() {
         assert_eq!(s, SchemaAdvisorBenchmarkSummary::default());
         assert_eq!(serde_json::to_value(s).unwrap(), serde_json::json!({}));
     }
-    for empty in [serde_json::json!({}), serde_json::json!({ "p50Ms": null })] {
+    for empty in [
+        serde_json::json!({}),
+        serde_json::json!({ "p50Ms": null, "readRows": null, "readBytes": null }),
+    ] {
         let l: SchemaAdvisorBenchmarkLatency = serde_json::from_value(empty).unwrap();
         assert_eq!(l, SchemaAdvisorBenchmarkLatency::default());
         assert_eq!(serde_json::to_value(l).unwrap(), serde_json::json!({}));

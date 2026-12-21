@@ -24,6 +24,15 @@ removed from `ByocRestrictedFacts` and `ByocReportedRestrictedFacts` (and from
 `TryFrom<ByocReportedRestrictedFacts> for ByocRestrictedFacts`), because the API
 no longer accepts or returns it. Struct-literal callers must drop the field.
 
+**Breaking:** `organization_prometheus_discovery_get` gains a trailing
+`service_type: Option<&str>` argument for the `service_type` query parameter
+(`clickhouse`, `postgres` or `all`; the server defaults to `clickhouse`). Pass
+`None` to keep the previous behaviour. `PrometheusDiscoveryLabels` gains
+`meta_clickhouse_service_type: Option<String>`
+(`__meta_clickhouse_service_type`), the type of service a target scrapes.
+Struct-literal callers need `meta_clickhouse_service_type: None` or
+`..Default::default()`.
+
 `ByocInfrastructureEnrollmentToken` gains `enroll_endpoint: Option<String>`
 (`enrollEndpoint`), the URL the connector redeems the enrollment token at.
 Struct-literal callers need `enroll_endpoint: None` or `..Default::default()`.
@@ -46,6 +55,12 @@ Two beta warehouse methods are added to `Client`:
 Both require `control-plane:organization:view` and
 `control-plane:service:view`, alongside the all-`Option` `Warehouse`,
 `WarehouseService` and `WarehouseSettings` response models.
+
+A beta `warehouse_update(organization_id, warehouse_id, body)` method renames a
+warehouse with the all-`Option` `WarehousePatchRequest` (`name`) and returns
+`ApiResponse<Warehouse>` (or `Error::Api { status: 409, .. }` when another
+warehouse already has the name, ignoring case). It requires
+`control-plane:organization:view` and `control-plane:service:manage`.
 
 Four beta Postgres Data API methods are added to `Client`:
 - `postgres_data_api_get(organization_id, postgres_id)` returns
@@ -109,7 +124,14 @@ All Query Advisor and Schema Advisor read methods require
 `SchemaAdvisorBenchmarkQueryTemplate`, `SchemaAdvisorBenchmarkSummary`,
 `SchemaAdvisorBenchmarkResponse`, `SchemaAdvisorPromotionRun`,
 `SchemaAdvisorFinalization`, and typed nested structs) are all-`Option`; command
-enums carry `VALUES`, `Display`, and `Unknown(String)` catch-alls.
+enums carry `VALUES`, `Display`, and `Unknown(String)` catch-alls. The
+`command` fields of `SchemaAdvisorPlanStatusPatchRequest` and
+`SchemaAdvisorFinalizationStatusPatchRequest` are typed as
+`SchemaAdvisorPlanStatusPatchRequestCommand` (`approve`, `dismiss`) and
+`SchemaAdvisorFinalizationStatusPatchRequestCommand` (`apply`, `materialize`,
+`cleanup`). `SchemaAdvisorBenchmarkLatency` carries `read_rows` and
+`read_bytes` (`readRows`, `readBytes`) as decimal strings, because counts can
+exceed 2^53.
 
 `member_notification_settings_get_list`, `member_notification_settings_update`,
 `notification_get_list` and `notification_types_get_list` graduate out of Beta

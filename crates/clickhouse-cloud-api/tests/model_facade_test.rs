@@ -588,6 +588,10 @@ fn region_byoc_endpoint_and_azure_key_models_keep_both_public_paths() {
         PhantomData::<api::models::Warehouse>,
     );
     assert_same_type(
+        PhantomData::<api::WarehousePatchRequest>,
+        PhantomData::<api::models::WarehousePatchRequest>,
+    );
+    assert_same_type(
         PhantomData::<api::WarehouseService>,
         PhantomData::<api::models::WarehouseService>,
     );
@@ -895,6 +899,10 @@ fn query_and_schema_advisor_types_keep_both_public_paths() {
         PhantomData::<api::models::SchemaAdvisorPlanStatusPatchRequest>,
     );
     assert_same_type(
+        PhantomData::<api::SchemaAdvisorPlanStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorPlanStatusPatchRequestCommand>,
+    );
+    assert_same_type(
         PhantomData::<api::SchemaAdvisorStartBenchmarkBody>,
         PhantomData::<api::models::SchemaAdvisorStartBenchmarkBody>,
     );
@@ -941,5 +949,9 @@ fn query_and_schema_advisor_types_keep_both_public_paths() {
     assert_same_type(
         PhantomData::<api::SchemaAdvisorFinalizationStatusPatchRequest>,
         PhantomData::<api::models::SchemaAdvisorFinalizationStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalizationStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorFinalizationStatusPatchRequestCommand>,
     );
 }
