@@ -63,10 +63,10 @@ CONTEXT FOR AGENTS:
         command: PreviewCommands,
     },
 
-    /// Inspect organization warehouses (Beta)
+    /// Manage organization warehouses (Beta)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Beta read-only commands; only warehouses with at least one viewable service appear (archived excluded).
+  Beta commands; only warehouses with at least one viewable service appear (archived excluded).
   For full service configuration and lifecycle commands, use `cloud clickhouse get --clickhouse <ID_OR_NAME>`.")]
     Warehouse {
         #[command(subcommand)]
@@ -341,12 +341,30 @@ pub enum WarehouseCommands {
         #[command(flatten)]
         target: WarehouseTarget,
     },
+
+    /// Rename a warehouse (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Names are 1 to 50 letters, digits or spaces, unique in the organization ignoring case (a clash fails).")]
+    Update {
+        #[command(flatten)]
+        target: WarehouseTarget,
+
+        /// New warehouse name
+        #[arg(
+            long = "new-name",
+            value_name = "NAME",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        new_name: String,
+    },
 }
 
 impl WarehouseCommands {
     fn is_write(&self) -> bool {
         match self {
             Self::List | Self::Get { .. } => false,
+            Self::Update { .. } => true,
         }
     }
 }
@@ -690,7 +708,29 @@ impl ByocCommands {
 #[derive(Subcommand)]
 pub enum PrometheusCommands {
     /// List Prometheus scrape targets
-    Discovery,
+    Discovery {
+        /// Services to list targets for; the API defaults to `clickhouse`
+        #[arg(long, value_enum)]
+        service_type: Option<PrometheusServiceType>,
+    },
+}
+
+/// Which services `cloud org prometheus discovery` lists scrape targets for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PrometheusServiceType {
+    Clickhouse,
+    Postgres,
+    All,
+}
+
+impl PrometheusServiceType {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Clickhouse => "clickhouse",
+            Self::Postgres => "postgres",
+            Self::All => "all",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -713,7 +753,7 @@ pub enum QuotaCommands {
 impl PrometheusCommands {
     fn is_write(&self) -> bool {
         match self {
-            Self::Discovery => false,
+            Self::Discovery { .. } => false,
         }
     }
 }
@@ -1373,6 +1413,8 @@ mod tests {
             "org-1",
             "--filtered-metrics",
             "false",
+            "--service-type",
+            "postgres",
         ])
         .unwrap();
 
@@ -1383,7 +1425,7 @@ mod tests {
             panic!("expected org command");
         };
         let OrgCommands::Prometheus {
-            command: Some(PrometheusCommands::Discovery),
+            command: Some(PrometheusCommands::Discovery { service_type }),
             filtered_metrics,
             ..
         } = command
@@ -1392,6 +1434,32 @@ mod tests {
         };
 
         assert_eq!(filtered_metrics, Some(false));
+        assert_eq!(service_type, Some(PrometheusServiceType::Postgres));
+
+        let CloudCommands::Org {
+            command:
+                OrgCommands::Prometheus {
+                    command: Some(PrometheusCommands::Discovery { service_type }),
+                    ..
+                },
+        } = parse_cloud_command(&["clickhousectl", "cloud", "org", "prometheus", "discovery"])
+        else {
+            panic!("expected prometheus discovery");
+        };
+        assert_eq!(service_type, None);
+
+        let error = Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "org",
+            "prometheus",
+            "discovery",
+            "--service-type",
+            "mysql",
+        ])
+        .err()
+        .expect("unknown service type must fail");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]
@@ -2744,6 +2812,11 @@ mod tests {
                 &["--mode", "never"],
             ),
             (&["org", "warehouse", "get"], "--warehouse", &[]),
+            (
+                &["org", "warehouse", "update"],
+                "--warehouse",
+                &["--new-name", "renamed"],
+            ),
         ];
         for (prefix, flag, suffix) in cases {
             let parse = |selector: &[&str]| {
@@ -2868,6 +2941,58 @@ mod tests {
         .expect("empty --warehouse must fail");
         assert!(matches!(
             error.kind(),
+            clap::error::ErrorKind::InvalidValue | clap::error::ErrorKind::ValueValidation
+        ));
+    }
+
+    #[test]
+    fn org_warehouse_update_is_a_write_and_requires_a_non_empty_new_name() {
+        let update = parse_cloud_command(&[
+            "clickhousectl",
+            "cloud",
+            "org",
+            "warehouse",
+            "update",
+            "--warehouse",
+            "analytics-wh",
+            "--new-name",
+            "Analytics Warehouse",
+        ]);
+        assert!(update.is_write_command());
+        assert!(!update.is_api_key_only());
+        let CloudCommands::Org {
+            command:
+                OrgCommands::Warehouse {
+                    command: WarehouseCommands::Update { target, new_name },
+                },
+        } = update
+        else {
+            panic!("expected org warehouse update");
+        };
+        assert_eq!(target.warehouse, "analytics-wh");
+        assert_eq!(new_name, "Analytics Warehouse");
+
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "clickhousectl",
+                    "cloud",
+                    "org",
+                    "warehouse",
+                    "update",
+                    "--warehouse",
+                    "analytics-wh",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+            .err()
+            .expect("update without a usable --new-name must fail")
+            .kind()
+        };
+        assert_eq!(parse(&[]), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(matches!(
+            parse(&["--new-name", ""]),
             clap::error::ErrorKind::InvalidValue | clap::error::ErrorKind::ValueValidation
         ));
     }

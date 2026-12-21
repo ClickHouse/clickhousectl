@@ -1,4 +1,4 @@
-use super::cli::NotificationListArgs;
+use super::cli::{NotificationListArgs, PrometheusServiceType};
 use crate::cloud::client::{CloudClient, CloudError, Result as CloudResult};
 use crate::cloud::output::{ABSENT, or_absent, print_human, yes_no};
 use crate::cloud::pagination::{Page, PageArgs, print_continuation_hint, print_empty};
@@ -538,11 +538,16 @@ pub(super) async fn org_prometheus(
 pub(super) async fn org_prometheus_discovery(
     client: &CloudClient,
     filtered_metrics: Option<bool>,
+    service_type: Option<PrometheusServiceType>,
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
     let groups = client
-        .discover_org_prometheus_targets(&org_id, filtered_metrics)
+        .discover_org_prometheus_targets(
+            &org_id,
+            filtered_metrics,
+            service_type.map(PrometheusServiceType::as_str),
+        )
         .await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&groups)?);
