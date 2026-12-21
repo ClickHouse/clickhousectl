@@ -1074,6 +1074,28 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
+        log_phase("MCP access");
+        failures
+            .run(
+                &ctx,
+                StepKind::NonBlocking,
+                "toggle postgres mcpEnabled and restore it",
+                || postgres_mcp_enabled_round_trip(&client, &ctx.org_id, &postgres_id),
+            )
+            .await?;
+
+        // Providers are removed with the service, so a failed step leaves nothing
+        // behind once the registered service is cleaned up.
+        log_phase("JWT Providers");
+        failures
+            .run(
+                &ctx,
+                StepKind::NonBlocking,
+                "postgres JWT provider create/get/list/patch/delete",
+                || postgres_jwt_provider_lifecycle(&client, &ctx.org_id, &postgres_id),
+            )
+            .await?;
+
         log_phase("Delete");
         failures
             .run(&ctx, StepKind::Blocking, "delete postgres service", || {
@@ -1155,6 +1177,192 @@ async fn cloud_postgres_crud_lifecycle() -> TestResult<()> {
             Err(format!("{error}\ncleanup failed:\n{cleanup_error}").into())
         }
     }
+}
+
+/// Flips `mcpEnabled` through PATCH and restores the original value.
+async fn postgres_mcp_enabled_round_trip(
+    client: &clickhouse_cloud_api::Client,
+    org: &str,
+    postgres_id: &str,
+) -> TestResult<()> {
+    let original = client
+        .postgres_service_get(org, postgres_id)
+        .await?
+        .result
+        .ok_or("postgres get returned no result")?
+        .mcp_enabled
+        .ok_or("postgres get returned no mcpEnabled")?;
+    for value in [!original, original] {
+        let body = PostgresServicePatchRequest {
+            mcp_enabled: Some(value),
+            ..Default::default()
+        };
+        let patched = client
+            .postgres_service_patch(org, postgres_id, &body)
+            .await?
+            .result
+            .ok_or("postgres patch returned no result")?;
+        if patched.mcp_enabled != Some(value) {
+            return Err(format!(
+                "postgres patch reported mcpEnabled {:?}, expected {value}",
+                patched.mcp_enabled
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Stable public RS256 JWKS validated by the server on create and on URL change;
+/// paired with Google's matching issuer even though no token is presented.
+const PG_JWT_PROVIDER_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
+const PG_JWT_PROVIDER_ISSUER: &str = "https://accounts.google.com";
+
+fn assert_postgres_jwt_provider(
+    provider: &PostgresJwtProvider,
+    id: &str,
+    audience: &str,
+    subjects: Option<&PostgresJwtProviderSubjects>,
+) -> TestResult<()> {
+    if provider.id.map(|id| id.to_string()).as_deref() != Some(id)
+        || provider.issuer.as_deref() != Some(PG_JWT_PROVIDER_ISSUER)
+        || provider.audience.as_deref() != Some(audience)
+        || provider.jwks_url.as_deref() != Some(PG_JWT_PROVIDER_JWKS_URL)
+        || provider.subjects.as_ref() != subjects
+        || provider.created_at.is_none()
+    {
+        return Err(format!(
+            "postgres JWT provider did not preserve its configuration: {provider:?}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+async fn postgres_jwt_provider_lifecycle(
+    client: &clickhouse_cloud_api::Client,
+    org: &str,
+    postgres_id: &str,
+) -> TestResult<()> {
+    match client
+        .postgres_jwt_provider_get_list(org, postgres_id)
+        .await
+    {
+        Ok(listed) => {
+            if !listed.result.unwrap_or_default().is_empty() {
+                return Err("new postgres service already has JWT providers".into());
+            }
+        }
+        Err(clickhouse_cloud_api::Error::Api {
+            status: 403,
+            message,
+        }) => {
+            eprintln!("  expected 403 (JWT providers not enabled for org?): {message}");
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    }
+
+    let create = PostgresJwtProviderPostRequest {
+        issuer: PG_JWT_PROVIDER_ISSUER.to_string(),
+        audience: postgres_id.to_string(),
+        jwks_url: PG_JWT_PROVIDER_JWKS_URL.to_string(),
+        subjects: None,
+    };
+    let created = client
+        .postgres_jwt_provider_post(org, postgres_id, &create)
+        .await?
+        .result
+        .ok_or("postgres JWT provider create returned no result")?;
+    let id = created
+        .id
+        .ok_or("postgres JWT provider create returned no id")?
+        .to_string();
+
+    let steps = async {
+        assert_postgres_jwt_provider(&created, &id, postgres_id, None)?;
+        let fetched = client
+            .postgres_jwt_provider_get(org, postgres_id, &id)
+            .await?
+            .result
+            .ok_or("postgres JWT provider get returned no result")?;
+        assert_postgres_jwt_provider(&fetched, &id, postgres_id, None)?;
+
+        let audience = "clickhousectl-integration";
+        let subjects = PostgresJwtProviderSubjects::from([(
+            "clickhousectl-integration".to_string(),
+            "chpg_jwt".to_string(),
+        )]);
+        let body = PostgresJwtProviderPatchRequest {
+            audience: Some(audience.to_string()),
+            jwks_url: None,
+            subjects: Some(Some(subjects.clone())),
+        };
+        let patched = client
+            .postgres_jwt_provider_patch(org, postgres_id, &id, &body)
+            .await?
+            .result
+            .ok_or("postgres JWT provider patch returned no result")?;
+        assert_postgres_jwt_provider(&patched, &id, audience, Some(&subjects))?;
+        let listed = client
+            .postgres_jwt_provider_get_list(org, postgres_id)
+            .await?
+            .result
+            .ok_or("postgres JWT provider list returned no result")?;
+        let item = listed
+            .iter()
+            .find(|provider| provider.id.map(|v| v.to_string()).as_deref() == Some(id.as_str()))
+            .ok_or("postgres JWT provider list omitted the created provider")?;
+        assert_postgres_jwt_provider(item, &id, audience, Some(&subjects))?;
+
+        // `subjects: null` removes the map and leaves the other fields unchanged.
+        let body = PostgresJwtProviderPatchRequest {
+            subjects: Some(None),
+            ..Default::default()
+        };
+        let cleared = client
+            .postgres_jwt_provider_patch(org, postgres_id, &id, &body)
+            .await?
+            .result
+            .ok_or("postgres JWT provider patch returned no result")?;
+        assert_postgres_jwt_provider(&cleared, &id, audience, None)?;
+        TestResult::Ok(())
+    }
+    .await;
+    if let Err(error) = steps {
+        let _ = client
+            .postgres_jwt_provider_delete(org, postgres_id, &id)
+            .await;
+        return Err(error);
+    }
+
+    client
+        .postgres_jwt_provider_delete(org, postgres_id, &id)
+        .await?;
+    match client
+        .postgres_jwt_provider_get(org, postgres_id, &id)
+        .await
+    {
+        Err(clickhouse_cloud_api::Error::Api { status: 404, .. }) => {}
+        other => {
+            return Err(format!(
+                "expected 404 after postgres JWT provider deletion, got {other:?}"
+            )
+            .into());
+        }
+    }
+    let remaining = client
+        .postgres_jwt_provider_get_list(org, postgres_id)
+        .await?
+        .result
+        .ok_or("postgres JWT provider list after delete returned no result")?;
+    if remaining
+        .iter()
+        .any(|provider| provider.id.map(|v| v.to_string()).as_deref() == Some(id.as_str()))
+    {
+        return Err("postgres JWT provider list still includes the deleted provider".into());
+    }
+    Ok(())
 }
 
 // GET returns numeric `pgConfig` values as strings while PATCH accepts numbers.

@@ -1378,3 +1378,143 @@ fn postgres_data_api_response_round_trips_and_tolerates_missing_and_null() {
         );
     }
 }
+
+#[test]
+fn postgres_mcp_enabled_tolerates_missing_and_null_and_round_trips() {
+    for wire in [
+        serde_json::json!({}),
+        serde_json::json!({"mcpEnabled": null}),
+    ] {
+        let pg: PostgresService = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(pg.mcp_enabled, None);
+        assert_eq!(serde_json::to_value(pg).unwrap(), serde_json::json!({}));
+
+        let item: PostgresServiceListItem = serde_json::from_value(wire).unwrap();
+        assert_eq!(item.mcp_enabled, None);
+        assert_eq!(serde_json::to_value(item).unwrap(), serde_json::json!({}));
+    }
+    for value in [true, false] {
+        let wire = serde_json::json!({"mcpEnabled": value});
+
+        let pg: PostgresService = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(pg.mcp_enabled, Some(value));
+        assert_eq!(serde_json::to_value(pg).unwrap(), wire);
+
+        let item: PostgresServiceListItem = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(item.mcp_enabled, Some(value));
+        assert_eq!(serde_json::to_value(item).unwrap(), wire);
+
+        let patch = PostgresServicePatchRequest {
+            mcp_enabled: Some(value),
+            ..Default::default()
+        };
+        assert_eq!(serde_json::to_value(patch).unwrap(), wire);
+    }
+}
+
+#[test]
+fn postgres_jwt_provider_post_request_is_strict_and_omits_absent_subjects() {
+    let post = serde_json::json!({
+        "issuer": "https://auth.example.com",
+        "audience": "pg-1",
+        "jwksUrl": "https://auth.example.com/.well-known/jwks.json"
+    });
+    let request: PostgresJwtProviderPostRequest = serde_json::from_value(post.clone()).unwrap();
+    assert_eq!(request.subjects, None);
+    assert_eq!(serde_json::to_value(request).unwrap(), post);
+    for field in ["issuer", "audience", "jwksUrl"] {
+        let mut missing = post.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<PostgresJwtProviderPostRequest>(missing).is_err(),
+            "missing required field {field} must fail"
+        );
+    }
+
+    let mut with_subjects = post;
+    with_subjects["subjects"] = serde_json::json!({"service-account-1": "app_role"});
+    let request: PostgresJwtProviderPostRequest =
+        serde_json::from_value(with_subjects.clone()).unwrap();
+    assert_eq!(serde_json::to_value(request).unwrap(), with_subjects);
+}
+
+#[test]
+fn postgres_jwt_provider_subjects_reject_non_string_roles() {
+    assert!(
+        serde_json::from_value::<PostgresJwtProviderSubjects>(
+            serde_json::json!({"service-account-1": 1})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn postgres_jwt_provider_patch_request_distinguishes_omitted_and_null_subjects() {
+    let cases = [
+        (serde_json::json!({}), None),
+        (serde_json::json!({"subjects": null}), Some(None)),
+        (
+            serde_json::json!({"subjects": {"service-account-1": "app_role"}}),
+            Some(Some(PostgresJwtProviderSubjects::from([(
+                "service-account-1".to_string(),
+                "app_role".to_string(),
+            )]))),
+        ),
+    ];
+    for (wire, subjects) in cases {
+        let request: PostgresJwtProviderPatchRequest =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(request.subjects, subjects);
+        assert_eq!(request.audience, None);
+        assert_eq!(request.jwks_url, None);
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+    }
+
+    let full = serde_json::json!({
+        "audience": "pg-1",
+        "jwksUrl": "https://auth.example.com/.well-known/jwks.json"
+    });
+    let request: PostgresJwtProviderPatchRequest = serde_json::from_value(full.clone()).unwrap();
+    assert_eq!(request.audience.as_deref(), Some("pg-1"));
+    assert_eq!(request.subjects, None);
+    assert_eq!(serde_json::to_value(request).unwrap(), full);
+}
+
+#[test]
+fn postgres_jwt_provider_response_tolerates_missing_and_null_fields() {
+    for wire in [
+        serde_json::json!({}),
+        serde_json::json!({
+            "id": null,
+            "issuer": null,
+            "audience": null,
+            "jwksUrl": null,
+            "subjects": null,
+            "createdAt": null
+        }),
+    ] {
+        let provider: PostgresJwtProvider = serde_json::from_value(wire).unwrap();
+        assert_eq!(provider, PostgresJwtProvider::default());
+        assert_eq!(
+            serde_json::to_value(provider).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
+    let full = serde_json::json!({
+        "id": "964f3abc-1baa-8a56-9631-81503e5de265",
+        "issuer": "https://auth.example.com",
+        "audience": "pg-1",
+        "jwksUrl": "https://auth.example.com/.well-known/jwks.json",
+        "subjects": {"service-account-1": "app_role"},
+        "createdAt": "2026-03-26T20:51:16Z"
+    });
+    let mut with_unknown = full.clone();
+    with_unknown["futureField"] = serde_json::json!(true);
+    let provider: PostgresJwtProvider = serde_json::from_value(with_unknown).unwrap();
+    assert_eq!(
+        provider.created_at,
+        Some("2026-03-26T20:51:16Z".parse().unwrap())
+    );
+    assert_eq!(serde_json::to_value(provider).unwrap(), full);
+}

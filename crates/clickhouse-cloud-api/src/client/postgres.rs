@@ -359,6 +359,108 @@ impl Client {
         Ok(serde_json::from_str(&body_text)?)
     }
 
+    /// List the JWT authentication providers of a Postgres service (Beta).
+    ///
+    /// Members of the `chpg_jwt` database role log in with a JWT from a
+    /// provider instead of a password. A read replica uses the providers of
+    /// its parent service. Returns `Error::Api { status: 403, .. }` when JWT
+    /// providers are not enabled for the organization.
+    pub async fn postgres_jwt_provider_get_list(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+    ) -> Result<ApiResponse<Vec<PostgresJwtProvider>>, Error> {
+        let req = self.request(
+            &operations::POSTGRES_JWT_PROVIDER_GET_LIST,
+            &[organization_id, postgres_id],
+        )?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Add a JWT authentication provider to a Postgres service (Beta).
+    ///
+    /// The server fetches and validates the JWKS URL before saving, and the
+    /// change can take a moment to take effect. A service has at most 5
+    /// providers; the same issuer and audience twice is rejected with 409.
+    /// Refused for read replicas and services managed by the Vercel
+    /// integration.
+    pub async fn postgres_jwt_provider_post(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+        body: &PostgresJwtProviderPostRequest,
+    ) -> Result<ApiResponse<PostgresJwtProvider>, Error> {
+        let req = self
+            .request(
+                &operations::POSTGRES_JWT_PROVIDER_POST,
+                &[organization_id, postgres_id],
+            )?
+            .json(body);
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Get one JWT authentication provider of a Postgres service (Beta).
+    pub async fn postgres_jwt_provider_get(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+        jwt_provider_id: &str,
+    ) -> Result<ApiResponse<PostgresJwtProvider>, Error> {
+        let req = self.request(
+            &operations::POSTGRES_JWT_PROVIDER_GET,
+            &[organization_id, postgres_id, jwt_provider_id],
+        )?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Update a JWT authentication provider of a Postgres service (Beta).
+    ///
+    /// Set at least one field of `body`; fields not sent keep their value.
+    /// `subjects` replaces the whole map, and `Some(None)` removes it. The
+    /// change can take a moment to take effect.
+    pub async fn postgres_jwt_provider_patch(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+        jwt_provider_id: &str,
+        body: &PostgresJwtProviderPatchRequest,
+    ) -> Result<ApiResponse<PostgresJwtProvider>, Error> {
+        let req = self
+            .request(
+                &operations::POSTGRES_JWT_PROVIDER_PATCH,
+                &[organization_id, postgres_id, jwt_provider_id],
+            )?
+            .json(body);
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Remove a JWT authentication provider from a Postgres service (Beta).
+    ///
+    /// Tokens from the provider are no longer accepted. The response carries
+    /// no `result`.
+    pub async fn postgres_jwt_provider_delete(
+        &self,
+        organization_id: &str,
+        postgres_id: &str,
+        jwt_provider_id: &str,
+    ) -> Result<ApiResponse<serde_json::Value>, Error> {
+        let req = self.request(
+            &operations::POSTGRES_JWT_PROVIDER_DELETE,
+            &[organization_id, postgres_id, jwt_provider_id],
+        )?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
     /// Update Postgres superuser password
     pub async fn postgres_service_set_password(
         &self,

@@ -1312,3 +1312,213 @@ async fn delete_postgres_data_api_not_found_is_a_404() {
         clickhouse_cloud_api::Error::Api { status: 404, .. }
     ));
 }
+
+const PG_JWT_PROVIDERS: &str = "/v1/organizations/org-1/postgres/pg-1/jwtProviders";
+const PG_JWT_PROVIDER_ID: &str = "964f3abc-1baa-8a56-9631-81503e5de265";
+
+fn pg_jwt_provider_json() -> serde_json::Value {
+    serde_json::json!({
+        "id": PG_JWT_PROVIDER_ID,
+        "issuer": "https://auth.example.com",
+        "audience": "pg-1",
+        "jwksUrl": "https://auth.example.com/.well-known/jwks.json",
+        "subjects": {"service-account-1": "app_role"},
+        "createdAt": "2026-03-26T20:51:16Z"
+    })
+}
+
+#[tokio::test]
+async fn postgres_jwt_provider_post_sends_minimal_and_maximal_bodies() {
+    let minimal = serde_json::json!({
+        "issuer": "https://auth.example.com",
+        "audience": "pg-1",
+        "jwksUrl": "https://auth.example.com/.well-known/jwks.json"
+    });
+    let mut maximal = minimal.clone();
+    maximal["subjects"] = serde_json::json!({"service-account-1": "app_role"});
+    for body in [minimal, maximal] {
+        let (server, client) = setup().await;
+        let request: PostgresJwtProviderPostRequest = serde_json::from_value(body.clone()).unwrap();
+        Mock::given(method("POST"))
+            .and(path(PG_JWT_PROVIDERS))
+            .and(basic_auth("key", "secret"))
+            .and(wiremock::matchers::body_json(body.clone()))
+            .respond_with(ok_json(pg_jwt_provider_json()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let created = client
+            .postgres_jwt_provider_post("org-1", "pg-1", &request)
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(created.id.unwrap().to_string(), PG_JWT_PROVIDER_ID);
+        assert_eq!(
+            serde_json::to_value(created).unwrap(),
+            pg_jwt_provider_json()
+        );
+    }
+}
+
+#[tokio::test]
+async fn postgres_jwt_provider_patch_sends_minimal_maximal_and_null_subjects_bodies() {
+    let subjects: PostgresJwtProviderSubjects =
+        [("service-account-1".to_string(), "app_role".to_string())].into();
+    let cases = [
+        (
+            PostgresJwtProviderPatchRequest {
+                audience: Some("pg-1".into()),
+                ..Default::default()
+            },
+            serde_json::json!({"audience": "pg-1"}),
+        ),
+        (
+            PostgresJwtProviderPatchRequest {
+                audience: Some("pg-1".into()),
+                jwks_url: Some("https://auth.example.com/jwks.json".into()),
+                subjects: Some(Some(subjects)),
+            },
+            serde_json::json!({
+                "audience": "pg-1",
+                "jwksUrl": "https://auth.example.com/jwks.json",
+                "subjects": {"service-account-1": "app_role"}
+            }),
+        ),
+        (
+            PostgresJwtProviderPatchRequest {
+                subjects: Some(None),
+                ..Default::default()
+            },
+            serde_json::json!({"subjects": null}),
+        ),
+    ];
+    for (request, wire) in cases {
+        let (server, client) = setup().await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("{PG_JWT_PROVIDERS}/{PG_JWT_PROVIDER_ID}")))
+            .and(basic_auth("key", "secret"))
+            .and(wiremock::matchers::body_json(wire))
+            .respond_with(ok_json(pg_jwt_provider_json()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let updated = client
+            .postgres_jwt_provider_patch("org-1", "pg-1", PG_JWT_PROVIDER_ID, &request)
+            .await
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(updated.audience.as_deref(), Some("pg-1"));
+    }
+}
+
+#[tokio::test]
+async fn postgres_jwt_provider_reads_and_delete_send_no_body() {
+    let (server, client) = setup().await;
+    let item_path = format!("{PG_JWT_PROVIDERS}/{PG_JWT_PROVIDER_ID}");
+    Mock::given(method("GET"))
+        .and(path(PG_JWT_PROVIDERS))
+        .and(basic_auth("key", "secret"))
+        .respond_with(ok_json(serde_json::json!([pg_jwt_provider_json()])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(item_path.as_str()))
+        .and(basic_auth("key", "secret"))
+        .respond_with(ok_json(pg_jwt_provider_json()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(item_path.as_str()))
+        .and(basic_auth("key", "secret"))
+        .respond_with(ok_empty())
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let listed = client
+        .postgres_jwt_provider_get_list("org-1", "pg-1")
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&listed[0]).unwrap(),
+        pg_jwt_provider_json()
+    );
+
+    let fetched = client
+        .postgres_jwt_provider_get("org-1", "pg-1", PG_JWT_PROVIDER_ID)
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(
+        fetched
+            .subjects
+            .unwrap()
+            .get("service-account-1")
+            .map(String::as_str),
+        Some("app_role")
+    );
+
+    let deleted = client
+        .postgres_jwt_provider_delete("org-1", "pg-1", PG_JWT_PROVIDER_ID)
+        .await
+        .unwrap();
+    assert_eq!(deleted.status, Some(200));
+    assert!(deleted.result.is_none());
+
+    for request in server.received_requests().await.unwrap() {
+        assert!(request.body.is_empty());
+        assert!(request.url.query().is_none());
+    }
+}
+
+#[tokio::test]
+async fn postgres_jwt_provider_methods_propagate_api_errors() {
+    let (server, client) = setup().await;
+    Mock::given(method("POST"))
+        .and(path(PG_JWT_PROVIDERS))
+        .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+            "status": 409, "error": "conflicting provider"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{PG_JWT_PROVIDERS}/missing")))
+        .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
+        .mount(&server)
+        .await;
+
+    let request = PostgresJwtProviderPostRequest {
+        issuer: "https://auth.example.com".into(),
+        audience: "pg-1".into(),
+        jwks_url: "https://auth.example.com/.well-known/jwks.json".into(),
+        subjects: None,
+    };
+    match client
+        .postgres_jwt_provider_post("org-1", "pg-1", &request)
+        .await
+    {
+        Err(clickhouse_cloud_api::Error::Api { status, message }) => {
+            assert_eq!(status, 409);
+            assert_eq!(message, "conflicting provider");
+        }
+        other => panic!("expected API error, got {other:?}"),
+    }
+    match client
+        .postgres_jwt_provider_get("org-1", "pg-1", "missing")
+        .await
+    {
+        Err(clickhouse_cloud_api::Error::Api { status, message }) => {
+            assert_eq!(status, 404);
+            assert_eq!(message, "not found");
+        }
+        other => panic!("expected API error, got {other:?}"),
+    }
+}

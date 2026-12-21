@@ -173,6 +173,10 @@ pub use postgres::{
     PostgresSlowQueryPatternDetail, RunPostgresQueryRequest, SlowQueryPatternsGetListSortby,
     SlowQueryPatternsGetListSortorder,
 };
+pub use postgres::{
+    PostgresJwtProvider, PostgresJwtProviderPatchRequest, PostgresJwtProviderPostRequest,
+    PostgresJwtProviderSubjects, PostgresServiceMcpEnabled,
+};
 pub use query_advisor::{
     QueryAdvisorRecommendation, QueryAdvisorRecommendationMetadata,
     QueryAdvisorRecommendationStatusPatchRequest,
