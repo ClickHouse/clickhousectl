@@ -798,6 +798,13 @@ pub struct ClickStackQuerySettingResponse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickStackSessionSource {
     pub connection: String,
+    /// When true, the replay player applies skipped events directly to the
+    /// page when seeking forward instead of through rrweb's virtual DOM.
+    #[serde(
+        rename = "disableReplayVirtualDom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub disable_replay_virtual_dom: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
     pub from: ClickStackSourceFrom,
@@ -832,6 +839,13 @@ pub struct ClickStackSessionSource {
 pub struct ClickStackSessionSourceResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
+    /// When true, the replay player applies skipped events directly to the
+    /// page when seeking forward instead of through rrweb's virtual DOM.
+    #[serde(
+        rename = "disableReplayVirtualDom",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub disable_replay_virtual_dom: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
