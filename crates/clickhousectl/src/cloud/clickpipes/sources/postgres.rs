@@ -316,6 +316,7 @@ fn build_postgres_request(
         | ClickPipeMutatePostgresSourceAuthentication::Unknown(_) => None,
     };
     let source = ClickPipeMutatePostgresSource {
+        mutual_tls: None,
         r#type: Some(parse_enum(&args.postgres_type)?),
         credentials,
         host: args.host.clone(),
@@ -1084,6 +1085,8 @@ mod tests {
         assert_eq!(source.iam_role, None);
         assert_eq!(source.tls_host, None);
         assert_eq!(source.ca_certificate, None);
+        let wire = serde_json::to_value(source).unwrap();
+        assert!(wire.get("mutualTls").is_none(), "mutualTls must be omitted");
         assert_eq!(source.settings.replication_mode.to_string(), "cdc");
         assert_eq!(source.settings.publication_name, None);
         assert_eq!(source.settings.replication_slot_name, None);

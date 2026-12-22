@@ -45,6 +45,29 @@ fields set to `None` or `..Default::default()`.
 (`enrollEndpoint`), the URL the connector redeems the enrollment token at.
 Struct-literal callers need `enroll_endpoint: None` or `..Default::default()`.
 
+`ClickPipeMongoDBSource`, `ClickPipeMutateMongoDBSource` and
+`ClickPipePatchMongoDBSource` gain `authentication: Option<String>`
+(`authentication`, `basic` or `IAM_ROLE`) and `iam_role: Option<String>`
+(`iamRole`) for Amazon DocumentDB IAM authentication;
+`ClickPipeMongoDBSource` and `ClickPipeMutateMongoDBSource` also gain
+`r#type: Option<String>` (`type`, `mongodb` or `documentdb`). The spec gives
+these as plain strings, so they are not enums. Struct-literal callers of
+`ClickPipeMutateMongoDBSource` need `authentication: None`, `iam_role: None`
+and `r#type: None` (the other two take `..Default::default()`).
+
+Postgres ClickPipes support mutual TLS. `ClickPipeMutatePostgresSource` gains
+`mutual_tls: Option<ClickPipePostgresMutualTLS>` and
+`ClickPipePatchPostgresSource` gains
+`mutual_tls: Option<Option<ClickPipePostgresMutualTLS>>` (`mutualTls`; `None`
+leaves the stored certificate unchanged, `Some(None)` sends `null` to remove
+it). `ClickPipePostgresMutualTLS` carries the PEM `certificate` and
+`private_key` (`privateKey`). Responses never return them:
+`ClickPipePostgresSource` gains
+`mutual_tls: Option<ClickPipePostgresMutualTLSStatus>`, whose
+`configured: Option<bool>` says whether a certificate is stored.
+Struct-literal callers of `ClickPipeMutatePostgresSource` need
+`mutual_tls: None`.
+
 `ClickPipeMutateMySQLSource`, `ClickPipeMySQLSource` and
 `ClickPipePatchMySQLSource` gain `skip_binlog_retention_check: Option<bool>`
 (`skipBinlogRetentionCheck`) to bypass the 72-hour MySQL binlog retention

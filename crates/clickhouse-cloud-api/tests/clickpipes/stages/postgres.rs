@@ -343,6 +343,7 @@ async fn run_variant(
             },
             source: ClickPipePostSource {
                 postgres: Some(ClickPipeMutatePostgresSource {
+                    mutual_tls: None,
                     r#type: Some(ClickPipeMutatePostgresSourceType::Postgres),
                     authentication: ClickPipeMutatePostgresSourceAuthentication::Basic,
                     credentials: Some(PLAIN {
