@@ -16,11 +16,13 @@ use std::path::{Path, PathBuf};
 // Showing or clearing pins makes no call; pinning verifies each pinned resource first.
 pub(super) const PERMISSIONS: &[Permission] = &[Permission::api("use", &[])
     .when(&[
-        Conditional::new("With an --org ID", &[&op::ORGANIZATION_GET]),
-        Conditional::new("When --org is a name", &[&op::ORGANIZATION_GET_LIST]),
-        Conditional::new("With a --clickhouse ID", &[&op::INSTANCE_GET]),
+        Conditional::new("With an --org ID", &[&op::ORGANIZATION_GET]).when_any_flag(&["org"]),
+        Conditional::new("When --org is a name", &[&op::ORGANIZATION_GET_LIST]).when_name("org"),
+        Conditional::new("With a --clickhouse ID", &[&op::INSTANCE_GET])
+            .when_any_flag(&["clickhouse"]),
         CLICKHOUSE_BY_NAME,
-        Conditional::new("With a --postgres ID", &[&op::POSTGRES_SERVICE_GET]),
+        Conditional::new("With a --postgres ID", &[&op::POSTGRES_SERVICE_GET])
+            .when_any_flag(&["postgres"]),
         POSTGRES_BY_NAME,
     ])
     .unscoped()];

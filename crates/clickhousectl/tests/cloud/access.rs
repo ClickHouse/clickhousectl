@@ -1774,7 +1774,7 @@ async fn an_expired_saved_grant_refreshes_a_lapsed_oauth_login_before_refusing()
                 lines,
                 [
                     "  OAuth login: valid (read-only).",
-                    "  New key: `clickhousectl cloud access roles`, then `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`",
+                    "  New key: `clickhousectl cloud access plan --for \"<command>\"`, then `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`",
                     "  Or clear it to use the OAuth login: `clickhousectl cloud auth logout --api-keys`",
                 ],
                 "{message}"
@@ -1793,4 +1793,161 @@ async fn an_expired_saved_grant_refreshes_a_lapsed_oauth_login_before_refusing()
         }
         assert!(server.received_requests().await.unwrap().is_empty());
     }
+}
+
+fn access_plan_command(dir: &Path, json: bool) -> Command {
+    let mut command = Command::new(clickhousectl_binary());
+    command
+        .env_clear()
+        .env("DO_NOT_TRACK", "1")
+        .env("HOME", dir.join("home"))
+        .current_dir(dir)
+        .args(["cloud", "access", "plan"]);
+    if json {
+        command.arg("--json");
+    }
+    command
+}
+
+#[tokio::test]
+async fn access_plan_selects_narrowest_roles_and_emits_runnable_request_command() {
+    const ORG: &str = "11111111-2222-4333-8444-555555555555";
+    const ROLE_SERVICE: &str = "00000000-0000-4000-8000-000000000011";
+    const ROLE_QUERY: &str = "00000000-0000-4000-8000-000000000012";
+    const ROLE_ADMIN: &str = "00000000-0000-4000-8000-000000000099";
+
+    let roles = serde_json::json!([
+        {
+            "id": ROLE_ADMIN,
+            "name": "Super Admin",
+            "type": "system",
+            "policies": [
+                {"allowDeny": "ALLOW", "permissions": ["*"], "resources": ["*"]}
+            ]
+        },
+        {
+            "id": ROLE_SERVICE,
+            "name": "Service Manager",
+            "type": "custom",
+            "policies": [
+                {"allowDeny": "ALLOW", "permissions": [
+                    "control-plane:organization:create-service",
+                    "control-plane:service:manage",
+                    "control-plane:service:view"
+                ], "resources": ["instance/*", "organization/*"]}
+            ]
+        },
+        {
+            "id": ROLE_QUERY,
+            "name": "Query Endpoint Manager",
+            "type": "custom",
+            "policies": [
+                {"allowDeny": "ALLOW", "permissions": [
+                    "control-plane:service:manage-query-api-endpoints",
+                    "control-plane:service:view-query-api-endpoints"
+                ], "resources": ["instance/*"]}
+            ]
+        }
+    ]);
+
+    for (selector, json) in [("pinned", true), ("explicit", false)] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/organizations/{ORG}/roles")))
+            .and(header("authorization", "Bearer test-bearer-token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"result": roles})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = access_credentials(dir.path());
+        write_oauth_tokens(&tokens, &server.uri());
+        let mut command = access_plan_command(dir.path(), json);
+        command.args([
+            "--for",
+            "clickhouse create --wait",
+            "--for",
+            "cloud ch query",
+        ]);
+        if selector == "pinned" {
+            pin_org(dir.path(), &server.uri(), ORG);
+        } else {
+            command.args(["--org", ORG]);
+        }
+
+        let output = command.output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_access_output_has_no_credentials(&output);
+
+        if json {
+            let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(body["organizationId"], ORG);
+            assert_eq!(body["status"], "ready");
+            let emitted = body["command"].as_str().unwrap();
+            assert!(
+                emitted.contains(&format!("role:{ROLE_SERVICE}")),
+                "{emitted}"
+            );
+            assert!(emitted.contains(&format!("role:{ROLE_QUERY}")), "{emitted}");
+            assert!(!emitted.contains(ROLE_ADMIN), "{emitted}");
+            assert!(!emitted.contains("--org"), "{emitted}");
+            let role_ids: Vec<&str> = body["requestedRoleIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            assert_eq!(role_ids, [ROLE_QUERY, ROLE_SERVICE]);
+        } else {
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains(ORG), "{text}");
+            assert!(text.contains(&format!("--org {ORG}")), "{text}");
+            assert!(text.contains(ROLE_SERVICE), "{text}");
+            assert!(text.contains(ROLE_QUERY), "{text}");
+            assert!(!text.contains(ROLE_ADMIN), "{text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn access_plan_skips_role_lookup_for_oauth_reads_and_validates_commands_before_auth() {
+    const ORG: &str = "11111111-2222-4333-8444-555555555555";
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+
+    // Invalid command exits 2 before checking OAuth tokens or hitting the server.
+    let invalid = access_plan_command(dir.path(), true)
+        .args(["--for", "local clickhouse start"])
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2), "{invalid:?}");
+
+    // Read-only OAuth commands (with no saved API key) skip role discovery and return `not_needed`.
+    std::fs::create_dir_all(dir.path().join(".clickhouse")).unwrap();
+    let tokens = dir.path().join("home/.clickhouse");
+    std::fs::create_dir_all(&tokens).unwrap();
+    write_oauth_tokens(&tokens, &server.uri());
+    pin_org(dir.path(), &server.uri(), ORG);
+    let read_only = access_plan_command(dir.path(), true)
+        .args(["--for", "clickhouse list", "--for", "clickhouse get"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        read_only.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&read_only.stderr)
+    );
+    let body: Value = serde_json::from_slice(&read_only.stdout).unwrap();
+    assert_eq!(body["status"], "not_needed");
+    assert!(body.get("command").is_none());
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

@@ -41,11 +41,27 @@ enum FlagCondition {
     Name,
 }
 
+/// How `cloud access plan` decides whether a conditional permission group applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlanTrigger {
+    /// Included by default when planning for the command.
+    Always,
+    /// Included only when `--<flag>` is passed in `--for`.
+    WhenFlag(&'static str),
+    /// Included only when at least one of these `--<flag>` flags is passed in `--for`.
+    WhenAnyFlag(&'static [&'static str]),
+    /// Included by default unless `--<flag>` is passed in `--for`.
+    UnlessFlag(&'static str),
+    /// Included only when `--<flag>` is passed in `--for` with a non-ID (name) value.
+    WhenName(&'static str),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Conditional {
     pub condition: &'static str,
     pub operations: Operations,
     flag: Option<(&'static str, FlagCondition)>,
+    plan_trigger: PlanTrigger,
     rendered: bool,
 }
 
@@ -55,6 +71,7 @@ impl Conditional {
             condition,
             operations,
             flag: None,
+            plan_trigger: PlanTrigger::Always,
             rendered: true,
         }
     }
@@ -65,6 +82,7 @@ impl Conditional {
             condition: flag,
             operations,
             flag: Some((flag, FlagCondition::Passed)),
+            plan_trigger: PlanTrigger::WhenFlag(flag),
             rendered: true,
         }
     }
@@ -76,6 +94,7 @@ impl Conditional {
             condition: flag,
             operations,
             flag: Some((flag, FlagCondition::Name)),
+            plan_trigger: PlanTrigger::WhenName(flag),
             rendered: true,
         }
     }
@@ -86,16 +105,68 @@ impl Conditional {
             condition,
             operations,
             flag: None,
+            plan_trigger: PlanTrigger::Always,
             rendered: false,
         }
     }
 
-    fn label(&self) -> String {
+    /// Override how `cloud access plan` triggers this conditional without changing its help label.
+    pub const fn when_any_flag(mut self, flags: &'static [&'static str]) -> Self {
+        self.plan_trigger = PlanTrigger::WhenAnyFlag(flags);
+        self
+    }
+
+    /// Trigger this conditional in `cloud access plan` unless `--<flag>` is passed.
+    pub const fn unless_flag(mut self, flag: &'static str) -> Self {
+        self.plan_trigger = PlanTrigger::UnlessFlag(flag);
+        self
+    }
+
+    /// Trigger this conditional in `cloud access plan` only when `--<flag>` is passed as a name.
+    pub const fn when_name(mut self, flag: &'static str) -> Self {
+        self.plan_trigger = PlanTrigger::WhenName(flag);
+        self
+    }
+
+    pub(super) fn label(&self) -> String {
         match self.flag {
             None => self.condition.to_owned(),
             Some((flag, FlagCondition::Passed)) => format!("With --{flag}"),
             Some((flag, FlagCondition::Name)) => format!("When --{flag} is a name"),
         }
+    }
+
+    pub(super) const fn rendered(&self) -> bool {
+        self.rendered
+    }
+
+    pub(super) const fn plan_trigger(&self) -> PlanTrigger {
+        self.plan_trigger
+    }
+
+    fn validated_flags(&self) -> Vec<&'static str> {
+        let mut flags = Vec::new();
+        if let Some((flag, _)) = self.flag {
+            flags.push(flag);
+        }
+        match self.plan_trigger {
+            PlanTrigger::Always => {}
+            PlanTrigger::WhenFlag(flag)
+            | PlanTrigger::UnlessFlag(flag)
+            | PlanTrigger::WhenName(flag) => {
+                if !flags.contains(&flag) {
+                    flags.push(flag);
+                }
+            }
+            PlanTrigger::WhenAnyFlag(list) => {
+                for flag in list {
+                    if !flags.contains(flag) {
+                        flags.push(*flag);
+                    }
+                }
+            }
+        }
+        flags
     }
 }
 
@@ -165,7 +236,7 @@ impl Declaration {
         self
     }
 
-    fn groups(&self) -> impl Iterator<Item = Conditional> + '_ {
+    pub(super) fn groups(&self) -> impl Iterator<Item = Conditional> + '_ {
         self.conditional.iter().copied().chain(
             self.organization
                 .then_some(ORGANIZATION)
@@ -173,6 +244,15 @@ impl Declaration {
                 .flatten(),
         )
     }
+}
+
+pub(super) fn declaration(path: &str) -> Option<&'static Declaration> {
+    declarations().find(|declaration| declaration.path == path)
+}
+
+#[cfg(test)]
+pub(super) fn all_declarations() -> impl Iterator<Item = &'static Declaration> {
+    declarations()
 }
 
 fn declarations() -> impl Iterator<Item = &'static Declaration> {
@@ -201,7 +281,7 @@ fn declarations() -> impl Iterator<Item = &'static Declaration> {
     .flatten()
 }
 
-fn permission_set(operations: Operations) -> BTreeSet<&'static str> {
+pub(super) fn permission_set(operations: Operations) -> BTreeSet<&'static str> {
     operations
         .iter()
         .flat_map(|op| op.required_permissions.iter().copied())
@@ -367,14 +447,16 @@ fn decorate_tree(
             .remove(path)
             .ok_or_else(|| format!("cloud {path}: missing permission declaration"))?;
         for group in declaration.conditional {
-            if let Some((flag, _)) = group.flag
-                && !command
-                    .get_arguments()
-                    .any(|argument| argument.get_long() == Some(flag))
-            {
-                return Err(format!(
-                    "cloud {path}: conditional permission references missing --{flag}"
-                ));
+            for flag in group.validated_flags() {
+                if flag != "org"
+                    && !command
+                        .get_arguments()
+                        .any(|argument| argument.get_long() == Some(flag))
+                {
+                    return Err(format!(
+                        "cloud {path}: conditional permission references missing --{flag}"
+                    ));
+                }
             }
         }
         let mut context = command

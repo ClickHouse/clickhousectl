@@ -37,7 +37,7 @@ pub(crate) fn recovery_lines(path: &str, granted: Option<&str>, oauth_valid: boo
     let mut lines = vec![key, oauth.to_string()];
     if oauth_valid {
         lines.push(format!(
-            "  New key: `clickhousectl cloud access roles`, then `{}`",
+            "  New key: `clickhousectl cloud access plan --for \"<command>\"`, then `{}`",
             crate::cloud::grant::ACCESS_REQUEST
         ));
         lines.push(
@@ -132,7 +132,7 @@ mod tests {
             [
                 "  Key: /home/dev/work/.clickhouse/credentials.json (from `cloud access request`, role Service API Reader)",
                 "  OAuth login: valid (read-only).",
-                "  New key: `clickhousectl cloud access roles`, then `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`",
+                "  New key: `clickhousectl cloud access plan --for \"<command>\"`, then `clickhousectl cloud access request --perms role:<UUID> --purpose \"<what, why; max 200 chars>\"`",
                 "  Or clear it to use the OAuth login: `clickhousectl cloud auth logout --api-keys`",
             ]
         );
