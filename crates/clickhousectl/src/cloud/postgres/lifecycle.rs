@@ -771,6 +771,7 @@ pub(super) fn build_postgres_update_request(
         ha_type,
         tags,
         ip_access_list,
+        mcp_enabled: None,
         standby_count,
     }
 }
@@ -1339,6 +1340,7 @@ pub(super) mod tests {
         assert!(req.deletion_protection.is_none());
         assert!(req.tags.is_none());
         assert!(req.ip_access_list.is_none());
+        assert!(req.mcp_enabled.is_none());
         assert!(req.standby_count.is_none());
         assert_eq!(serde_json::to_value(req).unwrap(), serde_json::json!({}));
     }

@@ -166,6 +166,26 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::PostgresDataApiPatchRequest>,
     );
     assert_same_type(
+        PhantomData::<api::PostgresJwtProvider>,
+        PhantomData::<api::models::PostgresJwtProvider>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderPostRequest>,
+        PhantomData::<api::models::PostgresJwtProviderPostRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderPatchRequest>,
+        PhantomData::<api::models::PostgresJwtProviderPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderSubjects>,
+        PhantomData::<api::models::PostgresJwtProviderSubjects>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresServiceMcpEnabled>,
+        PhantomData::<api::models::PostgresServiceMcpEnabled>,
+    );
+    assert_same_type(
         PhantomData::<api::ServiceClickhouseSettingDeleteResponse>,
         PhantomData::<api::models::ServiceClickhouseSettingDeleteResponse>,
     );

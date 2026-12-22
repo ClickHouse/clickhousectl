@@ -187,6 +187,33 @@ and leave `meta::BETA_OPERATIONS`. `meta::operations` and
 descriptors and Beta entries for the new warehouse, Postgres Data API, Query
 Advisor and Schema Advisor operations.
 
+`PostgresService`, `PostgresServiceListItem` and `PostgresServicePatchRequest`
+gain `mcp_enabled: Option<PostgresServiceMcpEnabled>` (`mcpEnabled`, a `bool`
+alias), whether remote MCP clients can reach the service. Struct-literal callers
+need `mcp_enabled: None` or `..Default::default()`.
+
+Five beta Postgres JWT provider methods are added to `Client`, letting members
+of the `chpg_jwt` database role log in with a JWT instead of a password:
+- `postgres_jwt_provider_get_list(organization_id, postgres_id)` returns
+  `ApiResponse<Vec<PostgresJwtProvider>>` (requires
+  `control-plane:postgres-service:view`).
+- `postgres_jwt_provider_get(organization_id, postgres_id, jwt_provider_id)`
+  returns `ApiResponse<PostgresJwtProvider>` (view).
+- `postgres_jwt_provider_post(organization_id, postgres_id, &body)` takes strict
+  `PostgresJwtProviderPostRequest` (`issuer`, `audience` and `jwks_url`
+  required) and returns the created provider (requires
+  `control-plane:postgres-service:manage`).
+- `postgres_jwt_provider_patch(organization_id, postgres_id, jwt_provider_id,
+  &body)` takes all-optional `PostgresJwtProviderPatchRequest`, whose
+  `subjects: Option<Option<PostgresJwtProviderSubjects>>` keeps the map
+  (`None`), replaces it (`Some(Some(map))`) or removes it with `null`
+  (`Some(None)`) (manage).
+- `postgres_jwt_provider_delete(organization_id, postgres_id, jwt_provider_id)`
+  returns an envelope with no `result` (manage).
+
+`PostgresJwtProvider` is all-`Option`; `PostgresJwtProviderSubjects` is a
+`BTreeMap<String, String>` of token subject to database role.
+
 The `claimable_organization_create` method creates an unclaimed organization
 without credentials: it sends no `Authorization` header of its own. It posts a
 `ClaimableOrganizationPostRequest` (an empty body) to `POST /v1/claimable` and
