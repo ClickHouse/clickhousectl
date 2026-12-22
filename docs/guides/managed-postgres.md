@@ -2,7 +2,7 @@
 
 [All documentation](../README.md)
 
-Use an [API key](../reference/authentication.md) for writes; read-only SQL via `cloud postgres query` uses an OAuth-only route. Every command needs an organization: `--org <ID_OR_NAME>`, else the project's `cloud use --org <ID_OR_NAME>` pin. Commands on an existing service select it with `--postgres <ID_OR_NAME>` (an ID or exact name), else the project's `cloud use --postgres <ID_OR_NAME>` pin ([select an organization and services](../reference/authentication.md#select-an-organization-and-services)). `delete`, `reset-password`, `restart`, `switchover`, `promote`, `private-endpoint delete` and `data-api delete` require `--postgres` and ignore the pin. On `restore` and `read-replica create`, `--postgres` is the source and `--name` names the new service.
+Use an [API key](../reference/authentication.md) for writes; read-only SQL via `cloud postgres query` uses an OAuth-only route. Every command needs an organization: `--org <ID_OR_NAME>`, else the project's `cloud use --org <ID_OR_NAME>` pin. Commands on an existing service select it with `--postgres <ID_OR_NAME>` (an ID or exact name), else the project's `cloud use --postgres <ID_OR_NAME>` pin ([select an organization and services](../reference/authentication.md#select-an-organization-and-services)). `delete`, `reset-password`, `restart`, `switchover`, `promote`, `private-endpoint delete`, `data-api delete` and `jwt-provider delete` require `--postgres` and ignore the pin. On `restore` and `read-replica create`, `--postgres` is the source and `--name` names the new service.
 
 ## Create and connect with verified TLS
 
@@ -68,6 +68,23 @@ clickhousectl cloud postgres data-api get --postgres <ID_OR_NAME>
 - Update the login provider with `cloud postgres data-api update --postgres <ID_OR_NAME>` (`--keys-url`, `--issuer`, `--audience`, `--role-claim`). Omitted flags keep their value; pass `--audience ""` to stop checking token audience. State returns to `provisioning` briefly until the new provider takes effect.
 - Turn it off with `cloud postgres data-api delete --postgres <ID_OR_NAME>` (apps calling the Data API URL stop working).
 
+## Log in with JWTs instead of passwords (Beta)
+
+In organizations with Postgres JWT providers enabled, members of the `chpg_jwt` database role can log in with a JWT from an identity provider. A service has up to five providers; read replicas use their primary's providers and refuse changes. Cloud fetches and validates the public `https://` JWKS URL on create and when it changes:
+
+```bash
+clickhousectl cloud postgres jwt-provider create --postgres <ID_OR_NAME> \
+  --issuer https://auth.example.com/ --audience <POSTGRES_ID> \
+  --jwks-url https://auth.example.com/.well-known/jwks.json \
+  --subject 'user-123=app_reader'
+clickhousectl cloud postgres jwt-provider list --postgres <ID_OR_NAME>
+```
+
+- `--issuer` must match the token's `iss` claim exactly (including any trailing slash) and cannot be changed later. Use the Postgres service ID as `--audience` unless the identity provider cannot issue a custom audience. The same issuer and audience twice is refused with 409.
+- Each `--subject SUBJECT=ROLE` maps a token subject (`sub`) to a role in `chpg_jwt`; unlisted subjects are denied. Without `--subject`, the token subject must be the role name.
+- `jwt-provider update --jwt-provider-id <ID>` changes only the flags given (`--audience`, `--jwks-url`, `--subject`, `--clear-subjects`). **`--subject` replaces the whole subject map**, so pass every entry to keep; `--clear-subjects` removes it. Changes can take a moment to take effect.
+- `jwt-provider delete --jwt-provider-id <ID>` stops accepting the provider's tokens.
+
 ## Run read-only SQL with OAuth
 
 `cloud postgres query` needs no password or `psql`, but accepts **OAuth only** (remove higher-priority API key flags, `.clickhouse/credentials.json`, env vars, and `.env` keys first):
@@ -99,6 +116,7 @@ clickhousectl cloud postgres restart --postgres <ID_OR_NAME>
 
 - **Rename warning:** `update --new-name` **changes the service hostname**; re-read `cloud postgres get` and update connection strings.
 - **Resize and HA:** `--size`, `--ha-type`, and `--standby-count` apply asynchronously over several minutes (see `create --help` for valid standby counts). After a resize without HA changes, `--wait` blocks until `get` shows the new `size` (or poll `get`; JSON `next` names the poll). The wait ends at once if the update response already shows the requested size, including when the service already had it. After HA/standby changes, `haType`/`standbyCount` update immediately while standbys provision, so `--wait` is refused with them (exit 2, nothing sent): verify replication in `pg_stat_replication` via `psql`. An update with no `--size` applies at once, and `--wait` has nothing to wait for.
+- **MCP access:** `update --mcp-enabled true|false` lets remote MCP clients reach the service or refuses them (403); `get` shows the current value. Read replicas follow their primary and refuse the change.
 - **Tags:** Every `postgres update` without `--clear-tags` fetches and resends the full tag snapshot so the API does not wipe existing tags. Avoid concurrent updates.
 
 ## Monitor and recover

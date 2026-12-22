@@ -24,6 +24,7 @@ SOURCE_PATH_SUITES = {
     "crates/clickhousectl/src/cloud/query_api_endpoints.rs": NO_SUITES,
     "crates/clickhousectl/src/cloud/saved_queries.rs": NO_SUITES,
     "crates/clickhousectl/src/cloud/services/jwt_provider.rs": NO_SUITES,
+    "crates/clickhousectl/src/cloud/postgres/jwt_provider.rs": NO_SUITES,
     # Exercised live by `live_clickpipe_postgres_cdc_test` (`cloud clickpipe create postgres`).
     "crates/clickhousectl/src/cloud/clickpipes/create.rs": frozenset({"clickpipes"}),
     "crates/clickhousectl/src/cloud/clickpipes/destination.rs": frozenset(

@@ -25,6 +25,7 @@ class CloudIntegrationClassifierTests(unittest.TestCase):
             "crates/clickhousectl/src/cloud/permissions.rs": classifier.NO_SUITES,
             "crates/clickhousectl/src/cloud/saved_queries.rs": classifier.NO_SUITES,
             "crates/clickhousectl/src/cloud/services/jwt_provider.rs": classifier.NO_SUITES,
+            "crates/clickhousectl/src/cloud/postgres/jwt_provider.rs": classifier.NO_SUITES,
             "crates/clickhousectl/src/cloud/services/query.rs": frozenset({"service"}),
             "crates/clickhousectl/src/cloud/services/query_key.rs": frozenset(
                 {"service"}

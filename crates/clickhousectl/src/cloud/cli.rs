@@ -633,6 +633,7 @@ pub(crate) mod tests {
         "endpoint-id",
         "invitation-id",
         "jwt-provider",
+        "jwt-provider-id",
         "plan-id",
         "preview-id",
         "query-id",

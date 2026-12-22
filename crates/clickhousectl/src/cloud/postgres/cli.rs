@@ -1,3 +1,4 @@
+use super::jwt_provider::parse_jwt_subject;
 use super::lifecycle::{
     PostgresListFilter, parse_postgres_ip_access_entry, parse_postgres_list_filter,
 };
@@ -213,6 +214,11 @@ CONTEXT FOR AGENTS:
         /// Only for organizations with deletion protection enabled.
         #[arg(long)]
         deletion_protection: Option<bool>,
+        /// Let remote MCP clients reach the service, or refuse them
+        ///
+        /// Not for read replicas: they follow their primary.
+        #[arg(long, value_name = "BOOL")]
+        mcp_enabled: Option<bool>,
         /// Add a tag (repeatable; conflicts with --clear-tags)
         #[arg(long, conflicts_with = "clear_tags")]
         add_tag: Vec<String>,
@@ -360,6 +366,19 @@ CONTEXT FOR AGENTS:
   `update` changes the JWT provider (pass --audience \"\" to clear audience); `delete` turns it off."
     )]
     DataApi(DataApiCommands),
+
+    /// Manage Postgres JWT authentication providers (Beta)
+    #[command(
+        name = "jwt-provider",
+        subcommand,
+        after_help = "\
+CONTEXT FOR AGENTS:
+  Beta; requires JWT providers to be enabled for the organization (403 otherwise).
+  Members of the `chpg_jwt` database role log in with a provider's JWT instead of a password.
+  A service has at most 5 providers; read replicas use their primary's and refuse writes.
+  Create and update fetch the JWKS URL first; changes can take a moment to take effect."
+    )]
+    JwtProvider(JwtProviderCommands),
 
     /// Restore a Postgres service to a point in time
     #[command(after_help = "\
@@ -753,6 +772,97 @@ impl DataApiCommands {
 }
 
 #[derive(Subcommand)]
+pub enum JwtProviderCommands {
+    /// List JWT providers (Beta)
+    List {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+    },
+    /// Get JWT provider details (Beta)
+    Get {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// JWT provider ID (from `cloud postgres jwt-provider list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        jwt_provider_id: String,
+    },
+    /// Create a JWT provider (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Without --subject, the token subject (sub) must be the name of the role it logs in as.
+  The same issuer and audience twice is refused with 409; the issuer cannot be changed later.")]
+    Create {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// Expected `iss` claim of the tokens, matched exactly
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        issuer: String,
+        /// Expected `aud` claim of the tokens, e.g. the Postgres service ID
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        audience: String,
+        /// Public https:// URL of the JSON Web Key Set
+        #[arg(long, value_name = "URL", value_parser = NonEmptyStringValueParser::new())]
+        jwks_url: String,
+        /// Token subject and the role it logs in as (repeatable)
+        #[arg(long = "subject", value_name = "SUBJECT=ROLE", value_parser = parse_jwt_subject)]
+        subjects: Vec<(String, String)>,
+    },
+    /// Update a JWT provider (Beta)
+    #[command(
+        group(ArgGroup::new("jwt_provider_update_fields").required(true).multiple(true).args([
+            "audience", "jwks_url", "subjects", "clear_subjects"
+        ])),
+        after_help = "\
+CONTEXT FOR AGENTS:
+  Omitted flags keep their value. --subject replaces the whole subject map: pass every entry to keep."
+    )]
+    Update {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// JWT provider ID (from `cloud postgres jwt-provider list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        jwt_provider_id: String,
+        /// Expected `aud` claim of the tokens
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        audience: Option<String>,
+        /// Public https:// URL of the JSON Web Key Set
+        #[arg(long, value_name = "URL", value_parser = NonEmptyStringValueParser::new())]
+        jwks_url: Option<String>,
+        /// Entry of the new subject map (repeatable; not with --clear-subjects)
+        #[arg(
+            long = "subject",
+            value_name = "SUBJECT=ROLE",
+            value_parser = parse_jwt_subject,
+            conflicts_with = "clear_subjects"
+        )]
+        subjects: Vec<(String, String)>,
+        /// Remove the subject map (the subject must then be the role name)
+        #[arg(long)]
+        clear_subjects: bool,
+    },
+    /// Delete a JWT provider (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Tokens from the provider are no longer accepted.")]
+    Delete {
+        #[command(flatten)]
+        postgres: ExplicitPostgresSelector,
+        /// JWT provider ID (from `cloud postgres jwt-provider list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        jwt_provider_id: String,
+    },
+}
+
+impl JwtProviderCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            Self::List { .. } | Self::Get { .. } => false,
+            Self::Create { .. } | Self::Update { .. } | Self::Delete { .. } => true,
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum PrometheusCommands {
     /// Get metrics for one Postgres service
     Service {
@@ -923,6 +1033,7 @@ impl PostgresCommands {
             PostgresCommands::Backup(PostgresBackupCommands::List { .. }) => false,
             PostgresCommands::PrivateEndpoint(command) => command.is_write(),
             PostgresCommands::DataApi(command) => command.is_write(),
+            PostgresCommands::JwtProvider(command) => command.is_write(),
             PostgresCommands::Certs(CertsCommands::Get { .. }) => false,
             PostgresCommands::Config(ConfigCommands::Get { .. }) => false,
 
@@ -1063,6 +1174,26 @@ mod tests {
             command(&["promote"], &[], true),
             command(&["private-endpoint", "delete"], &[], true),
             command(&["data-api", "delete"], &[], true),
+            command(&["jwt-provider", "list"], &[], false),
+            command(&["jwt-provider", "get"], &JWT_PROVIDER_ID, false),
+            command(
+                &["jwt-provider", "create"],
+                &[
+                    "--issuer",
+                    "https://auth.example.com/",
+                    "--audience",
+                    "pg-1",
+                    "--jwks-url",
+                    "https://auth.example.com/jwks.json",
+                ],
+                false,
+            ),
+            command(
+                &["jwt-provider", "update"],
+                &[&JWT_PROVIDER_ID[..], &["--clear-subjects"]].concat(),
+                false,
+            ),
+            command(&["jwt-provider", "delete"], &JWT_PROVIDER_ID, true),
         ]
     }
 
@@ -3455,5 +3586,137 @@ mod tests {
                 WaitArgs::default()
             );
         }
+    }
+
+    const JWT_PROVIDER_ID: [&str; 2] =
+        ["--jwt-provider-id", "c0000000-0000-4000-8000-000000000001"];
+
+    fn jwt_provider_args<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+        ["clickhousectl", "cloud", "postgres", "jwt-provider"]
+            .into_iter()
+            .chain(rest.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn jwt_provider_reads_and_writes_are_classified() {
+        let id = JWT_PROVIDER_ID;
+        for (rest, write) in [
+            (vec!["list"], false),
+            ([&["get"][..], &id].concat(), false),
+            (
+                vec![
+                    "create",
+                    "--issuer",
+                    "https://auth.example.com/",
+                    "--audience",
+                    "pg-1",
+                    "--jwks-url",
+                    "https://auth.example.com/jwks.json",
+                ],
+                true,
+            ),
+            (
+                [&["update"][..], &id, &["--audience", "pg-2"]].concat(),
+                true,
+            ),
+            ([&["delete", "--postgres", "pg-1"][..], &id].concat(), true),
+        ] {
+            let command = parse_postgres(&jwt_provider_args(&rest));
+            assert_eq!(command.is_write(), write, "{rest:?}");
+        }
+    }
+
+    #[test]
+    fn jwt_provider_create_collects_repeated_subjects() {
+        let command = parse_postgres(&jwt_provider_args(&[
+            "create",
+            "--issuer",
+            "https://auth.example.com/",
+            "--audience",
+            "pg-1",
+            "--jwks-url",
+            "https://auth.example.com/jwks.json",
+            "--subject",
+            "user-1=app_reader",
+            "--subject",
+            "svc=a=b=app_writer",
+        ]));
+        let PostgresCommands::JwtProvider(JwtProviderCommands::Create { subjects, .. }) = command
+        else {
+            panic!("expected jwt-provider create");
+        };
+        assert_eq!(
+            subjects,
+            [
+                ("user-1".to_string(), "app_reader".to_string()),
+                ("svc=a=b".to_string(), "app_writer".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn jwt_provider_subject_rejects_entries_without_both_parts() {
+        for subject in ["user-1", "=app_reader", "user-1=", "="] {
+            let error = Cli::try_parse_from(jwt_provider_args(&[
+                "create",
+                "--issuer",
+                "https://auth.example.com/",
+                "--audience",
+                "pg-1",
+                "--jwks-url",
+                "https://auth.example.com/jwks.json",
+                "--subject",
+                subject,
+            ]))
+            .err()
+            .unwrap_or_else(|| panic!("{subject:?} must be rejected"));
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{subject:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn jwt_provider_update_requires_a_change_and_refuses_subjects_with_clear_subjects() {
+        let update = [&["update"][..], &JWT_PROVIDER_ID].concat();
+        let missing = Cli::try_parse_from(jwt_provider_args(&update))
+            .err()
+            .expect("update without a change must be rejected");
+        assert_eq!(
+            missing.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+
+        for flags in [
+            ["--subject", "user-1=app_reader", "--clear-subjects"],
+            ["--clear-subjects", "--subject", "user-1=app_reader"],
+        ] {
+            let error = Cli::try_parse_from(jwt_provider_args(&[&update[..], &flags].concat()))
+                .err()
+                .unwrap_or_else(|| panic!("{flags:?} must conflict"));
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{flags:?}"
+            );
+        }
+
+        let PostgresCommands::JwtProvider(JwtProviderCommands::Update {
+            jwt_provider_id,
+            clear_subjects,
+            subjects,
+            ..
+        }) = parse_postgres(&jwt_provider_args(
+            &[&update[..], &["--clear-subjects"]].concat(),
+        ))
+        else {
+            panic!("expected jwt-provider update");
+        };
+        assert_eq!(jwt_provider_id, JWT_PROVIDER_ID[1]);
+        assert!(clear_subjects);
+        assert!(subjects.is_empty());
     }
 }

@@ -5,11 +5,13 @@ use super::observability::{
 use crate::cloud::client::{
     CloudClient, ResourceKind, ResourceLookup, Result as CloudResult, is_not_found,
 };
+use crate::cloud::types::DeleteResponse;
 use clickhouse_cloud_api::RunPostgresQueryRequest;
 use clickhouse_cloud_api::models::PostgresBlockingQuery;
 use clickhouse_cloud_api::models::{
     PostgresDataApi, PostgresDataApiPatchRequest, PostgresDataApiPostRequest,
     PostgresInstanceConfig, PostgresInstanceConfigResponse, PostgresInstanceUpdateConfigResponse,
+    PostgresJwtProvider, PostgresJwtProviderPatchRequest, PostgresJwtProviderPostRequest,
     PostgresLogEntry, PostgresMetrics, PostgresPrivateEndpoint,
     PostgresPrivateEndpointPatchRequest, PostgresPrivateEndpointPostRequest, PostgresService,
     PostgresServiceListItem, PostgresServicePasswordResource, PostgresServicePatchRequest,
@@ -620,5 +622,98 @@ impl CloudClient {
         )
         .await?;
         Ok(())
+    }
+
+    pub(super) async fn list_postgres_jwt_providers(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+    ) -> CloudResult<Vec<PostgresJwtProvider>> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api()
+                    .postgres_jwt_provider_get_list(org_id, postgres_id)
+                    .await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn get_postgres_jwt_provider(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+        jwt_provider_id: &str,
+    ) -> CloudResult<PostgresJwtProvider> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api()
+                    .postgres_jwt_provider_get(org_id, postgres_id, jwt_provider_id)
+                    .await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn create_postgres_jwt_provider(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+        request: &PostgresJwtProviderPostRequest,
+    ) -> CloudResult<PostgresJwtProvider> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api()
+                    .postgres_jwt_provider_post(org_id, postgres_id, request)
+                    .await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn update_postgres_jwt_provider(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+        jwt_provider_id: &str,
+        request: &PostgresJwtProviderPatchRequest,
+    ) -> CloudResult<PostgresJwtProvider> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api()
+                    .postgres_jwt_provider_patch(org_id, postgres_id, jwt_provider_id, request)
+                    .await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn delete_postgres_jwt_provider(
+        &self,
+        org_id: &str,
+        postgres_id: &str,
+        jwt_provider_id: &str,
+    ) -> CloudResult<DeleteResponse> {
+        let response = self
+            .convert_postgres_by_id_result(
+                self.api()
+                    .postgres_jwt_provider_delete(org_id, postgres_id, jwt_provider_id)
+                    .await,
+                org_id,
+                postgres_id,
+            )
+            .await?;
+        Ok(DeleteResponse {
+            status: response.status,
+            request_id: response.request_id,
+        })
     }
 }
