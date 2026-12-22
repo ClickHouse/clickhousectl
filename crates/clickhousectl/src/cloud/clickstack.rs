@@ -491,16 +491,16 @@ fn build_silence_alert_request(
     Ok(ClickStackSilenceAlertRequest { muted_until })
 }
 
-/// API alert-list filter limits, enforced client-side as usage errors before auth.
-const ALERT_LIST_MAX_TAGS: usize = 50;
-const ALERT_LIST_TAG_MAX_CHARS: usize = 32;
+/// API alert- and app-list filter limits, enforced client-side as usage errors before auth.
+const LIST_MAX_TAGS: usize = 50;
+const LIST_TAG_MAX_CHARS: usize = 32;
 const ALERT_LIST_SEARCH_MAX_CHARS: usize = 512;
 
 /// Server-side filters for `alert list`.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct AlertListFilters {
     /// Only alerts with this tag; repeat to match any of several
-    #[arg(long = "tag", value_name = "TAG", value_parser = parse_alert_tag)]
+    #[arg(long = "tag", value_name = "TAG", value_parser = parse_tag_filter)]
     pub tags: Vec<String>,
     /// Only alerts whose displayName contains this text (case-insensitive)
     #[arg(long, value_name = "TEXT", value_parser = parse_alert_search)]
@@ -526,11 +526,29 @@ pub struct AlertListFilters {
 impl AlertListFilters {
     /// The tag-count limit, which clap cannot express for a repeated flag.
     pub(crate) fn validation_error(&self) -> Option<String> {
-        let count = self.tags.len();
-        (count > ALERT_LIST_MAX_TAGS).then(|| {
-            format!("--tag was given {count} times; at most {ALERT_LIST_MAX_TAGS} tags are allowed")
-        })
+        tag_count_error(&self.tags)
     }
+}
+
+/// Server-side filters for `app list`.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct AppListFilters {
+    /// Only apps with this tag; repeat to require all of several
+    #[arg(long = "tag", value_name = "TAG", value_parser = parse_tag_filter)]
+    pub tags: Vec<String>,
+}
+
+impl AppListFilters {
+    /// The tag-count limit, which clap cannot express for a repeated flag.
+    pub(crate) fn validation_error(&self) -> Option<String> {
+        tag_count_error(&self.tags)
+    }
+}
+
+fn tag_count_error(tags: &[String]) -> Option<String> {
+    let count = tags.len();
+    (count > LIST_MAX_TAGS)
+        .then(|| format!("--tag was given {count} times; at most {LIST_MAX_TAGS} tags are allowed"))
 }
 
 /// Convert a clap-validated string into a library filter enum (infallible because enums have an `Unknown` variant).
@@ -539,11 +557,11 @@ fn alert_filter_enum<T: serde::de::DeserializeOwned>(value: &str) -> T {
         .expect("library filter enums accept every string")
 }
 
-fn parse_alert_tag(value: &str) -> Result<String, String> {
+fn parse_tag_filter(value: &str) -> Result<String, String> {
     let length = value.chars().count();
-    if length > ALERT_LIST_TAG_MAX_CHARS {
+    if length > LIST_TAG_MAX_CHARS {
         return Err(format!(
-            "tag is {length} characters; the limit is {ALERT_LIST_TAG_MAX_CHARS}"
+            "tag is {length} characters; the limit is {LIST_TAG_MAX_CHARS}"
         ));
     }
     Ok(value.to_owned())
@@ -567,6 +585,11 @@ impl ClickStackCommands {
             } => filters
                 .validation_error()
                 .map(|message| (&["alert", "list"][..], message)),
+            Self::App {
+                command: AppCommands::List { filters, .. },
+            } => filters
+                .validation_error()
+                .map(|message| (&["app", "list"][..], message)),
             _ => None,
         }
     }
@@ -928,6 +951,8 @@ pub enum AppCommands {
     List {
         #[command(flatten)]
         service: ClickHouseSelector,
+        #[command(flatten)]
+        filters: AppListFilters,
     },
     /// Get ClickStack app details (Beta)
     Get {
@@ -937,7 +962,7 @@ pub enum AppCommands {
     /// Create a ClickStack app (Beta)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Requires name and code (TSX source); optional isShared (default true) and purpose.
+  Requires name and code (TSX source); optional isShared (default true), purpose and tags.
   Check a body first with `cloud clickstack app validate`.")]
     Create {
         #[command(flatten)]
@@ -954,7 +979,8 @@ CONTEXT FOR AGENTS:
     /// Replace a ClickStack app (Beta)
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
-  Requires name, isShared, and code (TSX source); omitting purpose resets it to empty.
+  Requires name, isShared, and code (TSX source); omitting purpose resets it to empty and
+  omitting tags clears them.
   Only the creator can change isShared; concurrent app-builder builds can overwrite.")]
     Update {
         #[command(flatten)]
@@ -1130,6 +1156,7 @@ impl ClickStackResource {
                                 service_id,
                                 Some(NAME_LOOKUP_PAGE_SIZE),
                                 Some(offset),
+                                &AppListFilters::default(),
                             )
                             .await?
                             .into_iter()
@@ -1252,10 +1279,12 @@ pub async fn run(client: &CloudClient, command: ClickStackCommands, json: bool) 
 
 async fn run_app(client: &CloudClient, command: AppCommands, json: bool) -> CloudResult<()> {
     match command {
-        AppCommands::List { service } => {
+        AppCommands::List { service, filters } => {
             let service_id = service.resolve(client).await?;
             let org_id = resolve_org_id(client).await?;
-            let apps = client.click_stack_list_apps(&org_id, &service_id).await?;
+            let apps = client
+                .click_stack_list_apps(&org_id, &service_id, &filters)
+                .await?;
             print_app_list(&apps, json)
         }
         AppCommands::Get { target } => {
@@ -1795,6 +1824,8 @@ fn print_app_list(apps: &[ClickStackAppListItem], json: bool) -> CloudResult<()>
         id: String,
         #[tabled(rename = "Shared")]
         shared: String,
+        #[tabled(rename = "Tags")]
+        tags: String,
         #[tabled(rename = "Version ID")]
         version_id: String,
     }
@@ -1806,6 +1837,12 @@ fn print_app_list(apps: &[ClickStackAppListItem], json: bool) -> CloudResult<()>
             shared: app
                 .is_shared
                 .map(|shared| if shared { "yes" } else { "no" }.to_string())
+                .unwrap_or_else(|| "-".into()),
+            tags: app
+                .tags
+                .as_ref()
+                .map(|tags| tags.join(", "))
+                .filter(|tags| !tags.is_empty())
                 .unwrap_or_else(|| "-".into()),
             version_id: or_absent(app.version_id.as_deref()),
         })
@@ -2277,8 +2314,9 @@ impl CloudClient {
         &self,
         org_id: &str,
         service_id: &str,
+        filters: &AppListFilters,
     ) -> CloudResult<Vec<ClickStackAppListItem>> {
-        self.click_stack_list_apps_page(org_id, service_id, None, None)
+        self.click_stack_list_apps_page(org_id, service_id, None, None, filters)
             .await
     }
 
@@ -2288,10 +2326,12 @@ impl CloudClient {
         service_id: &str,
         limit: Option<i64>,
         offset: Option<i64>,
+        filters: &AppListFilters,
     ) -> CloudResult<Vec<ClickStackAppListItem>> {
+        let tags: Vec<&str> = filters.tags.iter().map(String::as_str).collect();
         let response = self
             .api()
-            .click_stack_list_apps(org_id, service_id, limit, offset, &[])
+            .click_stack_list_apps(org_id, service_id, limit, offset, &tags)
             .await
             .map_err(|error| self.convert_error_for_organization(error, org_id))?;
         Self::unwrap_response(response)
@@ -3095,7 +3135,7 @@ mod tests {
     #[test]
     fn alert_list_filters_enforce_the_api_length_limits() {
         use clap::error::ErrorKind;
-        let tag_at_limit = "t".repeat(ALERT_LIST_TAG_MAX_CHARS);
+        let tag_at_limit = "t".repeat(LIST_TAG_MAX_CHARS);
         let search_at_limit = "é".repeat(ALERT_LIST_SEARCH_MAX_CHARS);
         let filters =
             parse_alert_list_filters(&["--tag", &tag_at_limit, "--search", &search_at_limit]);
@@ -3103,7 +3143,7 @@ mod tests {
         assert_eq!(filters.search.as_deref(), Some(search_at_limit.as_str()));
 
         for (flag, value) in [
-            ("--tag", "t".repeat(ALERT_LIST_TAG_MAX_CHARS + 1)),
+            ("--tag", "t".repeat(LIST_TAG_MAX_CHARS + 1)),
             ("--search", "s".repeat(ALERT_LIST_SEARCH_MAX_CHARS + 1)),
         ] {
             let error = Cli::try_parse_from([
@@ -3131,7 +3171,7 @@ mod tests {
                 .flat_map(|index| ["--tag".to_owned(), format!("t{index}")])
                 .collect()
         };
-        let at_limit = tags(ALERT_LIST_MAX_TAGS);
+        let at_limit = tags(LIST_MAX_TAGS);
         let at_limit: Vec<&str> = at_limit.iter().map(String::as_str).collect();
         let mut args = vec![
             "clickhousectl",
@@ -3145,7 +3185,7 @@ mod tests {
         args.extend(&at_limit);
         assert_eq!(parse_clickstack(&args).validation_error(), None);
 
-        let over = tags(ALERT_LIST_MAX_TAGS + 1);
+        let over = tags(LIST_MAX_TAGS + 1);
         let over: Vec<&str> = over.iter().map(String::as_str).collect();
         let mut args = vec![
             "clickhousectl",
@@ -3161,7 +3201,67 @@ mod tests {
         assert_eq!(path, ["alert", "list"]);
         assert!(message.contains("--tag"), "{message}");
         assert!(
-            message.contains(&(ALERT_LIST_MAX_TAGS + 1).to_string()),
+            message.contains(&(LIST_MAX_TAGS + 1).to_string()),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn app_list_tag_filter_repeats_and_enforces_the_api_limits() {
+        use clap::error::ErrorKind;
+        let app_list_args = |tags: &[String]| -> Vec<String> {
+            let mut args: Vec<String> = [
+                "clickhousectl",
+                "cloud",
+                "clickstack",
+                "app",
+                "list",
+                "--clickhouse",
+                "svc-1",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            for tag in tags {
+                args.extend(["--tag".to_owned(), tag.clone()]);
+            }
+            args
+        };
+        let parse = |tags: &[String]| {
+            let args = app_list_args(tags);
+            parse_clickstack(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+
+        let ClickStackCommands::App {
+            command: AppCommands::List { filters, .. },
+        } = parse(&[])
+        else {
+            panic!("expected app list")
+        };
+        assert!(filters.tags.is_empty());
+
+        let tags = ["prod".to_owned(), "t".repeat(LIST_TAG_MAX_CHARS)];
+        let ClickStackCommands::App {
+            command: AppCommands::List { filters, .. },
+        } = parse(&tags)
+        else {
+            panic!("expected app list")
+        };
+        assert_eq!(filters.tags, tags);
+
+        let error = Cli::try_parse_from(app_list_args(&["t".repeat(LIST_TAG_MAX_CHARS + 1)]))
+            .err()
+            .expect("an over-long tag must be rejected");
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
+
+        let tags = |count: usize| -> Vec<String> { (0..count).map(|i| format!("t{i}")).collect() };
+        assert_eq!(parse(&tags(LIST_MAX_TAGS)).validation_error(), None);
+        let (path, message) = parse(&tags(LIST_MAX_TAGS + 1))
+            .validation_error()
+            .expect("more than the tag limit is a validation error");
+        assert_eq!(path, ["app", "list"]);
+        assert!(message.contains("--tag"), "{message}");
+        assert!(
+            message.contains(&(LIST_MAX_TAGS + 1).to_string()),
             "{message}"
         );
     }
