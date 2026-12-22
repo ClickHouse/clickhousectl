@@ -41,22 +41,24 @@ clickhousectl cloud activity get --activity-id <ID>
 ```bash
 clickhousectl cloud org preview list
 clickhousectl cloud org preview update --preview-id <ID> --enabled true
-clickhousectl cloud org prometheus discovery
+clickhousectl cloud org prometheus discovery --service-type all
 ```
 
 - `org preview list` (Beta) shows each preview feature ID, current state, and whether your organization can toggle it.
-- `org prometheus discovery` returns Prometheus HTTP service-discovery target groups. Bare `cloud org prometheus` calls the legacy metrics endpoint and prints raw Prometheus exposition text (ignoring `--json`).
+- `org prometheus discovery` returns Prometheus HTTP service-discovery target groups. `--service-type clickhouse|postgres|all` picks which services get targets (the API defaults to `clickhouse`); each target's `__meta_clickhouse_service_type` label names its type. Bare `cloud org prometheus` calls the legacy metrics endpoint and prints raw Prometheus exposition text (ignoring `--json`).
 
 ## Warehouses (Beta)
 
 ```bash
 clickhousectl cloud org warehouse list
 clickhousectl cloud org warehouse get --warehouse <ID_OR_NAME>
+clickhousectl cloud org warehouse update --warehouse <ID_OR_NAME> --new-name <NAME>
 ```
 
-- `org warehouse list` and `org warehouse get` are read-only Beta commands that support OAuth and API keys.
+- `org warehouse list` and `org warehouse get` are read-only Beta commands that support OAuth and API keys. `org warehouse update` (Beta) renames a warehouse and requires an API key with `control-plane:service:manage` on its primary service.
 - `org warehouse list` follows all pages and lists warehouses that contain at least one service you can view (archived warehouses are excluded).
 - `org warehouse get` takes a warehouse UUID or exact name via `--warehouse <ID_OR_NAME>` and prints warehouse details alongside its services summary table (primary flag, read-only flag, and state).
+- `org warehouse update --new-name` takes 1 to 50 letters, digits, or spaces; the name must be unique in the organization ignoring case, otherwise the API rejects it. It prints the renamed warehouse like `get`.
 
 ## Bring your own cloud (BYOC)
 

@@ -731,6 +731,7 @@ async fn org_prometheus_discovery_preserves_groups_and_supports_oauth() {
             "/v1/organizations/a0000000-0000-4000-8000-000000000001/prometheus/discovery",
         ))
         .and(query_param("filtered_metrics", "false"))
+        .and(query_param("service_type", "all"))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&result))
         .expect(1)
@@ -759,6 +760,8 @@ async fn org_prometheus_discovery_preserves_groups_and_supports_oauth() {
             "a0000000-0000-4000-8000-000000000001",
             "--filtered-metrics",
             "false",
+            "--service-type",
+            "all",
         ])
         .output()
         .unwrap();
@@ -2912,6 +2915,58 @@ async fn org_warehouse_get_supports_uuid_name_lookup_and_404_envelope() {
     assert_eq!(
         envelope["error"]["command"],
         format!("clickhousectl cloud org warehouse list --org {ORG}")
+    );
+}
+
+#[tokio::test]
+async fn org_warehouse_update_resolves_a_name_and_patches_the_new_name() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const WH_ID: &str = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+    let list_path = format!("/v1/organizations/{ORG}/warehouses");
+    let renamed = serde_json::json!({"id": WH_ID, "name": "Analytics Warehouse"});
+
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": WH_ID, "name": "analytics-wh"}],
+            "limit": 250,
+            "nextCursor": null
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("{list_path}/{WH_ID}")))
+        .and(body_json(
+            serde_json::json!({"name": "Analytics Warehouse"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": renamed.clone(),
+            "status": 200
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "org",
+            "warehouse",
+            "update",
+            "--warehouse",
+            "analytics-wh",
+            "--new-name",
+            "Analytics Warehouse",
+            "--org",
+            ORG,
+        ],
+    );
+    assert_success(&output);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        renamed
     );
 }
 
