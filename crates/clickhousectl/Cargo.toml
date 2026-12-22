@@ -43,7 +43,10 @@ debug-log = []
 # version containing `experimental` in `--version`, `User-Agent`, telemetry,
 # and feedback, and make `clickhousectl update` and background update checks
 # inert so testers are never silently downgraded to a stable release.
-experimental = []
+experimental = ["experimental-claimable"]
+# Experimental: `cloud trial start` creates a claimable, unclaimed organisation.
+# Not enabled in released binaries; lift when the feature reaches GA.
+experimental-claimable = []
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }

@@ -210,6 +210,33 @@ pub(crate) fn bound_caller_key_rejected_error(
         })
 }
 
+#[cfg(feature = "experimental-claimable")]
+fn bind_forbidden_for_trial(
+    error: CloudError,
+    caller_uuid: &str,
+    https_url: Option<&str>,
+) -> CloudError {
+    if error.failure.and_then(|failure| failure.http_status) != Some(403) {
+        return error;
+    }
+    let trimmed = error.message.trim();
+    let api_reason =
+        (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("FORBIDDEN")).then_some(trimmed);
+    let message = crate::cloud::grant::trial_query_api_forbidden_message(api_reason, https_url);
+    CloudError {
+        message: message.clone(),
+        details: Some(Box::new(CloudErrorDetail {
+            code: CloudErrorCode::QueryKeyBindForbidden,
+            message,
+            host: None,
+            port: None,
+            command: Some("clickhousectl cloud trial claim".to_string()),
+            api_key_id: Some(caller_uuid.to_string()),
+        })),
+        ..error
+    }
+}
+
 fn bind_forbidden_or(
     error: CloudError,
     service_id: &str,
@@ -316,7 +343,10 @@ pub(crate) async fn bind_caller_query_key(
     client: &CloudClient,
     org_id: &str,
     service_id: &str,
+    https_url: Option<&str>,
 ) -> CloudResult<CallerKeyBinding> {
+    #[cfg(not(feature = "experimental-claimable"))]
+    let _ = https_url;
     let identity = client
         .get_whoami()
         .await
@@ -324,7 +354,14 @@ pub(crate) async fn bind_caller_query_key(
     let caller_uuid =
         caller_key_uuid(&identity, org_id).map_err(|error| error.at_stage(FailureStage::Whoami))?;
 
-    let existing = read_bind_endpoint(client, org_id, service_id).await?;
+    let existing = match read_bind_endpoint(client, org_id, service_id).await {
+        Ok(existing) => existing,
+        #[cfg(feature = "experimental-claimable")]
+        Err(error) if credentials::active_unclaimed_trial(client.auth_source()).is_some() => {
+            return Err(bind_forbidden_for_trial(error, &caller_uuid, https_url));
+        }
+        Err(error) => return Err(error),
+    };
     let bound = existing
         .as_ref()
         .map(|endpoint| endpoint.open_api_keys.clone())
@@ -342,6 +379,11 @@ pub(crate) async fn bind_caller_query_key(
         .upsert_query_endpoint_binding(org_id, service_id, &request, key_propagation())
         .await
         .map_err(|error| {
+            #[cfg(feature = "experimental-claimable")]
+            if credentials::active_unclaimed_trial(client.auth_source()).is_some() {
+                return bind_forbidden_for_trial(error, &caller_uuid, https_url)
+                    .at_stage(FailureStage::EndpointUpsert);
+            }
             bind_forbidden_or(error, service_id, org_id, &caller_uuid)
                 .at_stage(FailureStage::EndpointUpsert)
         })?;
@@ -852,5 +894,43 @@ mod tests {
 
         let notice = legacy_query_key_notice(&serde_json::json!("garbage"), "svc-1", "org-now");
         assert!(notice.contains("cloud key list --org org-now"), "{notice}");
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn a_forbidden_bind_on_an_unclaimed_trial_explains_https_and_trial_claim() {
+        let error = bind_forbidden_for_trial(
+            converted(403),
+            "key-uuid-1",
+            Some("https://demo.clickhouse.cloud:8443/"),
+        );
+        assert_eq!(error.kind, CloudErrorKind::Generic);
+        assert_eq!(error.failure.unwrap().http_status, Some(403));
+        for needle in [
+            "Query API is disabled on unclaimed trial organizations",
+            "https://demo.clickhouse.cloud:8443/",
+            "default",
+            "cloud clickhouse create --dotenv",
+            "clickhousectl cloud trial claim",
+            "$300",
+        ] {
+            assert!(
+                error.message.contains(needle),
+                "missing `{needle}`: {}",
+                error.message
+            );
+        }
+        assert!(
+            !error.message.contains("query-endpoint create"),
+            "{}",
+            error.message
+        );
+        assert!(!error.message.contains("cloud access"), "{}", error.message);
+        let details = error.details.as_deref().unwrap();
+        assert_eq!(details.code, CloudErrorCode::QueryKeyBindForbidden);
+        assert_eq!(
+            details.command.as_deref(),
+            Some("clickhousectl cloud trial claim")
+        );
     }
 }

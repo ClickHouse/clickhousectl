@@ -77,6 +77,36 @@ pub enum CloudErrorCode {
     BinaryNotLaunchable,
     /// Selected local ClickHouse client predates `--login`.
     UnsupportedClientVersion,
+    /// `cloud trial start` found existing credentials. Use a fresh project directory or
+    /// delete `.clickhouse/credentials.json` to reinitialise.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "already_initialized")]
+    AlreadyInitialized,
+    /// `POST /v1/claimable` returned 503: the feature is off on the server.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "claimable_unavailable")]
+    ClaimableUnavailable,
+    /// `POST /v1/claimable` answered 2xx, but the response lacks a field the
+    /// project needs or could not be read: the organisation exists, nothing was
+    /// saved, and running `command` again creates a new one.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "claimable_response_incomplete")]
+    ClaimableResponseIncomplete,
+    /// `cloud trial claim` / `cloud trial status` found no organisation to claim: the project
+    /// has no saved key pair or `organization_id` from `cloud trial start`, or the API refused
+    /// the key for that organisation.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "not_claimable")]
+    NotClaimable,
+    /// `cloud trial claim` found the organisation already claimed; no link was made.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "already_claimed")]
+    AlreadyClaimed,
+    /// `cloud trial claim` got a 409 after the saved expiry: the organisation has
+    /// expired and will be deleted; no link was made.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "claim_expired")]
+    ClaimExpired,
 }
 
 impl CloudErrorCode {
@@ -140,6 +170,18 @@ impl CloudErrorCode {
         Self::VersionSelectionRequired,
         Self::BinaryNotLaunchable,
         Self::UnsupportedClientVersion,
+        #[cfg(feature = "experimental-claimable")]
+        Self::AlreadyInitialized,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ClaimableUnavailable,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ClaimableResponseIncomplete,
+        #[cfg(feature = "experimental-claimable")]
+        Self::NotClaimable,
+        #[cfg(feature = "experimental-claimable")]
+        Self::AlreadyClaimed,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ClaimExpired,
     ];
 }
 
@@ -776,6 +818,18 @@ mod tests {
                 "version_selection_required",
                 "binary_not_launchable",
                 "unsupported_client_version",
+                #[cfg(feature = "experimental-claimable")]
+                "already_initialized",
+                #[cfg(feature = "experimental-claimable")]
+                "claimable_unavailable",
+                #[cfg(feature = "experimental-claimable")]
+                "claimable_response_incomplete",
+                #[cfg(feature = "experimental-claimable")]
+                "not_claimable",
+                #[cfg(feature = "experimental-claimable")]
+                "already_claimed",
+                #[cfg(feature = "experimental-claimable")]
+                "claim_expired",
             ]
         );
     }

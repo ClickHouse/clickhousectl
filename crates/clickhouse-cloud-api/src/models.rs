@@ -63,6 +63,7 @@ mod activity;
 mod api_keys;
 mod backups;
 mod byoc;
+mod claimable;
 mod clickpipes;
 mod clickstack;
 mod invitations;
@@ -119,6 +120,10 @@ pub use byoc::{
     ByocInfrastructureValidation, ByocInfrastructureValidationCheck,
     ByocInfrastructureValidationCloudprovider, ByocReportedRestrictedFacts, ByocRestrictedFacts,
     ByocRestrictedFactsResponse,
+};
+pub use claimable::{
+    Claim, ClaimPostRequest, ClaimStatus, ClaimableOrganization, ClaimableOrganizationApiKey,
+    ClaimableOrganizationLimits, ClaimableOrganizationPostRequest,
 };
 pub use clickpipes::*;
 pub use clickstack::*;
