@@ -17,6 +17,8 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+## 1.1.0
+
 The vendored OpenAPI snapshot is refreshed from the live spec.
 
 **Breaking:** `enable_snapshot_controller` (`enableSnapshotController`) is
