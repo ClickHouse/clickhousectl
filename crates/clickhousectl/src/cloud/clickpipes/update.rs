@@ -402,6 +402,41 @@ fn validate_clickpipe_patch_source(
                 "invalid request body in config {config_source}: unknown `source.mongodb.readPreference` value `{value}`"
             )));
         }
+        // The library types MongoDB `authentication` as a string; the spec allows
+        // `basic` and `IAM_ROLE` (DocumentDB only).
+        match source.authentication.as_deref() {
+            None => {}
+            Some("basic") => {
+                if source.iam_role.is_some() {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: `source.mongodb.authentication` value `basic` cannot be combined with `source.mongodb.iamRole`"
+                    )));
+                }
+                if source
+                    .credentials
+                    .as_ref()
+                    .is_none_or(|credentials| credentials.password.is_empty())
+                {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: `source.mongodb.authentication` value `basic` requires `source.mongodb.credentials` with a non-empty `password`"
+                    )));
+                }
+            }
+            Some("IAM_ROLE") => {
+                if source.iam_role.as_deref().is_none_or(str::is_empty)
+                    || source.credentials.is_some()
+                {
+                    return Err(CloudError::usage(format!(
+                        "invalid request body in config {config_source}: `source.mongodb.authentication` value `IAM_ROLE` requires non-empty `source.mongodb.iamRole` and no `source.mongodb.credentials`"
+                    )));
+                }
+            }
+            Some(value) => {
+                return Err(CloudError::usage(format!(
+                    "invalid request body in config {config_source}: unknown `source.mongodb.authentication` value `{value}`"
+                )));
+            }
+        }
         if let Some(mappings) = &source.table_mappings_to_add {
             for mapping in mappings {
                 if let Some(MongoAddEngine::Unknown(value)) = &mapping.table_engine {
@@ -1290,6 +1325,110 @@ mod tests {
                 .expect_err(&format!("accepted invalid mongodb resync patch: {patch}"));
             assert_eq!(err.kind, crate::cloud::client::CloudErrorKind::Usage);
             assert_names(&err.message, expected_names);
+        }
+    }
+
+    #[test]
+    fn clickpipe_update_postgres_mutual_tls_sets_and_removes_the_client_certificate() {
+        let set = serde_json::json!({"source": {"postgres": {
+            "mutualTls": {"certificate": "CLIENT_CERT", "privateKey": "CLIENT_KEY"}
+        }}});
+        let request = build_clickpipe_update_request(set.clone(), "test").unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), set);
+
+        let remove = serde_json::json!({"source": {"postgres": {"mutualTls": null}}});
+        let request = build_clickpipe_update_request(remove.clone(), "test").unwrap();
+        let postgres = request.source.as_ref().unwrap().postgres.as_ref().unwrap();
+        assert_eq!(postgres.mutual_tls, Some(None));
+        assert_eq!(serde_json::to_value(request).unwrap(), remove);
+
+        for incomplete in [
+            serde_json::json!({"certificate": "CLIENT_CERT"}),
+            serde_json::json!({"privateKey": "CLIENT_KEY"}),
+            serde_json::json!({"certificate": "C", "privateKey": "K", "passphrase": "P"}),
+        ] {
+            let patch = serde_json::json!({"source": {"postgres": {"mutualTls": incomplete}}});
+            let error = build_clickpipe_update_request(patch, "test").unwrap_err();
+            assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
+        }
+    }
+
+    #[test]
+    fn clickpipe_update_validates_mongodb_authentication_cross_fields() {
+        let mongodb = |fields: serde_json::Value| {
+            let mut source = serde_json::json!({
+                "uri": "mongodb://docdb.example:27017",
+                "readPreference": "secondaryPreferred"
+            });
+            source
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            serde_json::json!({"source": {"mongodb": source}})
+        };
+        for valid in [
+            mongodb(serde_json::json!({
+                "authentication": "IAM_ROLE",
+                "iamRole": "arn:aws:iam::123456789012:role/documentdb"
+            })),
+            mongodb(serde_json::json!({
+                "iamRole": "arn:aws:iam::123456789012:role/rotated"
+            })),
+            mongodb(serde_json::json!({
+                "authentication": "basic",
+                "credentials": {"username": "user", "password": "secret"}
+            })),
+        ] {
+            let request = build_clickpipe_update_request(valid.clone(), "test")
+                .unwrap_or_else(|err| panic!("rejected valid mongodb patch {valid}: {err}"));
+            assert_eq!(serde_json::to_value(request).unwrap(), valid);
+        }
+
+        for (invalid, names) in [
+            (
+                mongodb(serde_json::json!({"authentication": "IAM_ROLE"})),
+                &[
+                    "`source.mongodb.authentication`",
+                    "`source.mongodb.iamRole`",
+                ][..],
+            ),
+            (
+                mongodb(serde_json::json!({
+                    "authentication": "IAM_ROLE",
+                    "iamRole": "arn:aws:iam::123456789012:role/documentdb",
+                    "credentials": {"username": "user", "password": "secret"}
+                })),
+                &[
+                    "`source.mongodb.authentication`",
+                    "`source.mongodb.credentials`",
+                ],
+            ),
+            (
+                mongodb(serde_json::json!({"authentication": "basic"})),
+                &[
+                    "`source.mongodb.authentication`",
+                    "`source.mongodb.credentials`",
+                ],
+            ),
+            (
+                mongodb(serde_json::json!({
+                    "authentication": "basic",
+                    "iamRole": "arn:aws:iam::123456789012:role/documentdb",
+                    "credentials": {"username": "user", "password": "secret"}
+                })),
+                &[
+                    "`source.mongodb.authentication`",
+                    "`source.mongodb.iamRole`",
+                ],
+            ),
+            (
+                mongodb(serde_json::json!({"authentication": "SCRAM"})),
+                &["`source.mongodb.authentication`", "`SCRAM`"],
+            ),
+        ] {
+            let error = build_clickpipe_update_request(invalid, "test").unwrap_err();
+            assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
+            assert_names(&error.message, names);
         }
     }
 }

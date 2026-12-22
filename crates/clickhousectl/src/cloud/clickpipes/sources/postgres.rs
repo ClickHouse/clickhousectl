@@ -134,10 +134,26 @@ pub struct PostgresCreateArgs {
     #[arg(long, value_name = "PATH")]
     pub ca_certificate: Option<String>,
 
+    /// Path to a PEM client certificate for mutual TLS (requires --client-key)
+    #[arg(long, value_name = "PATH", requires = "client_key")]
+    pub client_certificate: Option<String>,
+
+    /// Path to the PEM client private key for mutual TLS
+    ///
+    /// Must not be passphrase protected; requires --client-certificate.
+    #[arg(long, value_name = "PATH", requires = "client_certificate")]
+    pub client_key: Option<String>,
+
     /// Disable TLS and send source traffic unencrypted (unsafe)
     #[arg(
         long,
-        conflicts_with_all = ["tls_host", "ca_certificate", "skip_cert_verification"]
+        conflicts_with_all = [
+            "tls_host",
+            "ca_certificate",
+            "client_certificate",
+            "client_key",
+            "skip_cert_verification",
+        ]
     )]
     pub disable_tls: bool,
 
@@ -239,6 +255,16 @@ pub(in crate::cloud::clickpipes) fn validate_postgres_create_args(
             "--skip-cert-verification cannot be used with --disable-tls",
         ));
     }
+    if args.client_certificate.is_some() != args.client_key.is_some() {
+        return Err(CloudError::usage(
+            "--client-certificate and --client-key must be passed together",
+        ));
+    }
+    if args.disable_tls && args.client_certificate.is_some() {
+        return Err(CloudError::usage(
+            "--client-certificate and --client-key cannot be used with --disable-tls",
+        ));
+    }
 
     // Clap derive does not expose argv positions across separate fields, so
     // `--table-mapping` entries precede `--table-mapping-json` entries.
@@ -294,7 +320,7 @@ fn build_postgres_request(
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostRequest> {
     use clickhouse_cloud_api::models::{
         ClickPipeMutatePostgresSource, ClickPipeMutatePostgresSourceAuthentication,
-        ClickPipePostRequest, ClickPipePostSource,
+        ClickPipePostRequest, ClickPipePostSource, ClickPipePostgresMutualTLS,
     };
 
     let request_args = build_create_validation_args(&args.validation);
@@ -304,6 +330,14 @@ fn build_postgres_request(
         .as_deref()
         .map(|path| read_flag_file("--ca-certificate", path))
         .transpose()?;
+    // Validation guarantees both or neither; errors name the path, never contents.
+    let mutual_tls = match (&args.client_certificate, &args.client_key) {
+        (Some(certificate), Some(private_key)) => Some(ClickPipePostgresMutualTLS {
+            certificate: read_flag_file("--client-certificate", certificate)?,
+            private_key: read_flag_file("--client-key", private_key)?,
+        }),
+        _ => None,
+    };
     // Match the enum exhaustively so new auth modes require explicit handling.
     let authentication: ClickPipeMutatePostgresSourceAuthentication = parse_enum(&args.auth)?;
     let credentials = match &authentication {
@@ -316,7 +350,7 @@ fn build_postgres_request(
         | ClickPipeMutatePostgresSourceAuthentication::Unknown(_) => None,
     };
     let source = ClickPipeMutatePostgresSource {
-        mutual_tls: None,
+        mutual_tls,
         r#type: Some(parse_enum(&args.postgres_type)?),
         credentials,
         host: args.host.clone(),
@@ -1028,6 +1062,8 @@ mod tests {
             iam_role: None,
             tls_host: None,
             ca_certificate: None,
+            client_certificate: None,
+            client_key: None,
             disable_tls: false,
             skip_cert_verification: false,
             publication_name: None,
@@ -1116,6 +1152,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ca_certificate = directory.path().join("postgres-ca.pem");
         std::fs::write(&ca_certificate, "POSTGRES_CA").unwrap();
+        let client_certificate = directory.path().join("client.pem");
+        std::fs::write(&client_certificate, "CLIENT_CERT").unwrap();
+        let client_key = directory.path().join("client-key.pem");
+        std::fs::write(&client_key, "CLIENT_KEY").unwrap();
         let mut args = postgres_builder_args();
         args.name = "maximal-pipe".into();
         args.host = "rds.example".into();
@@ -1133,6 +1173,8 @@ mod tests {
         args.iam_role = Some("arn:aws:iam::123456789012:role/clickpipe".into());
         args.tls_host = Some("database.internal".into());
         args.ca_certificate = Some(ca_certificate.to_string_lossy().into_owned());
+        args.client_certificate = Some(client_certificate.to_string_lossy().into_owned());
+        args.client_key = Some(client_key.to_string_lossy().into_owned());
         args.skip_cert_verification = true;
         args.publication_name = Some("clickpipe_publication".into());
         args.replication_slot_name = Some("clickpipe_slot".into());
@@ -1174,6 +1216,11 @@ mod tests {
         );
         assert_eq!(source.tls_host.as_deref(), Some("database.internal"));
         assert_eq!(source.ca_certificate.as_deref(), Some("POSTGRES_CA"));
+        let wire = serde_json::to_value(source).unwrap();
+        assert_eq!(
+            wire["mutualTls"],
+            serde_json::json!({"certificate": "CLIENT_CERT", "privateKey": "CLIENT_KEY"})
+        );
         assert!(!source.disable_tls);
         assert!(source.skip_cert_verification);
         assert_eq!(source.settings.replication_mode.to_string(), "cdc_only");
@@ -1452,11 +1499,99 @@ mod tests {
                 args.skip_cert_verification = true;
                 (args, &["--skip-cert-verification", "--disable-tls"][..])
             },
+            {
+                let mut args = postgres_builder_args();
+                args.client_certificate = Some("client.pem".into());
+                (args, &["--client-certificate", "--client-key"][..])
+            },
+            {
+                let mut args = postgres_builder_args();
+                args.disable_tls = true;
+                args.client_certificate = Some("client.pem".into());
+                args.client_key = Some("client-key.pem".into());
+                (args, &["--client-certificate", "--disable-tls"][..])
+            },
         ];
 
         for (args, names) in cases {
             let error = build_postgres_request(&args).unwrap_err();
             assert_names(&error.message, names);
         }
+    }
+
+    #[test]
+    fn postgres_client_certificate_flags_require_each_other_and_tls() {
+        let base = [
+            "create",
+            "postgres",
+            "--clickhouse",
+            "svc-1",
+            "--name",
+            "pipe",
+            "--host",
+            "db.example",
+            "--pg-database",
+            "postgres",
+            "--username",
+            "user",
+            "--password",
+            "password",
+            "--table-mapping",
+            "public.events:events",
+        ];
+        let mut both = base.to_vec();
+        both.extend([
+            "--client-certificate",
+            "client.pem",
+            "--client-key",
+            "key.pem",
+        ]);
+        let ClickPipeCommands::Create {
+            command: ClickPipeCreateCommands::Postgres(args),
+        } = parse_clickpipe(&both)
+        else {
+            panic!("expected postgres create");
+        };
+        assert_eq!(args.client_certificate.as_deref(), Some("client.pem"));
+        assert_eq!(args.client_key.as_deref(), Some("key.pem"));
+
+        for (extra, named) in [
+            (&["--client-certificate", "client.pem"][..], "--client-key"),
+            (&["--client-key", "key.pem"][..], "--client-certificate"),
+        ] {
+            let mut argv = base.to_vec();
+            argv.extend_from_slice(extra);
+            let error = clickpipe_parse_error(&argv);
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+            assert_names(&error.to_string(), &[named]);
+        }
+
+        let mut disabled = both.clone();
+        disabled.push("--disable-tls");
+        let error = clickpipe_parse_error(&disabled);
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_names(&error.to_string(), &["--disable-tls"]);
+    }
+
+    #[test]
+    fn build_postgres_request_reports_unreadable_client_key_by_path_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let client_certificate = directory.path().join("client.pem");
+        std::fs::write(&client_certificate, "CLIENT_CERT_SECRET").unwrap();
+        let mut args = postgres_builder_args();
+        args.client_certificate = Some(client_certificate.to_string_lossy().into_owned());
+        args.client_key = Some(
+            directory
+                .path()
+                .join("missing-key.pem")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let error = build_postgres_request(&args).unwrap_err();
+        assert_names(&error.message, &["--client-key", "missing-key.pem"]);
+        assert!(!error.message.contains("CLIENT_CERT_SECRET"));
     }
 }
