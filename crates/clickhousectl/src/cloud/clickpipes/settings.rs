@@ -237,17 +237,23 @@ mod tests {
     }
 
     #[test]
-    fn object_storage_insert_size_boundaries_match_create_and_settings_update() {
-        for size in [
-            524_287_999_u64,
-            524_288_000,
-            536_870_912,
-            10_737_418_240,
-            10_737_418_241,
-            10_485_760,
-            53_687_091_200,
+    fn object_storage_setting_boundaries_match_create_and_settings_update() {
+        const INSERT_BYTES: &str = "--object-storage-max-insert-bytes";
+        const POLLING_INTERVAL: &str = "--object-storage-polling-interval-ms";
+        for (flag, value, accepted) in [
+            (INSERT_BYTES, 524_287_999_i64, false),
+            (INSERT_BYTES, 524_288_000, true),
+            (INSERT_BYTES, 536_870_912, true),
+            (INSERT_BYTES, 10_737_418_240, true),
+            (INSERT_BYTES, 10_737_418_241, false),
+            (INSERT_BYTES, 10_485_760, false),
+            (INSERT_BYTES, 53_687_091_200, false),
+            (POLLING_INTERVAL, 9_999, false),
+            (POLLING_INTERVAL, 10_000, true),
+            (POLLING_INTERVAL, 3_600_000, true),
+            (POLLING_INTERVAL, 3_600_001, false),
         ] {
-            let size_arg = size.to_string();
+            let value_arg = value.to_string();
             for mut args in [
                 vec![
                     "create",
@@ -276,13 +282,13 @@ mod tests {
                     "pipe-1",
                 ],
             ] {
-                args.extend(["--object-storage-max-insert-bytes", &size_arg]);
+                args.extend([flag, &value_arg]);
                 let result = Cli::try_parse_from(
                     ["chctl", "cloud", "clickpipe"]
                         .into_iter()
                         .chain(args.iter().copied()),
                 );
-                if [524_288_000, 536_870_912, 10_737_418_240].contains(&size) {
+                if accepted {
                     assert!(result.is_ok(), "{args:?}");
                     let settings = match parse_clickpipe(&args) {
                         ClickPipeCommands::Create {
@@ -293,12 +299,15 @@ mod tests {
                         } => settings,
                         _ => panic!("unexpected command"),
                     };
-                    assert_eq!(settings.object_storage_max_insert_bytes, Some(size));
                     let request = build_clickpipe_settings_request(&settings, None);
-                    assert_eq!(request.object_storage_max_insert_bytes, Some(size as i64));
+                    let sent = match flag {
+                        POLLING_INTERVAL => request.object_storage_polling_interval_ms,
+                        _ => request.object_storage_max_insert_bytes,
+                    };
+                    assert_eq!(sent, Some(value), "{args:?}");
                 } else {
                     assert_eq!(
-                        result.err().expect("out-of-range size must fail").kind(),
+                        result.err().expect("out-of-range value must fail").kind(),
                         clap::error::ErrorKind::ValueValidation,
                         "{args:?}"
                     );
@@ -341,7 +350,7 @@ mod tests {
             "--object-storage-concurrency",
             "2",
             "--object-storage-polling-interval-ms",
-            "3000",
+            "30000",
             "--object-storage-max-insert-bytes",
             "524288000",
             "--object-storage-max-file-count",
@@ -374,7 +383,7 @@ mod tests {
         assert_eq!(target.clickpipe, "pipe-1");
         assert_eq!(settings.streaming_max_insert_wait_ms, Some(1000));
         assert_eq!(settings.object_storage_concurrency, Some(2));
-        assert_eq!(settings.object_storage_polling_interval_ms, Some(3000));
+        assert_eq!(settings.object_storage_polling_interval_ms, Some(30_000));
         assert_eq!(settings.object_storage_max_insert_bytes, Some(524_288_000));
         assert_eq!(settings.object_storage_max_file_count, Some(5));
         assert_eq!(settings.object_storage_max_file_size, Some(1_048_576));
@@ -475,7 +484,7 @@ mod tests {
         let values = ClickPipeSettingsValues {
             streaming_max_insert_wait_ms: Some(1000),
             object_storage_concurrency: Some(2),
-            object_storage_polling_interval_ms: Some(3000),
+            object_storage_polling_interval_ms: Some(30_000),
             object_storage_max_insert_bytes: Some(4000),
             object_storage_max_file_count: Some(5),
             object_storage_max_file_size: Some(1_048_576),
@@ -491,7 +500,7 @@ mod tests {
         let request = build_clickpipe_settings_request(&values, Some(true));
         assert_eq!(request.streaming_max_insert_wait_ms, Some(1000));
         assert_eq!(request.object_storage_concurrency, Some(2));
-        assert_eq!(request.object_storage_polling_interval_ms, Some(3000));
+        assert_eq!(request.object_storage_polling_interval_ms, Some(30_000));
         assert_eq!(request.object_storage_max_insert_bytes, Some(4000));
         assert_eq!(request.object_storage_max_file_count, Some(5));
         assert_eq!(request.object_storage_max_file_size, Some(1_048_576));
