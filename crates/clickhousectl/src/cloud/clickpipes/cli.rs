@@ -540,8 +540,8 @@ pub struct ClickPipeSettingsValues {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=35))]
     pub(super) object_storage_concurrency: Option<u32>,
 
-    /// Polling interval for continuous ingest (ms, 100-3600000)
-    #[arg(long, value_parser = clap::value_parser!(u32).range(100..=3600000))]
+    /// Polling interval for continuous ingest (ms, 10000-3600000)
+    #[arg(long, value_parser = clap::value_parser!(u32).range(10000..=3600000))]
     pub(super) object_storage_polling_interval_ms: Option<u32>,
 
     /// Bytes per insert batch (524288000-10737418240)

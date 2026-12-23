@@ -159,7 +159,7 @@ async fn cross_source_create_controls_reach_all_eight_request_shapes() {
         "--object-storage-concurrency".into(),
         "1".into(),
         "--object-storage-polling-interval-ms".into(),
-        "100".into(),
+        "10000".into(),
         "--object-storage-max-insert-bytes".into(),
         "524288000".into(),
         "--object-storage-max-file-count".into(),
