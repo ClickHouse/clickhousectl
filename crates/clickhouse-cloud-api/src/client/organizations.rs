@@ -233,10 +233,15 @@ impl Client {
     }
 
     /// Discover Prometheus scrape targets for an organization
+    ///
+    /// `service_type` selects which services to return targets for
+    /// (`clickhouse`, `postgres` or `all`); the server defaults to
+    /// `clickhouse` when it is `None`.
     pub async fn organization_prometheus_discovery_get(
         &self,
         organization_id: &str,
         filtered_metrics: Option<&str>,
+        service_type: Option<&str>,
     ) -> Result<Vec<PrometheusDiscoveryTargetGroup>, Error> {
         let mut req = self.request(
             &operations::ORGANIZATION_PROMETHEUS_DISCOVERY_GET,
@@ -244,6 +249,9 @@ impl Client {
         )?;
         if let Some(v) = filtered_metrics {
             req = req.query(&[("filtered_metrics", v)]);
+        }
+        if let Some(v) = service_type {
+            req = req.query(&[("service_type", v)]);
         }
         let resp = req.send().await?;
         let body_text = super::success_body(resp).await?;
@@ -376,6 +384,29 @@ impl Client {
         warehouse_id: &str,
     ) -> Result<ApiResponse<Warehouse>, Error> {
         let req = self.request(&operations::WAREHOUSE_GET, &[organization_id, warehouse_id])?;
+        let resp = req.send().await?;
+        let body_text = super::success_body(resp).await?;
+        Ok(serde_json::from_str(&body_text)?)
+    }
+
+    /// Update warehouse details (Beta).
+    ///
+    /// Changes only the fields sent in `body`; sending a field's current value
+    /// changes nothing. Returns the updated warehouse, or
+    /// `Error::Api { status: 409, .. }` when another warehouse in the
+    /// organization already has the name (ignoring case). Requires
+    /// `control-plane:service:manage` on the warehouse's primary service.
+    pub async fn warehouse_update(
+        &self,
+        organization_id: &str,
+        warehouse_id: &str,
+        body: &WarehousePatchRequest,
+    ) -> Result<ApiResponse<Warehouse>, Error> {
+        let mut req = self.request(
+            &operations::WAREHOUSE_UPDATE,
+            &[organization_id, warehouse_id],
+        )?;
+        req = req.json(body);
         let resp = req.send().await?;
         let body_text = super::success_body(resp).await?;
         Ok(serde_json::from_str(&body_text)?)

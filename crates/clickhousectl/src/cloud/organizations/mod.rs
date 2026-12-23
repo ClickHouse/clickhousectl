@@ -106,6 +106,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
     ),
     Permission::api("org warehouse list", &[&op::WAREHOUSE_GET_LIST]),
     Permission::api("org warehouse get", &[&op::WAREHOUSE_GET]).when(&[WAREHOUSE_BY_NAME]),
+    Permission::api("org warehouse update", &[&op::WAREHOUSE_UPDATE]).when(&[WAREHOUSE_BY_NAME]),
     Permission::api("member list", &[&op::MEMBER_GET_LIST]),
     Permission::api("member get", &[&op::MEMBER_GET])
         .when(&[Conditional::flag("email", &[&op::MEMBER_GET_LIST])]),
@@ -159,7 +160,7 @@ use roles::{
     build_role_create_request, build_role_update_request, role_create, role_delete, role_get,
     role_list, role_update,
 };
-use warehouses::{warehouse_get, warehouse_list};
+use warehouses::{build_warehouse_update_request, warehouse_get, warehouse_list, warehouse_update};
 
 pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> CloudResult<()> {
     match command {
@@ -200,8 +201,8 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
             command,
             filtered_metrics,
         } => match command {
-            Some(PrometheusCommands::Discovery) => {
-                org_prometheus_discovery(client, filtered_metrics, json).await
+            Some(PrometheusCommands::Discovery { service_type }) => {
+                org_prometheus_discovery(client, filtered_metrics, service_type, json).await
             }
             None => org_prometheus(client, filtered_metrics, json).await,
         },
@@ -305,6 +306,10 @@ async fn run_warehouse(
     match command {
         WarehouseCommands::List => warehouse_list(client, json).await,
         WarehouseCommands::Get { target } => warehouse_get(client, &target, json).await,
+        WarehouseCommands::Update { target, new_name } => {
+            let request = build_warehouse_update_request(new_name);
+            warehouse_update(client, &target, &request, json).await
+        }
     }
 }
 

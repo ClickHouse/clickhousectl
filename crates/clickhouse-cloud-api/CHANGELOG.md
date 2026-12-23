@@ -17,6 +17,8 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+## 1.1.0
+
 The vendored OpenAPI snapshot is refreshed from the live spec.
 
 **Breaking:** `enable_snapshot_controller` (`enableSnapshotController`) is
@@ -24,9 +26,49 @@ removed from `ByocRestrictedFacts` and `ByocReportedRestrictedFacts` (and from
 `TryFrom<ByocReportedRestrictedFacts> for ByocRestrictedFacts`), because the API
 no longer accepts or returns it. Struct-literal callers must drop the field.
 
+**Breaking:** `organization_prometheus_discovery_get` gains a trailing
+`service_type: Option<&str>` argument for the `service_type` query parameter
+(`clickhouse`, `postgres` or `all`; the server defaults to `clickhouse`). Pass
+`None` to keep the previous behaviour. `PrometheusDiscoveryLabels` gains
+`meta_clickhouse_service_type: Option<String>`
+(`__meta_clickhouse_service_type`), the type of service a target scrapes.
+Struct-literal callers need `meta_clickhouse_service_type: None` or
+`..Default::default()`.
+
+`Service` and `ServiceScalingPatchResponse` gain
+`data_encryption_key_rotated_at: Option<jiff::Timestamp>`
+(`dataEncryptionKeyRotatedAt`, when the service last switched to a different
+Transparent Data Encryption key) and
+`password_last_reset_at: Option<jiff::Timestamp>` (`passwordLastResetAt`, when
+the default user's password was last reset). Struct-literal callers need both
+fields set to `None` or `..Default::default()`.
+
 `ByocInfrastructureEnrollmentToken` gains `enroll_endpoint: Option<String>`
 (`enrollEndpoint`), the URL the connector redeems the enrollment token at.
 Struct-literal callers need `enroll_endpoint: None` or `..Default::default()`.
+
+`ClickPipeMongoDBSource`, `ClickPipeMutateMongoDBSource` and
+`ClickPipePatchMongoDBSource` gain `authentication: Option<String>`
+(`authentication`, `basic` or `IAM_ROLE`) and `iam_role: Option<String>`
+(`iamRole`) for Amazon DocumentDB IAM authentication;
+`ClickPipeMongoDBSource` and `ClickPipeMutateMongoDBSource` also gain
+`r#type: Option<String>` (`type`, `mongodb` or `documentdb`). The spec gives
+these as plain strings, so they are not enums. Struct-literal callers of
+`ClickPipeMutateMongoDBSource` need `authentication: None`, `iam_role: None`
+and `r#type: None` (the other two take `..Default::default()`).
+
+Postgres ClickPipes support mutual TLS. `ClickPipeMutatePostgresSource` gains
+`mutual_tls: Option<ClickPipePostgresMutualTLS>` and
+`ClickPipePatchPostgresSource` gains
+`mutual_tls: Option<Option<ClickPipePostgresMutualTLS>>` (`mutualTls`; `None`
+leaves the stored certificate unchanged, `Some(None)` sends `null` to remove
+it). `ClickPipePostgresMutualTLS` carries the PEM `certificate` and
+`private_key` (`privateKey`). Responses never return them:
+`ClickPipePostgresSource` gains
+`mutual_tls: Option<ClickPipePostgresMutualTLSStatus>`, whose
+`configured: Option<bool>` says whether a certificate is stored.
+Struct-literal callers of `ClickPipeMutatePostgresSource` need
+`mutual_tls: None`.
 
 `ClickPipeMutateMySQLSource`, `ClickPipeMySQLSource` and
 `ClickPipePatchMySQLSource` gain `skip_binlog_retention_check: Option<bool>`
@@ -34,6 +76,22 @@ Struct-literal callers need `enroll_endpoint: None` or `..Default::default()`.
 check. Struct-literal callers need `skip_binlog_retention_check: None` (or
 `..Default::default()` on `ClickPipeMySQLSource` and
 `ClickPipePatchMySQLSource`).
+
+**Breaking:** `Client::click_stack_list_apps` gains a trailing `tags: &[&str]`
+argument: only apps that have every given tag are returned (at most 50 tags,
+each at most 32 characters), each sent as its own repeated `tags` query
+parameter. Pass `&[]` to keep the previous unfiltered request.
+
+ClickStack apps gain `tags: Option<Vec<String>>` (`tags`) on `ClickStackApp`,
+`ClickStackAppListItem`, `ClickStackAppInput`, `ClickStackAppInputResponse`
+and `ClickStackAppUpdateInput`, and `TryFrom<ClickStackAppInputResponse> for
+ClickStackAppInput` carries it across. On `click_stack_update_app`, `tags: None`
+omits the field, which clears the app's existing tags. `ClickStackSessionSource`
+and `ClickStackSessionSourceResponse` gain
+`disable_replay_virtual_dom: Option<bool>` (`disableReplayVirtualDom`), carried
+by `TryFrom<ClickStackSessionSourceResponse> for ClickStackSessionSource`.
+Struct-literal callers need `tags: None` / `disable_replay_virtual_dom: None`
+(or `..Default::default()` on the all-`Option` response types).
 
 Two beta warehouse methods are added to `Client`:
 - `warehouse_get_list(organization_id, limit, cursor)` returns
@@ -46,6 +104,12 @@ Two beta warehouse methods are added to `Client`:
 Both require `control-plane:organization:view` and
 `control-plane:service:view`, alongside the all-`Option` `Warehouse`,
 `WarehouseService` and `WarehouseSettings` response models.
+
+A beta `warehouse_update(organization_id, warehouse_id, body)` method renames a
+warehouse with the all-`Option` `WarehousePatchRequest` (`name`) and returns
+`ApiResponse<Warehouse>` (or `Error::Api { status: 409, .. }` when another
+warehouse already has the name, ignoring case). It requires
+`control-plane:organization:view` and `control-plane:service:manage`.
 
 Four beta Postgres Data API methods are added to `Client`:
 - `postgres_data_api_get(organization_id, postgres_id)` returns
@@ -109,7 +173,14 @@ All Query Advisor and Schema Advisor read methods require
 `SchemaAdvisorBenchmarkQueryTemplate`, `SchemaAdvisorBenchmarkSummary`,
 `SchemaAdvisorBenchmarkResponse`, `SchemaAdvisorPromotionRun`,
 `SchemaAdvisorFinalization`, and typed nested structs) are all-`Option`; command
-enums carry `VALUES`, `Display`, and `Unknown(String)` catch-alls.
+enums carry `VALUES`, `Display`, and `Unknown(String)` catch-alls. The
+`command` fields of `SchemaAdvisorPlanStatusPatchRequest` and
+`SchemaAdvisorFinalizationStatusPatchRequest` are typed as
+`SchemaAdvisorPlanStatusPatchRequestCommand` (`approve`, `dismiss`) and
+`SchemaAdvisorFinalizationStatusPatchRequestCommand` (`apply`, `materialize`,
+`cleanup`). `SchemaAdvisorBenchmarkLatency` carries `read_rows` and
+`read_bytes` (`readRows`, `readBytes`) as decimal strings, because counts can
+exceed 2^53.
 
 `member_notification_settings_get_list`, `member_notification_settings_update`,
 `notification_get_list` and `notification_types_get_list` graduate out of Beta
@@ -117,6 +188,33 @@ and leave `meta::BETA_OPERATIONS`. `meta::operations` and
 `meta::BETA_OPERATIONS` are regenerated from the refreshed snapshot, adding
 descriptors and Beta entries for the new warehouse, Postgres Data API, Query
 Advisor and Schema Advisor operations.
+
+`PostgresService`, `PostgresServiceListItem` and `PostgresServicePatchRequest`
+gain `mcp_enabled: Option<PostgresServiceMcpEnabled>` (`mcpEnabled`, a `bool`
+alias), whether remote MCP clients can reach the service. Struct-literal callers
+need `mcp_enabled: None` or `..Default::default()`.
+
+Five beta Postgres JWT provider methods are added to `Client`, letting members
+of the `chpg_jwt` database role log in with a JWT instead of a password:
+- `postgres_jwt_provider_get_list(organization_id, postgres_id)` returns
+  `ApiResponse<Vec<PostgresJwtProvider>>` (requires
+  `control-plane:postgres-service:view`).
+- `postgres_jwt_provider_get(organization_id, postgres_id, jwt_provider_id)`
+  returns `ApiResponse<PostgresJwtProvider>` (view).
+- `postgres_jwt_provider_post(organization_id, postgres_id, &body)` takes strict
+  `PostgresJwtProviderPostRequest` (`issuer`, `audience` and `jwks_url`
+  required) and returns the created provider (requires
+  `control-plane:postgres-service:manage`).
+- `postgres_jwt_provider_patch(organization_id, postgres_id, jwt_provider_id,
+  &body)` takes all-optional `PostgresJwtProviderPatchRequest`, whose
+  `subjects: Option<Option<PostgresJwtProviderSubjects>>` keeps the map
+  (`None`), replaces it (`Some(Some(map))`) or removes it with `null`
+  (`Some(None)`) (manage).
+- `postgres_jwt_provider_delete(organization_id, postgres_id, jwt_provider_id)`
+  returns an envelope with no `result` (manage).
+
+`PostgresJwtProvider` is all-`Option`; `PostgresJwtProviderSubjects` is a
+`BTreeMap<String, String>` of token subject to database role.
 
 The `claimable_organization_create` method creates an unclaimed organization
 without credentials: it sends no `Authorization` header of its own. It posts a

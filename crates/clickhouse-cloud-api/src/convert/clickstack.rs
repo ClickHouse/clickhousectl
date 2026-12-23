@@ -513,6 +513,7 @@ impl TryFrom<ClickStackSessionSourceResponse> for ClickStackSessionSource {
             (Some(connection), Some(from), Some(kind), Some(name), Some(trace_source_id)) => {
                 Ok(Self {
                     connection,
+                    disable_replay_virtual_dom: value.disable_replay_virtual_dom,
                     disabled: value.disabled,
                     from: from.try_into()?,
                     id: value.id,
@@ -1605,6 +1606,7 @@ impl TryFrom<ClickStackAppInputResponse> for ClickStackAppInput {
                 is_shared: value.is_shared,
                 name,
                 purpose: value.purpose,
+                tags: value.tags,
             }),
             _ => Err(MissingRequiredFields::new(missing)),
         }

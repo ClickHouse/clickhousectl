@@ -91,8 +91,8 @@ Cloud commands take no positional arguments: every existing resource is selected
 | ClickStack source, role, dashboard, alert, webhook, saved search, app | `--source`, `--role`, `--dashboard`, `--alert`, `--webhook`, `--saved-search`, `--app` | 24-hex-character ID, else exact name (an alert matches its displayName or name template) |
 | Member | `--user-id`, or `--email` | ID, or exact stored email (case-sensitive) |
 | Invitation | `--invitation-id`, or `--email` | ID, or exact stored email (case-sensitive) |
-| Backup, snapshot, activity, reverse private endpoint, preview feature, slow query, advisor recommendation/plan/benchmark | `--backup-id`, `--snapshot-id`, `--activity-id`, `--endpoint-id`, `--preview-id`, `--query-id`, `--recommendation-id`, `--plan-id`, `--benchmark-id` | ID only (the API has no name) |
-| ClickHouse setting, JWT provider, quota, UDF | `--setting`, `--jwt-provider`, `--quota`, `--udf` (and `--version` for a UDF version) | Natural key (the API has no separate ID) |
+| Backup, snapshot, activity, reverse private endpoint, preview feature, slow query, advisor recommendation/plan/benchmark, Postgres JWT provider | `--backup-id`, `--snapshot-id`, `--activity-id`, `--endpoint-id`, `--preview-id`, `--query-id`, `--recommendation-id`, `--plan-id`, `--benchmark-id`, `--jwt-provider-id` | ID only (the API has no name) |
+| ClickHouse setting, ClickHouse JWT provider, quota, UDF | `--setting`, `--jwt-provider`, `--quota`, `--udf` (and `--version` for a UDF version) | Natural key (the API has no separate ID) |
 
 A value with the resource's ID shape is always used as an ID, so a resource whose name looks like an ID must be selected by its ID.
 

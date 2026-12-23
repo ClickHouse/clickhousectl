@@ -146,8 +146,8 @@ pub use organizations::{
     ActiveBalance, ActiveBalances, CreditBalance, CreditBalanceType, CreditBalances, Notification,
     NotificationType, NotificationTypeSeverity, Organization, OrganizationCapabilities,
     OrganizationPatchRequest, PrometheusDiscoveryLabels, PrometheusDiscoveryTargetGroup,
-    PublicPreview, PublicPreviewPatchRequest, Region, Warehouse, WarehouseService,
-    WarehouseSettings,
+    PublicPreview, PublicPreviewPatchRequest, Region, Warehouse, WarehousePatchRequest,
+    WarehouseService, WarehouseSettings,
 };
 pub use postgres::{
     BasePostgresService, PgBouncerConfig, PgBouncerConfigResponse, PgConfig,
@@ -172,6 +172,10 @@ pub use postgres::{
     PostgresServiceSetState, PostgresServiceSetStateCommand, PostgresSlowQueryPattern,
     PostgresSlowQueryPatternDetail, RunPostgresQueryRequest, SlowQueryPatternsGetListSortby,
     SlowQueryPatternsGetListSortorder,
+};
+pub use postgres::{
+    PostgresJwtProvider, PostgresJwtProviderPatchRequest, PostgresJwtProviderPostRequest,
+    PostgresJwtProviderSubjects, PostgresServiceMcpEnabled,
 };
 pub use query_advisor::{
     QueryAdvisorRecommendation, QueryAdvisorRecommendationMetadata,
@@ -198,9 +202,10 @@ pub use schema_advisor::{
     SchemaAdvisorBenchmarkSummary, SchemaAdvisorCapabilitySupport, SchemaAdvisorFinalization,
     SchemaAdvisorFinalizationActionAvailability, SchemaAdvisorFinalizationAvailability,
     SchemaAdvisorFinalizationMaterialization, SchemaAdvisorFinalizationStatusPatchRequest,
-    SchemaAdvisorGeneratePlanRequest, SchemaAdvisorGetPlanResponse, SchemaAdvisorPlanIssue,
-    SchemaAdvisorPlanListItem, SchemaAdvisorPlanStatusPatchRequest, SchemaAdvisorPlanSupport,
-    SchemaAdvisorPromotionRun, SchemaAdvisorPromotionStatusPatchRequest,
+    SchemaAdvisorFinalizationStatusPatchRequestCommand, SchemaAdvisorGeneratePlanRequest,
+    SchemaAdvisorGetPlanResponse, SchemaAdvisorPlanIssue, SchemaAdvisorPlanListItem,
+    SchemaAdvisorPlanStatusPatchRequest, SchemaAdvisorPlanStatusPatchRequestCommand,
+    SchemaAdvisorPlanSupport, SchemaAdvisorPromotionRun, SchemaAdvisorPromotionStatusPatchRequest,
     SchemaAdvisorPromotionStatusPatchRequestCommand, SchemaAdvisorPromotionVerification,
     SchemaAdvisorRecommendationMetadata, SchemaAdvisorSqlSchema, SchemaAdvisorStartBenchmarkBody,
     SchemaAdvisorStartBenchmarkResult, SchemaAdvisorStartPlanGenerationResult,

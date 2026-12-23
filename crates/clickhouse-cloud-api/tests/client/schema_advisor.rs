@@ -387,7 +387,7 @@ async fn schema_advisor_plans_list_generate_get_and_status_update() {
 
     // Update plan status
     let approve_body = SchemaAdvisorPlanStatusPatchRequest {
-        command: Some("approve".into()),
+        command: Some(SchemaAdvisorPlanStatusPatchRequestCommand::Approve),
     };
     Mock::given(method("PATCH"))
         .and(path(format!("{plan_path}/status")))
@@ -686,7 +686,7 @@ async fn schema_advisor_finalization_get_and_status_update() {
 
     let apply_sql = "EXCHANGE TABLES analytics.events AND analytics.events_candidate";
     let patch_body = SchemaAdvisorFinalizationStatusPatchRequest {
-        command: Some("apply".into()),
+        command: Some(SchemaAdvisorFinalizationStatusPatchRequestCommand::Apply),
         expected_sql: Some(apply_sql.into()),
     };
     Mock::given(method("PATCH"))
@@ -796,7 +796,7 @@ async fn schema_advisor_methods_propagate_api_errors() {
             command: Some(SchemaAdvisorTableRecommendationStatusPatchRequestCommand::Dismiss),
         };
         let plan_patch = SchemaAdvisorPlanStatusPatchRequest {
-            command: Some("approve".into()),
+            command: Some(SchemaAdvisorPlanStatusPatchRequestCommand::Approve),
         };
         let bench_patch = SchemaAdvisorBenchmarkStatusPatchRequest {
             command: Some(SchemaAdvisorBenchmarkStatusPatchRequestCommand::Cancel),
@@ -805,7 +805,7 @@ async fn schema_advisor_methods_propagate_api_errors() {
             command: Some(SchemaAdvisorPromotionStatusPatchRequestCommand::Cancel),
         };
         let fin_patch = SchemaAdvisorFinalizationStatusPatchRequest {
-            command: Some("apply".into()),
+            command: Some(SchemaAdvisorFinalizationStatusPatchRequestCommand::Apply),
             expected_sql: Some("ALTER TABLE t ADD INDEX i x TYPE minmax GRANULARITY 1".into()),
         };
 

@@ -310,6 +310,7 @@ fn serialize_clickpipe_object_storage_ingestion_controls() {
 #[test]
 fn serialize_clickpipe_mutate_postgres_source_omits_absent_credentials() {
     let iam_role = ClickPipeMutatePostgresSource {
+        mutual_tls: None,
         authentication: ClickPipeMutatePostgresSourceAuthentication::IAM_ROLE,
         credentials: None,
         iam_role: Some("arn:aws:iam::123456789012:role/clickpipe".to_string()),
@@ -356,6 +357,204 @@ fn serialize_clickpipe_mutate_postgres_source_omits_absent_credentials() {
     let json = serde_json::to_value(&basic).unwrap();
     assert_eq!(json["credentials"]["username"], "user");
     assert_eq!(json["credentials"]["password"], "secret");
+}
+
+#[test]
+fn postgres_source_mutual_tls_status_tolerates_dropped_and_null_fields() {
+    let configured: ClickPipePostgresSource =
+        serde_json::from_value(serde_json::json!({"mutualTls": {"configured": true}})).unwrap();
+    assert_eq!(
+        configured.mutual_tls,
+        Some(ClickPipePostgresMutualTLSStatus {
+            configured: Some(true)
+        })
+    );
+    for value in [
+        serde_json::json!({}),
+        serde_json::json!({"mutualTls": null}),
+    ] {
+        let source: ClickPipePostgresSource = serde_json::from_value(value).unwrap();
+        assert_eq!(source.mutual_tls, None);
+    }
+    let status: ClickPipePostgresMutualTLSStatus =
+        serde_json::from_value(serde_json::json!({"configured": null})).unwrap();
+    assert_eq!(status, ClickPipePostgresMutualTLSStatus::default());
+    assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!({}));
+}
+
+#[test]
+fn postgres_mutual_tls_request_requires_certificate_and_private_key() {
+    let mutual_tls = ClickPipePostgresMutualTLS {
+        certificate: "CERT".to_string(),
+        private_key: "KEY".to_string(),
+    };
+    assert_eq!(
+        serde_json::to_value(&mutual_tls).unwrap(),
+        serde_json::json!({"certificate": "CERT", "privateKey": "KEY"})
+    );
+    for missing in [
+        serde_json::json!({"certificate": "CERT"}),
+        serde_json::json!({"privateKey": "KEY"}),
+    ] {
+        assert!(serde_json::from_value::<ClickPipePostgresMutualTLS>(missing).is_err());
+    }
+}
+
+#[test]
+fn patch_postgres_source_mutual_tls_omits_sets_or_clears() {
+    let mutual_tls = ClickPipePostgresMutualTLS {
+        certificate: "CERT".to_string(),
+        private_key: "KEY".to_string(),
+    };
+    let unchanged = ClickPipePatchPostgresSource::default();
+    assert!(
+        serde_json::to_value(&unchanged)
+            .unwrap()
+            .get("mutualTls")
+            .is_none()
+    );
+
+    let set = ClickPipePatchPostgresSource {
+        mutual_tls: Some(Some(mutual_tls)),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&set).unwrap()["mutualTls"],
+        serde_json::json!({"certificate": "CERT", "privateKey": "KEY"})
+    );
+
+    let cleared = ClickPipePatchPostgresSource {
+        mutual_tls: Some(None),
+        disable_tls: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&cleared).unwrap(),
+        serde_json::json!({"mutualTls": null, "disableTls": true})
+    );
+}
+
+#[test]
+fn patch_postgres_source_deserializes_omitted_null_and_set_mutual_tls() {
+    let omitted: ClickPipePatchPostgresSource =
+        serde_json::from_value(serde_json::json!({"host": "pg.example", "newField": 1})).unwrap();
+    assert_eq!(omitted.mutual_tls, None);
+    assert_eq!(omitted.host.as_deref(), Some("pg.example"));
+
+    let cleared: ClickPipePatchPostgresSource =
+        serde_json::from_value(serde_json::json!({"mutualTls": null, "port": null})).unwrap();
+    assert_eq!(cleared.mutual_tls, Some(None));
+    assert_eq!(cleared.port, None);
+    assert_eq!(
+        serde_json::to_value(&cleared).unwrap(),
+        serde_json::json!({"mutualTls": null})
+    );
+
+    let set: ClickPipePatchPostgresSource = serde_json::from_value(serde_json::json!({
+        "mutualTls": {"certificate": "CERT", "privateKey": "KEY"},
+    }))
+    .unwrap();
+    assert_eq!(
+        set.mutual_tls,
+        Some(Some(ClickPipePostgresMutualTLS {
+            certificate: "CERT".to_string(),
+            private_key: "KEY".to_string(),
+        }))
+    );
+
+    assert!(
+        serde_json::from_value::<ClickPipePatchPostgresSource>(serde_json::json!({
+            "mutualTls": {"certificate": "CERT"},
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn patch_postgres_source_reports_unknown_keys_at_every_level() {
+    let body = serde_json::json!({
+        "hots": "typo",
+        "credentials": {"username": "u", "password": "p", "extra": 1},
+        "mutualTls": {"certificate": "CERT", "privateKey": "KEY", "passphrase": "x"},
+    });
+    let mut ignored = Vec::new();
+    let source: ClickPipePatchPostgresSource =
+        serde_ignored::deserialize(body, |path| ignored.push(path.to_string())).unwrap();
+    ignored.sort();
+    assert_eq!(
+        ignored,
+        ["credentials.?.extra", "hots", "mutualTls.?.passphrase"]
+    );
+    assert!(matches!(source.mutual_tls, Some(Some(_))));
+    assert_eq!(source.credentials.unwrap().username, "u");
+}
+
+#[test]
+fn mongodb_sources_carry_documentdb_iam_authentication() {
+    let response: ClickPipeMongoDBSource = serde_json::from_value(serde_json::json!({
+        "type": "documentdb",
+        "authentication": "IAM_ROLE",
+        "iamRole": "arn:aws:iam::123456789012:role/docdb",
+        "uri": "mongodb://docdb.example/db",
+    }))
+    .unwrap();
+    assert_eq!(response.r#type.as_deref(), Some("documentdb"));
+    assert_eq!(response.authentication.as_deref(), Some("IAM_ROLE"));
+    assert_eq!(
+        response.iam_role.as_deref(),
+        Some("arn:aws:iam::123456789012:role/docdb")
+    );
+    let dropped: ClickPipeMongoDBSource = serde_json::from_value(serde_json::json!({
+        "type": null,
+        "authentication": null,
+        "iamRole": null,
+    }))
+    .unwrap();
+    assert_eq!(dropped, ClickPipeMongoDBSource::default());
+
+    let mut create = ClickPipeMutateMongoDBSource {
+        authentication: None,
+        ca_certificate: None,
+        credentials: None,
+        disable_tls: None,
+        iam_role: None,
+        read_preference: ClickPipeMutateMongoDBSourceReadpreference::Primary,
+        settings: ClickPipeMongoDBPipeSettings {
+            delete_on_merge: None,
+            initial_load_parallelism: None,
+            pull_batch_size: None,
+            replication_mode: ClickPipeMongoDBPipeSettingsReplicationmode::default(),
+            snapshot_num_rows_per_partition: None,
+            snapshot_number_of_parallel_tables: None,
+            sync_interval_seconds: None,
+            use_json_native_format: None,
+        },
+        skip_cert_verification: None,
+        table_mappings: Vec::new(),
+        tls_host: None,
+        r#type: None,
+        uri: "mongodb://docdb.example/db".to_string(),
+    };
+    let wire = serde_json::to_value(&create).unwrap();
+    for absent in ["authentication", "iamRole", "type"] {
+        assert!(wire.get(absent).is_none(), "{absent} must be omitted");
+    }
+    create.authentication = Some("IAM_ROLE".to_string());
+    create.iam_role = Some("arn:aws:iam::123456789012:role/docdb".to_string());
+    create.r#type = Some("documentdb".to_string());
+    let wire = serde_json::to_value(&create).unwrap();
+    assert_eq!(wire["authentication"], "IAM_ROLE");
+    assert_eq!(wire["iamRole"], "arn:aws:iam::123456789012:role/docdb");
+    assert_eq!(wire["type"], "documentdb");
+
+    let patch = ClickPipePatchMongoDBSource {
+        authentication: Some("IAM_ROLE".to_string()),
+        iam_role: Some("arn:aws:iam::123456789012:role/docdb".to_string()),
+        ..Default::default()
+    };
+    let wire = serde_json::to_value(&patch).unwrap();
+    assert_eq!(wire["authentication"], "IAM_ROLE");
+    assert_eq!(wire["iamRole"], "arn:aws:iam::123456789012:role/docdb");
 }
 
 #[test]

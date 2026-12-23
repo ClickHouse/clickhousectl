@@ -3,7 +3,7 @@ use crate::cloud::client::{CloudClient, ResourceKind, Result as CloudResult, Sco
 use crate::cloud::output::{ABSENT, or_absent, yes_no};
 use crate::cloud::selectors::{IdPattern, ResourceFlag};
 use crate::cloud::shared::{format_rfc3339, resolve_org_id};
-use clickhouse_cloud_api::models::{Warehouse, WarehouseService};
+use clickhouse_cloud_api::models::{Warehouse, WarehousePatchRequest, WarehouseService};
 use tabled::{Table, Tabled, settings::Style};
 
 /// `--warehouse <ID_OR_NAME>`: warehouse IDs are UUIDs.
@@ -30,18 +30,49 @@ pub(super) async fn warehouse_get(
     json: bool,
 ) -> CloudResult<()> {
     let org_id = resolve_org_id(client).await?;
-    let warehouse_id = WAREHOUSE_FLAG
-        .resolve(Scope::Organization(&org_id), &target.warehouse, || async {
-            let rows = client.list_warehouses(&org_id).await?;
+    let warehouse_id = resolve_warehouse_id(client, &org_id, target).await?;
+    let warehouse = client.get_warehouse(&org_id, &warehouse_id).await?;
+    print_warehouse(&warehouse, json)
+}
+
+pub(super) fn build_warehouse_update_request(new_name: String) -> WarehousePatchRequest {
+    WarehousePatchRequest {
+        name: Some(new_name),
+    }
+}
+
+pub(super) async fn warehouse_update(
+    client: &CloudClient,
+    target: &WarehouseTarget,
+    request: &WarehousePatchRequest,
+    json: bool,
+) -> CloudResult<()> {
+    let org_id = resolve_org_id(client).await?;
+    let warehouse_id = resolve_warehouse_id(client, &org_id, target).await?;
+    let warehouse = client
+        .update_warehouse(&org_id, &warehouse_id, request)
+        .await?;
+    print_warehouse(&warehouse, json)
+}
+
+async fn resolve_warehouse_id(
+    client: &CloudClient,
+    org_id: &str,
+    target: &WarehouseTarget,
+) -> CloudResult<String> {
+    WAREHOUSE_FLAG
+        .resolve(Scope::Organization(org_id), &target.warehouse, || async {
+            let rows = client.list_warehouses(org_id).await?;
             Ok(rows.into_iter().map(|w| (w.name, w.id)).collect())
         })
-        .await?;
-    let warehouse = client.get_warehouse(&org_id, &warehouse_id).await?;
+        .await
+}
 
+fn print_warehouse(warehouse: &Warehouse, json: bool) -> CloudResult<()> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&warehouse)?);
+        println!("{}", serde_json::to_string_pretty(warehouse)?);
     } else {
-        print!("{}", render_warehouse_details(&warehouse));
+        print!("{}", render_warehouse_details(warehouse));
     }
     Ok(())
 }
@@ -156,6 +187,15 @@ fn warehouse_services_table(services: &[WarehouseService]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_warehouse_update_request_sends_only_the_new_name() {
+        let request = build_warehouse_update_request("Analytics Warehouse".to_string());
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({"name": "Analytics Warehouse"})
+        );
+    }
 
     #[test]
     fn warehouses_table_renders_full_and_sparse_rows() {

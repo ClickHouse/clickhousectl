@@ -749,6 +749,45 @@ async fn cloud_org_lifecycle() -> TestResult<()> {
                     }
                 })
                 .await?;
+
+            // Resending the current name is a documented no-op, so this
+            // exercises the PATCH contract without renaming a shared warehouse.
+            failures
+                .run(&ctx, StepKind::NonBlocking, "update warehouse (unchanged name)", || {
+                    let client = client.clone();
+                    let org_id = ctx.org_id.clone();
+                    let warehouse_id = warehouse_id.clone();
+                    let expected_name = expected_name.clone();
+                    async move {
+                        let updated = client
+                            .warehouse_update(
+                                &org_id,
+                                &warehouse_id,
+                                &WarehousePatchRequest {
+                                    name: expected_name.clone(),
+                                },
+                            )
+                            .await?
+                            .result
+                            .ok_or("warehouse update returned no result")?;
+                        if field_string(updated.id) != warehouse_id {
+                            return Err(format!(
+                                "warehouse update returned wrong id {:?}; wanted {warehouse_id}",
+                                updated.id
+                            )
+                            .into());
+                        }
+                        if updated.name != expected_name {
+                            return Err(format!(
+                                "warehouse update changed name to {:?}; wanted {expected_name:?}",
+                                updated.name
+                            )
+                            .into());
+                        }
+                        Ok(())
+                    }
+                })
+                .await?;
         } else {
             eprintln!("  SKIP get warehouse: org has no visible warehouses");
         }

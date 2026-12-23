@@ -13,7 +13,7 @@ use clickhouse_cloud_api::models::{
     MemberNotificationSettingsPatchRequest, MemberNotificationSettingsPatchResponse,
     MemberPatchRequest, Notification, NotificationSetting, NotificationType,
     OrganizationPatchRequest, PublicPreview, PublicPreviewPatchRequest, RoleCreateRequest,
-    RoleUpdateRequest, Warehouse,
+    RoleUpdateRequest, Warehouse, WarehousePatchRequest,
 };
 
 impl CloudClient {
@@ -405,12 +405,13 @@ impl CloudClient {
         &self,
         org_id: &str,
         filtered_metrics: Option<bool>,
+        service_type: Option<&str>,
     ) -> crate::cloud::client::Result<
         Vec<clickhouse_cloud_api::models::PrometheusDiscoveryTargetGroup>,
     > {
         let filtered_metrics = filtered_metrics.map(|value| if value { "true" } else { "false" });
         self.api()
-            .organization_prometheus_discovery_get(org_id, filtered_metrics)
+            .organization_prometheus_discovery_get(org_id, filtered_metrics, service_type)
             .await
             .map_err(|error| {
                 self.convert_error_for_resource(error, ResourceLookup::organization(org_id))
@@ -778,6 +779,25 @@ impl CloudClient {
             .await
             .map_err(|error| {
                 self.convert_error_for_lookup(
+                    error,
+                    ResourceLookup::in_org(ResourceKind::Warehouse, warehouse_id, org_id),
+                )
+            })?;
+        Self::unwrap_response(response)
+    }
+
+    pub(super) async fn update_warehouse(
+        &self,
+        org_id: &str,
+        warehouse_id: &str,
+        request: &WarehousePatchRequest,
+    ) -> CloudResult<Warehouse> {
+        let response = self
+            .api()
+            .warehouse_update(org_id, warehouse_id, request)
+            .await
+            .map_err(|error| {
+                self.convert_error_for_resource(
                     error,
                     ResourceLookup::in_org(ResourceKind::Warehouse, warehouse_id, org_id),
                 )

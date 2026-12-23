@@ -46,6 +46,12 @@ pub struct PrometheusDiscoveryLabels {
         skip_serializing_if = "Option::is_none"
     )]
     pub meta_clickhouse_region: Option<String>,
+    /// Type of service the target scrapes: `clickhouse` or `postgres`.
+    #[serde(
+        rename = "__meta_clickhouse_service_type",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub meta_clickhouse_service_type: Option<String>,
     #[serde(rename = "__metrics_path__", skip_serializing_if = "Option::is_none")]
     pub metrics_path: Option<String>,
     #[serde(
@@ -393,4 +399,16 @@ pub struct Warehouse {
     /// service first, then by creation date, oldest first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub services: Option<Vec<WarehouseService>>,
+}
+
+/// `WarehousePatchRequest` from the ClickHouse Cloud API (Beta).
+///
+/// Request body for [`crate::Client::warehouse_update`]. Every field is
+/// optional; only the fields sent are changed.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WarehousePatchRequest {
+    /// New name of the warehouse: alphanumerical with whitespace, 1 to 50
+    /// characters, unique within the organization ignoring case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }

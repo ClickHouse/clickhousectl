@@ -81,6 +81,14 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::OrganizationCapabilities>,
     );
     assert_same_type(
+        PhantomData::<api::ClickPipePostgresMutualTLS>,
+        PhantomData::<api::models::ClickPipePostgresMutualTLS>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipePostgresMutualTLSStatus>,
+        PhantomData::<api::models::ClickPipePostgresMutualTLSStatus>,
+    );
+    assert_same_type(
         PhantomData::<api::ClickPipeKinesisSchemaRegistry>,
         PhantomData::<api::models::ClickPipeKinesisSchemaRegistry>,
     );
@@ -156,6 +164,26 @@ fn extracted_models_keep_root_and_models_paths() {
     assert_same_type(
         PhantomData::<api::PostgresDataApiPatchRequest>,
         PhantomData::<api::models::PostgresDataApiPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProvider>,
+        PhantomData::<api::models::PostgresJwtProvider>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderPostRequest>,
+        PhantomData::<api::models::PostgresJwtProviderPostRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderPatchRequest>,
+        PhantomData::<api::models::PostgresJwtProviderPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderSubjects>,
+        PhantomData::<api::models::PostgresJwtProviderSubjects>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresServiceMcpEnabled>,
+        PhantomData::<api::models::PostgresServiceMcpEnabled>,
     );
     assert_same_type(
         PhantomData::<api::ServiceClickhouseSettingDeleteResponse>,
@@ -588,6 +616,10 @@ fn region_byoc_endpoint_and_azure_key_models_keep_both_public_paths() {
         PhantomData::<api::models::Warehouse>,
     );
     assert_same_type(
+        PhantomData::<api::WarehousePatchRequest>,
+        PhantomData::<api::models::WarehousePatchRequest>,
+    );
+    assert_same_type(
         PhantomData::<api::WarehouseService>,
         PhantomData::<api::models::WarehouseService>,
     );
@@ -895,6 +927,10 @@ fn query_and_schema_advisor_types_keep_both_public_paths() {
         PhantomData::<api::models::SchemaAdvisorPlanStatusPatchRequest>,
     );
     assert_same_type(
+        PhantomData::<api::SchemaAdvisorPlanStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorPlanStatusPatchRequestCommand>,
+    );
+    assert_same_type(
         PhantomData::<api::SchemaAdvisorStartBenchmarkBody>,
         PhantomData::<api::models::SchemaAdvisorStartBenchmarkBody>,
     );
@@ -941,5 +977,9 @@ fn query_and_schema_advisor_types_keep_both_public_paths() {
     assert_same_type(
         PhantomData::<api::SchemaAdvisorFinalizationStatusPatchRequest>,
         PhantomData::<api::models::SchemaAdvisorFinalizationStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalizationStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorFinalizationStatusPatchRequestCommand>,
     );
 }

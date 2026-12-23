@@ -127,6 +127,11 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "postgres_data_api_get",
     "postgres_data_api_patch",
     "postgres_data_api_post",
+    "postgres_jwt_provider_delete",
+    "postgres_jwt_provider_get",
+    "postgres_jwt_provider_get_list",
+    "postgres_jwt_provider_patch",
+    "postgres_jwt_provider_post",
     "postgres_private_endpoint_delete",
     "postgres_private_endpoint_get",
     "postgres_private_endpoint_patch",
@@ -163,6 +168,7 @@ pub const BETA_OPERATIONS: &[&str] = &[
     "snapshot_get_list",
     "warehouse_get",
     "warehouse_get_list",
+    "warehouse_update",
     "whoami_get",
 ];
 

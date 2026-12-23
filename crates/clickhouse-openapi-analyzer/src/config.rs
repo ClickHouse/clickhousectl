@@ -160,6 +160,9 @@ const OPTIONALITY_EXEMPTIONS: &[(&str, &str)] = &[
     ("ClickPipeMutatePostgresSource", "caCertificate"),
     ("ClickPipeMutatePostgresSource", "iamRole"),
     ("ClickPipeMutatePostgresSource", "tlsHost"),
+    // Mutual TLS is opt-in (the schema has no `required[]`); PATCH rejects it
+    // alongside SERVICE_ACCOUNT_WORKLOAD_IDENTITY auth or disabled TLS.
+    ("ClickPipeMutatePostgresSource", "mutualTls"),
     // IAM_ROLE auth uses `iamRole` with no username/password; matches sibling
     // ClickPipeMutateMySQLSource, which omits `credentials` from `required[]`.
     ("ClickPipeMutatePostgresSource", "credentials"),

@@ -10,8 +10,9 @@ use clickhouse_cloud_api::models::{
     SchemaAdvisorBenchmarkListItem, SchemaAdvisorBenchmarkResponse,
     SchemaAdvisorBenchmarkStatusPatchRequest, SchemaAdvisorBenchmarkStatusPatchRequestCommand,
     SchemaAdvisorFinalization, SchemaAdvisorFinalizationStatusPatchRequest,
-    SchemaAdvisorGeneratePlanRequest, SchemaAdvisorGetPlanResponse, SchemaAdvisorPlanListItem,
-    SchemaAdvisorPlanStatusPatchRequest, SchemaAdvisorPromotionStatusPatchRequest,
+    SchemaAdvisorFinalizationStatusPatchRequestCommand, SchemaAdvisorGeneratePlanRequest,
+    SchemaAdvisorGetPlanResponse, SchemaAdvisorPlanListItem, SchemaAdvisorPlanStatusPatchRequest,
+    SchemaAdvisorPlanStatusPatchRequestCommand, SchemaAdvisorPromotionStatusPatchRequest,
     SchemaAdvisorPromotionStatusPatchRequestCommand, SchemaAdvisorStartBenchmarkBody,
     SchemaAdvisorStartBenchmarkResult, SchemaAdvisorStartPlanGenerationResult,
     SchemaAdvisorStartPromotionBody, SchemaAdvisorTableRecommendationResponse,
@@ -27,10 +28,10 @@ pub(super) enum PlanStatusAction {
 }
 
 impl PlanStatusAction {
-    fn as_str(self) -> &'static str {
+    fn command(self) -> SchemaAdvisorPlanStatusPatchRequestCommand {
         match self {
-            Self::Approve => "approve",
-            Self::Dismiss => "dismiss",
+            Self::Approve => SchemaAdvisorPlanStatusPatchRequestCommand::Approve,
+            Self::Dismiss => SchemaAdvisorPlanStatusPatchRequestCommand::Dismiss,
         }
     }
 }
@@ -43,11 +44,11 @@ pub(super) enum FinalizationAction {
 }
 
 impl FinalizationAction {
-    fn as_str(self) -> &'static str {
+    fn command(self) -> SchemaAdvisorFinalizationStatusPatchRequestCommand {
         match self {
-            Self::Apply => "apply",
-            Self::Materialize => "materialize",
-            Self::Cleanup => "cleanup",
+            Self::Apply => SchemaAdvisorFinalizationStatusPatchRequestCommand::Apply,
+            Self::Materialize => SchemaAdvisorFinalizationStatusPatchRequestCommand::Materialize,
+            Self::Cleanup => SchemaAdvisorFinalizationStatusPatchRequestCommand::Cleanup,
         }
     }
 }
@@ -72,7 +73,7 @@ fn build_generate_plan_request(
 
 fn build_plan_status_request(action: PlanStatusAction) -> SchemaAdvisorPlanStatusPatchRequest {
     SchemaAdvisorPlanStatusPatchRequest {
-        command: Some(action.as_str().to_string()),
+        command: Some(action.command()),
     }
 }
 
@@ -111,7 +112,7 @@ fn build_finalization_status_request(
     expected_sql: String,
 ) -> SchemaAdvisorFinalizationStatusPatchRequest {
     SchemaAdvisorFinalizationStatusPatchRequest {
-        command: Some(action.as_str().to_string()),
+        command: Some(action.command()),
         expected_sql: Some(expected_sql),
     }
 }

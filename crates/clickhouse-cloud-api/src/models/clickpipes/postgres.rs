@@ -246,6 +246,9 @@ pub struct ClickPipeMutatePostgresSource {
     // RDS-style `IAM_ROLE` auth only; server rejects `""` for Basic-auth Postgres.
     #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
     pub iam_role: Option<String>,
+    /// Client certificate and private key for mutual TLS.
+    #[serde(rename = "mutualTls", skip_serializing_if = "Option::is_none")]
+    pub mutual_tls: Option<ClickPipePostgresMutualTLS>,
     pub port: i64,
     pub settings: ClickPipePostgresPipeSettings,
     #[serde(rename = "skipCertVerification")]
@@ -316,6 +319,11 @@ impl std::fmt::Display for ClickPipePatchPostgresSourceAuthentication {
 
 /// `ClickPipePatchPostgresSource` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+// Derived nested-Option deserialization reads `"mutualTls": null` as omitted;
+// `ClickPipePatchPostgresSourceWire` keeps `null` as `Some(None)` (remove the
+// stored certificate) while staying derived, so unknown keys stay visible to
+// `serde_ignored`-based strict callers.
+#[serde(from = "crate::serde_helpers::ClickPipePatchPostgresSourceWire")]
 pub struct ClickPipePatchPostgresSource {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authentication: Option<ClickPipePatchPostgresSourceAuthentication>,
@@ -331,6 +339,10 @@ pub struct ClickPipePatchPostgresSource {
     pub host: Option<String>,
     #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
     pub iam_role: Option<String>,
+    /// `None` leaves the stored client certificate unchanged, `Some(Some(_))`
+    /// replaces it, and `Some(None)` sends `null` to remove it.
+    #[serde(rename = "mutualTls", skip_serializing_if = "Option::is_none")]
+    pub mutual_tls: Option<Option<ClickPipePostgresMutualTLS>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -533,6 +545,10 @@ pub struct ClickPipePostgresSource {
     pub host: Option<String>,
     #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
     pub iam_role: Option<String>,
+    /// Whether a mutual TLS client certificate is stored; the certificate and
+    /// key are never returned.
+    #[serde(rename = "mutualTls", skip_serializing_if = "Option::is_none")]
+    pub mutual_tls: Option<ClickPipePostgresMutualTLSStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -548,4 +564,24 @@ pub struct ClickPipePostgresSource {
     pub tls_host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub r#type: Option<ClickPipePostgresSourceType>,
+}
+
+/// `ClickPipePostgresMutualTLS` from the ClickHouse Cloud API: the client
+/// certificate and private key a Postgres ClickPipe presents for mutual TLS.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClickPipePostgresMutualTLS {
+    /// PEM-encoded client certificate.
+    #[serde(rename = "certificate")]
+    pub certificate: String,
+    /// PEM-encoded client private key; must not be passphrase protected.
+    #[serde(rename = "privateKey")]
+    pub private_key: String,
+}
+
+/// `ClickPipePostgresMutualTLSStatus` from the ClickHouse Cloud API.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ClickPipePostgresMutualTLSStatus {
+    /// Whether a client certificate and private key are stored.
+    #[serde(rename = "configured", skip_serializing_if = "Option::is_none")]
+    pub configured: Option<bool>,
 }

@@ -1,6 +1,6 @@
 [package]
 name = "clickhouse-cloud-api"
-version = "1.0.1"
+version = "1.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Typed Rust client for the ClickHouse Cloud API"
@@ -50,6 +50,7 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 uuid = "1"
 wiremock = "0.6"
+serde_ignored = "0.1.14"
 
 # The offline client and model tests are each one binary split into
 # per-domain modules under tests/client/ and tests/models/; the explicit

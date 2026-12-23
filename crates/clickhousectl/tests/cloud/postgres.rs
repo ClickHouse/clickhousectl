@@ -4384,3 +4384,121 @@ async fn postgres_data_api_delete_prints_the_deleted_data_api() {
         ]
     );
 }
+
+#[tokio::test]
+async fn postgres_jwt_provider_commands_send_exact_requests_and_print_json() {
+    let mock = MockServer::start().await;
+    let providers = format!(
+        "/v1/organizations/a0000000-0000-4000-8000-000000000001/postgres/{POSTGRES_ID}/jwtProviders"
+    );
+    let provider_id = "c0000000-0000-4000-8000-000000000001";
+    let item = format!("{providers}/{provider_id}");
+    let provider = serde_json::json!({
+        "id": provider_id,
+        "issuer": "https://auth.example.com/",
+        "audience": POSTGRES_ID,
+        "jwksUrl": "https://auth.example.com/jwks.json",
+        "subjects": {"user-1": "app_reader"},
+        "createdAt": "2026-12-01T00:00:00Z"
+    });
+    Mock::given(method("POST"))
+        .and(path(&providers))
+        .and(body_json(serde_json::json!({
+            "issuer": "https://auth.example.com/",
+            "audience": POSTGRES_ID,
+            "jwksUrl": "https://auth.example.com/jwks.json",
+            "subjects": {"user-1": "app_reader"}
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": provider, "status": 200
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&providers))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [provider, {"id": "c0000000-0000-4000-8000-000000000002"}],
+            "status": 200
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&item))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": provider, "status": 200
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    // --clear-subjects sends an explicit null; the unchanged JWKS URL is omitted.
+    Mock::given(method("PATCH"))
+        .and(path(&item))
+        .and(body_json(
+            serde_json::json!({"audience": "pg-audience", "subjects": null}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"id": provider_id, "audience": "pg-audience"}, "status": 200
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(&item))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200, "requestId": "stub-pg-jwt-delete"
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let run = |args: &[&str]| {
+        let mut full = vec!["postgres", "jwt-provider"];
+        full.extend(args);
+        full.extend([
+            "--postgres",
+            POSTGRES_ID,
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ]);
+        let output = invoke_cli_with_cloud_credentials(&mock, &full);
+        assert_success(&output);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    assert_eq!(
+        run(&[
+            "create",
+            "--issuer",
+            "https://auth.example.com/",
+            "--audience",
+            POSTGRES_ID,
+            "--jwks-url",
+            "https://auth.example.com/jwks.json",
+            "--subject",
+            "user-1=app_reader",
+        ]),
+        provider
+    );
+    assert_eq!(
+        run(&["list"]),
+        serde_json::json!([provider, {"id": "c0000000-0000-4000-8000-000000000002"}])
+    );
+    assert_eq!(run(&["get", "--jwt-provider-id", provider_id]), provider);
+    assert_eq!(
+        run(&[
+            "update",
+            "--jwt-provider-id",
+            provider_id,
+            "--audience",
+            "pg-audience",
+            "--clear-subjects",
+        ]),
+        serde_json::json!({"id": provider_id, "audience": "pg-audience"})
+    );
+    assert_eq!(
+        run(&["delete", "--jwt-provider-id", provider_id]),
+        serde_json::json!({"status": 200, "requestId": "stub-pg-jwt-delete"})
+    );
+}

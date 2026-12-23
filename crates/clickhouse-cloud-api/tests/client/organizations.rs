@@ -1,5 +1,7 @@
 use clickhouse_cloud_api::{Client, models::*};
-use wiremock::matchers::{basic_auth, bearer_token, body_partial_json, method, path, query_param};
+use wiremock::matchers::{
+    basic_auth, bearer_token, body_json, body_partial_json, method, path, query_param,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::{ok_json, setup};
@@ -415,6 +417,7 @@ async fn discover_organization_prometheus_targets() {
     Mock::given(method("GET"))
         .and(path("/v1/organizations/org-1/prometheus/discovery"))
         .and(query_param("filtered_metrics", "false"))
+        .and(query_param("service_type", "all"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!([{
                 "targets": ["api.clickhouse.cloud"],
@@ -426,7 +429,8 @@ async fn discover_organization_prometheus_targets() {
                     "clickhouse_service_id": "b1b2c3d4-e5f6-7890-abcd-ef1234567890",
                     "clickhouse_discovery_service_name": "analytics",
                     "__meta_clickhouse_region": "us-east-1",
-                    "__meta_clickhouse_provider": "aws"
+                    "__meta_clickhouse_provider": "aws",
+                    "__meta_clickhouse_service_type": "postgres"
                 }
             }])),
         )
@@ -434,7 +438,7 @@ async fn discover_organization_prometheus_targets() {
         .await;
 
     let groups = c
-        .organization_prometheus_discovery_get("org-1", Some("false"))
+        .organization_prometheus_discovery_get("org-1", Some("false"), Some("all"))
         .await
         .unwrap();
     assert_eq!(groups.len(), 1);
@@ -448,6 +452,10 @@ async fn discover_organization_prometheus_targets() {
     let labels = groups[0].labels.as_ref().unwrap();
     assert_eq!(labels.meta_clickhouse_region.as_deref(), Some("us-east-1"));
     assert_eq!(labels.meta_clickhouse_provider.as_deref(), Some("aws"));
+    assert_eq!(
+        labels.meta_clickhouse_service_type.as_deref(),
+        Some("postgres")
+    );
     assert_eq!(labels.additional_labels, None);
 }
 
@@ -1200,4 +1208,63 @@ async fn warehouse_get_decodes_warehouse_and_surfaces_404() {
     assert!(
         matches!(err, clickhouse_cloud_api::Error::Api { status: 404, message } if message == "Warehouse not found")
     );
+}
+
+#[tokio::test]
+async fn warehouse_update_sends_patch_body_and_surfaces_409() {
+    let (server, client) = setup().await;
+    let warehouse_path = "/v1/organizations/org-1/warehouses/a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+
+    Mock::given(method("PATCH"))
+        .and(path(warehouse_path))
+        .and(basic_auth("key", "secret"))
+        .and(body_json(serde_json::json!({"name": "renamed-wh"})))
+        .respond_with(ok_json(serde_json::json!({
+            "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "name": "renamed-wh",
+            "provider": "aws",
+            "region": "us-east-1"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let warehouse = client
+        .warehouse_update(
+            "org-1",
+            "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            &WarehousePatchRequest {
+                name: Some("renamed-wh".into()),
+            },
+        )
+        .await
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(warehouse.name.as_deref(), Some("renamed-wh"));
+
+    Mock::given(method("PATCH"))
+        .and(path("/v1/organizations/org-1/warehouses/other-wh"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+            "status": 409,
+            "error": "Warehouse name already in use"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let err = client
+        .warehouse_update(
+            "org-1",
+            "other-wh",
+            &WarehousePatchRequest {
+                name: Some("renamed-wh".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        clickhouse_cloud_api::Error::Api { status: 409, .. }
+    ));
 }
