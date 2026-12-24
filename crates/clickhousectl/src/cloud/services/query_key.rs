@@ -641,6 +641,7 @@ mod tests {
             key_id: key_id.map(str::to_string),
             name: Some("ci".into()),
             organization_id: org.map(|org| uuid::Uuid::parse_str(org).unwrap()),
+            attrs: None,
         })
     }
 
