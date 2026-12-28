@@ -61,6 +61,21 @@ pub enum Error {
         details: String,
     },
 
+    /// `POST /v1/claimable` rejected the request's proof of work: an HTTP 400
+    /// whose message starts with a `proof_of_work_*` code.
+    ///
+    /// `code` is the code as sent: `proof_of_work_required`,
+    /// `proof_of_work_invalid`, `proof_of_work_wrong`, `proof_of_work_too_early`,
+    /// `proof_of_work_expired` or `proof_of_work_reused`. A code added later
+    /// lands here too. `retry_after` is the `Retry-After` delay, which comes
+    /// with `proof_of_work_too_early`.
+    #[error("API error (status 400): {message}")]
+    ProofOfWork {
+        code: String,
+        message: String,
+        retry_after: Option<Duration>,
+    },
+
     /// A path parameter cannot be sent as a single URL path segment: it is
     /// empty, `.` or `..`, which URL parsing would drop or resolve and so
     /// re-target the request. Returned before any request is made. Any other

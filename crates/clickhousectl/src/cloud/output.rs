@@ -86,6 +86,16 @@ pub enum CloudErrorCode {
     #[cfg(feature = "experimental-claimable")]
     #[serde(rename = "claimable_unavailable")]
     ClaimableUnavailable,
+    /// `POST /v1/claimable` asked for a proof of work this build cannot
+    /// solve: update clickhousectl.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "proof_of_work_unsupported")]
+    ProofOfWorkUnsupported,
+    /// `POST /v1/claimable` rejected the proof of work, after one retry with a
+    /// new challenge where that can help. The message has the server's code.
+    #[cfg(feature = "experimental-claimable")]
+    #[serde(rename = "proof_of_work_rejected")]
+    ProofOfWorkRejected,
     /// `POST /v1/claimable` answered 2xx, but the response lacks a field the
     /// project needs or could not be read: the organisation exists, nothing was
     /// saved, and running `command` again creates a new one.
@@ -174,6 +184,10 @@ impl CloudErrorCode {
         Self::AlreadyInitialized,
         #[cfg(feature = "experimental-claimable")]
         Self::ClaimableUnavailable,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ProofOfWorkUnsupported,
+        #[cfg(feature = "experimental-claimable")]
+        Self::ProofOfWorkRejected,
         #[cfg(feature = "experimental-claimable")]
         Self::ClaimableResponseIncomplete,
         #[cfg(feature = "experimental-claimable")]
@@ -822,6 +836,10 @@ mod tests {
                 "already_initialized",
                 #[cfg(feature = "experimental-claimable")]
                 "claimable_unavailable",
+                #[cfg(feature = "experimental-claimable")]
+                "proof_of_work_unsupported",
+                #[cfg(feature = "experimental-claimable")]
+                "proof_of_work_rejected",
                 #[cfg(feature = "experimental-claimable")]
                 "claimable_response_incomplete",
                 #[cfg(feature = "experimental-claimable")]

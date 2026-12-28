@@ -87,6 +87,7 @@ CONTEXT FOR AGENTS:
   Query API (`cloud clickhouse query`) is unavailable until claimed: connect directly over HTTPS
   (`--dotenv` / `:8443`) to query before claiming, or run `cloud trial claim` (user opens browser)
   to lift restrictions and unlock $300 in credits.
+  The server may ask for a proof of work first: `trial start` solves it, which can take a minute.
   Typical flow: `cloud trial start` -> `cloud clickhouse create --name X --dotenv --wait`.")]
     Start(crate::cloud::init::InitArgs),
 
