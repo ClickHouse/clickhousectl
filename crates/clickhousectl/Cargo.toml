@@ -1,6 +1,6 @@
 [package]
 name = "clickhousectl"
-version = "1.0.0"
+version = "1.1.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "The CLI for ClickHouse and Postgres: local and cloud."
@@ -44,7 +44,7 @@ debug-log = []
 # and feedback, and make `clickhousectl update` and background update checks
 # inert so testers are never silently downgraded to a stable release.
 experimental = ["experimental-claimable"]
-# Experimental: `cloud init` creates a claimable, unclaimed organisation.
+# Experimental: `cloud trial start` creates a claimable, unclaimed organisation.
 # Not enabled in released binaries; lift when the feature reaches GA.
 experimental-claimable = ["dep:crypto-bigint"]
 
@@ -66,9 +66,9 @@ tar = "0.4.45"
 open = "5.3.3"
 url = "2.5.8"
 tabled = "0.22"
-clickhouse-cloud-api = { version = "1.0.0", path = "../clickhouse-cloud-api" }
+clickhouse-cloud-api = { version = "1.1.0", path = "../clickhouse-cloud-api" }
 uuid = { version = "1.23.0", features = ["serde", "v4"] }
-is-ai-agent = "0.8.0"
+is-ai-agent = "0.10.0"
 base64 = "0.23"
 bollard = "0.22.0"
 crossterm = "0.29.0"

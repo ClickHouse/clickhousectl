@@ -72,10 +72,12 @@ mod members;
 mod organization_private_endpoints;
 mod organizations;
 mod postgres;
+mod query_advisor;
 mod query_api_endpoints;
 mod quotas;
 mod rbac;
 mod saved_queries;
+mod schema_advisor;
 mod scim;
 mod services;
 mod shared;
@@ -146,7 +148,8 @@ pub use organizations::{
     ActiveBalance, ActiveBalances, CreditBalance, CreditBalanceType, CreditBalances, Notification,
     NotificationType, NotificationTypeSeverity, Organization, OrganizationCapabilities,
     OrganizationPatchRequest, PrometheusDiscoveryLabels, PrometheusDiscoveryTargetGroup,
-    PublicPreview, PublicPreviewPatchRequest, Region,
+    PublicPreview, PublicPreviewPatchRequest, Region, Warehouse, WarehousePatchRequest,
+    WarehouseService, WarehouseSettings,
 };
 pub use postgres::{
     BasePostgresService, PgBouncerConfig, PgBouncerConfigResponse, PgConfig,
@@ -156,7 +159,8 @@ pub use postgres::{
     PgDeletionProtectionProperty, PgHaType, PgIdProperty, PgIsPrimaryProperty, PgNameProperty,
     PgPassword, PgPitrRestoreTargetProperty, PgProvider, PgRegion, PgSize, PgStandbyCount,
     PgStateProperty, PgStorageSize, PgTags, PgTagsResponse, PgVersion, PostgresBackup,
-    PostgresBlockingQuery, PostgresInstanceConfig, PostgresInstanceConfigResponse,
+    PostgresBlockingQuery, PostgresDataApi, PostgresDataApiPatchRequest,
+    PostgresDataApiPostRequest, PostgresInstanceConfig, PostgresInstanceConfigResponse,
     PostgresInstanceUpdateConfigResponse, PostgresIpAccessListEntry,
     PostgresIpAccessListEntryResponse, PostgresIpAccessListPatch,
     PostgresIpAccessListRuleReference, PostgresLogEntry, PostgresLogsGetListSeverity,
@@ -171,6 +175,15 @@ pub use postgres::{
     PostgresSlowQueryPatternDetail, RunPostgresQueryRequest, SlowQueryPatternsGetListSortby,
     SlowQueryPatternsGetListSortorder,
 };
+pub use postgres::{
+    PostgresJwtProvider, PostgresJwtProviderPatchRequest, PostgresJwtProviderPostRequest,
+    PostgresJwtProviderSubjects, PostgresServiceMcpEnabled,
+};
+pub use query_advisor::{
+    QueryAdvisorRecommendation, QueryAdvisorRecommendationMetadata,
+    QueryAdvisorRecommendationStatusPatchRequest,
+    QueryAdvisorRecommendationStatusPatchRequestCommand,
+};
 pub use query_api_endpoints::{
     PublicQueryApiEndpoint, PublicQueryApiEndpointListItem,
     PublicQueryApiEndpointListItemOwnertype, PublicQueryApiEndpointOwnertype,
@@ -184,6 +197,25 @@ pub use rbac::{
     RoleUpdateRequest,
 };
 pub use saved_queries::{PublicSavedQuery, PublicSavedQueryListItem, PublicSavedQueryRequest};
+pub use schema_advisor::{
+    SchemaAdvisorBenchmarkLatency, SchemaAdvisorBenchmarkListItem,
+    SchemaAdvisorBenchmarkQueryTemplate, SchemaAdvisorBenchmarkResponse,
+    SchemaAdvisorBenchmarkStatusPatchRequest, SchemaAdvisorBenchmarkStatusPatchRequestCommand,
+    SchemaAdvisorBenchmarkSummary, SchemaAdvisorCapabilitySupport, SchemaAdvisorFinalization,
+    SchemaAdvisorFinalizationActionAvailability, SchemaAdvisorFinalizationAvailability,
+    SchemaAdvisorFinalizationMaterialization, SchemaAdvisorFinalizationStatusPatchRequest,
+    SchemaAdvisorFinalizationStatusPatchRequestCommand, SchemaAdvisorGeneratePlanRequest,
+    SchemaAdvisorGetPlanResponse, SchemaAdvisorPlanIssue, SchemaAdvisorPlanListItem,
+    SchemaAdvisorPlanStatusPatchRequest, SchemaAdvisorPlanStatusPatchRequestCommand,
+    SchemaAdvisorPlanSupport, SchemaAdvisorPromotionRun, SchemaAdvisorPromotionStatusPatchRequest,
+    SchemaAdvisorPromotionStatusPatchRequestCommand, SchemaAdvisorPromotionVerification,
+    SchemaAdvisorRecommendationMetadata, SchemaAdvisorSqlSchema, SchemaAdvisorStartBenchmarkBody,
+    SchemaAdvisorStartBenchmarkResult, SchemaAdvisorStartPlanGenerationResult,
+    SchemaAdvisorStartPromotionBody, SchemaAdvisorSupportReason,
+    SchemaAdvisorTableRecommendationQuery, SchemaAdvisorTableRecommendationResponse,
+    SchemaAdvisorTableRecommendationStatusPatchRequest,
+    SchemaAdvisorTableRecommendationStatusPatchRequestCommand, SchemaAdvisorTableRef,
+};
 pub use scim::{
     ScimAuthenticationScheme, ScimBooleanFeature, ScimEnterpriseManager, ScimEnterpriseUser,
     ScimGroup, ScimGroupListResponse, ScimGroupMember, ScimGroupMeta, ScimGroupPostRequest,

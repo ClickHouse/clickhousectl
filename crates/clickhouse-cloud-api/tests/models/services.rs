@@ -1159,6 +1159,40 @@ fn service_deletion_protection_tolerates_missing_and_null() {
 }
 
 #[test]
+fn service_key_rotation_and_password_reset_timestamps_round_trip_and_tolerate_null() {
+    let wire = serde_json::json!({
+        "dataEncryptionKeyRotatedAt": "2026-03-26T20:51:16Z",
+        "passwordLastResetAt": "2026-04-01T08:00:00Z"
+    });
+    let rotated: jiff::Timestamp = "2026-03-26T20:51:16Z".parse().unwrap();
+    let reset: jiff::Timestamp = "2026-04-01T08:00:00Z".parse().unwrap();
+
+    let service: Service = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(service.data_encryption_key_rotated_at, Some(rotated));
+    assert_eq!(service.password_last_reset_at, Some(reset));
+    assert_eq!(serde_json::to_value(service).unwrap(), wire);
+
+    let scaled: ServiceScalingPatchResponse = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(scaled.data_encryption_key_rotated_at, Some(rotated));
+    assert_eq!(scaled.password_last_reset_at, Some(reset));
+    assert_eq!(serde_json::to_value(scaled).unwrap(), wire);
+
+    let null_wire = serde_json::json!({
+        "dataEncryptionKeyRotatedAt": null,
+        "passwordLastResetAt": null
+    });
+    let service: Service = serde_json::from_value(null_wire.clone()).unwrap();
+    assert_eq!(service.data_encryption_key_rotated_at, None);
+    assert_eq!(service.password_last_reset_at, None);
+    assert_eq!(
+        serde_json::to_value(service).unwrap(),
+        serde_json::json!({})
+    );
+    let scaled: ServiceScalingPatchResponse = serde_json::from_value(null_wire).unwrap();
+    assert_eq!(scaled, ServiceScalingPatchResponse::default());
+}
+
+#[test]
 fn service_deletion_protection_round_trips_both_values() {
     for value in [true, false] {
         let wire = serde_json::json!({"deletionProtection": value});

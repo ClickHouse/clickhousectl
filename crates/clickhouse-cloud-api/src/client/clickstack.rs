@@ -624,12 +624,18 @@ impl Client {
     ///
     /// Lists apps the caller can see (their own and team-shared). Code, purpose,
     /// and manifest are omitted; call `click_stack_get_app` for them.
+    ///
+    /// `tags` returns only apps that have every one of the given tags (at most
+    /// 50, each at most 32 characters), and `totalCount` counts only the
+    /// matching apps. Each element is sent as its own repeated `tags` query
+    /// parameter; an empty slice sends no filter.
     pub async fn click_stack_list_apps(
         &self,
         organization_id: &str,
         service_id: &str,
         limit: Option<i64>,
         offset: Option<i64>,
+        tags: &[&str],
     ) -> Result<ApiResponse<Vec<ClickStackAppListItem>>, Error> {
         let mut req = self.request(
             &operations::CLICK_STACK_LIST_APPS,
@@ -640,6 +646,9 @@ impl Client {
         }
         if let Some(offset) = offset {
             req = req.query(&[("offset", offset)]);
+        }
+        for value in tags {
+            req = req.query(&[("tags", value)]);
         }
         let resp = req.send().await?;
         let body_text = super::success_body(resp).await?;

@@ -24,6 +24,7 @@ SOURCE_PATH_SUITES = {
     "crates/clickhousectl/src/cloud/query_api_endpoints.rs": NO_SUITES,
     "crates/clickhousectl/src/cloud/saved_queries.rs": NO_SUITES,
     "crates/clickhousectl/src/cloud/services/jwt_provider.rs": NO_SUITES,
+    "crates/clickhousectl/src/cloud/postgres/jwt_provider.rs": NO_SUITES,
     # Exercised live by `live_clickpipe_postgres_cdc_test` (`cloud clickpipe create postgres`).
     "crates/clickhousectl/src/cloud/clickpipes/create.rs": frozenset({"clickpipes"}),
     "crates/clickhousectl/src/cloud/clickpipes/destination.rs": frozenset(
@@ -51,8 +52,7 @@ SOURCE_PATH_SUITES = {
     ),
     "crates/clickhouse-cloud-api/src/client/backups.rs": frozenset({"service"}),
     "crates/clickhouse-cloud-api/src/client/byoc.rs": frozenset({"organization"}),
-    # `/v1/claimable` (experimental `cloud init` and `cloud claim`) has no live
-    # suite.
+    # `/v1/claimable` (experimental `cloud trial`) has no live suite.
     "crates/clickhouse-cloud-api/src/client/claimable.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/client/clickpipes.rs": frozenset(
         {"clickpipes"}
@@ -68,9 +68,11 @@ SOURCE_PATH_SUITES = {
         {"postgres", "clickpipes"}
     ),
     "crates/clickhouse-cloud-api/src/client/query.rs": frozenset({"service"}),
+    "crates/clickhouse-cloud-api/src/client/query_advisor.rs": frozenset({"service"}),
     "crates/clickhouse-cloud-api/src/client/query_api_endpoints.rs": frozenset({"service"}),
     "crates/clickhouse-cloud-api/src/client/rbac.rs": frozenset({"organization"}),
     "crates/clickhouse-cloud-api/src/client/saved_queries.rs": frozenset({"service"}),
+    "crates/clickhouse-cloud-api/src/client/schema_advisor.rs": frozenset({"service"}),
     "crates/clickhouse-cloud-api/src/client/services.rs": frozenset(
         {"service", "clickpipes"}
     ),
@@ -174,10 +176,12 @@ SOURCE_PATH_SUITES = {
     "crates/clickhouse-cloud-api/src/models/postgres.rs": frozenset(
         {"postgres", "clickpipes"}
     ),
+    "crates/clickhouse-cloud-api/src/models/query_advisor.rs": frozenset({"service"}),
     "crates/clickhouse-cloud-api/src/models/query_api_endpoints.rs": frozenset({"service"}),
     "crates/clickhouse-cloud-api/src/models/quotas.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/rbac.rs": frozenset({"organization"}),
     "crates/clickhouse-cloud-api/src/models/saved_queries.rs": frozenset({"service"}),
+    "crates/clickhouse-cloud-api/src/models/schema_advisor.rs": frozenset({"service"}),
     "crates/clickhouse-cloud-api/src/models/scim.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/src/models/services.rs": frozenset(
         {"service", "clickpipes"}
@@ -255,9 +259,11 @@ TEST_PATH_SUITES = {
     "crates/clickhouse-cloud-api/tests/client/members.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/organizations.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/postgres.rs": NO_SUITES,
+    "crates/clickhouse-cloud-api/tests/client/query_advisor.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/query_api_endpoints.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/rbac.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/saved_queries.rs": NO_SUITES,
+    "crates/clickhouse-cloud-api/tests/client/schema_advisor.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/services.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/udfs.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/client/whoami.rs": NO_SUITES,
@@ -283,8 +289,10 @@ TEST_PATH_SUITES = {
     "crates/clickhouse-cloud-api/tests/models/main.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/models/organizations.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/models/postgres.rs": NO_SUITES,
+    "crates/clickhouse-cloud-api/tests/models/query_advisor.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/models/query_api_endpoints.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/models/saved_queries.rs": NO_SUITES,
+    "crates/clickhouse-cloud-api/tests/models/schema_advisor.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/models/scim.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/models/services.rs": NO_SUITES,
     "crates/clickhouse-cloud-api/tests/models/shared.rs": NO_SUITES,

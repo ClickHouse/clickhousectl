@@ -1294,6 +1294,42 @@ pub const POSTGRES_BLOCKING_QUERIES_GET_LIST: OperationMetadata = OperationMetad
     required_permissions: &["control-plane:postgres-service:view"],
 };
 
+/// `DELETE /v1/organizations/{organizationId}/postgres/{postgresId}/dataApi` (`postgresDataApiDelete`).
+pub const POSTGRES_DATA_API_DELETE: OperationMetadata = OperationMetadata {
+    operation_id: "postgresDataApiDelete",
+    rust_method: "postgres_data_api_delete",
+    method: "DELETE",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/dataApi",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
+/// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/dataApi` (`postgresDataApiGet`).
+pub const POSTGRES_DATA_API_GET: OperationMetadata = OperationMetadata {
+    operation_id: "postgresDataApiGet",
+    rust_method: "postgres_data_api_get",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/dataApi",
+    required_permissions: &["control-plane:postgres-service:view"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/postgres/{postgresId}/dataApi` (`postgresDataApiPatch`).
+pub const POSTGRES_DATA_API_PATCH: OperationMetadata = OperationMetadata {
+    operation_id: "postgresDataApiPatch",
+    rust_method: "postgres_data_api_patch",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/dataApi",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
+/// `POST /v1/organizations/{organizationId}/postgres/{postgresId}/dataApi` (`postgresDataApiPost`).
+pub const POSTGRES_DATA_API_POST: OperationMetadata = OperationMetadata {
+    operation_id: "postgresDataApiPost",
+    rust_method: "postgres_data_api_post",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/dataApi",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
 /// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/config` (`postgresInstanceConfigGet`).
 pub const POSTGRES_INSTANCE_CONFIG_GET: OperationMetadata = OperationMetadata {
     operation_id: "postgresInstanceConfigGet",
@@ -1361,6 +1397,51 @@ pub const POSTGRES_INSTANCE_RESTORE: OperationMetadata = OperationMetadata {
         "control-plane:organization:create-service",
         "control-plane:postgres-service:manage",
     ],
+};
+
+/// `DELETE /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}` (`postgresJwtProviderDelete`).
+pub const POSTGRES_JWT_PROVIDER_DELETE: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderDelete",
+    rust_method: "postgres_jwt_provider_delete",
+    method: "DELETE",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
+/// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}` (`postgresJwtProviderGet`).
+pub const POSTGRES_JWT_PROVIDER_GET: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderGet",
+    rust_method: "postgres_jwt_provider_get",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}",
+    required_permissions: &["control-plane:postgres-service:view"],
+};
+
+/// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders` (`postgresJwtProviderGetList`).
+pub const POSTGRES_JWT_PROVIDER_GET_LIST: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderGetList",
+    rust_method: "postgres_jwt_provider_get_list",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders",
+    required_permissions: &["control-plane:postgres-service:view"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}` (`postgresJwtProviderPatch`).
+pub const POSTGRES_JWT_PROVIDER_PATCH: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderPatch",
+    rust_method: "postgres_jwt_provider_patch",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders/{jwtProviderId}",
+    required_permissions: &["control-plane:postgres-service:manage"],
+};
+
+/// `POST /v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders` (`postgresJwtProviderPost`).
+pub const POSTGRES_JWT_PROVIDER_POST: OperationMetadata = OperationMetadata {
+    operation_id: "postgresJwtProviderPost",
+    rust_method: "postgres_jwt_provider_post",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/postgres/{postgresId}/jwtProviders",
+    required_permissions: &["control-plane:postgres-service:manage"],
 };
 
 /// `GET /v1/organizations/{organizationId}/postgres/{postgresId}/logs` (`postgresLogsGetList`).
@@ -1498,6 +1579,33 @@ pub const POSTGRES_SERVICE_SET_PASSWORD: OperationMetadata = OperationMetadata {
     required_permissions: &["control-plane:postgres-service:manage"],
 };
 
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/queryAdvisor/recommendations/{recommendationId}` (`queryAdvisorGetRecommendation`).
+pub const QUERY_ADVISOR_GET_RECOMMENDATION: OperationMetadata = OperationMetadata {
+    operation_id: "queryAdvisorGetRecommendation",
+    rust_method: "query_advisor_get_recommendation",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/queryAdvisor/recommendations/{recommendationId}",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/queryAdvisor/recommendations` (`queryAdvisorListRecommendations`).
+pub const QUERY_ADVISOR_LIST_RECOMMENDATIONS: OperationMetadata = OperationMetadata {
+    operation_id: "queryAdvisorListRecommendations",
+    rust_method: "query_advisor_list_recommendations",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/queryAdvisor/recommendations",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/queryAdvisor/recommendations/{recommendationId}/status` (`queryAdvisorRecommendationStatusUpdate`).
+pub const QUERY_ADVISOR_RECOMMENDATION_STATUS_UPDATE: OperationMetadata = OperationMetadata {
+    operation_id: "queryAdvisorRecommendationStatusUpdate",
+    rust_method: "query_advisor_recommendation_status_update",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/queryAdvisor/recommendations/{recommendationId}/status",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
 /// `POST /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints` (`queryApiEndpointCreate`).
 pub const QUERY_API_ENDPOINT_CREATE: OperationMetadata = OperationMetadata {
     operation_id: "queryApiEndpointCreate",
@@ -1631,6 +1739,159 @@ pub const SCALING_SCHEDULE_UPSERT: OperationMetadata = OperationMetadata {
     method: "POST",
     path: "/v1/organizations/{organizationId}/services/{serviceId}/scalingSchedule",
     required_permissions: &["control-plane:service:manage-scaling-config"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/finalization/status` (`schemaAdvisorFinalizationStatusUpdate`).
+pub const SCHEMA_ADVISOR_FINALIZATION_STATUS_UPDATE: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorFinalizationStatusUpdate",
+    rust_method: "schema_advisor_finalization_status_update",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/finalization/status",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `POST /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans` (`schemaAdvisorGeneratePlan`).
+pub const SCHEMA_ADVISOR_GENERATE_PLAN: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorGeneratePlan",
+    rust_method: "schema_advisor_generate_plan",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `POST /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations/{recommendationId}/plans` (`schemaAdvisorGeneratePlanFromRecommendation`).
+pub const SCHEMA_ADVISOR_GENERATE_PLAN_FROM_RECOMMENDATION: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorGeneratePlanFromRecommendation",
+    rust_method: "schema_advisor_generate_plan_from_recommendation",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations/{recommendationId}/plans",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks/{benchmarkId}` (`schemaAdvisorGetBenchmark`).
+pub const SCHEMA_ADVISOR_GET_BENCHMARK: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorGetBenchmark",
+    rust_method: "schema_advisor_get_benchmark",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks/{benchmarkId}",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/finalization` (`schemaAdvisorGetFinalization`).
+pub const SCHEMA_ADVISOR_GET_FINALIZATION: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorGetFinalization",
+    rust_method: "schema_advisor_get_finalization",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/finalization",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}` (`schemaAdvisorGetPlan`).
+pub const SCHEMA_ADVISOR_GET_PLAN: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorGetPlan",
+    rust_method: "schema_advisor_get_plan",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/promotion` (`schemaAdvisorGetPromotion`).
+pub const SCHEMA_ADVISOR_GET_PROMOTION: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorGetPromotion",
+    rust_method: "schema_advisor_get_promotion",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/promotion",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations/{recommendationId}` (`schemaAdvisorGetTableRecommendation`).
+pub const SCHEMA_ADVISOR_GET_TABLE_RECOMMENDATION: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorGetTableRecommendation",
+    rust_method: "schema_advisor_get_table_recommendation",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations/{recommendationId}",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks` (`schemaAdvisorListBenchmarks`).
+pub const SCHEMA_ADVISOR_LIST_BENCHMARKS: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorListBenchmarks",
+    rust_method: "schema_advisor_list_benchmarks",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans` (`schemaAdvisorListPlans`).
+pub const SCHEMA_ADVISOR_LIST_PLANS: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorListPlans",
+    rust_method: "schema_advisor_list_plans",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `GET /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations` (`schemaAdvisorListTableRecommendations`).
+pub const SCHEMA_ADVISOR_LIST_TABLE_RECOMMENDATIONS: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorListTableRecommendations",
+    rust_method: "schema_advisor_list_table_recommendations",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations",
+    required_permissions: &["control-plane:service:view-schema-advisor"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/status` (`schemaAdvisorPlanStatusUpdate`).
+pub const SCHEMA_ADVISOR_PLAN_STATUS_UPDATE: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorPlanStatusUpdate",
+    rust_method: "schema_advisor_plan_status_update",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/status",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/promotion/status` (`schemaAdvisorPromotionStatusUpdate`).
+pub const SCHEMA_ADVISOR_PROMOTION_STATUS_UPDATE: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorPromotionStatusUpdate",
+    rust_method: "schema_advisor_promotion_status_update",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/promotion/status",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations/{recommendationId}/status` (`schemaAdvisorRecommendationStatusUpdate`).
+pub const SCHEMA_ADVISOR_RECOMMENDATION_STATUS_UPDATE: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorRecommendationStatusUpdate",
+    rust_method: "schema_advisor_recommendation_status_update",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/recommendations/{recommendationId}/status",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `POST /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks` (`schemaAdvisorStartBenchmark`).
+pub const SCHEMA_ADVISOR_START_BENCHMARK: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorStartBenchmark",
+    rust_method: "schema_advisor_start_benchmark",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `POST /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/promotion` (`schemaAdvisorStartPromotion`).
+pub const SCHEMA_ADVISOR_START_PROMOTION: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorStartPromotion",
+    rust_method: "schema_advisor_start_promotion",
+    method: "POST",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/promotion",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks/{benchmarkId}/status` (`schemaAdvisorUpdateBenchmarkStatus`).
+pub const SCHEMA_ADVISOR_UPDATE_BENCHMARK_STATUS: OperationMetadata = OperationMetadata {
+    operation_id: "schemaAdvisorUpdateBenchmarkStatus",
+    rust_method: "schema_advisor_update_benchmark_status",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor/plans/{planId}/benchmarks/{benchmarkId}/status",
+    required_permissions: &["control-plane:service:manage-schema-advisor"],
 };
 
 /// `DELETE /v1/organizations/{organizationId}/services/{serviceId}/clickhouseSettings/{settingName}` (`serviceClickhouseSettingDelete`).
@@ -1885,6 +2146,42 @@ pub const USAGE_COST_GET: OperationMetadata = OperationMetadata {
     required_permissions: &["control-plane:organization:view"],
 };
 
+/// `GET /v1/organizations/{organizationId}/warehouses/{warehouseId}` (`warehouseGet`).
+pub const WAREHOUSE_GET: OperationMetadata = OperationMetadata {
+    operation_id: "warehouseGet",
+    rust_method: "warehouse_get",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/warehouses/{warehouseId}",
+    required_permissions: &[
+        "control-plane:organization:view",
+        "control-plane:service:view",
+    ],
+};
+
+/// `GET /v1/organizations/{organizationId}/warehouses` (`warehouseGetList`).
+pub const WAREHOUSE_GET_LIST: OperationMetadata = OperationMetadata {
+    operation_id: "warehouseGetList",
+    rust_method: "warehouse_get_list",
+    method: "GET",
+    path: "/v1/organizations/{organizationId}/warehouses",
+    required_permissions: &[
+        "control-plane:organization:view",
+        "control-plane:service:view",
+    ],
+};
+
+/// `PATCH /v1/organizations/{organizationId}/warehouses/{warehouseId}` (`warehouseUpdate`).
+pub const WAREHOUSE_UPDATE: OperationMetadata = OperationMetadata {
+    operation_id: "warehouseUpdate",
+    rust_method: "warehouse_update",
+    method: "PATCH",
+    path: "/v1/organizations/{organizationId}/warehouses/{warehouseId}",
+    required_permissions: &[
+        "control-plane:organization:view",
+        "control-plane:service:manage",
+    ],
+};
+
 /// `GET /v1/whoami` (`whoamiGet`).
 pub const WHOAMI_GET: OperationMetadata = OperationMetadata {
     operation_id: "whoamiGet",
@@ -2037,6 +2334,10 @@ pub const ALL: &[OperationMetadata] = &[
     ORGANIZATION_ROLES_GET_LIST,
     ORGANIZATION_UPDATE,
     POSTGRES_BLOCKING_QUERIES_GET_LIST,
+    POSTGRES_DATA_API_DELETE,
+    POSTGRES_DATA_API_GET,
+    POSTGRES_DATA_API_PATCH,
+    POSTGRES_DATA_API_POST,
     POSTGRES_INSTANCE_CONFIG_GET,
     POSTGRES_INSTANCE_CONFIG_PATCH,
     POSTGRES_INSTANCE_CONFIG_POST,
@@ -2044,6 +2345,11 @@ pub const ALL: &[OperationMetadata] = &[
     POSTGRES_INSTANCE_METRICS_GET,
     POSTGRES_INSTANCE_PROMETHEUS_GET,
     POSTGRES_INSTANCE_RESTORE,
+    POSTGRES_JWT_PROVIDER_DELETE,
+    POSTGRES_JWT_PROVIDER_GET,
+    POSTGRES_JWT_PROVIDER_GET_LIST,
+    POSTGRES_JWT_PROVIDER_PATCH,
+    POSTGRES_JWT_PROVIDER_POST,
     POSTGRES_LOGS_GET_LIST,
     POSTGRES_ORG_PROMETHEUS_GET,
     POSTGRES_PRIVATE_ENDPOINT_DELETE,
@@ -2059,6 +2365,9 @@ pub const ALL: &[OperationMetadata] = &[
     POSTGRES_SERVICE_PATCH,
     POSTGRES_SERVICE_PATCH_STATE,
     POSTGRES_SERVICE_SET_PASSWORD,
+    QUERY_ADVISOR_GET_RECOMMENDATION,
+    QUERY_ADVISOR_LIST_RECOMMENDATIONS,
+    QUERY_ADVISOR_RECOMMENDATION_STATUS_UPDATE,
     QUERY_API_ENDPOINT_CREATE,
     QUERY_API_ENDPOINT_DELETE,
     QUERY_API_ENDPOINT_GET,
@@ -2074,6 +2383,23 @@ pub const ALL: &[OperationMetadata] = &[
     SCALING_SCHEDULE_DELETE,
     SCALING_SCHEDULE_GET,
     SCALING_SCHEDULE_UPSERT,
+    SCHEMA_ADVISOR_FINALIZATION_STATUS_UPDATE,
+    SCHEMA_ADVISOR_GENERATE_PLAN,
+    SCHEMA_ADVISOR_GENERATE_PLAN_FROM_RECOMMENDATION,
+    SCHEMA_ADVISOR_GET_BENCHMARK,
+    SCHEMA_ADVISOR_GET_FINALIZATION,
+    SCHEMA_ADVISOR_GET_PLAN,
+    SCHEMA_ADVISOR_GET_PROMOTION,
+    SCHEMA_ADVISOR_GET_TABLE_RECOMMENDATION,
+    SCHEMA_ADVISOR_LIST_BENCHMARKS,
+    SCHEMA_ADVISOR_LIST_PLANS,
+    SCHEMA_ADVISOR_LIST_TABLE_RECOMMENDATIONS,
+    SCHEMA_ADVISOR_PLAN_STATUS_UPDATE,
+    SCHEMA_ADVISOR_PROMOTION_STATUS_UPDATE,
+    SCHEMA_ADVISOR_RECOMMENDATION_STATUS_UPDATE,
+    SCHEMA_ADVISOR_START_BENCHMARK,
+    SCHEMA_ADVISOR_START_PROMOTION,
+    SCHEMA_ADVISOR_UPDATE_BENCHMARK_STATUS,
     SERVICE_CLICKHOUSE_SETTING_DELETE,
     SERVICE_CLICKHOUSE_SETTING_GET,
     SERVICE_CLICKHOUSE_SETTINGS_LIST_GET,
@@ -2102,6 +2428,9 @@ pub const ALL: &[OperationMetadata] = &[
     UPGRADE_WINDOW_GET,
     UPGRADE_WINDOW_UPDATE,
     USAGE_COST_GET,
+    WAREHOUSE_GET,
+    WAREHOUSE_GET_LIST,
+    WAREHOUSE_UPDATE,
     WHOAMI_GET,
 ];
 

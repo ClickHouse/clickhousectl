@@ -766,16 +766,18 @@ mod tests {
 
     #[cfg(feature = "experimental-claimable")]
     #[test]
-    fn cloud_init_and_claim_commands_reject_credential_and_org_flags_at_either_depth() {
+    fn cloud_trial_commands_reject_credential_and_org_flags_at_any_depth() {
         for (flag, value) in [
             ("--org", "org-1"),
             ("--api-key", "key"),
             ("--api-secret", "secret"),
         ] {
-            for command in [&["init"][..], &["claim"], &["claim", "status"]] {
+            for sub in ["start", "status", "claim"] {
+                let command = ["trial", sub];
                 for args in [
-                    [&["clickhousectl", "cloud", flag, value][..], command].concat(),
-                    [&["clickhousectl", "cloud"][..], command, &[flag, value]].concat(),
+                    vec!["clickhousectl", "cloud", flag, value, "trial", sub],
+                    vec!["clickhousectl", "cloud", "trial", flag, value, sub],
+                    vec!["clickhousectl", "cloud", "trial", sub, flag, value],
                 ] {
                     let error = parse_and_validate(&args)
                         .err()
@@ -792,21 +794,23 @@ mod tests {
             }
         }
         for args in [
-            &["clickhousectl", "cloud", "init"][..],
+            &["clickhousectl", "cloud", "trial", "start"][..],
             &[
                 "clickhousectl",
                 "cloud",
                 "--url",
                 "http://x",
-                "init",
+                "trial",
+                "start",
                 "--json",
             ][..],
-            &["clickhousectl", "cloud", "init", "--debug"][..],
+            &["clickhousectl", "cloud", "trial", "start", "--debug"][..],
             &[
                 "clickhousectl",
                 "cloud",
                 "--url",
                 "http://x",
+                "trial",
                 "claim",
                 "--no-browser",
                 "--json",
@@ -817,7 +821,7 @@ mod tests {
                 "cloud",
                 "--url",
                 "http://x",
-                "claim",
+                "trial",
                 "status",
                 "--json",
                 "--debug",

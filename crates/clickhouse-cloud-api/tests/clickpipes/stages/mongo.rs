@@ -165,6 +165,9 @@ async fn run_inner(
         },
         source: ClickPipePostSource {
             mongodb: Some(ClickPipeMutateMongoDBSource {
+                authentication: None,
+                iam_role: None,
+                r#type: None,
                 uri: mongo_uri,
                 credentials: Some(PLAIN {
                     username: clickpipe_user.clone(),

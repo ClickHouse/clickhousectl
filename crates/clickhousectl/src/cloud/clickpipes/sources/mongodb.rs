@@ -5,6 +5,7 @@ use crate::cloud::clickpipes::create::{
     apply_create_request_args, build_create_validation_args, print_created,
 };
 use crate::cloud::clickpipes::destination::{build_destination, build_destination_roles};
+use crate::cloud::clickpipes::sources::{DB_AUTHS, basic_auth_credentials, validate_db_auth_args};
 use crate::cloud::clickpipes::table_mapping::{
     parse_mongodb_table_mapping, parse_mongodb_table_mapping_json,
     parse_mongodb_table_mapping_parts,
@@ -17,6 +18,8 @@ use clap::{ArgGroup, Args};
 use clickhouse_cloud_api::models::{
     ClickPipeMongoDBPipeSettingsReplicationmode, ClickPipeMutateMongoDBSourceReadpreference,
 };
+
+pub(in crate::cloud::clickpipes) const MONGODB_TYPES: &[&str] = &["mongodb", "documentdb"];
 
 #[derive(Args, Debug)]
 #[command(group(
@@ -40,13 +43,13 @@ pub struct MongoDbCreateArgs {
     #[arg(long)]
     pub uri: String,
 
-    /// Username
-    #[arg(long)]
-    pub username: String,
+    /// Username (required with basic auth; invalid with --auth IAM_ROLE)
+    #[arg(long, requires = "password")]
+    pub username: Option<String>,
 
-    /// Password
-    #[arg(long)]
-    pub password: String,
+    /// Password (required with basic auth; invalid with --auth IAM_ROLE)
+    #[arg(long, requires = "username")]
+    pub password: Option<String>,
 
     /// Table mappings as database.collection:target_table (repeatable)
     #[arg(
@@ -78,6 +81,20 @@ pub struct MongoDbCreateArgs {
         value_parser = PossibleValuesParser::new(ClickPipeMutateMongoDBSourceReadpreference::VALUES),
     )]
     pub read_preference: String,
+
+    /// Source type; omit for MongoDB
+    #[arg(long, value_parser = PossibleValuesParser::new(MONGODB_TYPES))]
+    pub mongodb_type: Option<String>,
+
+    /// Authentication method; omit for basic
+    ///
+    /// IAM_ROLE is supported only with --mongodb-type documentdb.
+    #[arg(long, value_parser = PossibleValuesParser::new(DB_AUTHS))]
+    pub auth: Option<String>,
+
+    /// IAM role ARN (required with --auth IAM_ROLE; invalid with basic auth)
+    #[arg(long, required_if_eq("auth", "IAM_ROLE"))]
+    pub iam_role: Option<String>,
 
     /// Certificate hostname override (defaults to the --uri host)
     #[arg(long, value_name = "HOSTNAME")]
@@ -137,6 +154,18 @@ pub(in crate::cloud::clickpipes) fn validate_mongodb_create_args(
     args: &MongoDbCreateArgs,
 ) -> CloudResult<()> {
     resolve_mongodb_table_mappings(args)?;
+    let auth = mongodb_auth(args);
+    validate_db_auth_args(
+        auth,
+        args.iam_role.as_deref(),
+        args.username.as_deref(),
+        args.password.as_deref(),
+    )?;
+    if auth == "IAM_ROLE" && args.mongodb_type.as_deref() != Some("documentdb") {
+        return Err(CloudError::usage(
+            "--auth IAM_ROLE requires --mongodb-type documentdb",
+        ));
+    }
     if args.disable_tls
         && (args.tls_host.is_some() || args.ca_certificate.is_some() || args.skip_cert_verification)
     {
@@ -170,6 +199,11 @@ pub(in crate::cloud::clickpipes) fn validate_mongodb_create_args(
         }
     }
     Ok(())
+}
+
+/// `--auth` is omitted on the wire unless passed; the API then uses basic auth.
+fn mongodb_auth(args: &MongoDbCreateArgs) -> &str {
+    args.auth.as_deref().unwrap_or("basic")
 }
 
 fn resolve_mongodb_table_mappings(
@@ -208,7 +242,7 @@ fn build_mongodb_request(
 ) -> CloudResult<clickhouse_cloud_api::models::ClickPipePostRequest> {
     use clickhouse_cloud_api::models::{
         ClickPipeMongoDBPipeSettings, ClickPipeMutateMongoDBSource, ClickPipePostRequest,
-        ClickPipePostSource, PLAIN,
+        ClickPipePostSource,
     };
 
     let request_args = build_create_validation_args(&args.validation);
@@ -233,10 +267,10 @@ fn build_mongodb_request(
         .transpose()?;
 
     let source = ClickPipeMutateMongoDBSource {
-        credentials: Some(PLAIN {
-            username: args.username.clone(),
-            password: args.password.clone(),
-        }),
+        authentication: args.auth.clone(),
+        iam_role: args.iam_role.clone(),
+        r#type: args.mongodb_type.clone(),
+        credentials: basic_auth_credentials(args.username.as_deref(), args.password.as_deref()),
         uri: args.uri.clone(),
         read_preference,
         tls_host: args.tls_host.clone(),
@@ -377,8 +411,8 @@ mod tests {
         assert_eq!(args.service.clickhouse.as_deref(), Some("svc-1"));
         assert_eq!(args.name, "pipe-1");
         assert_eq!(args.uri, "mongodb://mongo.example/source");
-        assert_eq!(args.username, "user");
-        assert_eq!(args.password, "password");
+        assert_eq!(args.username.as_deref(), Some("user"));
+        assert_eq!(args.password.as_deref(), Some("password"));
         assert_eq!(args.table_mappings, ["source.one:one", "source.two:two"]);
         assert_eq!(args.table_mappings_json.len(), 1);
         assert_eq!(args.replication_mode, "snapshot");
@@ -420,6 +454,9 @@ mod tests {
         assert_eq!(args.table_mappings_json.len(), 1);
         assert_eq!(args.replication_mode, "cdc");
         assert_eq!(args.read_preference, "secondaryPreferred");
+        assert_eq!(args.mongodb_type, None);
+        assert_eq!(args.auth, None);
+        assert_eq!(args.iam_role, None);
         assert_eq!(args.tls_host, None);
         assert_eq!(args.ca_certificate, None);
         assert!(!args.disable_tls);
@@ -556,12 +593,15 @@ mod tests {
             name: "pipe-1".into(),
             validation: ClickPipeCreateValidationArgs::default(),
             uri: "mongodb://mongo.example/source".into(),
-            username: "user".into(),
-            password: "password".into(),
+            username: Some("user".into()),
+            password: Some("password".into()),
             table_mappings: vec!["source.events:events".into()],
             table_mappings_json: vec![],
             replication_mode: "cdc".into(),
             read_preference: "secondaryPreferred".into(),
+            mongodb_type: None,
+            auth: None,
+            iam_role: None,
             tls_host: None,
             ca_certificate: None,
             disable_tls: false,
@@ -589,6 +629,13 @@ mod tests {
         assert_eq!(request.destination.roles, None);
         let source = request.source.mongodb.as_ref().expect("mongodb source");
         assert_eq!(source.uri, "mongodb://mongo.example/source");
+        let credentials = source.credentials.as_ref().expect("basic credentials");
+        assert_eq!(credentials.username, "user");
+        assert_eq!(credentials.password, "password");
+        let wire = serde_json::to_value(source).unwrap();
+        for absent in ["authentication", "iamRole", "type"] {
+            assert!(wire.get(absent).is_none(), "{absent} must be omitted");
+        }
         assert_eq!(source.table_mappings.len(), 1);
         assert_eq!(source.table_mappings[0].source_database_name, "source");
         assert_eq!(source.table_mappings[0].source_collection, "events");
@@ -613,6 +660,8 @@ mod tests {
         args.table_mappings_json = vec![MAXIMAL_MONGODB_TABLE_MAPPING_JSON.into()];
         args.replication_mode = "snapshot".into();
         args.read_preference = "nearest".into();
+        args.mongodb_type = Some("documentdb".into());
+        args.auth = Some("basic".into());
         args.tls_host = Some("mongodb.internal".into());
         args.ca_certificate = Some(ca_certificate.to_string_lossy().into_owned());
         args.disable_tls = false;
@@ -636,6 +685,10 @@ mod tests {
         );
         let source = request.source.mongodb.as_ref().expect("mongodb source");
         assert_eq!(source.read_preference.to_string(), "nearest");
+        assert_eq!(source.r#type.as_deref(), Some("documentdb"));
+        assert_eq!(source.authentication.as_deref(), Some("basic"));
+        assert_eq!(source.iam_role, None);
+        assert!(source.credentials.is_some());
         assert_eq!(source.tls_host.as_deref(), Some("mongodb.internal"));
         assert_eq!(source.ca_certificate.as_deref(), Some("MONGODB_CA"));
         assert_eq!(source.disable_tls, None);
@@ -671,5 +724,126 @@ mod tests {
         args.tls_host = Some("mongo.internal".into());
         let error = build_mongodb_request(&args).unwrap_err();
         assert_names(&error.message, &["--disable-tls", "--tls-host"]);
+    }
+
+    const DOCUMENTDB_ROLE: &str = "arn:aws:iam::123456789012:role/documentdb";
+
+    fn mongodb_auth_argv(extra: &[&'static str]) -> Vec<&'static str> {
+        let mut argv = vec![
+            "create",
+            "mongodb",
+            "--clickhouse",
+            "svc-1",
+            "--name",
+            "pipe-1",
+            "--uri",
+            "mongodb://docdb.example:27017",
+            "--table-mapping",
+            "source.events:events",
+        ];
+        argv.extend_from_slice(extra);
+        argv
+    }
+
+    fn parse_mongodb(argv: &[&str]) -> MongoDbCreateArgs {
+        let ClickPipeCommands::Create {
+            command: ClickPipeCreateCommands::MongoDB(args),
+        } = parse_clickpipe(argv)
+        else {
+            panic!("expected mongodb create");
+        };
+        args
+    }
+
+    #[test]
+    fn mongodb_documentdb_iam_auth_parses_without_credentials() {
+        let args = parse_mongodb(&mongodb_auth_argv(&[
+            "--mongodb-type",
+            "documentdb",
+            "--auth",
+            "IAM_ROLE",
+            "--iam-role",
+            DOCUMENTDB_ROLE,
+        ]));
+        assert_eq!(args.mongodb_type.as_deref(), Some("documentdb"));
+        assert_eq!(args.auth.as_deref(), Some("IAM_ROLE"));
+        assert_eq!(args.iam_role.as_deref(), Some(DOCUMENTDB_ROLE));
+        assert_eq!(args.username, None);
+        assert_eq!(args.password, None);
+        validate_mongodb_create_args(&args).unwrap();
+    }
+
+    #[test]
+    fn mongodb_auth_flags_reject_invalid_values_and_partial_pairs() {
+        for extra in [
+            &["--mongodb-type", "cosmosdb"][..],
+            &["--auth", "SCRAM"],
+            &["--mongodb-type", "documentdb", "--auth", "IAM_ROLE"],
+            &["--username", "user"],
+            &["--password", "password"],
+        ] {
+            assert_rejected(&mongodb_auth_argv(extra));
+        }
+        let error = clickpipe_parse_error(&mongodb_auth_argv(&[
+            "--mongodb-type",
+            "documentdb",
+            "--auth",
+            "IAM_ROLE",
+        ]));
+        assert_names(&error.to_string(), &["--iam-role"]);
+    }
+
+    #[test]
+    fn mongodb_auth_cross_field_rules_are_usage_errors() {
+        let cases: [(&[&'static str], &[&str]); 4] = [
+            // IAM_ROLE is DocumentDB-only.
+            (
+                &["--auth", "IAM_ROLE", "--iam-role", DOCUMENTDB_ROLE],
+                &["--auth IAM_ROLE", "--mongodb-type documentdb"],
+            ),
+            (
+                &[
+                    "--mongodb-type",
+                    "documentdb",
+                    "--auth",
+                    "IAM_ROLE",
+                    "--iam-role",
+                    DOCUMENTDB_ROLE,
+                    "--username",
+                    "user",
+                    "--password",
+                    "password",
+                ],
+                &["--username", "--password", "--auth IAM_ROLE"],
+            ),
+            // Basic auth (explicit or omitted) needs credentials and no role.
+            (&["--iam-role", DOCUMENTDB_ROLE], &["--iam-role"]),
+            (&[], &["--username", "--password"]),
+        ];
+        for (extra, flags) in cases {
+            let args = parse_mongodb(&mongodb_auth_argv(extra));
+            let error = validate_mongodb_create_args(&args).unwrap_err();
+            assert_eq!(error.kind, crate::cloud::client::CloudErrorKind::Usage);
+            assert_names(&error.message, flags);
+            assert!(build_mongodb_request(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn build_mongodb_request_supports_documentdb_iam_auth() {
+        let mut args = mongodb_builder_args();
+        args.username = None;
+        args.password = None;
+        args.mongodb_type = Some("documentdb".into());
+        args.auth = Some("IAM_ROLE".into());
+        args.iam_role = Some(DOCUMENTDB_ROLE.into());
+
+        let request = build_mongodb_request(&args).unwrap();
+
+        let wire = serde_json::to_value(request.source.mongodb.as_ref().unwrap()).unwrap();
+        assert_eq!(wire["type"], "documentdb");
+        assert_eq!(wire["authentication"], "IAM_ROLE");
+        assert_eq!(wire["iamRole"], DOCUMENTDB_ROLE);
+        assert!(wire.get("credentials").is_none(), "{wire}");
     }
 }

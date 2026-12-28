@@ -1,6 +1,8 @@
 mod cli;
 mod client;
 mod config;
+mod data_api;
+mod jwt_provider;
 mod lifecycle;
 mod observability;
 mod private_endpoint;
@@ -120,6 +122,45 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         ],
     )
     .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api("postgres data-api get", &[&op::POSTGRES_DATA_API_GET])
+        .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api("postgres data-api create", &[&op::POSTGRES_DATA_API_POST]).when(&[
+        POSTGRES_BY_NAME,
+        CONFIRM_POSTGRES_SERVICE,
+        Conditional::flag("wait", &[&op::POSTGRES_DATA_API_GET]),
+    ]),
+    Permission::api("postgres data-api update", &[&op::POSTGRES_DATA_API_PATCH])
+        .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api(
+        "postgres data-api delete",
+        &[&op::POSTGRES_DATA_API_GET, &op::POSTGRES_DATA_API_DELETE],
+    )
+    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api(
+        "postgres jwt-provider list",
+        &[&op::POSTGRES_JWT_PROVIDER_GET_LIST],
+    )
+    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api(
+        "postgres jwt-provider get",
+        &[&op::POSTGRES_JWT_PROVIDER_GET],
+    )
+    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api(
+        "postgres jwt-provider create",
+        &[&op::POSTGRES_JWT_PROVIDER_POST],
+    )
+    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api(
+        "postgres jwt-provider update",
+        &[&op::POSTGRES_JWT_PROVIDER_PATCH],
+    )
+    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
+    Permission::api(
+        "postgres jwt-provider delete",
+        &[&op::POSTGRES_JWT_PROVIDER_DELETE],
+    )
+    .when(&[POSTGRES_BY_NAME, CONFIRM_POSTGRES_SERVICE]),
     // The GET reads the source's access rules unless --ip-allow or
     // --block-public-access is given, fills in a sparse restore response, and
     // is the --wait probe: required rather than listed under each condition.
@@ -151,14 +192,24 @@ pub(super) const PERMISSIONS: &[Permission] = &[
 ];
 
 pub use cli::{
-    BlockingQueryCommands, CertsCommands, ConfigCommands, PostgresBackupCommands, PostgresCommands,
-    PrivateEndpointCommands, PrometheusCommands, ReadReplicaCommands, SlowQueryCommands,
+    BlockingQueryCommands, CertsCommands, ConfigCommands, DataApiCommands, JwtProviderCommands,
+    PostgresBackupCommands, PostgresCommands, PrivateEndpointCommands, PrometheusCommands,
+    ReadReplicaCommands, SlowQueryCommands,
 };
 
 use crate::cloud::client::{CloudClient, Result as CloudResult};
 use crate::cloud::wait::WaitArgs;
 use clickhouse_cloud_api::models::PostgresServiceSetStateCommand;
 use config::{postgres_config_get, postgres_config_patch, postgres_config_replace};
+use data_api::{
+    DataApiCreateInput, DataApiUpdateInput, data_api_create, data_api_delete, data_api_get,
+    data_api_update,
+};
+use jwt_provider::{
+    JwtProviderCreateInput, JwtProviderUpdateInput, build_jwt_provider_create_request,
+    build_jwt_provider_update_request, jwt_provider_create, jwt_provider_delete, jwt_provider_get,
+    jwt_provider_list, jwt_provider_update,
+};
 use lifecycle::{
     PostgresCreateOptions, PostgresUpdateOptions, postgres_certs_get, postgres_create,
     postgres_delete, postgres_get, postgres_list, postgres_reset_password, postgres_state_change,
@@ -261,6 +312,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
             ha_type,
             standby_count,
             deletion_protection,
+            mcp_enabled,
             add_tag,
             remove_tag,
             clear_tags,
@@ -274,6 +326,7 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
                 ha_type: ha_type.as_deref(),
                 standby_count,
                 deletion_protection,
+                mcp_enabled,
                 add_tag: &add_tag,
                 remove_tag: &remove_tag,
                 clear_tags,
@@ -475,6 +528,99 @@ pub async fn run(client: &CloudClient, command: PostgresCommands, json: bool) ->
         PostgresCommands::PrivateEndpoint(PrivateEndpointCommands::Delete { postgres }) => {
             let postgres_id = postgres.resolve(client).await?;
             private_endpoint_delete(client, &postgres_id, json).await
+        }
+        PostgresCommands::DataApi(DataApiCommands::Get { postgres }) => {
+            let postgres_id = postgres.resolve(client).await?;
+            data_api_get(client, &postgres_id, json).await
+        }
+        PostgresCommands::DataApi(DataApiCommands::Create {
+            postgres,
+            database,
+            keys_url,
+            issuer,
+            audience,
+            role_claim,
+            wait,
+        }) => {
+            let postgres_id = postgres.resolve(client).await?;
+            let input = DataApiCreateInput {
+                database: &database,
+                keys_url: &keys_url,
+                issuer: &issuer,
+                audience: audience.as_deref(),
+                role_claim: role_claim.as_deref(),
+            };
+            data_api_create(client, &postgres_id, &input, wait, json).await
+        }
+        PostgresCommands::DataApi(DataApiCommands::Update {
+            postgres,
+            keys_url,
+            issuer,
+            audience,
+            role_claim,
+        }) => {
+            let postgres_id = postgres.resolve(client).await?;
+            let input = DataApiUpdateInput {
+                keys_url: keys_url.as_deref(),
+                issuer: issuer.as_deref(),
+                audience: audience.as_deref(),
+                role_claim: role_claim.as_deref(),
+            };
+            data_api_update(client, &postgres_id, &input, json).await
+        }
+        PostgresCommands::DataApi(DataApiCommands::Delete { postgres }) => {
+            let postgres_id = postgres.resolve(client).await?;
+            data_api_delete(client, &postgres_id, json).await
+        }
+        PostgresCommands::JwtProvider(JwtProviderCommands::List { postgres }) => {
+            jwt_provider_list(client, &postgres.resolve(client).await?, json).await
+        }
+        PostgresCommands::JwtProvider(JwtProviderCommands::Get {
+            postgres,
+            jwt_provider_id,
+        }) => {
+            let postgres_id = postgres.resolve(client).await?;
+            jwt_provider_get(client, &postgres_id, &jwt_provider_id, json).await
+        }
+        PostgresCommands::JwtProvider(JwtProviderCommands::Create {
+            postgres,
+            issuer,
+            audience,
+            jwks_url,
+            subjects,
+        }) => {
+            let request = build_jwt_provider_create_request(&JwtProviderCreateInput {
+                issuer: &issuer,
+                audience: &audience,
+                jwks_url: &jwks_url,
+                subjects: &subjects,
+            })?;
+            let postgres_id = postgres.resolve(client).await?;
+            jwt_provider_create(client, &postgres_id, &request, json).await
+        }
+        PostgresCommands::JwtProvider(JwtProviderCommands::Update {
+            postgres,
+            jwt_provider_id,
+            audience,
+            jwks_url,
+            subjects,
+            clear_subjects,
+        }) => {
+            let request = build_jwt_provider_update_request(&JwtProviderUpdateInput {
+                audience: audience.as_deref(),
+                jwks_url: jwks_url.as_deref(),
+                subjects: &subjects,
+                clear_subjects,
+            })?;
+            let postgres_id = postgres.resolve(client).await?;
+            jwt_provider_update(client, &postgres_id, &jwt_provider_id, &request, json).await
+        }
+        PostgresCommands::JwtProvider(JwtProviderCommands::Delete {
+            postgres,
+            jwt_provider_id,
+        }) => {
+            let postgres_id = postgres.resolve(client).await?;
+            jwt_provider_delete(client, &postgres_id, &jwt_provider_id, json).await
         }
         PostgresCommands::Restore {
             postgres,

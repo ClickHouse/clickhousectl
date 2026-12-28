@@ -560,7 +560,6 @@ fn minimal_restricted_facts() -> ByocRestrictedFacts {
         availability_zones: None,
         enable_autoscaler: None,
         enable_monitoring: None,
-        enable_snapshot_controller: None,
         executor_role_arn: None,
         image_registry: None,
         namespace_prefix: None,
@@ -594,7 +593,6 @@ fn byoc_restricted_facts_serializes_every_optional_fact() {
         ]),
         enable_autoscaler: Some(true),
         enable_monitoring: Some(false),
-        enable_snapshot_controller: Some(false),
         executor_role_arn: Some("arn:aws:iam::1:role/executor".into()),
         image_registry: Some("registry.example/ch".into()),
         namespace_prefix: Some("svc-".into()),
@@ -612,7 +610,6 @@ fn byoc_restricted_facts_serializes_every_optional_fact() {
             "dataBucket": "data",
             "enableAutoscaler": true,
             "enableMonitoring": false,
-            "enableSnapshotController": false,
             "executorRoleArn": "arn:aws:iam::1:role/executor",
             "imageMode": "direct",
             "imageRegistry": "registry.example/ch",
@@ -782,16 +779,34 @@ fn byoc_enrollment_token_models() {
         .unwrap(),
         serde_json::json!({"ttlSeconds": 3600})
     );
-    let token: ByocInfrastructureEnrollmentToken = serde_json::from_value(serde_json::json!({
+    let wire = serde_json::json!({
         "token": "enroll-secret",
-        "expiresAt": "2026-11-23T14:00:00Z"
-    }))
-    .unwrap();
+        "expiresAt": "2026-11-23T14:00:00Z",
+        "enrollEndpoint": "https://a1b2c3d4e5.enroll.amer-aws.pcm.clickhouse.cloud"
+    });
+    let token: ByocInfrastructureEnrollmentToken = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(token.token.as_deref(), Some("enroll-secret"));
     assert_eq!(
         token.expires_at,
         Some("2026-11-23T14:00:00Z".parse().unwrap())
     );
+    assert_eq!(
+        token.enroll_endpoint.as_deref(),
+        Some("https://a1b2c3d4e5.enroll.amer-aws.pcm.clickhouse.cloud")
+    );
+    assert_eq!(serde_json::to_value(&token).unwrap(), wire);
+
     let empty: ByocInfrastructureEnrollmentToken = serde_json::from_str("{}").unwrap();
-    assert_eq!(empty.token, None);
+    assert_eq!(empty, ByocInfrastructureEnrollmentToken::default());
+    assert_eq!(serde_json::to_value(&empty).unwrap(), serde_json::json!({}));
+
+    let null: ByocInfrastructureEnrollmentToken = serde_json::from_value(serde_json::json!({
+        "token": null,
+        "expiresAt": null,
+        "enrollEndpoint": null,
+        "futureField": 1
+    }))
+    .unwrap();
+    assert_eq!(null, ByocInfrastructureEnrollmentToken::default());
+    assert_eq!(serde_json::to_value(&null).unwrap(), serde_json::json!({}));
 }

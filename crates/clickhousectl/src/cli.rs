@@ -13,6 +13,18 @@ pub(crate) mod help_order {
     pub const DEBUG: usize = 905;
 }
 
+#[cfg(feature = "experimental-claimable")]
+const ROOT_AFTER_HELP: &str = "\
+CONTEXT FOR AGENTS:
+  Use Postgres for transactional workloads (`local postgres`, `cloud postgres`).
+  Use ClickHouse for analytical workloads (`local clickhouse`, `cloud clickhouse`).
+  Cloud auth: OAuth is read-only. For writes, run `cloud access request`
+  (the user approves it, requires OAuth). Check auth status: `cloud auth status`.
+  Cloud (no account): `cloud trial start` -> `cloud clickhouse create` (claim later: `cloud trial claim`).
+  Cloud (existing account): `cloud auth login` -> `cloud org list` -> `cloud use --org <ID>` -> `cloud access request`
+  Find a command or flag by keyword: `clickhousectl search <words>`";
+
+#[cfg(not(feature = "experimental-claimable"))]
 const ROOT_AFTER_HELP: &str = "\
 CONTEXT FOR AGENTS:
   Use Postgres for transactional workloads (`local postgres`, `cloud postgres`).
@@ -601,7 +613,7 @@ mod tests {
         let cloud = root.find_subcommand("cloud").unwrap();
         let mut cloud_top = Vec::new();
         if cfg!(feature = "experimental-claimable") {
-            cloud_top.extend(["init", "claim"]);
+            cloud_top.push("trial");
         }
         cloud_top.extend([
             "auth",
@@ -789,8 +801,10 @@ mod tests {
             if path.split_whitespace().any(|part| part == "help") {
                 return;
             }
-            let required: &[&str] = if path == "clickhousectl cloud init" {
-                // Unauthenticated and org-less: only the connection-free globals.
+            let required: &[&str] = if path == "clickhousectl cloud trial"
+                || path.starts_with("clickhousectl cloud trial ")
+            {
+                // Trial commands never take --org/--api-key/--api-secret: only connection-free globals.
                 &["url", "json", "debug"]
             } else if path.starts_with("clickhousectl cloud") {
                 &["org", "api-key", "api-secret", "url", "json", "debug"]

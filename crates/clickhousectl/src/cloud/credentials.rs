@@ -24,7 +24,7 @@ pub struct Credentials {
     /// Grant from `cloud access request`, cleared whenever the key pair is overwritten another way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_grant: Option<crate::cloud::grant::AccessGrant>,
-    /// The claimable organisation `cloud init` created with this key pair.
+    /// The claimable organisation `cloud trial start` created with this key pair.
     /// It belongs to the key pair: saving another pair drops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<String>,
@@ -60,6 +60,79 @@ impl Credentials {
             .map(crate::cloud::auth::normalize_api_url)
             .unwrap_or_else(|| crate::cloud::client::DEFAULT_BASE_URL.to_string())
     }
+
+    /// Returns `(organization_id, expires_at)` when these credentials represent
+    /// an active unclaimed trial organization.
+    #[cfg(feature = "experimental-claimable")]
+    pub(crate) fn unclaimed_trial(&self) -> Option<(&str, jiff::Timestamp)> {
+        self.api_credentials()?;
+        let org_id = self
+            .organization_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?;
+        let expires_at = self.expires_at?;
+        Some((org_id, expires_at))
+    }
+}
+
+/// Returns `(organization_id, expires_at)` when `source` is the project's saved
+/// credentials file and it belongs to an unclaimed trial organization.
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn active_unclaimed_trial(
+    source: crate::cloud::client::AuthSource,
+) -> Option<(String, jiff::Timestamp)> {
+    if source != crate::cloud::client::AuthSource::CredentialsFile {
+        return None;
+    }
+    let creds = try_load_credentials().ok()??;
+    let (org_id, expires_at) = creds.unclaimed_trial()?;
+    Some((org_id.to_owned(), expires_at))
+}
+
+/// Threshold below which unclaimed trial notices escalate from an informational
+/// `Note:` to an urgent deletion `WARNING:` (6 hours).
+#[cfg(feature = "experimental-claimable")]
+pub(crate) const TRIAL_EXPIRY_WARNING_SECS: i64 = 6 * 3600;
+
+#[cfg(feature = "experimental-claimable")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrialRemaining {
+    pub(crate) human: String,
+    pub(crate) seconds: i64,
+}
+
+#[cfg(feature = "experimental-claimable")]
+impl TrialRemaining {
+    pub(crate) fn expiring_soon(&self) -> bool {
+        self.seconds > 0 && self.seconds <= TRIAL_EXPIRY_WARNING_SECS
+    }
+}
+
+#[cfg(feature = "experimental-claimable")]
+pub(crate) fn trial_remaining(expires_at: jiff::Timestamp, now: jiff::Timestamp) -> TrialRemaining {
+    if expires_at <= now {
+        return TrialRemaining {
+            human: "expired".to_string(),
+            seconds: 0,
+        };
+    }
+    let diff = expires_at.duration_since(now);
+    let raw_secs = diff.as_secs();
+    let seconds = raw_secs.max(1);
+    let hours = raw_secs / 3600;
+    let mins = (raw_secs % 3600) / 60;
+    let human = if hours > 0 && mins > 0 {
+        format!("{hours}h {mins}m")
+    } else if hours > 0 {
+        format!("{hours}h")
+    } else if mins > 0 {
+        format!("{mins}m")
+    } else if raw_secs > 0 {
+        format!("{raw_secs}s")
+    } else {
+        "<1s".to_string()
+    };
+    TrialRemaining { human, seconds }
 }
 
 pub fn credentials_path() -> std::io::Result<PathBuf> {
@@ -546,5 +619,111 @@ mod tests {
         };
         let json = serde_json::to_string(&creds).unwrap();
         assert!(!json.contains("expires_at"), "expires_at present: {json}");
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn unclaimed_trial_requires_key_pair_org_id_and_expiry() {
+        let ts: jiff::Timestamp = "2099-01-01T00:00:00Z".parse().unwrap();
+        let full = Credentials {
+            api_key: Some("k".into()),
+            api_secret: Some("s".into()),
+            organization_id: Some("org-1".into()),
+            expires_at: Some(ts),
+            ..Default::default()
+        };
+        assert_eq!(full.unclaimed_trial(), Some(("org-1", ts)));
+
+        // Claimed (expires_at cleared) is no longer an unclaimed trial.
+        let claimed = Credentials {
+            expires_at: None,
+            ..full
+        };
+        assert_eq!(claimed.unclaimed_trial(), None);
+
+        // Missing org_id or empty org_id or missing key pair.
+        assert_eq!(
+            Credentials {
+                api_key: Some("k".into()),
+                api_secret: Some("s".into()),
+                organization_id: None,
+                expires_at: Some(ts),
+                ..Default::default()
+            }
+            .unclaimed_trial(),
+            None
+        );
+        assert_eq!(
+            Credentials {
+                api_key: Some("k".into()),
+                api_secret: Some("s".into()),
+                organization_id: Some(String::new()),
+                expires_at: Some(ts),
+                ..Default::default()
+            }
+            .unclaimed_trial(),
+            None
+        );
+        assert_eq!(
+            Credentials {
+                api_key: Some("k".into()),
+                api_secret: None,
+                organization_id: Some("org-1".into()),
+                expires_at: Some(ts),
+                ..Default::default()
+            }
+            .unclaimed_trial(),
+            None
+        );
+    }
+
+    #[cfg(feature = "experimental-claimable")]
+    #[test]
+    fn trial_remaining_formats_hours_minutes_seconds_and_expired() {
+        let now: jiff::Timestamp = "2026-12-15T12:00:00Z".parse().unwrap();
+        let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+
+        assert_eq!(
+            trial_remaining(at("2026-12-17T11:12:30Z"), now),
+            TrialRemaining {
+                human: "47h 12m".into(),
+                seconds: 47 * 3600 + 12 * 60 + 30,
+            }
+        );
+        assert_eq!(
+            trial_remaining(at("2026-12-17T12:00:00Z"), now),
+            TrialRemaining {
+                human: "48h".into(),
+                seconds: 48 * 3600,
+            }
+        );
+        assert_eq!(
+            trial_remaining(at("2026-12-15T12:52:00Z"), now),
+            TrialRemaining {
+                human: "52m".into(),
+                seconds: 52 * 60,
+            }
+        );
+        assert_eq!(
+            trial_remaining(at("2026-12-15T12:00:45Z"), now),
+            TrialRemaining {
+                human: "45s".into(),
+                seconds: 45,
+            }
+        );
+        assert_eq!(
+            trial_remaining(at("2026-12-15T12:00:00Z"), now),
+            TrialRemaining {
+                human: "expired".into(),
+                seconds: 0,
+            }
+        );
+        assert_eq!(
+            trial_remaining(at("2026-12-15T11:00:00Z"), now),
+            TrialRemaining {
+                human: "expired".into(),
+                seconds: 0,
+            }
+        );
     }
 }

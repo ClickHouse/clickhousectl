@@ -1,4 +1,5 @@
 use super::org::parse_org_private_endpoint_remove_arg;
+use crate::cloud::pagination::PageArgs;
 use crate::cloud::shared::{parse_date_only, parse_datetime, parse_tag_filter};
 use clap::builder::NonEmptyStringValueParser;
 use clap::{ArgAction, ArgGroup, Args, Subcommand, ValueEnum};
@@ -6,7 +7,11 @@ use clap::{ArgAction, ArgGroup, Args, Subcommand, ValueEnum};
 #[derive(Subcommand)]
 pub enum OrgCommands {
     /// List organizations
-    List,
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Returns one page by default; use --all to fetch every page.
+  JSON pages expose result, nextCursor and limit when provided; --all gives {result}.")]
+    List(PageArgs),
 
     /// Get organization details
     Get,
@@ -56,6 +61,16 @@ CONTEXT FOR AGENTS:
     Preview {
         #[command(subcommand)]
         command: PreviewCommands,
+    },
+
+    /// Manage organization warehouses (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Beta commands; only warehouses with at least one viewable service appear (archived excluded).
+  For full service configuration and lifecycle commands, use `cloud clickhouse get --clickhouse <ID_OR_NAME>`.")]
+    Warehouse {
+        #[command(subcommand)]
+        command: WarehouseCommands,
     },
 
     /// Update organization settings
@@ -155,7 +170,7 @@ CONTEXT FOR AGENTS:
 impl OrgCommands {
     pub fn is_write(&self) -> bool {
         match self {
-            OrgCommands::List => false,
+            OrgCommands::List(_) => false,
             OrgCommands::Get => false,
             OrgCommands::Quota { command } => command.is_write(),
             OrgCommands::Balance => false,
@@ -164,6 +179,7 @@ impl OrgCommands {
             OrgCommands::Byoc { command } => command.is_write(),
             OrgCommands::Role { command } => command.is_write(),
             OrgCommands::Preview { command } => command.is_write(),
+            OrgCommands::Warehouse { command } => command.is_write(),
             OrgCommands::Prometheus { command, .. } => {
                 command.as_ref().is_some_and(PrometheusCommands::is_write)
             }
@@ -221,7 +237,12 @@ pub struct NotificationListArgs {
 #[derive(Subcommand)]
 pub enum RoleCommands {
     /// List organization roles
-    List,
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Returns one page by default; use --all to fetch every page.
+  JSON pages expose result, nextCursor and limit when provided; --all gives {result}.
+  Role name lookup for get, update and delete always searches every page.")]
+    List(PageArgs),
 
     /// Get organization role details
     Get {
@@ -274,7 +295,7 @@ CONTEXT FOR AGENTS:
 impl RoleCommands {
     fn is_write(&self) -> bool {
         match self {
-            Self::List | Self::Get { .. } => false,
+            Self::List(_) | Self::Get { .. } => false,
             Self::Create { .. } | Self::Update { .. } | Self::Delete { .. } => true,
         }
     }
@@ -308,6 +329,56 @@ impl PreviewCommands {
             Self::Update { .. } => true,
         }
     }
+}
+
+#[derive(Subcommand)]
+pub enum WarehouseCommands {
+    /// List warehouses (Beta)
+    List,
+
+    /// Get warehouse details (Beta)
+    Get {
+        #[command(flatten)]
+        target: WarehouseTarget,
+    },
+
+    /// Rename a warehouse (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Names are 1 to 50 letters, digits or spaces, unique in the organization ignoring case (a clash fails).")]
+    Update {
+        #[command(flatten)]
+        target: WarehouseTarget,
+
+        /// New warehouse name
+        #[arg(
+            long = "new-name",
+            value_name = "NAME",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        new_name: String,
+    },
+}
+
+impl WarehouseCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            Self::List | Self::Get { .. } => false,
+            Self::Update { .. } => true,
+        }
+    }
+}
+
+/// `--warehouse <ID_OR_NAME>`: the warehouse a command acts on.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct WarehouseTarget {
+    /// Warehouse ID or exact name (from `cloud org warehouse list`)
+    #[arg(
+        long,
+        value_name = "ID_OR_NAME",
+        value_parser = NonEmptyStringValueParser::new()
+    )]
+    pub warehouse: String,
 }
 
 #[derive(Subcommand)]
@@ -637,7 +708,29 @@ impl ByocCommands {
 #[derive(Subcommand)]
 pub enum PrometheusCommands {
     /// List Prometheus scrape targets
-    Discovery,
+    Discovery {
+        /// Services to list targets for; the API defaults to `clickhouse`
+        #[arg(long, value_enum)]
+        service_type: Option<PrometheusServiceType>,
+    },
+}
+
+/// Which services `cloud org prometheus discovery` lists scrape targets for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PrometheusServiceType {
+    Clickhouse,
+    Postgres,
+    All,
+}
+
+impl PrometheusServiceType {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Clickhouse => "clickhouse",
+            Self::Postgres => "postgres",
+            Self::All => "all",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -660,7 +753,7 @@ pub enum QuotaCommands {
 impl PrometheusCommands {
     fn is_write(&self) -> bool {
         match self {
-            Self::Discovery => false,
+            Self::Discovery { .. } => false,
         }
     }
 }
@@ -1320,6 +1413,8 @@ mod tests {
             "org-1",
             "--filtered-metrics",
             "false",
+            "--service-type",
+            "postgres",
         ])
         .unwrap();
 
@@ -1330,7 +1425,7 @@ mod tests {
             panic!("expected org command");
         };
         let OrgCommands::Prometheus {
-            command: Some(PrometheusCommands::Discovery),
+            command: Some(PrometheusCommands::Discovery { service_type }),
             filtered_metrics,
             ..
         } = command
@@ -1339,6 +1434,32 @@ mod tests {
         };
 
         assert_eq!(filtered_metrics, Some(false));
+        assert_eq!(service_type, Some(PrometheusServiceType::Postgres));
+
+        let CloudCommands::Org {
+            command:
+                OrgCommands::Prometheus {
+                    command: Some(PrometheusCommands::Discovery { service_type }),
+                    ..
+                },
+        } = parse_cloud_command(&["clickhousectl", "cloud", "org", "prometheus", "discovery"])
+        else {
+            panic!("expected prometheus discovery");
+        };
+        assert_eq!(service_type, None);
+
+        let error = Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "org",
+            "prometheus",
+            "discovery",
+            "--service-type",
+            "mysql",
+        ])
+        .err()
+        .expect("unknown service type must fail");
+        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]
@@ -2690,6 +2811,12 @@ mod tests {
                 "--byoc",
                 &["--mode", "never"],
             ),
+            (&["org", "warehouse", "get"], "--warehouse", &[]),
+            (
+                &["org", "warehouse", "update"],
+                "--warehouse",
+                &["--new-name", "renamed"],
+            ),
         ];
         for (prefix, flag, suffix) in cases {
             let parse = |selector: &[&str]| {
@@ -2761,5 +2888,112 @@ mod tests {
                 "{prefix:?}"
             );
         }
+    }
+
+    #[test]
+    fn org_warehouse_commands_parse_classify_as_reads_and_reject_empty_selector() {
+        let list = parse_cloud_command(&["clickhousectl", "cloud", "org", "warehouse", "list"]);
+        assert!(!list.is_write_command());
+        assert!(!list.is_api_key_only());
+        assert!(matches!(
+            list,
+            CloudCommands::Org {
+                command: OrgCommands::Warehouse {
+                    command: WarehouseCommands::List
+                }
+            }
+        ));
+
+        let get = parse_cloud_command(&[
+            "clickhousectl",
+            "cloud",
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            "analytics-wh",
+            "--org",
+            "org-1",
+        ]);
+        assert!(!get.is_write_command());
+        assert!(!get.is_api_key_only());
+        let CloudCommands::Org {
+            command:
+                OrgCommands::Warehouse {
+                    command: WarehouseCommands::Get { target },
+                },
+        } = get
+        else {
+            panic!("expected org warehouse get");
+        };
+        assert_eq!(target.warehouse, "analytics-wh");
+
+        let error = Cli::try_parse_from([
+            "clickhousectl",
+            "cloud",
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            "",
+        ])
+        .err()
+        .expect("empty --warehouse must fail");
+        assert!(matches!(
+            error.kind(),
+            clap::error::ErrorKind::InvalidValue | clap::error::ErrorKind::ValueValidation
+        ));
+    }
+
+    #[test]
+    fn org_warehouse_update_is_a_write_and_requires_a_non_empty_new_name() {
+        let update = parse_cloud_command(&[
+            "clickhousectl",
+            "cloud",
+            "org",
+            "warehouse",
+            "update",
+            "--warehouse",
+            "analytics-wh",
+            "--new-name",
+            "Analytics Warehouse",
+        ]);
+        assert!(update.is_write_command());
+        assert!(!update.is_api_key_only());
+        let CloudCommands::Org {
+            command:
+                OrgCommands::Warehouse {
+                    command: WarehouseCommands::Update { target, new_name },
+                },
+        } = update
+        else {
+            panic!("expected org warehouse update");
+        };
+        assert_eq!(target.warehouse, "analytics-wh");
+        assert_eq!(new_name, "Analytics Warehouse");
+
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "clickhousectl",
+                    "cloud",
+                    "org",
+                    "warehouse",
+                    "update",
+                    "--warehouse",
+                    "analytics-wh",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+            .err()
+            .expect("update without a usable --new-name must fail")
+            .kind()
+        };
+        assert_eq!(parse(&[]), clap::error::ErrorKind::MissingRequiredArgument);
+        assert!(matches!(
+            parse(&["--new-name", ""]),
+            clap::error::ErrorKind::InvalidValue | clap::error::ErrorKind::ValueValidation
+        ));
     }
 }

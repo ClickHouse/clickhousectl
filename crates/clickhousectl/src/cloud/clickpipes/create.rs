@@ -354,7 +354,7 @@ mod tests {
             &ClickPipeCreateRequestArgs {
                 settings: ClickPipeSettingsValues {
                     object_storage_concurrency: Some(1),
-                    object_storage_polling_interval_ms: Some(100),
+                    object_storage_polling_interval_ms: Some(10_000),
                     object_storage_max_insert_bytes: Some(524_288_000),
                     object_storage_max_file_count: Some(1),
                     object_storage_max_file_size: Some(1_048_576),

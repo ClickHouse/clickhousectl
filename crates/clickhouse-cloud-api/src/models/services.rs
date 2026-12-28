@@ -1665,6 +1665,21 @@ pub struct Service {
         skip_serializing_if = "Option::is_none"
     )]
     pub transparent_data_encryption_key_id: Option<String>,
+    /// When the service last switched to a different Transparent Data
+    /// Encryption key; KMS automatic rotation does not update it. Only set
+    /// when `has_transparent_data_encryption` is `true`.
+    #[serde(
+        rename = "dataEncryptionKeyRotatedAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub data_encryption_key_rotated_at: Option<jiff::Timestamp>,
+    /// When the default user's password was last reset; `None` until the
+    /// first reset after the service is created.
+    #[serde(
+        rename = "passwordLastResetAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub password_last_reset_at: Option<jiff::Timestamp>,
 }
 
 /// A native string or integer setting value from the published OpenAPI contract.
@@ -2261,6 +2276,21 @@ pub struct ServiceScalingPatchResponse {
         skip_serializing_if = "Option::is_none"
     )]
     pub transparent_data_encryption_key_id: Option<String>,
+    /// When the service last switched to a different Transparent Data
+    /// Encryption key; KMS automatic rotation does not update it. Only set
+    /// when `has_transparent_data_encryption` is `true`.
+    #[serde(
+        rename = "dataEncryptionKeyRotatedAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub data_encryption_key_rotated_at: Option<jiff::Timestamp>,
+    /// When the default user's password was last reset; `None` until the
+    /// first reset after the service is created.
+    #[serde(
+        rename = "passwordLastResetAt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub password_last_reset_at: Option<jiff::Timestamp>,
 }
 
 /// `ServiceStatePatchRequest` from the ClickHouse Cloud API.

@@ -478,13 +478,13 @@ fn save(dir: &Path, api_url: &str, change: &PinChange) -> CloudResult<Vec<(PinSl
 }
 
 /// Fail now if `save_org_in` could not update the context file in `dir`: one that does
-/// not parse or is in a newer format. `cloud init` checks before creating anything.
+/// not parse or is in a newer format. `cloud trial start` checks before creating anything.
 #[cfg(feature = "experimental-claimable")]
 pub(crate) fn check_updatable(dir: &Path) -> CloudResult<()> {
     load_for_update(dir).map(|_| ())
 }
 
-/// Pin the organization `cloud init` created for `api_url` in `dir`, keeping any
+/// Pin the organization `cloud trial start` created for `api_url` in `dir`, keeping any
 /// other keys in the file; service pins of a previous organization are cleared.
 #[cfg(feature = "experimental-claimable")]
 pub(crate) fn save_org_in(dir: &Path, api_url: &str, org_id: &str) -> CloudResult<()> {

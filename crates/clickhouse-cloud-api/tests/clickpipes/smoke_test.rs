@@ -480,6 +480,7 @@ async fn cloud_clickpipe_create_mysql_cdc_smoke() -> TestResult<()> {
                 disable_tls: None,
                 iam_role: None,
                 server_id: None,
+                skip_binlog_retention_check: None,
                 skip_cert_verification: None,
                 tls_host: None,
             }),
@@ -502,6 +503,9 @@ async fn cloud_clickpipe_create_mongodb_cdc_smoke() -> TestResult<()> {
         name: ctx.pipe_name("mongo"),
         source: ClickPipePostSource {
             mongodb: Some(ClickPipeMutateMongoDBSource {
+                authentication: None,
+                iam_role: None,
+                r#type: None,
                 credentials: Some(PLAIN {
                     username: "smoke-user".to_string(),
                     password: "smoke-pass".to_string(),

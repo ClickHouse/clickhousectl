@@ -116,6 +116,9 @@ const OPTIONAL_REQUEST_SCHEMAS: &[&str] = &[
     // `proofOfWork` is sent only after the server asks for one; the generated
     // spec drops descriptions on `$ref` fields, so no "Optional" prefix shows.
     "ClaimableOrganizationPostRequest",
+    // Schema has no `required[]`: both `candidate` (default `auto`) and
+    // `verification` (default `rowCount`) are optional on the wire.
+    "SchemaAdvisorStartPromotionBody",
 ];
 
 const OPTIONALITY_EXEMPTIONS: &[(&str, &str)] = &[
@@ -160,6 +163,9 @@ const OPTIONALITY_EXEMPTIONS: &[(&str, &str)] = &[
     ("ClickPipeMutatePostgresSource", "caCertificate"),
     ("ClickPipeMutatePostgresSource", "iamRole"),
     ("ClickPipeMutatePostgresSource", "tlsHost"),
+    // Mutual TLS is opt-in (the schema has no `required[]`); PATCH rejects it
+    // alongside SERVICE_ACCOUNT_WORKLOAD_IDENTITY auth or disabled TLS.
+    ("ClickPipeMutatePostgresSource", "mutualTls"),
     // IAM_ROLE auth uses `iamRole` with no username/password; matches sibling
     // ClickPipeMutateMySQLSource, which omits `credentials` from `required[]`.
     ("ClickPipeMutatePostgresSource", "credentials"),

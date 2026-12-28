@@ -18,7 +18,7 @@ clickhousectl cloud clickhouse get --clickhouse <ID_OR_NAME>
 - **Defaults:** Omitting `--provider` selects `aws`, omitting `--region` selects `us-east-1`, and **omitting `--ip-allow` allows all IPs (`0.0.0.0/0`)**. Entries accept `IP_OR_CIDR=DESCRIPTION` (quote descriptions with spaces).
 - **Regions:** `--region` accepts any region ID (including private regions) and Cloud validates it; typos close to a known region suggest the match.
 - **Initial password:** Returned only once at creation. If you lose it, rotate with `clickhousectl cloud clickhouse reset-password --clickhouse <ID_OR_NAME>` (omit `--new-password-hash` to generate a new password, also printed once).
-- **Filtering and read replicas:** Filter `list` with `--filter tag:KEY=VALUE`. Create a read-only replica in an existing warehouse with `create --data-warehouse-id <DATA_WAREHOUSE_ID> --readonly`.
+- **Filtering and warehouses:** Filter `list` with `--filter tag:KEY=VALUE`. Create a read-only replica in an existing warehouse with `create --data-warehouse-id <DATA_WAREHOUSE_ID> --readonly`. A new service otherwise starts its own warehouse; name it with `create --data-warehouse-name <NAME>` (defaults to `<service name> warehouse`).
 
 Creation returns before provisioning finishes. Pass `--wait` to block until `state=running` (the password is printed, or written by `--dotenv`, before the wait begins), or poll `get` yourself, then query:
 
@@ -106,6 +106,34 @@ clickhousectl cloud clickhouse jwt-provider create --clickhouse <ID_OR_NAME> --n
 ```
 
 **`jwt-provider update` replaces the complete provider configuration**, including `--roles-claim` (omitting it removes the stored claim). Read `jwt-provider get` first; run `jwt-provider create --help` for full constraints.
+
+### Query Advisor and Schema Advisor (Beta)
+
+Inspect query recommendations and run the Schema Advisor optimization lifecycle on a service. Every `query-advisor` and `schema-advisor` command, `list` and `get` included, requires an [API key](../reference/authentication.md): the advisor APIs do not accept the OAuth login, so under OAuth the CLI exits 4 before sending a request.
+
+```bash
+clickhousectl cloud clickhouse query-advisor list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse query-advisor get --clickhouse <ID_OR_NAME> --recommendation-id <ID>
+clickhousectl cloud clickhouse query-advisor dismiss --clickhouse <ID_OR_NAME> --recommendation-id <ID>
+
+clickhousectl cloud clickhouse schema-advisor recommendation list --clickhouse <ID_OR_NAME>
+clickhousectl cloud clickhouse schema-advisor recommendation generate-plan \
+  --clickhouse <ID_OR_NAME> --recommendation-id <ID> --wait
+clickhousectl cloud clickhouse schema-advisor plan generate \
+  --clickhouse <ID_OR_NAME> --table events --prompt "Optimize primary key for user_id filters" --wait
+clickhousectl cloud clickhouse schema-advisor plan approve --clickhouse <ID_OR_NAME> --plan-id <ID>
+clickhousectl cloud clickhouse schema-advisor benchmark start \
+  --clickhouse <ID_OR_NAME> --plan-id <ID> --target ephemeral --wait
+clickhousectl cloud clickhouse schema-advisor promotion start \
+  --clickhouse <ID_OR_NAME> --plan-id <ID> --wait
+clickhousectl cloud clickhouse schema-advisor finalization get --clickhouse <ID_OR_NAME> --plan-id <ID>
+clickhousectl cloud clickhouse schema-advisor finalization apply \
+  --clickhouse <ID_OR_NAME> --plan-id <ID> --expected-sql "<applySql>"
+```
+
+- **Pagination:** All advisor `list` commands drain every page automatically. Filter `query-advisor list` with `--normalized-query-hash` and `schema-advisor recommendation list` with `--table-name`. Dismissed recommendations are hidden from `list` but still returned by `get`.
+- **Asynchronous steps:** `schema-advisor recommendation generate-plan`, `plan generate`, `benchmark start`, and `promotion start` return upon acceptance; pass `--wait` (bounded by `--wait-timeout`) or poll `next`. Plans that finish in `plan_waiting_for_approval` need `plan approve` before benchmarking or promotion. Only cutover plans are promoted; apply in-place plans with `finalization apply` directly, then run `finalization materialize`.
+- **Finalization safety:** Always read `finalization get` first and pass its exact `applySql`, `materializeSql`, or `cleanupSql` via `--expected-sql` (stale SQL is rejected with `FINALIZATION_SQL_CHANGED`). `finalization apply` and `finalization cleanup` modify or drop tables, so they require `--clickhouse` and ignore the `cloud use` service pin. On an already-applied cutover plan, `finalization apply` swaps the tables back.
 
 ## Back up and restore
 

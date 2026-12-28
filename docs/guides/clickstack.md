@@ -142,12 +142,13 @@ clickhousectl cloud clickstack alert list --state ALERT --state PENDING --tag ch
 
 ## Manage ClickStack apps (Beta)
 
-Apps are TSX React components compiled on save. Validate a create body (`name`, `code`, optional `isShared` and `purpose`) before creating, and send `name`, `isShared`, and `code` when replacing with `update`:
+Apps are TSX React components compiled on save. Validate a create body (`name`, `code`, optional `isShared`, `purpose`, and `tags`) before creating, and send `name`, `isShared`, and `code` when replacing with `update` (omitting `purpose` or `tags` on update clears them). `app list --tag` filters server-side to apps that have every given tag; repeat it for several (see `app list --help` for limits):
 
 ```bash
 clickhousectl cloud clickstack app validate --file app.json
 clickhousectl cloud clickstack app create --file app.json
 clickhousectl cloud clickstack app list
+clickhousectl cloud clickstack app list --tag checkout --tag prod
 clickhousectl cloud clickstack app get --app <ID_OR_NAME>
 clickhousectl cloud clickstack app update --app <ID_OR_NAME> --file app-update.json
 clickhousectl cloud clickstack app delete --app <ID_OR_NAME>

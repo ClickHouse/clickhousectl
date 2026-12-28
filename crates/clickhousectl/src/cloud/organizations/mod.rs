@@ -4,6 +4,7 @@ mod client;
 mod members;
 mod org;
 mod roles;
+mod warehouses;
 
 use super::permissions::{Conditional, Declaration as Permission};
 use clickhouse_cloud_api::meta::operations as op;
@@ -13,6 +14,9 @@ const BYOC_BY_NAME: Conditional = Conditional::name_lookup("byoc", &[&op::ORGANI
 /// The role list a `--role <NAME>` lookup reads.
 const ROLE_BY_NAME: Conditional =
     Conditional::name_lookup("role", &[&op::ORGANIZATION_ROLES_GET_LIST]);
+/// The warehouse list a `--warehouse <NAME>` lookup reads.
+const WAREHOUSE_BY_NAME: Conditional =
+    Conditional::name_lookup("warehouse", &[&op::WAREHOUSE_GET_LIST]);
 
 pub(super) const PERMISSIONS: &[Permission] = &[
     Permission::api("org list", &[&op::ORGANIZATION_GET_LIST]).unscoped(),
@@ -100,6 +104,9 @@ pub(super) const PERMISSIONS: &[Permission] = &[
         "org preview update",
         &[&op::ORGANIZATION_PUBLIC_PREVIEW_PATCH],
     ),
+    Permission::api("org warehouse list", &[&op::WAREHOUSE_GET_LIST]),
+    Permission::api("org warehouse get", &[&op::WAREHOUSE_GET]).when(&[WAREHOUSE_BY_NAME]),
+    Permission::api("org warehouse update", &[&op::WAREHOUSE_UPDATE]).when(&[WAREHOUSE_BY_NAME]),
     Permission::api("member list", &[&op::MEMBER_GET_LIST]),
     Permission::api("member get", &[&op::MEMBER_GET])
         .when(&[Conditional::flag("email", &[&op::MEMBER_GET_LIST])]),
@@ -128,7 +135,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
 pub use cli::{
     ByocAccessCommands, ByocCommands, InvitationCommands, MemberCommands,
     NotificationSettingsCommands, OrgCommands, PreviewCommands, PrometheusCommands, QuotaCommands,
-    RoleCommands,
+    RoleCommands, WarehouseCommands,
 };
 
 use crate::cloud::client::{CloudClient, Result as CloudResult};
@@ -153,10 +160,11 @@ use roles::{
     build_role_create_request, build_role_update_request, role_create, role_delete, role_get,
     role_list, role_update,
 };
+use warehouses::{build_warehouse_update_request, warehouse_get, warehouse_list, warehouse_update};
 
 pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> CloudResult<()> {
     match command {
-        OrgCommands::List => org_list(client, json).await,
+        OrgCommands::List(page) => org_list(client, page, json).await,
         OrgCommands::Get => {
             let org_id = resolve_org_id(client).await?;
             org_get(client, &org_id, json).await
@@ -174,6 +182,7 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
                 enabled,
             } => preview_update(client, &preview_id, enabled, json).await,
         },
+        OrgCommands::Warehouse { command } => run_warehouse(client, command, json).await,
         OrgCommands::Update {
             name,
             remove_private_endpoint,
@@ -192,8 +201,8 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
             command,
             filtered_metrics,
         } => match command {
-            Some(PrometheusCommands::Discovery) => {
-                org_prometheus_discovery(client, filtered_metrics, json).await
+            Some(PrometheusCommands::Discovery { service_type }) => {
+                org_prometheus_discovery(client, filtered_metrics, service_type, json).await
             }
             None => org_prometheus(client, filtered_metrics, json).await,
         },
@@ -213,7 +222,7 @@ pub async fn run_org(client: &CloudClient, command: OrgCommands, json: bool) -> 
 
 async fn run_role(client: &CloudClient, command: RoleCommands, json: bool) -> CloudResult<()> {
     match command {
-        RoleCommands::List => role_list(client, json).await,
+        RoleCommands::List(page) => role_list(client, page, json).await,
         RoleCommands::Get { role } => role_get(client, &role.resolve(client).await?, json).await,
         RoleCommands::Create { config_file } => {
             let request = build_role_create_request(&config_file)?;
@@ -286,6 +295,21 @@ async fn run_quota(client: &CloudClient, command: QuotaCommands, json: bool) -> 
     match command {
         QuotaCommands::List => quota_list(client, json).await,
         QuotaCommands::Get { quota } => quota_get(client, &quota, json).await,
+    }
+}
+
+async fn run_warehouse(
+    client: &CloudClient,
+    command: WarehouseCommands,
+    json: bool,
+) -> CloudResult<()> {
+    match command {
+        WarehouseCommands::List => warehouse_list(client, json).await,
+        WarehouseCommands::Get { target } => warehouse_get(client, &target, json).await,
+        WarehouseCommands::Update { target, new_name } => {
+            let request = build_warehouse_update_request(new_name);
+            warehouse_update(client, &target, &request, json).await
+        }
     }
 }
 

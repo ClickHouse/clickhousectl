@@ -47,7 +47,6 @@ impl TryFrom<ByocReportedRestrictedFacts> for ByocRestrictedFacts {
                 data_bucket,
                 enable_autoscaler: value.enable_autoscaler,
                 enable_monitoring: value.enable_monitoring,
-                enable_snapshot_controller: value.enable_snapshot_controller,
                 executor_role_arn: value.executor_role_arn,
                 image_mode,
                 image_registry: value.image_registry,

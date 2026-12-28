@@ -1633,6 +1633,56 @@ async fn cloud_service_crud_lifecycle() -> TestResult<()> {
             )
             .await?;
 
+        log_phase("Query And Schema Advisor");
+        failures
+            .run(
+                &ctx,
+                StepKind::NonBlocking,
+                "list query and schema advisor recommendations and plans",
+                || {
+                    let client = client.clone();
+                    let org_id = ctx.org_id.clone();
+                    let service_id = service_id.clone();
+                    async move {
+                        let query_recs = client
+                            .query_advisor_list_recommendations(
+                                &org_id,
+                                &service_id,
+                                Some(10),
+                                None,
+                                None,
+                            )
+                            .await?
+                            .result
+                            .ok_or("query advisor list recommendations returned no result")?;
+                        let table_recs = client
+                            .schema_advisor_list_table_recommendations(
+                                &org_id,
+                                &service_id,
+                                Some(10),
+                                None,
+                                None,
+                            )
+                            .await?
+                            .result
+                            .ok_or("schema advisor list table recommendations returned no result")?;
+                        let plans = client
+                            .schema_advisor_list_plans(&org_id, &service_id, Some(10), None)
+                            .await?
+                            .result
+                            .ok_or("schema advisor list plans returned no result")?;
+                        eprintln!(
+                            "  advisor reads succeeded: {} query recommendation(s), {} table recommendation(s), {} plan(s)",
+                            query_recs.len(),
+                            table_recs.len(),
+                            plans.len()
+                        );
+                        Ok(())
+                    }
+                },
+            )
+            .await?;
+
         failures
             .run(&ctx, StepKind::Blocking, "delete query API key", || {
                 let client = client.clone();

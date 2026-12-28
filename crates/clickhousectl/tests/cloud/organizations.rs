@@ -280,28 +280,45 @@ async fn organization_role_writes_use_expected_routes_auth_and_bodies_with_file_
 }
 
 #[tokio::test]
-async fn organization_role_list_and_name_lookup_follow_every_page() {
+async fn organization_role_list_returns_one_page_and_all_and_lookup_follow_every_page() {
     let mock = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path(ORG_ROLES_PATH))
-        .and(wiremock::matchers::query_param_is_missing("cursor"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": [{"id": "system-1", "name": "admin", "type": "system"}],
-            "limit": 1, "nextCursor": "page-2"
-        })))
-        .expect(2)
-        .mount(&mock)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(ORG_ROLES_PATH))
-        .and(query_param("cursor", "page-2"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": [{"id": "role-2", "name": "auditor", "type": "custom"}],
-            "limit": 1, "nextCursor": null
-        })))
-        .expect(2)
-        .mount(&mock)
-        .await;
+    let first_page = serde_json::json!({
+        "result": [{"id": "system-1", "name": "admin", "type": "system"}],
+        "limit": 1, "nextCursor": "page-2"
+    });
+    let second_page = serde_json::json!({
+        "result": [{"id": "role-2", "name": "auditor", "type": "custom"}],
+        "limit": 1, "nextCursor": null
+    });
+    // One page by default, human and JSON; the name lookup walks with the server default.
+    mount_cursor_page(&mock, ORG_ROLES_PATH, None, first_page.clone(), 3).await;
+    mount_cursor_page(
+        &mock,
+        ORG_ROLES_PATH,
+        Some("page-2"),
+        second_page.clone(),
+        1,
+    )
+    .await;
+    // --all walks with the requested page size.
+    mount_cursor_page_with_limit(
+        &mock,
+        ORG_ROLES_PATH,
+        None,
+        Some("1"),
+        first_page.clone(),
+        1,
+    )
+    .await;
+    mount_cursor_page_with_limit(
+        &mock,
+        ORG_ROLES_PATH,
+        Some("page-2"),
+        Some("1"),
+        second_page.clone(),
+        1,
+    )
+    .await;
     Mock::given(method("GET"))
         .and(path(format!("{ORG_ROLES_PATH}/role-2")))
         .respond_with(organization_role_envelope(serde_json::json!({
@@ -322,15 +339,113 @@ async fn organization_role_list_and_name_lookup_follow_every_page() {
         ],
     );
     assert_success(&list);
-    let roles: Value = serde_json::from_slice(&list.stdout).unwrap();
-    let ids: Vec<_> = roles
+    assert_eq!(
+        serde_json::from_slice::<Value>(&list.stdout).unwrap(),
+        first_page
+    );
+    let human = invoke_cli_with_cloud_credentials_human(
+        &mock,
+        &[
+            "org",
+            "role",
+            "list",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
+    assert_success(&human);
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(stdout.contains("system-1"), "{stdout}");
+    assert!(!stdout.contains("role-2"), "{stdout}");
+    assert_eq!(
+        continuation_hint_command(&stdout),
+        [
+            "org",
+            "role",
+            "list",
+            "--org=a0000000-0000-4000-8000-000000000001",
+            "--cursor=page-2"
+        ]
+    );
+
+    // One page forwards --limit and --cursor; the next-page command keeps --limit
+    // and passes each flag once, so it runs as printed.
+    mount_cursor_page_with_limit(
+        &mock,
+        ORG_ROLES_PATH,
+        Some("-c"),
+        Some("5"),
+        first_page.clone(),
+        1,
+    )
+    .await;
+    let paged = invoke_cli_with_cloud_credentials_human(
+        &mock,
+        &[
+            "org",
+            "role",
+            "list",
+            "--limit",
+            "5",
+            "--cursor",
+            "-c",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
+    assert_success(&paged);
+    let next_page = continuation_hint_command(&String::from_utf8(paged.stdout).unwrap());
+    assert_eq!(
+        next_page,
+        [
+            "org",
+            "role",
+            "list",
+            "--org=a0000000-0000-4000-8000-000000000001",
+            "--limit=5",
+            "--cursor=page-2"
+        ]
+    );
+    mount_cursor_page_with_limit(
+        &mock,
+        ORG_ROLES_PATH,
+        Some("page-2"),
+        Some("5"),
+        second_page.clone(),
+        1,
+    )
+    .await;
+    let next_page: Vec<&str> = next_page.iter().map(String::as_str).collect();
+    let rerun = invoke_cli_with_cloud_credentials(&mock, &next_page);
+    assert_success(&rerun);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rerun.stdout).unwrap()["result"],
+        second_page["result"]
+    );
+
+    let all = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "org",
+            "role",
+            "list",
+            "--all",
+            "--limit",
+            "1",
+            "--org",
+            "a0000000-0000-4000-8000-000000000001",
+        ],
+    );
+    assert_success(&all);
+    let ids: Vec<_> = serde_json::from_slice::<Value>(&all.stdout).unwrap()["result"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|role| role["id"].as_str().unwrap())
+        .map(|role| role["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(ids, ["system-1", "role-2"]);
 
+    // A role on the second page still resolves by name without --all.
     let get = invoke_cli_with_cloud_credentials(
         &mock,
         &[
@@ -616,6 +731,7 @@ async fn org_prometheus_discovery_preserves_groups_and_supports_oauth() {
             "/v1/organizations/a0000000-0000-4000-8000-000000000001/prometheus/discovery",
         ))
         .and(query_param("filtered_metrics", "false"))
+        .and(query_param("service_type", "all"))
         .and(header("authorization", "Bearer test-bearer-token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&result))
         .expect(1)
@@ -644,6 +760,8 @@ async fn org_prometheus_discovery_preserves_groups_and_supports_oauth() {
             "a0000000-0000-4000-8000-000000000001",
             "--filtered-metrics",
             "false",
+            "--service-type",
+            "all",
         ])
         .output()
         .unwrap();
@@ -1624,23 +1742,174 @@ async fn mount_two_org_pages(mock: &MockServer, expected: u64) {
 }
 
 #[tokio::test]
-async fn org_list_reads_every_page_in_json_and_human_output() {
+async fn org_list_returns_one_unscoped_page_and_a_continuation_hint() {
     let mock = MockServer::start().await;
-    mount_two_org_pages(&mock, 2).await;
+    let page = serde_json::json!({
+        "result": [{"id": PAGED_ORG_FIRST, "name": "first-org"}],
+        "limit": 100000,
+        "nextCursor": "-org page 2"
+    });
+    mount_cursor_page_with_limit(
+        &mock,
+        "/v1/organizations",
+        Some("-opaque"),
+        Some("100000"),
+        page.clone(),
+        2,
+    )
+    .await;
+    let args = ["org", "list", "--limit", "100000", "--cursor", "-opaque"];
+    let json = invoke_cli_with_cloud_credentials(&mock, &args);
+    assert_success(&json);
+    assert_eq!(serde_json::from_slice::<Value>(&json.stdout).unwrap(), page);
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
+    assert_success(&human);
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(stdout.contains("first-org"), "{stdout}");
+    // Organizations are not org-scoped, so the next-page command has no --org, and it
+    // passes --limit and --cursor once even though the user already passed both.
+    let next_page = continuation_hint_command(&stdout);
+    assert_eq!(
+        next_page,
+        ["org", "list", "--limit=100000", "--cursor=-org page 2"]
+    );
+    let last = serde_json::json!({"result": [{"id": PAGED_ORG_SECOND, "name": "second-org"}]});
+    mount_cursor_page_with_limit(
+        &mock,
+        "/v1/organizations",
+        Some("-org page 2"),
+        Some("100000"),
+        last.clone(),
+        1,
+    )
+    .await;
+    let next_page: Vec<&str> = next_page.iter().map(String::as_str).collect();
+    let rerun = invoke_cli_with_cloud_credentials(&mock, &next_page);
+    assert_success(&rerun);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&rerun.stdout).unwrap(),
+        last
+    );
+}
+
+#[tokio::test]
+async fn org_list_empty_page_with_a_cursor_still_offers_the_next_page() {
+    let mock = MockServer::start().await;
+    let page = serde_json::json!({"result": [], "nextCursor": "n"});
+    mount_cursor_page(&mock, "/v1/organizations", None, page.clone(), 2).await;
     let json = invoke_cli_with_cloud_credentials(&mock, &["org", "list"]);
+    assert_success(&json);
+    assert_eq!(serde_json::from_slice::<Value>(&json.stdout).unwrap(), page);
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list"]);
+    assert_success(&human);
+    assert_eq!(
+        continuation_hint_command(&String::from_utf8(human.stdout).unwrap()),
+        ["org", "list", "--cursor=n"]
+    );
+}
+
+#[tokio::test]
+async fn org_list_empty_first_and_last_page_says_no_organizations_found() {
+    let mock = MockServer::start().await;
+    mount_cursor_page(
+        &mock,
+        "/v1/organizations",
+        None,
+        serde_json::json!({"result": []}),
+        1,
+    )
+    .await;
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list"]);
+    assert_success(&human);
+    assert_eq!(
+        String::from_utf8(human.stdout).unwrap(),
+        "No organizations found\n"
+    );
+}
+
+#[tokio::test]
+async fn org_list_empty_page_reached_with_a_cursor_says_on_this_page() {
+    let mock = MockServer::start().await;
+    mount_cursor_page(
+        &mock,
+        "/v1/organizations",
+        Some("p2"),
+        serde_json::json!({"result": []}),
+        1,
+    )
+    .await;
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list", "--cursor", "p2"]);
+    assert_success(&human);
+    assert_eq!(
+        String::from_utf8(human.stdout).unwrap(),
+        "No organizations found on this page\n"
+    );
+}
+
+#[tokio::test]
+async fn org_list_all_prints_nothing_when_a_later_page_fails() {
+    // Org, role and snapshot --all share `collect_cursor_pages`; one command covers it.
+    let mock = MockServer::start().await;
+    mount_cursor_page(
+        &mock,
+        "/v1/organizations",
+        None,
+        serde_json::json!({"result": [{"id": PAGED_ORG_FIRST}], "nextCursor": "p2"}),
+        1,
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/organizations"))
+        .and(query_param("cursor", "p2"))
+        .respond_with(
+            ResponseTemplate::new(500).set_body_json(serde_json::json!({"error": "boom"})),
+        )
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let output = invoke_cli_with_cloud_credentials(&mock, &["org", "list", "--all"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(cloud_runtime_error(&output)["code"], "http_5xx");
+}
+
+#[tokio::test]
+async fn org_list_all_reads_every_page_in_json_and_human_output() {
+    let mock = MockServer::start().await;
+    for (cursor, body) in [
+        (
+            None,
+            serde_json::json!({
+                "result": [{"id": PAGED_ORG_FIRST, "name": "first-org"}],
+                "nextCursor": "org-page-2"
+            }),
+        ),
+        (
+            Some("org-page-2"),
+            serde_json::json!({
+                "result": [{"id": PAGED_ORG_SECOND, "name": "second-org"}],
+                "nextCursor": null
+            }),
+        ),
+    ] {
+        mount_cursor_page_with_limit(&mock, "/v1/organizations", cursor, Some("1"), body, 2).await;
+    }
+    let args = ["org", "list", "--all", "--limit", "1"];
+    let json = invoke_cli_with_cloud_credentials(&mock, &args);
     assert_success(&json);
     assert_eq!(
         serde_json::from_slice::<Value>(&json.stdout).unwrap(),
-        serde_json::json!([
+        serde_json::json!({"result": [
             {"id": PAGED_ORG_FIRST, "name": "first-org"},
             {"id": PAGED_ORG_SECOND, "name": "second-org"}
-        ])
+        ]})
     );
-    let human = invoke_cli_with_cloud_credentials_human(&mock, &["org", "list"]);
+    let human = invoke_cli_with_cloud_credentials_human(&mock, &args);
     assert_success(&human);
     let stdout = String::from_utf8(human.stdout).unwrap();
     assert!(stdout.contains("first-org"), "{stdout}");
     assert!(stdout.contains("second-org"), "{stdout}");
+    assert!(!stdout.contains("--cursor"), "{stdout}");
 }
 
 #[tokio::test]
@@ -2068,7 +2337,8 @@ async fn byoc_enrollment_token_posts_the_ttl_and_prints_the_token_once() {
     let endpoint = "/v1/organizations/a0000000-0000-4000-8000-000000000001/byocInfrastructure/b0c00000-0000-4000-8000-000000000001/enrollmentToken";
     let result = serde_json::json!({
         "token": "enroll-secret",
-        "expiresAt": "2026-11-23T16:00:00Z"
+        "expiresAt": "2026-11-23T16:00:00Z",
+        "enrollEndpoint": "https://enroll.byoc.clickhouse.cloud/v1/enroll"
     });
     Mock::given(method("POST"))
         .and(path(endpoint))
@@ -2121,6 +2391,10 @@ async fn byoc_enrollment_token_posts_the_ttl_and_prints_the_token_once() {
     let stdout = String::from_utf8_lossy(&human.stdout);
     assert_eq!(stdout.matches("enroll-secret").count(), 1, "{stdout}");
     assert!(stdout.contains("2026-11-23T16:00:00Z"), "{stdout}");
+    assert!(
+        stdout.contains("https://enroll.byoc.clickhouse.cloud/v1/enroll"),
+        "{stdout}"
+    );
     assert!(
         !String::from_utf8_lossy(&human.stderr).contains("enroll-secret"),
         "the token goes to stdout only"
@@ -2236,6 +2510,16 @@ async fn org_resource_selectors_match_exact_names_and_use_ids_without_listing() 
             "id",
         ),
         (
+            &["org", "warehouse", "get"],
+            "warehouses",
+            "warehouses",
+            "GET",
+            "--warehouse",
+            "--warehouse",
+            "name",
+            "id",
+        ),
+        (
             &["member", "get"],
             "members",
             "members",
@@ -2337,5 +2621,394 @@ async fn org_resource_selectors_match_exact_names_and_use_ids_without_listing() 
                 "{args:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn org_warehouse_list_follows_every_page_and_renders_json_and_human() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const WH_1: &str = "a1b2c3d4-e5f6-7890-abcd-ef1234567891";
+    const WH_2: &str = "a1b2c3d4-e5f6-7890-abcd-ef1234567892";
+    let list_path = format!("/v1/organizations/{ORG}/warehouses");
+
+    let first = serde_json::json!({
+        "id": WH_1,
+        "name": "analytics-wh",
+        "provider": "gcp",
+        "region": "us-central1",
+        "createdAt": "2026-03-14T09:21:00Z",
+        "settings": {"releaseChannel": "fast"},
+        "services": [
+            {
+                "id": "b1b2c3d4-e5f6-7890-abcd-ef1234567891",
+                "name": "primary-svc",
+                "isPrimary": true,
+                "isReadonly": false,
+                "state": "running"
+            }
+        ]
+    });
+    let second = serde_json::json!({
+        "id": WH_2,
+        "name": "events-wh",
+        "provider": "aws",
+        "region": "us-east-1",
+        "createdAt": "2026-04-01T12:00:00Z",
+        "settings": {"releaseChannel": "default"},
+        "services": []
+    });
+
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .and(query_param("limit", "250"))
+        .and(wiremock::matchers::query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [first.clone()],
+            "limit": 250,
+            "totalCount": 2,
+            "nextCursor": "wh-page-2"
+        })))
+        .expect(2)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .and(query_param("limit", "250"))
+        .and(query_param("cursor", "wh-page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [second.clone()],
+            "limit": 250,
+            "totalCount": 2,
+            "nextCursor": null
+        })))
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    let json = invoke_org_with_oauth(&mock, &["warehouse", "list", "--org", ORG]);
+    assert_success(&json);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&json.stdout).unwrap(),
+        serde_json::json!([first, second])
+    );
+
+    let human =
+        invoke_cli_with_cloud_credentials_human(&mock, &["org", "warehouse", "list", "--org", ORG]);
+    assert_success(&human);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    for expected in [
+        WH_1,
+        "analytics-wh",
+        "gcp",
+        "us-central1",
+        "fast",
+        "2026-03-14T09:21:00Z",
+        WH_2,
+        "events-wh",
+        "aws",
+        "us-east-1",
+        "default",
+        "2026-04-01T12:00:00Z",
+    ] {
+        assert!(stdout.contains(expected), "{expected}: {stdout}");
+    }
+
+    let empty_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .and(query_param("limit", "250"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [],
+            "limit": 250,
+            "nextCursor": null
+        })))
+        .expect(1)
+        .mount(&empty_mock)
+        .await;
+    let empty_human = invoke_cli_with_cloud_credentials_human(
+        &empty_mock,
+        &["org", "warehouse", "list", "--org", ORG],
+    );
+    assert_success(&empty_human);
+    assert!(
+        !String::from_utf8_lossy(&empty_human.stdout)
+            .trim()
+            .is_empty(),
+        "empty list should print a human message"
+    );
+}
+
+#[tokio::test]
+async fn org_warehouse_get_supports_uuid_name_lookup_and_404_envelope() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const WH_ID: &str = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+    const MISSING_WH_ID: &str = "a1b2c3d4-e5f6-7890-abcd-ef12345678ff";
+    const SVC_ID: &str = "b1b2c3d4-e5f6-7890-abcd-ef1234567890";
+    let list_path = format!("/v1/organizations/{ORG}/warehouses");
+    let get_path = format!("{list_path}/{WH_ID}");
+
+    let warehouse = serde_json::json!({
+        "id": WH_ID,
+        "name": "analytics-wh",
+        "provider": "gcp",
+        "region": "us-central1",
+        "createdAt": "2026-03-14T09:21:00Z",
+        "settings": {"releaseChannel": "fast"},
+        "services": [
+            {
+                "id": SVC_ID,
+                "name": "primary-svc",
+                "isPrimary": true,
+                "isReadonly": false,
+                "state": "running"
+            }
+        ]
+    });
+
+    // Direct UUID lookup never calls the list route.
+    let direct_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .respond_with(ResponseTemplate::new(403).set_body_string("list forbidden"))
+        .expect(0)
+        .mount(&direct_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&get_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": warehouse.clone(),
+            "status": 200
+        })))
+        .expect(2)
+        .mount(&direct_mock)
+        .await;
+
+    let json = invoke_cli_with_cloud_credentials(
+        &direct_mock,
+        &[
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            WH_ID,
+            "--org",
+            ORG,
+        ],
+    );
+    assert_success(&json);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&json.stdout).unwrap(),
+        warehouse
+    );
+
+    let human = invoke_cli_with_cloud_credentials_human(
+        &direct_mock,
+        &[
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            WH_ID,
+            "--org",
+            ORG,
+        ],
+    );
+    assert_success(&human);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    for expected in [
+        WH_ID,
+        "analytics-wh",
+        "gcp",
+        "us-central1",
+        "fast",
+        "2026-03-14T09:21:00Z",
+        SVC_ID,
+        "primary-svc",
+        "running",
+    ] {
+        assert!(stdout.contains(expected), "{expected}: {stdout}");
+    }
+
+    // Name lookup pages through list then GETs the matched UUID.
+    let named_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .and(query_param("limit", "250"))
+        .and(wiremock::matchers::query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": "a1b2c3d4-e5f6-7890-abcd-ef1234567899", "name": "other-wh"}],
+            "limit": 250,
+            "nextCursor": "page-2"
+        })))
+        .expect(1)
+        .mount(&named_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .and(query_param("limit", "250"))
+        .and(query_param("cursor", "page-2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": WH_ID, "name": "analytics-wh"}],
+            "limit": 250,
+            "nextCursor": null
+        })))
+        .expect(1)
+        .mount(&named_mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(&get_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": warehouse.clone(),
+            "status": 200
+        })))
+        .expect(1)
+        .mount(&named_mock)
+        .await;
+
+    let named = invoke_cli_with_cloud_credentials(
+        &named_mock,
+        &[
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            "analytics-wh",
+            "--org",
+            ORG,
+        ],
+    );
+    assert_success(&named);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&named.stdout).unwrap(),
+        warehouse
+    );
+
+    // 404 returns structured resource_not_found JSON error envelope.
+    let not_found_mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{list_path}/{MISSING_WH_ID}")))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404,
+            "error": "Warehouse not found"
+        })))
+        .expect(1)
+        .mount(&not_found_mock)
+        .await;
+
+    let missing = invoke_cli_with_cloud_credentials(
+        &not_found_mock,
+        &[
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            MISSING_WH_ID,
+            "--org",
+            ORG,
+        ],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    let envelope: Value = serde_json::from_slice(&missing.stderr).unwrap();
+    assert_eq!(envelope["error"]["code"], "resource_not_found");
+    assert_eq!(
+        envelope["error"]["command"],
+        format!("clickhousectl cloud org warehouse list --org {ORG}")
+    );
+}
+
+#[tokio::test]
+async fn org_warehouse_update_resolves_a_name_and_patches_the_new_name() {
+    const ORG: &str = "a0000000-0000-4000-8000-000000000001";
+    const WH_ID: &str = "a1b2c3d4-e5f6-7890-abcd-ef1234567890";
+    let list_path = format!("/v1/organizations/{ORG}/warehouses");
+    let renamed = serde_json::json!({"id": WH_ID, "name": "Analytics Warehouse"});
+
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": [{"id": WH_ID, "name": "analytics-wh"}],
+            "limit": 250,
+            "nextCursor": null
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(format!("{list_path}/{WH_ID}")))
+        .and(body_json(
+            serde_json::json!({"name": "Analytics Warehouse"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": renamed.clone(),
+            "status": 200
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+
+    let output = invoke_cli_with_cloud_credentials(
+        &mock,
+        &[
+            "org",
+            "warehouse",
+            "update",
+            "--warehouse",
+            "analytics-wh",
+            "--new-name",
+            "Analytics Warehouse",
+            "--org",
+            ORG,
+        ],
+    );
+    assert_success(&output);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        renamed
+    );
+}
+
+#[tokio::test]
+async fn org_warehouse_list_and_name_lookup_classify_404_as_missing_organization() {
+    const MISSING_ORG: &str = "a0000000-0000-4000-8000-0000000000ff";
+    let list_path = format!("/v1/organizations/{MISSING_ORG}/warehouses");
+
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(&list_path))
+        .and(query_param("limit", "250"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "status": 404,
+            "error": "Organization not found"
+        })))
+        .expect(2)
+        .mount(&mock)
+        .await;
+
+    for args in [
+        &["org", "warehouse", "list", "--org", MISSING_ORG][..],
+        &[
+            "org",
+            "warehouse",
+            "get",
+            "--warehouse",
+            "analytics-wh",
+            "--org",
+            MISSING_ORG,
+        ][..],
+    ] {
+        let output = invoke_cli_with_cloud_credentials(&mock, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = cloud_runtime_error(&output);
+        assert_eq!(error["code"], "resource_not_found", "{args:?}: {error}");
+        assert_eq!(
+            error["command"], "clickhousectl cloud org list",
+            "{args:?}: {error}"
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(MISSING_ORG), "{args:?}: {message}");
     }
 }

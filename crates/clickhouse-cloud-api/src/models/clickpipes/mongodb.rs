@@ -484,10 +484,16 @@ pub struct ClickPipeMongoDBPipeColumnResponse {
 /// `ClickPipeMongoDBSource` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClickPipeMongoDBSource {
+    /// Authentication method: `basic` or `IAM_ROLE` (Amazon DocumentDB only).
+    #[serde(rename = "authentication", skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<String>,
     #[serde(rename = "caCertificate", skip_serializing_if = "Option::is_none")]
     pub ca_certificate: Option<String>,
     #[serde(rename = "disableTls", skip_serializing_if = "Option::is_none")]
     pub disable_tls: Option<bool>,
+    /// IAM role ARN for `IAM_ROLE` authentication.
+    #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
+    pub iam_role: Option<String>,
     #[serde(rename = "readPreference", skip_serializing_if = "Option::is_none")]
     pub read_preference: Option<ClickPipeMongoDBSourceReadpreference>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -501,6 +507,9 @@ pub struct ClickPipeMongoDBSource {
     pub table_mappings: Option<Vec<ClickPipeMongoDBPipeTableMappingResponse>>,
     #[serde(rename = "tlsHost", skip_serializing_if = "Option::is_none")]
     pub tls_host: Option<String>,
+    /// Source type: `mongodb` (default) or `documentdb`.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
 }
@@ -508,12 +517,18 @@ pub struct ClickPipeMongoDBSource {
 /// `ClickPipeMutateMongoDBSource` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClickPipeMutateMongoDBSource {
+    /// Authentication method: `basic` or `IAM_ROLE` (Amazon DocumentDB only).
+    #[serde(rename = "authentication", skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<String>,
     #[serde(rename = "caCertificate", skip_serializing_if = "Option::is_none")]
     pub ca_certificate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credentials: Option<PLAIN>,
     #[serde(rename = "disableTls", skip_serializing_if = "Option::is_none")]
     pub disable_tls: Option<bool>,
+    /// IAM role ARN for `IAM_ROLE` authentication.
+    #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
+    pub iam_role: Option<String>,
     #[serde(rename = "readPreference")]
     pub read_preference: ClickPipeMutateMongoDBSourceReadpreference,
     pub settings: ClickPipeMongoDBPipeSettings,
@@ -526,6 +541,9 @@ pub struct ClickPipeMutateMongoDBSource {
     pub table_mappings: Vec<ClickPipeMongoDBPipeTableMapping>,
     #[serde(rename = "tlsHost", skip_serializing_if = "Option::is_none")]
     pub tls_host: Option<String>,
+    /// Source type: `mongodb` (default) or `documentdb`.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
     pub uri: String,
 }
 
@@ -557,12 +575,18 @@ pub struct ClickPipePatchMongoDBPipeSettings {
 /// `ClickPipePatchMongoDBSource` from the ClickHouse Cloud API.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ClickPipePatchMongoDBSource {
+    /// Authentication method: `basic` or `IAM_ROLE` (Amazon DocumentDB only).
+    #[serde(rename = "authentication", skip_serializing_if = "Option::is_none")]
+    pub authentication: Option<String>,
     #[serde(rename = "caCertificate", skip_serializing_if = "Option::is_none")]
     pub ca_certificate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credentials: Option<PLAIN>,
     #[serde(rename = "disableTls", skip_serializing_if = "Option::is_none")]
     pub disable_tls: Option<bool>,
+    /// IAM role ARN for `IAM_ROLE` authentication.
+    #[serde(rename = "iamRole", skip_serializing_if = "Option::is_none")]
+    pub iam_role: Option<String>,
     #[serde(rename = "readPreference", skip_serializing_if = "Option::is_none")]
     pub read_preference: Option<ClickPipePatchMongoDBSourceReadpreference>,
     #[serde(skip_serializing_if = "Option::is_none")]

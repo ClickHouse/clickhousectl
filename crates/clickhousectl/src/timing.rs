@@ -26,10 +26,10 @@ pub const BINARY_VERSION_TIMEOUT_ENV: &str = "CHCTL_BINARY_VERSION_TIMEOUT_MS";
 pub const SKILLS_DOWNLOAD_TIMEOUT_ENV: &str = "CHCTL_SKILLS_DOWNLOAD_TIMEOUT_MS";
 /// Bounds each OAuth request: device login, its polls, and token refresh.
 pub const OAUTH_TIMEOUT_ENV: &str = "CHCTL_OAUTH_TIMEOUT_MS";
-/// Bounds each `cloud init`, `cloud claim` and `cloud claim status` request.
+/// Bounds each `cloud trial start`, `cloud trial claim` and `cloud trial status` request.
 #[cfg(feature = "experimental-claimable")]
 pub const CLAIMABLE_TIMEOUT_ENV: &str = "CHCTL_CLAIMABLE_TIMEOUT_MS";
-/// Replaces the waits `cloud init` takes before sending a proof of work: until
+/// Replaces the waits `cloud trial start` takes before sending a proof of work: until
 /// the challenge's `notBefore`, and after the server says it came too early.
 #[cfg(feature = "experimental-claimable")]
 pub const PROOF_OF_WORK_WAIT_ENV: &str = "CHCTL_PROOF_OF_WORK_WAIT_MS";

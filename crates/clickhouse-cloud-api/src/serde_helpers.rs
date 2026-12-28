@@ -2,7 +2,12 @@
 
 use serde::Deserialize;
 
-use crate::models::{ApiResponse, ServiceEndpoint, ServiceEndpointProtocol};
+use crate::models::{
+    ApiResponse, ClickPipePatchPostgresPipeRemoveTableMapping, ClickPipePatchPostgresPipeSettings,
+    ClickPipePatchPostgresSource, ClickPipePatchPostgresSourceAuthentication,
+    ClickPipePostgresMutualTLS, ClickPipePostgresPipeTableMapping, PLAIN, ServiceEndpoint,
+    ServiceEndpointProtocol,
+};
 
 /// Deserialize an optional integer from either JSON integer syntax or an
 /// integral JSON float such as `200.0`.
@@ -58,6 +63,74 @@ where
         })
         .collect();
     Ok((!map.is_empty()).then_some(map))
+}
+
+/// Deserialize a present field as `Some(value)`, so with `#[serde(default)]`
+/// an omitted key stays `None` while an explicit `null` becomes `Some(None)`.
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// Derived wire form of [`ClickPipePatchPostgresSource`]. Only `mutualTls`
+/// differs: `null` there removes the stored client certificate, so it must
+/// not collapse into "omitted". Staying derived keeps unknown keys visible to
+/// `serde_ignored`-based strict callers.
+#[derive(Deserialize)]
+pub(crate) struct ClickPipePatchPostgresSourceWire {
+    authentication: Option<ClickPipePatchPostgresSourceAuthentication>,
+    #[serde(rename = "caCertificate")]
+    ca_certificate: Option<String>,
+    credentials: Option<PLAIN>,
+    database: Option<String>,
+    #[serde(rename = "disableTls")]
+    disable_tls: Option<bool>,
+    host: Option<String>,
+    #[serde(rename = "iamRole")]
+    iam_role: Option<String>,
+    #[serde(
+        rename = "mutualTls",
+        default,
+        deserialize_with = "deserialize_present"
+    )]
+    mutual_tls: Option<Option<ClickPipePostgresMutualTLS>>,
+    port: Option<i64>,
+    settings: Option<ClickPipePatchPostgresPipeSettings>,
+    #[serde(rename = "skipCertVerification")]
+    skip_cert_verification: Option<bool>,
+    #[serde(rename = "tableMappingsToAdd")]
+    table_mappings_to_add: Option<Vec<ClickPipePostgresPipeTableMapping>>,
+    #[serde(rename = "tableMappingsToRemove")]
+    table_mappings_to_remove: Option<Vec<ClickPipePatchPostgresPipeRemoveTableMapping>>,
+    #[serde(rename = "tableMappingsToResync")]
+    table_mappings_to_resync: Option<Vec<ClickPipePostgresPipeTableMapping>>,
+    #[serde(rename = "tlsHost")]
+    tls_host: Option<String>,
+}
+
+impl From<ClickPipePatchPostgresSourceWire> for ClickPipePatchPostgresSource {
+    fn from(value: ClickPipePatchPostgresSourceWire) -> Self {
+        Self {
+            authentication: value.authentication,
+            ca_certificate: value.ca_certificate,
+            credentials: value.credentials,
+            database: value.database,
+            disable_tls: value.disable_tls,
+            host: value.host,
+            iam_role: value.iam_role,
+            mutual_tls: value.mutual_tls,
+            port: value.port,
+            settings: value.settings,
+            skip_cert_verification: value.skip_cert_verification,
+            table_mappings_to_add: value.table_mappings_to_add,
+            table_mappings_to_remove: value.table_mappings_to_remove,
+            table_mappings_to_resync: value.table_mappings_to_resync,
+            tls_host: value.tls_host,
+        }
+    }
 }
 
 #[derive(Deserialize)]

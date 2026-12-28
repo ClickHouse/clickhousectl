@@ -81,6 +81,14 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::OrganizationCapabilities>,
     );
     assert_same_type(
+        PhantomData::<api::ClickPipePostgresMutualTLS>,
+        PhantomData::<api::models::ClickPipePostgresMutualTLS>,
+    );
+    assert_same_type(
+        PhantomData::<api::ClickPipePostgresMutualTLSStatus>,
+        PhantomData::<api::models::ClickPipePostgresMutualTLSStatus>,
+    );
+    assert_same_type(
         PhantomData::<api::ClickPipeKinesisSchemaRegistry>,
         PhantomData::<api::models::ClickPipeKinesisSchemaRegistry>,
     );
@@ -144,6 +152,38 @@ fn extracted_models_keep_root_and_models_paths() {
     assert_same_type(
         PhantomData::<api::PostgresBlockingQuery>,
         PhantomData::<api::models::PostgresBlockingQuery>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresDataApi>,
+        PhantomData::<api::models::PostgresDataApi>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresDataApiPostRequest>,
+        PhantomData::<api::models::PostgresDataApiPostRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresDataApiPatchRequest>,
+        PhantomData::<api::models::PostgresDataApiPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProvider>,
+        PhantomData::<api::models::PostgresJwtProvider>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderPostRequest>,
+        PhantomData::<api::models::PostgresJwtProviderPostRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderPatchRequest>,
+        PhantomData::<api::models::PostgresJwtProviderPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresJwtProviderSubjects>,
+        PhantomData::<api::models::PostgresJwtProviderSubjects>,
+    );
+    assert_same_type(
+        PhantomData::<api::PostgresServiceMcpEnabled>,
+        PhantomData::<api::models::PostgresServiceMcpEnabled>,
     );
     assert_same_type(
         PhantomData::<api::ServiceClickhouseSettingDeleteResponse>,
@@ -572,6 +612,22 @@ fn region_byoc_endpoint_and_azure_key_models_keep_both_public_paths() {
         PhantomData::<api::models::Region>,
     );
     assert_same_type(
+        PhantomData::<api::Warehouse>,
+        PhantomData::<api::models::Warehouse>,
+    );
+    assert_same_type(
+        PhantomData::<api::WarehousePatchRequest>,
+        PhantomData::<api::models::WarehousePatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::WarehouseService>,
+        PhantomData::<api::models::WarehouseService>,
+    );
+    assert_same_type(
+        PhantomData::<api::WarehouseSettings>,
+        PhantomData::<api::models::WarehouseSettings>,
+    );
+    assert_same_type(
         PhantomData::<api::ByocConnectionEndpoints>,
         PhantomData::<api::models::ByocConnectionEndpoints>,
     );
@@ -754,5 +810,176 @@ fn clickstack_alert_silencing_and_dashboard_filter_types_are_available_through_b
     assert_same_type(
         PhantomData::<api::ClickStackOnClickVariableTemplateKind>,
         PhantomData::<api::models::ClickStackOnClickVariableTemplateKind>,
+    );
+}
+
+#[test]
+fn query_and_schema_advisor_types_keep_both_public_paths() {
+    // Query Advisor
+    assert_same_type(
+        PhantomData::<api::QueryAdvisorRecommendation>,
+        PhantomData::<api::models::QueryAdvisorRecommendation>,
+    );
+    assert_same_type(
+        PhantomData::<api::QueryAdvisorRecommendationMetadata>,
+        PhantomData::<api::models::QueryAdvisorRecommendationMetadata>,
+    );
+    assert_same_type(
+        PhantomData::<api::QueryAdvisorRecommendationStatusPatchRequest>,
+        PhantomData::<api::models::QueryAdvisorRecommendationStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::QueryAdvisorRecommendationStatusPatchRequestCommand>,
+        PhantomData::<api::models::QueryAdvisorRecommendationStatusPatchRequestCommand>,
+    );
+
+    // Schema Advisor
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorRecommendationMetadata>,
+        PhantomData::<api::models::SchemaAdvisorRecommendationMetadata>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorTableRecommendationStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorTableRecommendationStatusPatchRequestCommand>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorBenchmarkStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorBenchmarkStatusPatchRequestCommand>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPromotionStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorPromotionStatusPatchRequestCommand>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorTableRef>,
+        PhantomData::<api::models::SchemaAdvisorTableRef>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorSqlSchema>,
+        PhantomData::<api::models::SchemaAdvisorSqlSchema>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPlanIssue>,
+        PhantomData::<api::models::SchemaAdvisorPlanIssue>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorSupportReason>,
+        PhantomData::<api::models::SchemaAdvisorSupportReason>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorCapabilitySupport>,
+        PhantomData::<api::models::SchemaAdvisorCapabilitySupport>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPlanSupport>,
+        PhantomData::<api::models::SchemaAdvisorPlanSupport>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorBenchmarkLatency>,
+        PhantomData::<api::models::SchemaAdvisorBenchmarkLatency>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalizationActionAvailability>,
+        PhantomData::<api::models::SchemaAdvisorFinalizationActionAvailability>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalizationAvailability>,
+        PhantomData::<api::models::SchemaAdvisorFinalizationAvailability>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalizationMaterialization>,
+        PhantomData::<api::models::SchemaAdvisorFinalizationMaterialization>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPromotionVerification>,
+        PhantomData::<api::models::SchemaAdvisorPromotionVerification>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorTableRecommendationQuery>,
+        PhantomData::<api::models::SchemaAdvisorTableRecommendationQuery>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorTableRecommendationResponse>,
+        PhantomData::<api::models::SchemaAdvisorTableRecommendationResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorTableRecommendationStatusPatchRequest>,
+        PhantomData::<api::models::SchemaAdvisorTableRecommendationStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorGeneratePlanRequest>,
+        PhantomData::<api::models::SchemaAdvisorGeneratePlanRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorStartPlanGenerationResult>,
+        PhantomData::<api::models::SchemaAdvisorStartPlanGenerationResult>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPlanListItem>,
+        PhantomData::<api::models::SchemaAdvisorPlanListItem>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorGetPlanResponse>,
+        PhantomData::<api::models::SchemaAdvisorGetPlanResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPlanStatusPatchRequest>,
+        PhantomData::<api::models::SchemaAdvisorPlanStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPlanStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorPlanStatusPatchRequestCommand>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorStartBenchmarkBody>,
+        PhantomData::<api::models::SchemaAdvisorStartBenchmarkBody>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorStartBenchmarkResult>,
+        PhantomData::<api::models::SchemaAdvisorStartBenchmarkResult>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorBenchmarkListItem>,
+        PhantomData::<api::models::SchemaAdvisorBenchmarkListItem>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorBenchmarkQueryTemplate>,
+        PhantomData::<api::models::SchemaAdvisorBenchmarkQueryTemplate>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorBenchmarkSummary>,
+        PhantomData::<api::models::SchemaAdvisorBenchmarkSummary>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorBenchmarkResponse>,
+        PhantomData::<api::models::SchemaAdvisorBenchmarkResponse>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorBenchmarkStatusPatchRequest>,
+        PhantomData::<api::models::SchemaAdvisorBenchmarkStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorStartPromotionBody>,
+        PhantomData::<api::models::SchemaAdvisorStartPromotionBody>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPromotionRun>,
+        PhantomData::<api::models::SchemaAdvisorPromotionRun>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorPromotionStatusPatchRequest>,
+        PhantomData::<api::models::SchemaAdvisorPromotionStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalization>,
+        PhantomData::<api::models::SchemaAdvisorFinalization>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalizationStatusPatchRequest>,
+        PhantomData::<api::models::SchemaAdvisorFinalizationStatusPatchRequest>,
+    );
+    assert_same_type(
+        PhantomData::<api::SchemaAdvisorFinalizationStatusPatchRequestCommand>,
+        PhantomData::<api::models::SchemaAdvisorFinalizationStatusPatchRequestCommand>,
     );
 }

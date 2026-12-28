@@ -1,3 +1,4 @@
+use super::jwt_provider::parse_jwt_subject;
 use super::lifecycle::{
     PostgresListFilter, parse_postgres_ip_access_entry, parse_postgres_list_filter,
 };
@@ -213,6 +214,11 @@ CONTEXT FOR AGENTS:
         /// Only for organizations with deletion protection enabled.
         #[arg(long)]
         deletion_protection: Option<bool>,
+        /// Let remote MCP clients reach the service, or refuse them
+        ///
+        /// Not for read replicas: they follow their primary.
+        #[arg(long, value_name = "BOOL")]
+        mcp_enabled: Option<bool>,
         /// Add a tag (repeatable; conflicts with --clear-tags)
         #[arg(long, conflicts_with = "clear_tags")]
         add_tag: Vec<String>,
@@ -347,6 +353,32 @@ CONTEXT FOR AGENTS:
   Connect through privateHostname from an approved VPC endpoint."
     )]
     PrivateEndpoint(PrivateEndpointCommands),
+
+    /// Manage the PostgreSQL Data API (Beta)
+    #[command(
+        name = "data-api",
+        subcommand,
+        after_help = "\
+CONTEXT FOR AGENTS:
+  Beta feature; requires the Data API to be enabled for the organization.
+  Serves one database on a primary Postgres service over HTTPS with JWT auth (refused on read replicas).
+  `create` returns with state=provisioning: pass --wait, or poll `get` until `ready`.
+  `update` changes the JWT provider (pass --audience \"\" to clear audience); `delete` turns it off."
+    )]
+    DataApi(DataApiCommands),
+
+    /// Manage Postgres JWT authentication providers (Beta)
+    #[command(
+        name = "jwt-provider",
+        subcommand,
+        after_help = "\
+CONTEXT FOR AGENTS:
+  Beta; requires JWT providers to be enabled for the organization (403 otherwise).
+  Members of the `chpg_jwt` database role log in with a provider's JWT instead of a password.
+  A service has at most 5 providers; read replicas use their primary's and refuse writes.
+  Create and update fetch the JWKS URL first; changes can take a moment to take effect."
+    )]
+    JwtProvider(JwtProviderCommands),
 
     /// Restore a Postgres service to a point in time
     #[command(after_help = "\
@@ -628,6 +660,209 @@ impl PrivateEndpointCommands {
 }
 
 #[derive(Subcommand)]
+pub enum DataApiCommands {
+    /// Get Data API details (Beta)
+    Get {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+    },
+    /// Turn on the PostgreSQL Data API (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Creates authenticator/authenticated/anonymous/anon roles and auth schema helpers (kept after delete).
+  Returns with state=provisioning: pass --wait, or poll `next` until `ready`.")]
+    #[command(mut_arg("wait", |arg| arg.help("Wait until the Data API is ready")))]
+    Create {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// Database to serve (cannot be ubi_admin or a template)
+        #[arg(
+            long,
+            value_name = "DATABASE",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        database: String,
+        /// HTTPS JWKS URL for the login provider's public keys
+        #[arg(
+            long,
+            value_name = "URL",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        keys_url: String,
+        /// JWT issuer (iss) required on tokens
+        #[arg(
+            long,
+            value_name = "ISSUER",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        issuer: String,
+        /// JWT audience (aud) required on tokens
+        #[arg(
+            long,
+            value_name = "AUDIENCE",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        audience: Option<String>,
+        /// JWT claim path naming the Postgres role (default: .role)
+        #[arg(
+            long,
+            value_name = "CLAIM",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        role_claim: Option<String>,
+
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+    /// Update the PostgreSQL Data API (Beta)
+    #[command(
+        group(ArgGroup::new("data_api_update_fields").required(true).multiple(true)),
+        after_help = "\
+CONTEXT FOR AGENTS:
+  Unset flags keep their current value; state becomes provisioning until the new provider takes effect."
+    )]
+    Update {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// HTTPS JWKS URL for the login provider's public keys
+        #[arg(
+            long,
+            value_name = "URL",
+            group = "data_api_update_fields",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        keys_url: Option<String>,
+        /// JWT issuer (iss) required on tokens
+        #[arg(
+            long,
+            value_name = "ISSUER",
+            group = "data_api_update_fields",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        issuer: Option<String>,
+        /// JWT audience (aud) required on tokens (pass "" to clear)
+        #[arg(long, value_name = "AUDIENCE", group = "data_api_update_fields")]
+        audience: Option<String>,
+        /// JWT claim path naming the Postgres role (e.g. .role)
+        #[arg(
+            long,
+            value_name = "CLAIM",
+            group = "data_api_update_fields",
+            value_parser = NonEmptyStringValueParser::new()
+        )]
+        role_claim: Option<String>,
+    },
+    /// Turn off the PostgreSQL Data API (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Apps calling the Data API URL stop working. Roles, auth schema helpers and grants remain in the database.")]
+    Delete {
+        #[command(flatten)]
+        postgres: ExplicitPostgresSelector,
+    },
+}
+
+impl DataApiCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            Self::Get { .. } => false,
+            Self::Create { .. } | Self::Update { .. } | Self::Delete { .. } => true,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum JwtProviderCommands {
+    /// List JWT providers (Beta)
+    List {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+    },
+    /// Get JWT provider details (Beta)
+    Get {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// JWT provider ID (from `cloud postgres jwt-provider list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        jwt_provider_id: String,
+    },
+    /// Create a JWT provider (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Without --subject, the token subject (sub) must be the name of the role it logs in as.
+  The same issuer and audience twice is refused with 409; the issuer cannot be changed later.")]
+    Create {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// Expected `iss` claim of the tokens, matched exactly
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        issuer: String,
+        /// Expected `aud` claim of the tokens, e.g. the Postgres service ID
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        audience: String,
+        /// Public https:// URL of the JSON Web Key Set
+        #[arg(long, value_name = "URL", value_parser = NonEmptyStringValueParser::new())]
+        jwks_url: String,
+        /// Token subject and the role it logs in as (repeatable)
+        #[arg(long = "subject", value_name = "SUBJECT=ROLE", value_parser = parse_jwt_subject)]
+        subjects: Vec<(String, String)>,
+    },
+    /// Update a JWT provider (Beta)
+    #[command(
+        group(ArgGroup::new("jwt_provider_update_fields").required(true).multiple(true).args([
+            "audience", "jwks_url", "subjects", "clear_subjects"
+        ])),
+        after_help = "\
+CONTEXT FOR AGENTS:
+  Omitted flags keep their value. --subject replaces the whole subject map: pass every entry to keep."
+    )]
+    Update {
+        #[command(flatten)]
+        postgres: PostgresSelector,
+        /// JWT provider ID (from `cloud postgres jwt-provider list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        jwt_provider_id: String,
+        /// Expected `aud` claim of the tokens
+        #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+        audience: Option<String>,
+        /// Public https:// URL of the JSON Web Key Set
+        #[arg(long, value_name = "URL", value_parser = NonEmptyStringValueParser::new())]
+        jwks_url: Option<String>,
+        /// Entry of the new subject map (repeatable; not with --clear-subjects)
+        #[arg(
+            long = "subject",
+            value_name = "SUBJECT=ROLE",
+            value_parser = parse_jwt_subject,
+            conflicts_with = "clear_subjects"
+        )]
+        subjects: Vec<(String, String)>,
+        /// Remove the subject map (the subject must then be the role name)
+        #[arg(long)]
+        clear_subjects: bool,
+    },
+    /// Delete a JWT provider (Beta)
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Tokens from the provider are no longer accepted.")]
+    Delete {
+        #[command(flatten)]
+        postgres: ExplicitPostgresSelector,
+        /// JWT provider ID (from `cloud postgres jwt-provider list`)
+        #[arg(long, value_name = "ID", value_parser = NonEmptyStringValueParser::new())]
+        jwt_provider_id: String,
+    },
+}
+
+impl JwtProviderCommands {
+    fn is_write(&self) -> bool {
+        match self {
+            Self::List { .. } | Self::Get { .. } => false,
+            Self::Create { .. } | Self::Update { .. } | Self::Delete { .. } => true,
+        }
+    }
+}
+
+#[derive(Subcommand)]
 pub enum PrometheusCommands {
     /// Get metrics for one Postgres service
     Service {
@@ -797,6 +1032,8 @@ impl PostgresCommands {
             PostgresCommands::Prometheus(command) => command.is_write(),
             PostgresCommands::Backup(PostgresBackupCommands::List { .. }) => false,
             PostgresCommands::PrivateEndpoint(command) => command.is_write(),
+            PostgresCommands::DataApi(command) => command.is_write(),
+            PostgresCommands::JwtProvider(command) => command.is_write(),
             PostgresCommands::Certs(CertsCommands::Get { .. }) => false,
             PostgresCommands::Config(ConfigCommands::Get { .. }) => false,
 
@@ -910,6 +1147,24 @@ mod tests {
                 &["--add-region", "us-west-2"],
                 false,
             ),
+            command(&["data-api", "get"], &[], false),
+            command(
+                &["data-api", "create"],
+                &[
+                    "--database",
+                    "app",
+                    "--keys-url",
+                    "https://auth.example.com/.well-known/jwks.json",
+                    "--issuer",
+                    "https://auth.example.com/",
+                ],
+                false,
+            ),
+            command(
+                &["data-api", "update"],
+                &["--issuer", "https://auth.example.com/"],
+                false,
+            ),
             command(&["restore"], &restore, false),
             command(&["read-replica", "create"], &["--name", "replica"], false),
             command(&["delete"], &[], true),
@@ -918,6 +1173,27 @@ mod tests {
             command(&["switchover"], &[], true),
             command(&["promote"], &[], true),
             command(&["private-endpoint", "delete"], &[], true),
+            command(&["data-api", "delete"], &[], true),
+            command(&["jwt-provider", "list"], &[], false),
+            command(&["jwt-provider", "get"], &JWT_PROVIDER_ID, false),
+            command(
+                &["jwt-provider", "create"],
+                &[
+                    "--issuer",
+                    "https://auth.example.com/",
+                    "--audience",
+                    "pg-1",
+                    "--jwks-url",
+                    "https://auth.example.com/jwks.json",
+                ],
+                false,
+            ),
+            command(
+                &["jwt-provider", "update"],
+                &[&JWT_PROVIDER_ID[..], &["--clear-subjects"]].concat(),
+                false,
+            ),
+            command(&["jwt-provider", "delete"], &JWT_PROVIDER_ID, true),
         ]
     }
 
@@ -2922,7 +3198,7 @@ mod tests {
     }
 
     /// Each command that takes `--wait`, with its other required arguments.
-    const WAIT_COMMANDS: [&[&str]; 7] = [
+    const WAIT_COMMANDS: [&[&str]; 8] = [
         &[
             "create",
             "--name",
@@ -2953,6 +3229,18 @@ mod tests {
             "r1",
         ],
         &["private-endpoint", "create", "--postgres", "pg-1"],
+        &[
+            "data-api",
+            "create",
+            "--postgres",
+            "pg-1",
+            "--database",
+            "app",
+            "--keys-url",
+            "https://auth.example.com/.well-known/jwks.json",
+            "--issuer",
+            "https://auth.example.com/",
+        ],
     ];
 
     fn try_parse_wait(command: &[&str], extra: &[&str]) -> Result<WaitArgs, clap::Error> {
@@ -2970,11 +3258,291 @@ mod tests {
             | PostgresCommands::Promote { wait, .. }
             | PostgresCommands::Restore { wait, .. }
             | PostgresCommands::ReadReplica(ReadReplicaCommands::Create { wait, .. })
-            | PostgresCommands::PrivateEndpoint(PrivateEndpointCommands::Create { wait, .. }) => {
-                wait
-            }
+            | PostgresCommands::PrivateEndpoint(PrivateEndpointCommands::Create { wait, .. })
+            | PostgresCommands::DataApi(DataApiCommands::Create { wait, .. }) => wait,
             _ => panic!("not a command with --wait"),
         })
+    }
+
+    const DATA_API: [&str; 4] = ["clickhousectl", "cloud", "postgres", "data-api"];
+
+    fn data_api_args<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+        DATA_API
+            .iter()
+            .copied()
+            .chain(rest.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn data_api_reads_and_writes_are_classified() {
+        for (rest, write) in [
+            (&["get", "--postgres", "pg-1"][..], false),
+            (
+                &[
+                    "create",
+                    "--postgres",
+                    "pg-1",
+                    "--database",
+                    "app",
+                    "--keys-url",
+                    "https://auth.example.com/.well-known/jwks.json",
+                    "--issuer",
+                    "https://auth.example.com/",
+                ][..],
+                true,
+            ),
+            (
+                &[
+                    "update",
+                    "--postgres",
+                    "pg-1",
+                    "--issuer",
+                    "https://auth.example.com/",
+                ][..],
+                true,
+            ),
+            (&["delete", "--postgres", "pg-1"][..], true),
+        ] {
+            let command = parse_postgres(&data_api_args(rest));
+            assert_eq!(command.is_write(), write, "{rest:?}");
+        }
+    }
+
+    #[test]
+    fn data_api_create_parses_minimal_and_maximal_flags_and_validates_required_values() {
+        let minimal = parse_postgres(&data_api_args(&[
+            "create",
+            "--postgres",
+            "pg-1",
+            "--database",
+            "app",
+            "--keys-url",
+            "https://auth.example.com/.well-known/jwks.json",
+            "--issuer",
+            "https://auth.example.com/",
+        ]));
+        let PostgresCommands::DataApi(DataApiCommands::Create {
+            postgres,
+            database,
+            keys_url,
+            issuer,
+            audience,
+            role_claim,
+            wait,
+        }) = minimal
+        else {
+            panic!("expected data-api create");
+        };
+        assert_eq!(postgres.postgres.as_deref(), Some("pg-1"));
+        assert_eq!(database, "app");
+        assert_eq!(keys_url, "https://auth.example.com/.well-known/jwks.json");
+        assert_eq!(issuer, "https://auth.example.com/");
+        assert!(audience.is_none());
+        assert!(role_claim.is_none());
+        assert_eq!(wait, WaitArgs::default());
+
+        let maximal = parse_postgres(&data_api_args(&[
+            "create",
+            "--postgres",
+            "pg-1",
+            "--database",
+            "app",
+            "--keys-url",
+            "https://auth.example.com/.well-known/jwks.json",
+            "--issuer",
+            "https://auth.example.com/",
+            "--audience",
+            "my-app",
+            "--role-claim",
+            ".app.\"role\"",
+            "--wait",
+        ]));
+        let PostgresCommands::DataApi(DataApiCommands::Create {
+            audience,
+            role_claim,
+            wait,
+            ..
+        }) = maximal
+        else {
+            panic!("expected data-api create");
+        };
+        assert_eq!(audience.as_deref(), Some("my-app"));
+        assert_eq!(role_claim.as_deref(), Some(".app.\"role\""));
+        assert!(wait.wait);
+
+        // Missing any required flag fails with MissingRequiredArgument.
+        for incomplete in [
+            &[
+                "create",
+                "--postgres",
+                "pg-1",
+                "--keys-url",
+                "https://auth.example.com/.well-known/jwks.json",
+                "--issuer",
+                "https://auth.example.com/",
+            ][..],
+            &[
+                "create",
+                "--postgres",
+                "pg-1",
+                "--database",
+                "app",
+                "--issuer",
+                "https://auth.example.com/",
+            ],
+            &[
+                "create",
+                "--postgres",
+                "pg-1",
+                "--database",
+                "app",
+                "--keys-url",
+                "https://auth.example.com/.well-known/jwks.json",
+            ],
+        ] {
+            let error = Cli::try_parse_from(data_api_args(incomplete))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{incomplete:?}"
+            );
+        }
+
+        // Empty values are rejected on every create value flag.
+        for empty_case in [
+            &[
+                "create",
+                "--database",
+                "",
+                "--keys-url",
+                "https://auth.example.com/.well-known/jwks.json",
+                "--issuer",
+                "https://auth.example.com/",
+            ][..],
+            &[
+                "create",
+                "--database",
+                "app",
+                "--keys-url",
+                "",
+                "--issuer",
+                "https://auth.example.com/",
+            ],
+            &[
+                "create",
+                "--database",
+                "app",
+                "--keys-url",
+                "https://auth.example.com/.well-known/jwks.json",
+                "--issuer",
+                "",
+            ],
+            &[
+                "create",
+                "--database",
+                "app",
+                "--keys-url",
+                "https://auth.example.com/.well-known/jwks.json",
+                "--issuer",
+                "https://auth.example.com/",
+                "--audience",
+                "",
+            ],
+            &[
+                "create",
+                "--database",
+                "app",
+                "--keys-url",
+                "https://auth.example.com/.well-known/jwks.json",
+                "--issuer",
+                "https://auth.example.com/",
+                "--role-claim",
+                "",
+            ],
+        ] {
+            let error = Cli::try_parse_from(data_api_args(empty_case))
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::InvalidValue,
+                "{empty_case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn data_api_update_requires_a_field_and_accepts_empty_audience_to_clear() {
+        let missing = Cli::try_parse_from(data_api_args(&["update", "--postgres", "pg-1"]))
+            .err()
+            .unwrap();
+        assert_eq!(
+            missing.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+
+        for clear_args in [
+            &["update", "--postgres", "pg-1", "--audience", ""][..],
+            &["update", "--postgres", "pg-1", "--audience="][..],
+        ] {
+            let command = parse_postgres(&data_api_args(clear_args));
+            let PostgresCommands::DataApi(DataApiCommands::Update {
+                keys_url,
+                issuer,
+                audience,
+                role_claim,
+                ..
+            }) = command
+            else {
+                panic!("expected data-api update");
+            };
+            assert!(keys_url.is_none());
+            assert!(issuer.is_none());
+            assert_eq!(audience.as_deref(), Some(""));
+            assert!(role_claim.is_none());
+        }
+
+        let all = parse_postgres(&data_api_args(&[
+            "update",
+            "--postgres",
+            "pg-1",
+            "--keys-url",
+            "https://new.example.com/.well-known/jwks.json",
+            "--issuer",
+            "https://new.example.com/",
+            "--audience",
+            "new-aud",
+            "--role-claim",
+            ".custom",
+        ]));
+        let PostgresCommands::DataApi(DataApiCommands::Update {
+            keys_url,
+            issuer,
+            audience,
+            role_claim,
+            ..
+        }) = all
+        else {
+            panic!("expected data-api update");
+        };
+        assert_eq!(
+            keys_url.as_deref(),
+            Some("https://new.example.com/.well-known/jwks.json")
+        );
+        assert_eq!(issuer.as_deref(), Some("https://new.example.com/"));
+        assert_eq!(audience.as_deref(), Some("new-aud"));
+        assert_eq!(role_claim.as_deref(), Some(".custom"));
+
+        for flag in ["--keys-url", "--issuer", "--role-claim"] {
+            let error =
+                Cli::try_parse_from(data_api_args(&["update", "--postgres", "pg-1", flag, ""]))
+                    .err()
+                    .unwrap();
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue, "{flag}");
+        }
     }
 
     #[test]
@@ -3018,5 +3586,137 @@ mod tests {
                 WaitArgs::default()
             );
         }
+    }
+
+    const JWT_PROVIDER_ID: [&str; 2] =
+        ["--jwt-provider-id", "c0000000-0000-4000-8000-000000000001"];
+
+    fn jwt_provider_args<'a>(rest: &[&'a str]) -> Vec<&'a str> {
+        ["clickhousectl", "cloud", "postgres", "jwt-provider"]
+            .into_iter()
+            .chain(rest.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn jwt_provider_reads_and_writes_are_classified() {
+        let id = JWT_PROVIDER_ID;
+        for (rest, write) in [
+            (vec!["list"], false),
+            ([&["get"][..], &id].concat(), false),
+            (
+                vec![
+                    "create",
+                    "--issuer",
+                    "https://auth.example.com/",
+                    "--audience",
+                    "pg-1",
+                    "--jwks-url",
+                    "https://auth.example.com/jwks.json",
+                ],
+                true,
+            ),
+            (
+                [&["update"][..], &id, &["--audience", "pg-2"]].concat(),
+                true,
+            ),
+            ([&["delete", "--postgres", "pg-1"][..], &id].concat(), true),
+        ] {
+            let command = parse_postgres(&jwt_provider_args(&rest));
+            assert_eq!(command.is_write(), write, "{rest:?}");
+        }
+    }
+
+    #[test]
+    fn jwt_provider_create_collects_repeated_subjects() {
+        let command = parse_postgres(&jwt_provider_args(&[
+            "create",
+            "--issuer",
+            "https://auth.example.com/",
+            "--audience",
+            "pg-1",
+            "--jwks-url",
+            "https://auth.example.com/jwks.json",
+            "--subject",
+            "user-1=app_reader",
+            "--subject",
+            "svc=a=b=app_writer",
+        ]));
+        let PostgresCommands::JwtProvider(JwtProviderCommands::Create { subjects, .. }) = command
+        else {
+            panic!("expected jwt-provider create");
+        };
+        assert_eq!(
+            subjects,
+            [
+                ("user-1".to_string(), "app_reader".to_string()),
+                ("svc=a=b".to_string(), "app_writer".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn jwt_provider_subject_rejects_entries_without_both_parts() {
+        for subject in ["user-1", "=app_reader", "user-1=", "="] {
+            let error = Cli::try_parse_from(jwt_provider_args(&[
+                "create",
+                "--issuer",
+                "https://auth.example.com/",
+                "--audience",
+                "pg-1",
+                "--jwks-url",
+                "https://auth.example.com/jwks.json",
+                "--subject",
+                subject,
+            ]))
+            .err()
+            .unwrap_or_else(|| panic!("{subject:?} must be rejected"));
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{subject:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn jwt_provider_update_requires_a_change_and_refuses_subjects_with_clear_subjects() {
+        let update = [&["update"][..], &JWT_PROVIDER_ID].concat();
+        let missing = Cli::try_parse_from(jwt_provider_args(&update))
+            .err()
+            .expect("update without a change must be rejected");
+        assert_eq!(
+            missing.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+
+        for flags in [
+            ["--subject", "user-1=app_reader", "--clear-subjects"],
+            ["--clear-subjects", "--subject", "user-1=app_reader"],
+        ] {
+            let error = Cli::try_parse_from(jwt_provider_args(&[&update[..], &flags].concat()))
+                .err()
+                .unwrap_or_else(|| panic!("{flags:?} must conflict"));
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{flags:?}"
+            );
+        }
+
+        let PostgresCommands::JwtProvider(JwtProviderCommands::Update {
+            jwt_provider_id,
+            clear_subjects,
+            subjects,
+            ..
+        }) = parse_postgres(&jwt_provider_args(
+            &[&update[..], &["--clear-subjects"]].concat(),
+        ))
+        else {
+            panic!("expected jwt-provider update");
+        };
+        assert_eq!(jwt_provider_id, JWT_PROVIDER_ID[1]);
+        assert!(clear_subjects);
+        assert!(subjects.is_empty());
     }
 }

@@ -1223,6 +1223,12 @@ pub type PgRegion = String;
 /// Type alias for `pgStorageSize`.
 pub type PgStorageSize = i64;
 
+/// `PostgresServiceMcpEnabled` from the ClickHouse Cloud API: `true` if
+/// remote MCP clients can reach the service. MCP requests to a service with
+/// this off are refused with 403. A read replica reports its primary's value
+/// and cannot be changed itself.
+pub type PostgresServiceMcpEnabled = bool;
+
 /// Type alias for `pgTags`.
 pub type PgTags = Vec<ResourceTagsV1>;
 
@@ -1281,6 +1287,9 @@ pub struct PostgresService {
     pub ip_access_list: Option<Vec<PostgresIpAccessListEntryResponse>>,
     #[serde(rename = "isPrimary", skip_serializing_if = "Option::is_none")]
     pub is_primary: Option<PgIsPrimaryProperty>,
+    /// Whether remote MCP clients can reach the service.
+    #[serde(rename = "mcpEnabled", skip_serializing_if = "Option::is_none")]
+    pub mcp_enabled: Option<PostgresServiceMcpEnabled>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<PgNameProperty>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1385,6 +1394,9 @@ pub struct PostgresServiceListItem {
     pub id: Option<PgIdProperty>,
     #[serde(rename = "isPrimary", skip_serializing_if = "Option::is_none")]
     pub is_primary: Option<PgIsPrimaryProperty>,
+    /// Whether remote MCP clients can reach the service.
+    #[serde(rename = "mcpEnabled", skip_serializing_if = "Option::is_none")]
+    pub mcp_enabled: Option<PostgresServiceMcpEnabled>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<PgNameProperty>,
     #[serde(rename = "postgresVersion", skip_serializing_if = "Option::is_none")]
@@ -1425,6 +1437,10 @@ pub struct PostgresServicePatchRequest {
     /// Access-rule changes: removals by ID, then additions and edits.
     #[serde(rename = "ipAccessList", skip_serializing_if = "Option::is_none")]
     pub ip_access_list: Option<PostgresIpAccessListPatch>,
+    /// `Some(true)` lets remote MCP clients reach the service; `Some(false)`
+    /// refuses them. Cannot be set on a read replica.
+    #[serde(rename = "mcpEnabled", skip_serializing_if = "Option::is_none")]
+    pub mcp_enabled: Option<PostgresServiceMcpEnabled>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<PgNameProperty>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2273,4 +2289,195 @@ pub struct PostgresPrivateEndpointPatchRequest {
     /// Every supported region, other than the service region.
     #[serde(rename = "supportedRegions", skip_serializing_if = "Option::is_none")]
     pub supported_regions: Option<Vec<String>>,
+}
+
+/// `PostgresDataApi` from the ClickHouse Cloud API: the Data API of a Postgres
+/// service.
+///
+/// Used in response position only: every field is `Option<T>`, so a field the
+/// API drops or sends as `null` deserializes as `None`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PostgresDataApi {
+    /// Audience (`aud`) that tokens must carry: the project, client or API ID
+    /// the login provider issues them for. When unset, the audience is not
+    /// checked, and any token from the issuer is accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// When the Data API was turned on, in ISO-8601 format.
+    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<jiff::Timestamp>,
+    /// Database the Data API serves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// Issuer (`iss`) that tokens must carry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// HTTPS URL of the login provider's public keys (JWKS), on port 443 and
+    /// without credentials or a fragment.
+    #[serde(rename = "keysUrl", skip_serializing_if = "Option::is_none")]
+    pub keys_url: Option<String>,
+    /// Path of the token claim that names the Postgres role, such as `.role` or
+    /// `.app."role"`.
+    #[serde(rename = "roleClaim", skip_serializing_if = "Option::is_none")]
+    pub role_claim: Option<String>,
+    /// `provisioning`, `ready`, `failed`, or `deleting`; the API may add more
+    /// states. It is `provisioning` for a few minutes after it is turned on,
+    /// then `ready` once it serves requests, or `failed` if it can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Base URL of the Data API. Tables, views and functions are under it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// `PostgresDataApiPostRequest` from the ClickHouse Cloud API: the body that
+/// turns on the Data API for one database of a Postgres service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostgresDataApiPostRequest {
+    /// Audience (`aud`) that tokens must carry. When unset, the audience is not
+    /// checked, and any token from the issuer is accepted. Required when every
+    /// app that uses the login provider shares the issuer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Database to serve. Must start with a letter or underscore and contain
+    /// only letters, numbers and underscores; can't be `ubi_admin` or a
+    /// template database.
+    pub database: String,
+    /// Issuer (`iss`) that tokens must carry.
+    pub issuer: String,
+    /// HTTPS URL of the login provider's public keys (JWKS), on port 443 and
+    /// without credentials or a fragment.
+    #[serde(rename = "keysUrl")]
+    pub keys_url: String,
+    /// Path of the token claim that names the Postgres role, such as `.role` or
+    /// `.app."role"`. Defaults to `.role` when omitted.
+    #[serde(rename = "roleClaim", skip_serializing_if = "Option::is_none")]
+    pub role_claim: Option<String>,
+}
+
+/// `PostgresDataApiPatchRequest` from the ClickHouse Cloud API: changes the
+/// login provider of a Postgres service's Data API.
+///
+/// Set at least one field; fields not sent keep their value.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PostgresDataApiPatchRequest {
+    /// Audience (`aud`) that tokens must carry. Send an empty string (`Some("")`)
+    /// to stop checking audience when the provider allows it; `None` leaves it
+    /// unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Issuer (`iss`) that tokens must carry. It can't be cleared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// HTTPS URL of the login provider's public keys (JWKS), on port 443 and
+    /// without credentials or a fragment.
+    #[serde(rename = "keysUrl", skip_serializing_if = "Option::is_none")]
+    pub keys_url: Option<String>,
+    /// Path of the token claim that names the Postgres role, such as `.role` or
+    /// `.app."role"`.
+    #[serde(rename = "roleClaim", skip_serializing_if = "Option::is_none")]
+    pub role_claim: Option<String>,
+}
+
+/// `PostgresJwtProviderSubjects` from the ClickHouse Cloud API: token subject
+/// (the `sub` claim) to the database role it logs in as.
+///
+/// A subject that is not listed is denied. At most 100 subjects; each role
+/// must be a member of `chpg_jwt`.
+pub type PostgresJwtProviderSubjects = std::collections::BTreeMap<String, String>;
+
+/// `PostgresJwtProvider` from the ClickHouse Cloud API: a JWT authentication
+/// provider of a Postgres service.
+///
+/// Used in response position only: every field is `Option<T>`, so a field the
+/// API drops or sends as `null` deserializes as `None`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PostgresJwtProvider {
+    /// Expected `aud` claim of the tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// When the provider was created.
+    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<jiff::Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<uuid::Uuid>,
+    /// Expected `iss` claim of the tokens, matched exactly.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// Public `https://` JSON Web Key Set URL used to verify token signatures.
+    #[serde(rename = "jwksUrl", skip_serializing_if = "Option::is_none")]
+    pub jwks_url: Option<String>,
+    /// Subject-to-role map. Absent when the token subject must be the role
+    /// name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subjects: Option<PostgresJwtProviderSubjects>,
+}
+
+/// `PostgresJwtProviderPostRequest` from the ClickHouse Cloud API: the body
+/// that adds a JWT authentication provider to a Postgres service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostgresJwtProviderPostRequest {
+    /// Expected `aud` claim of the tokens, at most 255 printable ASCII
+    /// characters. Use the Postgres service ID unless the identity provider
+    /// cannot issue tokens with a custom audience.
+    pub audience: String,
+    /// Expected `iss` claim of the tokens, matched exactly (including any
+    /// trailing slash), at most 255 printable ASCII characters. Cannot be
+    /// changed after creation.
+    pub issuer: String,
+    /// Public `https://` JSON Web Key Set URL, at most 2048 characters, with an
+    /// RS256, ES256 or ES384 signing key. Fetched and validated on create.
+    #[serde(rename = "jwksUrl")]
+    pub jwks_url: String,
+    /// Subject-to-role map. `None` requires the token subject to be the role
+    /// name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subjects: Option<PostgresJwtProviderSubjects>,
+}
+
+/// `PostgresJwtProviderPatchRequest` from the ClickHouse Cloud API: changes to
+/// a JWT authentication provider of a Postgres service.
+///
+/// Set at least one field; fields not sent keep their value. The issuer cannot
+/// be changed.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct PostgresJwtProviderPatchRequest {
+    /// Expected `aud` claim of the tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<String>,
+    /// Public `https://` JSON Web Key Set URL. Fetched and validated when
+    /// changed.
+    #[serde(rename = "jwksUrl", skip_serializing_if = "Option::is_none")]
+    pub jwks_url: Option<String>,
+    /// `None` keeps the subject map, `Some(Some(map))` replaces the whole map,
+    /// and `Some(None)` sends `null` to remove it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subjects: Option<Option<PostgresJwtProviderSubjects>>,
+}
+
+// Derived nested-Option deserialization loses the distinction between an omitted
+// field and explicit null. Preserve key presence without inventing field defaults.
+impl<'de> Deserialize<'de> for PostgresJwtProviderPatchRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut fields = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        fn take<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+            fields: &mut serde_json::Map<String, serde_json::Value>,
+            name: &str,
+        ) -> Result<Option<T>, E> {
+            fields
+                .remove(name)
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(E::custom)
+        }
+
+        Ok(Self {
+            audience: take::<Option<_>, D::Error>(&mut fields, "audience")?.flatten(),
+            jwks_url: take::<Option<_>, D::Error>(&mut fields, "jwksUrl")?.flatten(),
+            subjects: take::<Option<_>, D::Error>(&mut fields, "subjects")?,
+        })
+    }
 }

@@ -3293,6 +3293,7 @@ fn clickstack_source_expression_fields_serialize_with_their_wire_names() {
     let session = ClickStackSessionSource {
         resource_attributes_expression: Some("ResourceAttributes".to_string()),
         connection: String::new(),
+        disable_replay_virtual_dom: None,
         disabled: None,
         from: ClickStackSourceFrom {
             database_name: String::new(),
@@ -6078,6 +6079,7 @@ fn click_stack_app_models_and_split_conversion() {
         code: Some("export default () => null;".into()),
         is_shared: Some(true),
         purpose: None,
+        tags: Some(vec!["checkout".into(), "production".into()]),
     };
     let request = ClickStackAppInput::try_from(normalized).unwrap();
     assert_eq!(request.name, "App");
@@ -6087,10 +6089,65 @@ fn click_stack_app_models_and_split_conversion() {
         serde_json::json!({
             "name": "App",
             "code": "export default () => null;",
-            "isShared": true
+            "isShared": true,
+            "tags": ["checkout", "production"]
         })
     );
 
     let err = ClickStackAppInput::try_from(ClickStackAppInputResponse::default()).unwrap_err();
     assert_eq!(err.fields(), &["code", "name"]);
+}
+
+#[test]
+fn click_stack_app_tags_use_their_wire_name() {
+    let app: ClickStackApp =
+        serde_json::from_value(serde_json::json!({"id": "app-1", "tags": ["checkout"]})).unwrap();
+    assert_eq!(app.tags, Some(vec!["checkout".to_string()]));
+    let item: ClickStackAppListItem =
+        serde_json::from_value(serde_json::json!({"id": "app-1", "tags": null})).unwrap();
+    assert_eq!(item.tags, None);
+    assert_eq!(
+        serde_json::to_value(&item).unwrap(),
+        serde_json::json!({"id": "app-1"})
+    );
+
+    let update = ClickStackAppUpdateInput {
+        code: "export default () => null;".into(),
+        is_shared: false,
+        name: "App".into(),
+        purpose: None,
+        tags: Some(vec!["checkout".into()]),
+    };
+    assert_eq!(
+        serde_json::to_value(&update).unwrap()["tags"],
+        serde_json::json!(["checkout"])
+    );
+    let untagged = ClickStackAppUpdateInput {
+        tags: None,
+        ..update
+    };
+    assert!(
+        serde_json::to_value(&untagged)
+            .unwrap()
+            .get("tags")
+            .is_none()
+    );
+}
+
+#[test]
+fn click_stack_session_source_disable_replay_virtual_dom_round_trips() {
+    let payload = serde_json::json!({
+        "kind": "session",
+        "name": "sessions",
+        "connection": "conn-1",
+        "from": {"databaseName": "default", "tableName": "sessions"},
+        "traceSourceId": "trace-1",
+        "disableReplayVirtualDom": true
+    });
+    let response: ClickStackSessionSourceResponse =
+        serde_json::from_value(payload.clone()).unwrap();
+    assert_eq!(response.disable_replay_virtual_dom, Some(true));
+    let request = ClickStackSessionSource::try_from(response).unwrap();
+    assert_eq!(request.disable_replay_virtual_dom, Some(true));
+    assert_eq!(serde_json::to_value(&request).unwrap(), payload);
 }
