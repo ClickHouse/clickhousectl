@@ -250,6 +250,14 @@ fn extracted_models_keep_root_and_models_paths() {
         PhantomData::<api::models::WhoamiApiKey>,
     );
     assert_same_type(
+        PhantomData::<api::WhoamiApiKeyAttrs>,
+        PhantomData::<api::models::WhoamiApiKeyAttrs>,
+    );
+    assert_same_type(
+        PhantomData::<api::WhoamiApiKeyClaimable>,
+        PhantomData::<api::models::WhoamiApiKeyClaimable>,
+    );
+    assert_same_type(
         PhantomData::<api::WhoamiOrganization>,
         PhantomData::<api::models::WhoamiOrganization>,
     );

@@ -17,6 +17,17 @@ as `1` stays within one major version; read the entries before raising it.
 
 ## Unreleased
 
+`WhoamiApiKey` gains `attrs` (a `WhoamiApiKeyAttrs`), optional facts about the
+calling key. Today it holds only `claimable` (a `WhoamiApiKeyClaimable`),
+present while the key's organization waits to be claimed, whose `expires_at` is
+the date on which the organization is deleted if nobody claims it. That is the
+organization's deadline, not the key's expiry. The API leaves `attrs` out when
+there is nothing to add, so `None` does not tell a server that predates the
+field from one with nothing to report. Struct-literal callers of `WhoamiApiKey`
+add `attrs: None` or use `..Default::default()`. A serialized `WhoamiApiKey`
+carries `attrs` whenever the server sent it. The field is not yet sent in
+production.
+
 ## 1.1.0
 
 The vendored OpenAPI snapshot is refreshed from the live spec.

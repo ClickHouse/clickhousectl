@@ -89,6 +89,36 @@ pub struct WhoamiApiKey {
     /// Organization that owns the API key.
     #[serde(rename = "organizationId", skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<uuid::Uuid>,
+    /// Optional facts about the API key. Left out when there is nothing to add.
+    #[serde(rename = "attrs", skip_serializing_if = "Option::is_none")]
+    pub attrs: Option<WhoamiApiKeyAttrs>,
+}
+
+/// `WhoamiApiKeyAttrs` from the ClickHouse Cloud API: optional facts about
+/// the calling API key.
+///
+/// Used in response position only: every field is `Option<T>`, so a field the
+/// API drops or sends as `null` deserializes to `None` instead of failing.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WhoamiApiKeyAttrs {
+    /// Present while the key's organization waits for a person to claim it.
+    /// Absent once it is claimed, and for every other key.
+    #[serde(rename = "claimable", skip_serializing_if = "Option::is_none")]
+    pub claimable: Option<WhoamiApiKeyClaimable>,
+}
+
+/// `WhoamiApiKeyClaimable` from the ClickHouse Cloud API: the key's
+/// organization still waits to be claimed.
+///
+/// Used in response position only: every field is `Option<T>`, so a field the
+/// API drops or sends as `null` deserializes to `None` instead of failing.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WhoamiApiKeyClaimable {
+    /// When the organization and all its resources are deleted if nobody
+    /// claims it. This is the organization's deadline, not the API key's
+    /// expiry.
+    #[serde(rename = "expiresAt", skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<jiff::Timestamp>,
 }
 
 /// `Whoami` from the ClickHouse Cloud API: the authenticated caller, selected
