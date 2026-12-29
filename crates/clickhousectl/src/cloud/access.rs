@@ -3,6 +3,9 @@
 //! Role discovery uses `clickhouse_cloud_api`; the unmodeled handshake endpoints
 //! use raw `reqwest` with [`CloudClient::request_auth`].
 
+mod plan;
+pub use plan::AccessPlanArgs;
+
 use crate::cloud::client::{
     CloudClient, CloudError, CloudErrorKind, RequestAuth, Result as CloudResult,
 };
@@ -10,9 +13,15 @@ use crate::cloud::credentials;
 use crate::cloud::grant::{AccessGrant, GrantPolicy, GrantedRole};
 use crate::cloud::permissions::Declaration as Permission;
 
-// Both commands require OAuth (never API keys) and use endpoints not modeled as
+// All access commands require OAuth (never API keys) and use endpoints not modeled as
 // API-key operations; org selection reads the user's own memberships.
 pub(super) const PERMISSIONS: &[Permission] = &[
+    Permission::non_api(
+        "access plan",
+        "This command always uses OAuth credentials and ignores saved API keys. OAuth is required to plan access requests.\n    \
+         Matches command permissions against assignable roles. Not logged in: `cloud auth login`.",
+    )
+    .unscoped(),
     Permission::non_api(
         "access roles",
         "This command always uses OAuth credentials and ignores saved API keys. OAuth is required to list assignable roles.\n    \
@@ -54,6 +63,14 @@ const MAX_KEY_NAME_CHARS: usize = 100;
 
 #[derive(Subcommand)]
 pub enum AccessCommands {
+    /// Plan the roles needed for a list of Cloud commands
+    #[command(after_help = "\
+CONTEXT FOR AGENTS:
+  Pass each Cloud command the task will run as `--for <COMMAND>` (prefixes, aliases and flags accepted).
+  Prints the ready-to-run `cloud access request` command with the narrowest covering roles.
+  Includes non-flag conditionals (such as `clickhouse query` first use) and any flags passed in `--for`.
+  `--json` returns structured `status`, `command`, `roles`, `commands`, `uncovered` and `notes`.")]
+    Plan(AccessPlanArgs),
     /// List caller-assignable roles with policy scopes
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
@@ -64,7 +81,7 @@ CONTEXT FOR AGENTS:
     #[command(after_help = "\
 CONTEXT FOR AGENTS:
   User approves or declines in their browser: no go-ahead needed first.
-  --perms role:<UUID>[,role:<UUID>...] (from `cloud access roles`):
+  --perms role:<UUID>[,role:<UUID>...] (from `cloud access plan --for <COMMAND>` or `cloud access roles`):
     the role or roles covering every write in the task, fewest extras.
   --purpose: required, shown to the approver.
   Blocks until approved (120s default; --timeout-seconds). Approver may change the roles: output names what was granted.
@@ -83,7 +100,9 @@ impl AccessCommands {
     /// Access commands require OAuth identity, so they must bypass the OAuth write gate.
     pub fn is_write(&self) -> bool {
         match self {
-            AccessCommands::Request(_) | AccessCommands::Roles(_) => false,
+            AccessCommands::Plan(_) | AccessCommands::Request(_) | AccessCommands::Roles(_) => {
+                false
+            }
         }
     }
 }
@@ -351,6 +370,7 @@ pub async fn run(
     json: bool,
 ) -> CloudResult<()> {
     match command {
+        AccessCommands::Plan(args) => plan::run(args, url_override, org, debug, json).await,
         AccessCommands::Request(args) => request(args, url_override, org, debug, json).await,
         AccessCommands::Roles(args) => roles(args, url_override, org, debug, json).await,
     }

@@ -30,7 +30,7 @@ pub(super) const PERMISSIONS: &[Permission] = &[
             "If a newer version appears during the build",
             &[&op::UDF_VERSION_LIST],
         ),
-        Conditional::new("Without --no-wake", &[&op::INSTANCE_STATE_UPDATE]),
+        Conditional::new("Without --no-wake", &[&op::INSTANCE_STATE_UPDATE]).unless_flag("no-wake"),
         CLICKHOUSE_BY_NAME,
     ]),
     Permission::api("udf delete", &[&op::UDF_DELETE]),
